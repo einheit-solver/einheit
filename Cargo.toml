@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.96"
+repository = "https://github.com/Dniskk/einheit"
+
+# Lints applied to every workspace crate via `[lints] workspace = true`.
+# Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

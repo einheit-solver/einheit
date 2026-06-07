@@ -1,0 +1,36 @@
+# cargo-deny — supply-chain hygiene for dependencies.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+# Run locally with `cargo deny check`; CI runs it in the "dependencies" job.
+
+[advisories]
+version = 2
+# RustSec security advisories. With version = 2, vulnerabilities fail by default.
+
+[licenses]
+version = 2
+# Our own workspace crates are publish = false and carry no license yet — skip them.
+private = { ignore = true }
+# We have no dependencies yet, so don't fail on allow-list entries that go unused.
+unused-allowed-license = "allow"
+# Permissive licenses we accept in the dependency tree.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "Zlib",
+  "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

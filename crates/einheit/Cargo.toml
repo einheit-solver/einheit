@@ -1,0 +1,11 @@
+[package]
+name = "einheit"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "Einheit — a racing MIP solver (umbrella crate)."
+
+[lints]
+workspace = true
