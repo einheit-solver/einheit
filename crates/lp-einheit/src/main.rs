@@ -9,16 +9,46 @@
 //! Objective value: -464.7531428571
 //! Simplex iterations: 42
 //! ```
+//!
+//! Usage: `lp-einheit <instance.mps> [--pricer devex|dantzig]`. The pricer flag selects the
+//! entering-variable rule (ADR 0002, pricing); it defaults to `devex`, the shipped default
+//! ([`simplex::solve`]). It exists so the benchmark harness can run a Devex-vs-Dantzig study
+//! over the same instances without recompiling.
 
 use std::process::ExitCode;
 
 use lp_einheit::solution::Status;
-use lp_einheit::{VERSION, mps, simplex};
+use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, mps, simplex};
 
 fn main() -> ExitCode {
+    let mut path = None;
+    let mut pricer = "devex";
     let mut args = std::env::args().skip(1);
-    let Some(path) = args.next() else {
-        eprintln!("usage: lp-einheit <instance.mps>");
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--pricer" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --pricer needs a value (devex|dantzig)");
+                    return ExitCode::FAILURE;
+                };
+                pricer = match value.as_str() {
+                    "devex" => "devex",
+                    "dantzig" => "dantzig",
+                    other => {
+                        eprintln!("lp-einheit: unknown pricer '{other}' (want devex|dantzig)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            _ if path.is_none() => path = Some(arg),
+            other => {
+                eprintln!("lp-einheit: unexpected argument '{other}'");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("usage: lp-einheit <instance.mps> [--pricer devex|dantzig]");
         return ExitCode::FAILURE;
     };
 
@@ -39,7 +69,12 @@ fn main() -> ExitCode {
     };
 
     println!("Running lp-einheit {VERSION}");
-    let sol = simplex::solve(&lp, &simplex::Options::default());
+    let opts = simplex::Options::default();
+    // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.
+    let sol = match pricer {
+        "dantzig" => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Dantzig),
+        _ => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Devex::new()),
+    };
 
     let status = match sol.status {
         Status::Optimal => "Optimal",
