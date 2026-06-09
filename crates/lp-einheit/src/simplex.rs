@@ -160,6 +160,83 @@ enum VarStatus {
     Nonbasic(NonbasicAt),
 }
 
+/// Bits reserved for the within-column rank in a [`RowView`] scatter key: `key = j << RANK_BITS
+/// | rank`. 24 bits bound a single column to 16M nonzeros and leave 40 bits for the column index
+/// — both orders of magnitude beyond any LP we load (`u32` indices elsewhere).
+const RANK_BITS: u32 = 24;
+
+/// ρ-density switch for the projection: take the scatter path only while `|supp ρ| · DENSITY_DEN
+/// ≤ m`, else the dense column sweep. Both paths are bit-identical (see [`RowView`]), so this is
+/// **pure perf tuning**, not a numerics dial: the scatter does `O(T)` work plus an `O(T log T)`
+/// sort (`T` = touched entries), which loses to the branch-predictable dense sweep once ρ's
+/// support stops being sparse — e.g. `25fv47`, whose ρ comes back dense, stays on the sweep.
+/// `8` (≤ 12.5% support) measured well on the hard tier; revisit with data, not vibes.
+const DENSITY_DEN: usize = 8;
+
+/// CSR row-view of `[A | −I]` for the hyper-sparse Devex projection (phase 2 of hyper-sparsity,
+/// milestone-4-scope): `ptr[r]..ptr[r+1]` spans row `r`'s entries in the struct-of-arrays
+/// `col`/`val`/`rank` (lp-data-layout — flat, contiguous, no per-row `Vec` headers). With it the
+/// projection `α_j = ρᵀ a_j` iterates only ρ's support against the matching rows instead of
+/// sweeping every column.
+///
+/// **Bit-stability contract.** The dense sweep accumulates each `α_j` in the column's *storage*
+/// order, which the MPS parser leaves in file order — frequently unsorted (`greenbea`: 88% of
+/// columns), so a plain row-major scatter would re-associate the floating-point sums. Instead
+/// every CSR entry carries its `rank` — its position within its column's storage order — and the
+/// scatter sorts the touched `(column, rank)` pairs before summing, reproducing the sweep's
+/// exact addition sequence for **any** file ordering. The debug gate in
+/// [`Solver::compute_pivot_row`] asserts bitwise equality on every pivot.
+struct RowView {
+    ptr: Vec<usize>,
+    col: Vec<u32>,
+    val: Vec<f64>,
+    /// Entry's position within its column's storage order (the sweep's addition order).
+    rank: Vec<u32>,
+}
+
+/// Build the CSR row-view of the `m`-row column store `cols`. One counting pass + one fill pass;
+/// within a row, entries land in ascending column order, and each carries its within-column
+/// storage rank (see [`RowView`]'s bit-stability contract).
+fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
+    let nnz: usize = cols.iter().map(Vec::len).sum();
+    let mut ptr = vec![0usize; m + 1];
+    for col in cols {
+        for &(r, _) in col {
+            ptr[r + 1] += 1;
+        }
+    }
+    for r in 0..m {
+        ptr[r + 1] += ptr[r];
+    }
+    let mut col_idx = vec![0u32; nnz];
+    let mut vals = vec![0.0f64; nnz];
+    let mut ranks = vec![0u32; nnz];
+    let mut next = ptr.clone();
+    for (j, c) in cols.iter().enumerate() {
+        let j32 = u32::try_from(j).expect("column index fits u32 (m, n < u32::MAX)");
+        assert!(
+            c.len() < (1 << RANK_BITS),
+            "column nonzero count exceeds the scatter-key rank field"
+        );
+        for (rank, &(r, v)) in c.iter().enumerate() {
+            let k = next[r];
+            next[r] += 1;
+            col_idx[k] = j32;
+            vals[k] = v;
+            #[allow(clippy::cast_possible_truncation)] // asserted < 2^RANK_BITS above
+            {
+                ranks[k] = rank as u32;
+            }
+        }
+    }
+    RowView {
+        ptr,
+        col: col_idx,
+        val: vals,
+        rank: ranks,
+    }
+}
+
 /// The bounded-variable primal simplex over the augmented system `[A | −I]`.
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
@@ -220,8 +297,21 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     e_buf: SparseVec,
     rho_buf: SparseVec,
     /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
-    /// the previous fill so the projection never allocates or sweeps `ntot` to clear.
+    /// [`alpha_touched`](Self::alpha_touched) so the projection never allocates or sweeps `ntot`.
     alpha_buf: Vec<f64>,
+    /// CSR row-view of `[A | −I]` for the fully sparse projection (see [`RowView`]). Built only
+    /// when the pricer asks for pivot rows (Devex) — Dantzig never pays for it.
+    row_view: Option<RowView>,
+    /// Scratch: the scatter's `(j·2^RANK_BITS + rank, ρ_r·a_rj)` pairs, sorted so each `α_j`'s
+    /// products are summed in the dense sweep's exact (storage) order — bit-identical sums, not
+    /// merely the same support. Reused so the projection never allocates.
+    scatter_buf: Vec<(u64, f64)>,
+    /// Scratch: every `α` position the previous scatter wrote. Zeroing exactly these before the
+    /// next scatter keeps `alpha_buf` all-zero off the live support without an `O(ntot)` clear.
+    alpha_touched: Vec<u32>,
+    /// `alpha_buf` currently holds a full dense-sweep write (every entry live, no touched
+    /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
+    alpha_dense: bool,
 
     iters: u64,
 }
@@ -272,6 +362,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             status[n + i] = VarStatus::Basic;
         }
 
+        // The CSR row-view costs O(nnz) once and only pays off in the pivot-row projection, so
+        // build it only for pivot-row pricers (Devex); Dantzig solves carry no row-view at all.
+        let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+
         Self {
             lp,
             opts,
@@ -298,6 +392,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             e_buf: SparseVec::zeros(m),
             rho_buf: SparseVec::zeros(m),
             alpha_buf: vec![0.0; ntot],
+            row_view,
+            scatter_buf: Vec::new(),
+            alpha_touched: Vec::new(),
+            alpha_dense: false,
             iters: 0,
         }
     }
@@ -627,29 +725,106 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// The BTRAN of the unit RHS `e_row` is a **trivially sparse** solve, so it goes through the
     /// hyper-sparse [`btran_sparse`](Basis::btran_sparse): on the large LPs `ρ` comes back 98–99 %
     /// zeros (`80bau3b`/`greenbea`), and the entry's own density switch falls back to a dense sweep
-    /// when `ρ` is dense (`25fv47`). The projection then reads `ρ` in **dual form**: a column `j`
-    /// contributes only through the rows `r` where `ρ[r] ≠ 0`, so guarding on `ρ.values[r]` skips the
-    /// zero-`ρ` multiplies. (Phase 1 keeps the column sweep; iterating `ρ.index` against a CSR
-    /// row-view of `A` to make the projection itself fully sparse is phase 2, the perf layout pass —
-    /// milestone-4-scope.) `α` is cleared in `O(ntot)` here; the dual-form `ρ` is what stays sparse.
+    /// when `ρ` is dense (`25fv47`).
+    ///
+    /// **Phase 2 (this path, hyper-sparsity · milestone-4-scope):** with the [`RowView`] the
+    /// projection is fully sparse — gather `ρ`'s support against the matching CSR rows into
+    /// rank-keyed `(j, ρ_r·a_rj)` products, sort, and sum each column's run, touching only
+    /// `O(T log T)` work for `T = Σ |row_r|, r ∈ supp ρ` instead of sweeping all of `[A | −I]`.
+    /// The rank keys make every `α_j` sum in the dense sweep's exact storage order — for any
+    /// column ordering — and the `ρ[r] ≠ 0` skip is preserved, so the result is **bit-identical**
+    /// (the debug gate below asserts it per pivot). When ρ's support is too dense for the sort to
+    /// pay (the [`DENSITY_DEN`] switch; `25fv47`), the phase-1 guarded column sweep runs instead
+    /// — same bits either way. `α` is zeroed in `O(touched)` from the previous scatter's record.
     fn compute_pivot_row(&mut self, row: usize, alpha: &mut [f64]) {
         // BTRAN solves Bᵀ ρ = e_row — a single-nonzero (hyper-sparse) RHS.
         self.e_buf.clear();
         self.e_buf.push(row, 1.0);
         self.basis_fact.btran_sparse(&self.e_buf, &mut self.rho_buf);
 
-        // α_j = ρᵀ a_j over the sparse columns of [A | −I], skipping rows where ρ is zero. `ρ.values`
-        // is dense (O(1) read) and zero off its support, so the guard drops the dead multiplies.
         let rho = &self.rho_buf.values;
-        for (j, aj) in alpha.iter_mut().enumerate() {
+        let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
+        match &self.row_view {
+            Some(view) if sparse_rho => {
+                // Restore alpha's all-zero-off-support invariant: clear only what the previous
+                // scatter wrote — or everything, once, if a dense sweep last filled it.
+                if self.alpha_dense {
+                    alpha.fill(0.0);
+                    self.alpha_dense = false;
+                } else {
+                    for &j in &self.alpha_touched {
+                        alpha[j as usize] = 0.0;
+                    }
+                }
+                self.alpha_touched.clear();
+                // Gather the touched products, keyed by (column, within-column rank).
+                self.scatter_buf.clear();
+                for &r in &self.rho_buf.index {
+                    let rr = rho[r as usize];
+                    if rr == 0.0 {
+                        continue; // same skip as the dense sweep's guard (explicit-zero support)
+                    }
+                    for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
+                        let key = (u64::from(view.col[k]) << RANK_BITS) | u64::from(view.rank[k]);
+                        self.scatter_buf.push((key, rr * view.val[k]));
+                    }
+                }
+                // Sort, then sum each column's run in rank (= storage) order — the dense sweep's
+                // exact addition sequence. Keys are unique, so the unstable sort is total.
+                self.scatter_buf.sort_unstable_by_key(|&(key, _)| key);
+                let mut k = 0;
+                while k < self.scatter_buf.len() {
+                    let j = (self.scatter_buf[k].0 >> RANK_BITS) as usize;
+                    let mut s = 0.0;
+                    while k < self.scatter_buf.len()
+                        && (self.scatter_buf[k].0 >> RANK_BITS) as usize == j
+                    {
+                        s += self.scatter_buf[k].1;
+                        k += 1;
+                    }
+                    alpha[j] = s;
+                    #[allow(clippy::cast_possible_truncation)] // j came from a u32 column index
+                    self.alpha_touched.push(j as u32);
+                }
+            }
+            _ => {
+                // Phase-1 path (no row-view, or ρ too dense for the scatter to pay): α_j = ρᵀ a_j
+                // over the sparse columns of [A | −I], skipping rows where ρ is zero. `ρ.values`
+                // is dense (O(1) read) and zero off its support, so the guard drops the dead
+                // multiplies. Every entry is overwritten, so the touched record is irrelevant —
+                // flag the full write for the next scatter's clear instead.
+                for (j, aj) in alpha.iter_mut().enumerate() {
+                    let mut s = 0.0;
+                    for &(r, v) in &self.cols[j] {
+                        let rr = rho[r];
+                        if rr != 0.0 {
+                            s += rr * v;
+                        }
+                    }
+                    *aj = s;
+                }
+                self.alpha_touched.clear();
+                self.alpha_dense = true;
+            }
+        }
+
+        // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep
+        // exactly (to the bit, including signed zeros) — same playbook as the #15 ColStats gate.
+        #[cfg(debug_assertions)]
+        for (j, col) in self.cols.iter().enumerate() {
             let mut s = 0.0;
-            for &(r, v) in &self.cols[j] {
+            for &(r, v) in col {
                 let rr = rho[r];
                 if rr != 0.0 {
                     s += rr * v;
                 }
             }
-            *aj = s;
+            debug_assert!(
+                alpha[j].to_bits() == s.to_bits(),
+                "sparse pivot-row projection drifted from the dense sweep at α_{j}: {} vs {}",
+                alpha[j],
+                s
+            );
         }
     }
 
