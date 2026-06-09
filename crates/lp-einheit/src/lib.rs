@@ -23,6 +23,7 @@
 //! ```
 
 pub mod basis;
+pub mod builder;
 pub mod model;
 pub mod mps;
 pub mod presolve;
@@ -32,6 +33,7 @@ pub mod simplex;
 pub mod solution;
 
 pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
+pub use builder::{BuildError, LpBuilder, VarRef};
 pub use model::{Lp, Sense};
 pub use presolve::{
     DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStatus, Presolver, Reductions,
