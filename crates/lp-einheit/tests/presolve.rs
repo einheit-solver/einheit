@@ -1,0 +1,435 @@
+//! Reversible-presolve tests for [`lp_einheit::presolve`].
+//!
+//! Presolve is correct iff **solving the reduced model and postsolving** lands a
+//! point that is feasible and objective-consistent **against the original model**
+//! and reaches the original's optimum (`wiki/concepts/presolve.md`: "Presolve must
+//! be reversible … must preserve correctness"). Every test therefore checks the
+//! postsolved point against the *untouched* input, never against the reduced one —
+//! the reduction is invisible to the answer.
+//!
+//! Layers, mirroring `solve_known_optima.rs`:
+//!
+//! * **Identity oracle** — [`IdentityPresolve`] then solve+postsolve must equal a
+//!   plain solve (the reducing strategy's correctness is judged against this).
+//! * **Hand-built reductions** — tiny LPs exercising fixed columns, singleton
+//!   rows, empty rows, and bound tightening; the postsolved optimum is hand-known.
+//! * **Netlib regression** — afiro / adlittle / 25fv47 still reach their published
+//!   optima through presolve+postsolve, and the reduced model is no larger.
+//! * **Infeasibility** — presolve *proves* infeasible on a forced contradiction.
+
+mod common;
+
+use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
+use lp_einheit::model::{Lp, Sense};
+use lp_einheit::mps::parse_mps;
+use lp_einheit::presolve::{
+    DefaultPresolve, IdentityPresolve, PresolveStatus, Presolver, Reductions,
+};
+use lp_einheit::simplex::{Options, solve};
+use lp_einheit::solution::{Solution, Status};
+
+const INF: f64 = f64::INFINITY;
+
+/// Dense-input [`Lp`] builder (same shape as `solve_known_optima.rs`'s) so the
+/// reduction cases read as LP math, not CSC plumbing.
+struct Builder {
+    sense: Sense,
+    obj: Vec<f64>,
+    obj_offset: f64,
+    col_lower: Vec<f64>,
+    col_upper: Vec<f64>,
+    rows: Vec<(Vec<f64>, f64, f64)>,
+}
+
+impl Builder {
+    fn new(sense: Sense, obj: &[f64]) -> Self {
+        let n = obj.len();
+        Self {
+            sense,
+            obj: obj.to_vec(),
+            obj_offset: 0.0,
+            col_lower: vec![0.0; n],
+            col_upper: vec![INF; n],
+            rows: Vec::new(),
+        }
+    }
+
+    fn col_bounds(mut self, j: usize, lo: f64, hi: f64) -> Self {
+        self.col_lower[j] = lo;
+        self.col_upper[j] = hi;
+        self
+    }
+
+    fn row(mut self, coeffs: &[f64], lo: f64, hi: f64) -> Self {
+        assert_eq!(coeffs.len(), self.obj.len(), "row width mismatch");
+        self.rows.push((coeffs.to_vec(), lo, hi));
+        self
+    }
+
+    fn build(self) -> Lp {
+        let n = self.obj.len();
+        let m = self.rows.len();
+        let mut col_ptr = vec![0usize; n + 1];
+        let mut row_idx = Vec::new();
+        let mut val = Vec::new();
+        for j in 0..n {
+            for (i, (coeffs, _, _)) in self.rows.iter().enumerate() {
+                if coeffs[j] != 0.0 {
+                    row_idx.push(i);
+                    val.push(coeffs[j]);
+                }
+            }
+            col_ptr[j + 1] = row_idx.len();
+        }
+        let row_lower = self.rows.iter().map(|r| r.1).collect();
+        let row_upper = self.rows.iter().map(|r| r.2).collect();
+        Lp {
+            name: "presolve-test".into(),
+            sense: self.sense,
+            obj: self.obj,
+            obj_offset: self.obj_offset,
+            col_ptr,
+            row_idx,
+            val,
+            col_lower: self.col_lower,
+            col_upper: self.col_upper,
+            row_lower,
+            row_upper,
+            col_names: (0..n).map(|j| format!("x{j}")).collect(),
+            row_names: (0..m).map(|i| format!("c{i}")).collect(),
+        }
+    }
+}
+
+/// Presolve with `DefaultPresolve`, solve the reduced model, postsolve back to the
+/// original space, and rebuild a [`Solution`] *in the original variable space*.
+/// The reduced objective already carries the original optimum (fixed columns'
+/// contribution is folded into the reduced `obj_offset`), so the value passes
+/// through unchanged. Panics if presolve declared infeasibility — callers that
+/// expect that use [`presolve_status`] instead.
+fn solve_via_presolve(lp: &Lp) -> Solution {
+    let res = DefaultPresolve.presolve(lp);
+    assert_eq!(
+        res.status,
+        PresolveStatus::Reduced,
+        "expected a reducible model, not a presolve-proven infeasibility",
+    );
+    let reduced = solve(&res.model, &Options::default());
+    let x = res.reductions.postsolve(&reduced.x);
+    Solution {
+        status: reduced.status,
+        objective: reduced.objective,
+        x,
+        iters: reduced.iters,
+    }
+}
+
+/// Just the presolve verdict, for the infeasibility-detection cases.
+fn presolve_status(lp: &Lp) -> PresolveStatus {
+    DefaultPresolve.presolve(lp).status
+}
+
+// --- Identity oracle: presolve must be a no-op-equivalent under IdentityPresolve.
+
+/// `IdentityPresolve` returns the model untouched and an identity log; solving it
+/// and postsolving must reproduce a plain solve exactly (same width, same value).
+#[test]
+fn identity_presolve_matches_plain_solve() {
+    let lp = Builder::new(Sense::Maximize, &[3.0, 2.0])
+        .row(&[1.0, 1.0], -INF, 4.0)
+        .row(&[1.0, 3.0], -INF, 6.0)
+        .build();
+
+    let plain = solve(&lp, &Options::default());
+
+    let res = IdentityPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert_eq!(res.model.num_cols(), lp.num_cols(), "identity keeps n");
+    assert_eq!(res.model.num_rows(), lp.num_rows(), "identity keeps m");
+    let reduced = solve(&res.model, &Options::default());
+    let x = res.reductions.postsolve(&reduced.x);
+
+    assert_eq!(reduced.status, plain.status);
+    assert_close(
+        reduced.objective,
+        plain.objective,
+        OPT_TOL,
+        "identity value",
+    );
+    assert_eq!(x.len(), lp.num_cols(), "postsolve restores full width");
+}
+
+// --- Hand-built reductions: each lands the known optimum after postsolve. ---
+
+/// A fixed column (lower == upper) is removed and its value restored by postsolve.
+/// min x + y  s.t.  x + y = 5,  x == 2 (fixed), y ≥ 0  ->  y = 3, value 5.
+#[test]
+fn fixed_column_removed_and_restored() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .col_bounds(0, 2.0, 2.0) // x fixed at 2
+        .row(&[1.0, 1.0], 5.0, 5.0)
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_cols() < lp.num_cols(),
+        "the fixed column must be removed: {} -> {}",
+        lp.num_cols(),
+        res.model.num_cols(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 5.0, OPT_TOL, "min x+y, x fixed at 2, x+y=5");
+    assert_close(sol.x[0], 2.0, OPT_TOL, "postsolve restores the fixed x");
+    assert_feasible_and_consistent(&lp, &sol); // checks against the ORIGINAL model
+}
+
+/// A singleton row becomes a column bound, then the row is dropped.
+/// min -y  s.t.  x + y ≤ 10,  2 ≤ y (singleton row),  0 ≤ x ≤ 1.
+/// Maximize y: x at its lower 0 gives y ≤ 10; y in [2, 10] -> y = 10, value -10.
+#[test]
+fn singleton_row_folds_into_bound() {
+    let lp = Builder::new(Sense::Minimize, &[0.0, -1.0])
+        .col_bounds(0, 0.0, 1.0)
+        .row(&[1.0, 1.0], -INF, 10.0) // x + y <= 10
+        .row(&[0.0, 1.0], 2.0, INF) // singleton: y >= 2
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "the singleton row must be dropped: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, -10.0, OPT_TOL, "max y s.t. x+y<=10, y>=2");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A redundant empty row (all coefficients zero, 0 within its window) is dropped
+/// without affecting the optimum.
+/// max x  s.t.  x ≤ 4,  (0·x in [-1, 1] — redundant),  0 ≤ x.
+#[test]
+fn redundant_empty_row_dropped() {
+    let lp = Builder::new(Sense::Maximize, &[1.0])
+        .row(&[1.0], -INF, 4.0)
+        .row(&[0.0], -1.0, 1.0) // empty, 0 in [-1,1] -> redundant
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "the empty row must be dropped",
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 4.0, OPT_TOL, "max x s.t. x<=4");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Bound tightening: a constraint implies a stronger box than declared. Tightening
+/// keeps the variable, so postsolve width is unchanged and the optimum is intact.
+/// min -x - y  s.t.  x + y ≤ 3,  0 ≤ x ≤ 10,  0 ≤ y ≤ 10.
+/// Each var's box tightens to ≤ 3 via the row; optimum -3 on x+y=3.
+#[test]
+fn bound_tightening_preserves_optimum() {
+    let lp = Builder::new(Sense::Minimize, &[-1.0, -1.0])
+        .col_bounds(0, 0.0, 10.0)
+        .col_bounds(1, 0.0, 10.0)
+        .row(&[1.0, 1.0], -INF, 3.0)
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    // x ≤ 3 and y ≤ 3 are implied by x+y ≤ 3 with the other var ≥ 0.
+    for (j, &ub) in res.model.col_upper.iter().enumerate() {
+        assert!(ub <= 3.0 + OPT_TOL, "col {j} upper not tightened: {ub}");
+    }
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, -3.0, OPT_TOL, "min -x-y s.t. x+y<=3");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A cascade: fixing a variable leaves a singleton row that fixes the next, which
+/// the fixpoint loop must chase. min x+y+z s.t. x=1 (fixed), x+y=3, y+z=5.
+/// x=1 -> singleton y=2 -> singleton z=3, value 6.
+#[test]
+fn cascading_reductions_reach_fixpoint() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
+        .col_bounds(0, 1.0, 1.0) // x fixed at 1
+        .row(&[1.0, 1.0, 0.0], 3.0, 3.0) // x + y = 3
+        .row(&[0.0, 1.0, 1.0], 5.0, 5.0) // y + z = 5
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 6.0, OPT_TOL, "cascade x=1,y=2,z=3");
+    assert_close(sol.x[0], 1.0, OPT_TOL, "x");
+    assert_close(sol.x[1], 2.0, OPT_TOL, "y");
+    assert_close(sol.x[2], 3.0, OPT_TOL, "z");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+// --- Infeasibility detection (presolve proves it without a solve). ---
+
+/// An empty row whose window excludes 0 is infeasible: 0·x = 0 ∉ [1, 2].
+#[test]
+fn empty_row_excluding_zero_is_infeasible() {
+    let lp = Builder::new(Sense::Minimize, &[1.0])
+        .row(&[0.0], 1.0, 2.0) // 0 ∉ [1,2]
+        .build();
+    assert_eq!(presolve_status(&lp), PresolveStatus::Infeasible);
+}
+
+/// A singleton row that contradicts the column box empties the variable:
+/// x ≥ 5 (singleton) with 0 ≤ x ≤ 1 -> no feasible x.
+#[test]
+fn contradictory_singleton_is_infeasible() {
+    let lp = Builder::new(Sense::Minimize, &[1.0])
+        .col_bounds(0, 0.0, 1.0)
+        .row(&[1.0], 5.0, INF) // x >= 5, but x <= 1
+        .build();
+    assert_eq!(presolve_status(&lp), PresolveStatus::Infeasible);
+}
+
+// --- Netlib regression: known optima survive presolve+postsolve, model shrinks.
+
+/// afiro through presolve+postsolve still hits −464.7531428571, feasible against
+/// the original model, and the reduced model is no larger than the input.
+#[test]
+fn afiro_optimum_through_presolve() {
+    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(res.model.num_cols() <= lp.num_cols(), "n must not grow");
+    assert!(res.model.num_rows() <= lp.num_rows(), "m must not grow");
+    assert!(res.model.nnz() <= lp.nnz(), "nnz must not grow");
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(
+        sol.objective,
+        -464.7531428571,
+        OPT_TOL,
+        "afiro via presolve",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// adlittle through presolve+postsolve still hits 225494.96316238036.
+#[test]
+fn adlittle_optimum_through_presolve() {
+    let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(res.model.num_cols() <= lp.num_cols());
+    assert!(res.model.num_rows() <= lp.num_rows());
+    assert!(res.model.nnz() <= lp.nnz());
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(
+        sol.objective,
+        225_494.963_162_380_36,
+        OPT_TOL,
+        "adlittle via presolve",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// 25fv47 (hard tier) shrinks under presolve **without a solve** — the size drop
+/// is the cheap, always-run half of the acceptance criterion. The presolve pass
+/// itself is fast; only the downstream solve is minutes-slow, so that part lives
+/// in [`fv47_optimum_through_presolve`] behind `#[ignore]`.
+#[test]
+fn fv47_presolve_shrinks_the_model() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(res.model.num_cols() <= lp.num_cols(), "n must not grow");
+    assert!(res.model.num_rows() <= lp.num_rows(), "m must not grow");
+    assert!(res.model.nnz() <= lp.nnz(), "nnz must not grow");
+    // The hard tier should reduce *somewhere* — at least one dimension shrinks.
+    let shrank = res.model.num_cols() < lp.num_cols()
+        || res.model.num_rows() < lp.num_rows()
+        || res.model.nnz() < lp.nnz();
+    assert!(
+        shrank,
+        "presolve made no reduction on 25fv47 ({}×{}, {} nnz)",
+        lp.num_rows(),
+        lp.num_cols(),
+        lp.nnz(),
+    );
+}
+
+/// 25fv47 (hard tier) through presolve+postsolve still hits its published optimum
+/// 5501.8458883, feasible against the original model. Slow (the downstream solve
+/// is minutes in a debug build), so `#[ignore]` like the other hard-tier solves —
+/// run with `--run-ignored all`.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate postsolve"]
+fn fv47_optimum_through_presolve() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(
+        sol.objective,
+        5_501.845_888_3,
+        OPT_TOL,
+        "25fv47 via presolve",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+// --- Direct postsolve unit checks (no solve). ---
+
+/// An identity log returns the reduced point untouched at full width.
+#[test]
+fn identity_log_postsolve_is_passthrough() {
+    let res = IdentityPresolve.presolve(
+        &Builder::new(Sense::Minimize, &[1.0, 1.0])
+            .row(&[1.0, 1.0], 0.0, INF)
+            .build(),
+    );
+    let restored = postsolve_roundtrip(&res.reductions, &[7.0, 9.0]);
+    assert_eq!(restored, vec![7.0, 9.0]);
+}
+
+/// Helper that names the postsolve call for the unit checks.
+fn postsolve_roundtrip(log: &Reductions, reduced_x: &[f64]) -> Vec<f64> {
+    log.postsolve(reduced_x)
+}
+
+/// A model that is entirely fixed reduces to zero columns; postsolve rebuilds the
+/// full original vector from the log alone (empty reduced solution).
+/// x = 4 (fixed), y = 7 (fixed), no rows.
+#[test]
+fn all_fixed_postsolves_from_log_only() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .col_bounds(0, 4.0, 4.0)
+        .col_bounds(1, 7.0, 7.0)
+        .build();
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert_eq!(res.model.num_cols(), 0, "every column fixed and removed");
+
+    let x = res.reductions.postsolve(&[]);
+    assert_eq!(x.len(), 2, "postsolve restores both original columns");
+    assert_close(x[0], 4.0, OPT_TOL, "x restored");
+    assert_close(x[1], 7.0, OPT_TOL, "y restored");
+    // The fixed-column contribution must ride in the reduced objective offset.
+    assert_close(res.model.obj_offset, 11.0, OPT_TOL, "1·4 + 1·7 folded in");
+}
