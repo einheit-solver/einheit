@@ -57,6 +57,19 @@ def test_parse_exposes_shape() -> None:
     assert "Lp(" in repr(lp)
 
 
+def test_col_and_row_names_are_index_aligned() -> None:
+    # The names are the bridge external modeling layers use to map solve.x[j] back
+    # to their own variables, so they must match the MPS labels and the shape.
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    assert lp.col_names == ["x", "y"]
+    assert len(lp.col_names) == lp.num_cols
+    assert lp.row_names == ["c1", "c2"]
+    assert len(lp.row_names) == lp.num_rows
+    # x is index-aligned with col_names — the contract the backends rely on.
+    sol = einheit.solve(lp)
+    assert len(sol.x) == len(lp.col_names)
+
+
 def test_solve_reaches_inline_optimum() -> None:
     lp = einheit.parse_mps(MAXIMIZE_MPS)
     sol = einheit.solve(lp)

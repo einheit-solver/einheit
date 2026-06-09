@@ -32,6 +32,14 @@ class Lp:
     def name(self) -> str:
         """Instance name (from the MPS ``NAME`` record), informational only."""
 
+    @property
+    def col_names(self) -> list[str]:
+        """Variable (column) names, index-aligned with a solve's primal ``x``."""
+
+    @property
+    def row_names(self) -> list[str]:
+        """Constraint (row) names, index-aligned with the rows of ``A``."""
+
     def __repr__(self) -> str: ...
 
 @final

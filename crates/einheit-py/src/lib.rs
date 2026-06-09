@@ -57,6 +57,20 @@ impl PyLp {
         &self.inner.name
     }
 
+    /// Variable (column) names, length `num_cols`, index-aligned with a solve's
+    /// [`solve`] primal vector `x`. The bridge external modeling layers (Pyomo, PuLP)
+    /// use to map `x[j]` back to their own variable by the MPS column label.
+    #[getter]
+    fn col_names(&self) -> Vec<String> {
+        self.inner.col_names.clone()
+    }
+
+    /// Constraint (row) names, length `num_rows`, index-aligned with the rows of `A`.
+    #[getter]
+    fn row_names(&self) -> Vec<String> {
+        self.inner.row_names.clone()
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "Lp(name={:?}, num_rows={}, num_cols={}, nnz={})",
