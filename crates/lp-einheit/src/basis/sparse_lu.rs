@@ -34,6 +34,137 @@ const ZERO_PIVOT: f64 = 1e-12;
 /// residual trigger instead self-tunes per instance and avoids the ill-conditioned drift cliff.)
 const DEFAULT_ETA_BUDGET: usize = 200;
 
+/// Live column statistics for the Markowitz pivot search, maintained **incrementally** during
+/// elimination instead of recomputed from all live rows at every step (the recompute profiled at
+/// ~30% of `refactorize`). Exactness contract: `cnt[j]` is the live nonzero count of column `j`
+/// and `max[j]` the largest live magnitude — bit-identical to a fresh recompute, so the pivot
+/// sequence (and thus the factors) is unchanged (lp-numerics: same *what*, faster *how*).
+///
+/// The hard part of an incremental max is removal: when the last max-achieving entry leaves a
+/// column the max must *drop*, which a running max can't express. `max_cnt[j]` counts the live
+/// entries achieving `max[j]`; only when it reaches zero is the column marked dirty and lazily
+/// recomputed in one pass over the live rows at the end of the step. LP bases are full of ±1
+/// ties, so most steps repair nothing and the pass is skipped entirely.
+struct ColStats {
+    /// Live nonzero count per column (the `c` in the Markowitz score `(r−1)(c−1)`).
+    cnt: Vec<usize>,
+    /// Largest live magnitude per column (the threshold-pivoting reference).
+    max: Vec<f64>,
+    /// Number of live entries with `|v| == max[j]` — the max's reference count.
+    max_cnt: Vec<usize>,
+    /// `dirty[j]`: `max[j]` lost its last achiever and is stale until [`repair`](Self::repair).
+    dirty: Vec<bool>,
+    /// The dirty columns, as a worklist (deduped via `dirty`); drained every step.
+    dirty_cols: Vec<usize>,
+}
+
+impl ColStats {
+    fn new(m: usize) -> Self {
+        Self {
+            cnt: vec![0; m],
+            max: vec![0.0; m],
+            max_cnt: vec![0; m],
+            dirty: vec![false; m],
+            dirty_cols: Vec::new(),
+        }
+    }
+
+    /// Account a live entry `(j, v)` appearing — initial build or elimination fill (`v != 0.0`).
+    #[inline]
+    fn insert(&mut self, j: usize, v: f64) {
+        self.cnt[j] += 1;
+        if !self.dirty[j] {
+            let mag = v.abs();
+            if mag > self.max[j] {
+                self.max[j] = mag;
+                self.max_cnt[j] = 1;
+            } else if mag == self.max[j] {
+                self.max_cnt[j] += 1;
+            }
+        }
+    }
+
+    /// Account a live entry `(j, v)` disappearing (cancellation, or its row pivoting out). A
+    /// value *change* is `remove(old)` followed by `insert(new)`.
+    #[inline]
+    fn remove(&mut self, j: usize, v: f64) {
+        self.cnt[j] -= 1;
+        if !self.dirty[j] && v.abs() == self.max[j] {
+            self.max_cnt[j] -= 1;
+            if self.max_cnt[j] == 0 {
+                self.dirty[j] = true;
+                self.dirty_cols.push(j);
+            }
+        }
+    }
+
+    /// The column was pivoted out: zero its stats so they match what a fresh recompute would see
+    /// (no live entries). It is never on the dirty worklist here — the worklist drains every
+    /// step, and a dying column's entries bypass [`remove`](Self::remove).
+    #[inline]
+    fn kill_col(&mut self, j: usize) {
+        debug_assert!(!self.dirty[j]);
+        self.cnt[j] = 0;
+        self.max[j] = 0.0;
+        self.max_cnt[j] = 0;
+    }
+
+    /// Recompute `max`/`max_cnt` for the dirty columns in one pass over the live rows, then
+    /// drain the worklist. Skipped outright (no pass at all) when nothing is dirty.
+    fn repair(&mut self, rows: &[Vec<(usize, f64)>], row_live: &[bool]) {
+        if self.dirty_cols.is_empty() {
+            return;
+        }
+        for &j in &self.dirty_cols {
+            self.max[j] = 0.0;
+            self.max_cnt[j] = 0;
+        }
+        for (row, &live) in rows.iter().zip(row_live) {
+            if !live {
+                continue;
+            }
+            for &(j, v) in row {
+                if self.dirty[j] {
+                    let mag = v.abs();
+                    if mag > self.max[j] {
+                        self.max[j] = mag;
+                        self.max_cnt[j] = 1;
+                    } else if mag == self.max[j] {
+                        self.max_cnt[j] += 1;
+                    }
+                }
+            }
+        }
+        for &j in &self.dirty_cols {
+            self.dirty[j] = false;
+        }
+        self.dirty_cols.clear();
+    }
+
+    /// Debug-only bit-stability gate: recompute every column's stats fresh from the live rows —
+    /// exactly the per-step pass the incremental maintenance replaced — and assert equality, so
+    /// the pivot search provably sees byte-identical inputs. Runs at the top of every elimination
+    /// step in debug builds (the whole test suite certifies the contract); compiled out in release.
+    #[cfg(debug_assertions)]
+    fn assert_consistent(&self, rows: &[Vec<(usize, f64)>], row_live: &[bool]) {
+        let mut fresh = Self::new(self.cnt.len());
+        for (row, &live) in rows.iter().zip(row_live) {
+            if !live {
+                continue;
+            }
+            for &(j, v) in row {
+                fresh.insert(j, v);
+            }
+        }
+        assert_eq!(self.cnt, fresh.cnt, "incremental col cnt drifted");
+        assert_eq!(self.max, fresh.max, "incremental col max drifted");
+        assert_eq!(
+            self.max_cnt, fresh.max_cnt,
+            "incremental col max_cnt drifted"
+        );
+    }
+}
+
 /// One product-form eta of the update file: applying it left-multiplies a vector by `E⁻¹`, the
 /// inverse of the elementary column matrix for a replaced basis column.
 struct Eta {
@@ -636,13 +767,18 @@ impl Basis for SparseLu {
 
         let mut row_live = vec![true; m];
 
-        // Per-column live nonzero count and largest magnitude, **recomputed fresh from the live
-        // rows each step**. Recomputing (rather than incrementally maintaining) keeps the Markowitz
-        // score and the threshold-stability max exact — a stale max could otherwise reject every
-        // entry of a column and spuriously flag a nonsingular basis as singular. O(nnz) per step is
-        // acceptable for Phase-1 correctness; the hot-path layout pass tightens it later.
-        let mut col_cnt = vec![0usize; m];
-        let mut col_max = vec![0.0f64; m];
+        // Per-column live nonzero count and largest magnitude, maintained **incrementally** as
+        // elimination mutates the rows (the from-scratch per-step recompute profiled at ~30% of
+        // refactorize). Exactness is non-negotiable — a stale max could reject every entry of a
+        // column and spuriously flag a nonsingular basis as singular — so `ColStats` keeps a
+        // max-achiever refcount and lazily repairs only columns whose max actually dropped; a
+        // debug-build assert checks it against the fresh recompute at every step.
+        let mut stats = ColStats::new(m);
+        for row in &rows {
+            for &(j, v) in row {
+                stats.insert(j, v);
+            }
+        }
 
         // Dense scratch for spreading the pivot row during elimination.
         let mut dense = vec![0.0; m];
@@ -650,18 +786,8 @@ impl Basis for SparseLu {
         let mut in_row = vec![false; m];
 
         for step in 0..m {
-            // Refresh the live column statistics from the current rows.
-            col_cnt.iter_mut().for_each(|c| *c = 0);
-            col_max.iter_mut().for_each(|c| *c = 0.0);
-            for (i, row) in rows.iter().enumerate() {
-                if !row_live[i] {
-                    continue;
-                }
-                for &(j, v) in row {
-                    col_cnt[j] += 1;
-                    col_max[j] = col_max[j].max(v.abs());
-                }
-            }
+            #[cfg(debug_assertions)]
+            stats.assert_consistent(&rows, &row_live);
 
             // --- choose a pivot by Markowitz score with threshold stability ---
             // Score (r−1)(c−1) estimates the fill; among entries that pass the relative threshold
@@ -691,13 +817,13 @@ impl Basis for SparseLu {
                         fallback_mag = mag;
                         fallback = Some((i, j, val));
                     }
-                    if mag < PIVOT_THRESHOLD * col_max[j] {
+                    if mag < PIVOT_THRESHOLD * stats.max[j] {
                         continue; // fails the relative stability threshold
                     }
-                    // Markowitz fill estimate. `col_cnt[j] ≥ 1` here (it counts this very entry,
-                    // recomputed from the live rows each step), but use saturating math so a future
-                    // change can never silently wrap to a garbage score in release.
-                    let score = ri.saturating_sub(1) * col_cnt[j].saturating_sub(1);
+                    // Markowitz fill estimate. `stats.cnt[j] ≥ 1` here (it counts this very
+                    // entry, maintained exactly), but use saturating math so a future change can
+                    // never silently wrap to a garbage score in release.
+                    let score = ri.saturating_sub(1) * stats.cnt[j].saturating_sub(1);
                     if score < best_score {
                         best_score = score;
                         best = Some((i, j, val));
@@ -743,6 +869,9 @@ impl Basis for SparseLu {
 
                 // row_i ← row_i − mult·pivot_row, restricted to off-pivot live columns; then drop pc.
                 // `in_row` marks which off-pivot columns the row already has so fill is detected.
+                // Stat updates only fire where a value actually changes (`dense[j] != 0`, i.e. the
+                // pivot row's pattern) — untouched entries cost nothing. The dropped `pc` entries
+                // bypass `stats.remove`; the whole column dies via `kill_col` at the commit.
                 let mut new_row: Vec<(usize, f64)> =
                     Vec::with_capacity(rows[i].len() + touched.len());
                 for &(j, v) in &rows[i] {
@@ -750,13 +879,15 @@ impl Basis for SparseLu {
                         continue; // eliminated to zero
                     }
                     in_row[j] = true;
-                    let nv = if dense[j] != 0.0 {
-                        v - mult * dense[j]
+                    if dense[j] != 0.0 {
+                        let nv = v - mult * dense[j];
+                        stats.remove(j, v);
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                            stats.insert(j, nv);
+                        }
                     } else {
-                        v
-                    };
-                    if nv != 0.0 {
-                        new_row.push((j, nv));
+                        new_row.push((j, v));
                     }
                 }
                 // Fill: pivot-row columns the row lacked.
@@ -765,6 +896,7 @@ impl Basis for SparseLu {
                         let nv = -mult * dense[j];
                         if nv != 0.0 {
                             new_row.push((j, nv));
+                            stats.insert(j, nv);
                         }
                     }
                 }
@@ -782,6 +914,16 @@ impl Basis for SparseLu {
 
             // --- commit the step ---
             row_live[pr] = false;
+            // The pivot row's entries leave their columns with it; the pivot column dies whole.
+            for &(j, v) in &u_row {
+                if j != pc {
+                    stats.remove(j, v);
+                }
+            }
+            stats.kill_col(pc);
+            // Lazily recompute the (rare) columns whose max lost its last achiever, now that the
+            // step's mutations are complete and `row_live` excludes the pivot row.
+            stats.repair(&rows, &row_live);
             self.piv_row.push(pr);
             self.piv_col.push(pc);
             self.row_step[pr] = step;
