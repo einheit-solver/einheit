@@ -70,8 +70,31 @@ python-fmt:
     cd benchmarks && uv run ruff check --fix .
     cd benchmarks && uv run ruff format .
 
+# CI job "einheit-py-linting": ruff lint + format check on the PyO3 bindings (uv).
+einheit-py-linting:
+    cd crates/einheit-py && uv run ruff check .
+    cd crates/einheit-py && uv run ruff format --check .
+
+# CI job "einheit-py-typing": basedpyright type-check on the PyO3 bindings (uv).
+einheit-py-typing:
+    cd crates/einheit-py && uv run basedpyright
+
+# Format + autofix the PyO3 bindings package in place. Convenience, not a CI job.
+einheit-py-fmt:
+    cd crates/einheit-py && uv run ruff check --fix .
+    cd crates/einheit-py && uv run ruff format .
+
+# Build the PyO3 bindings into the package's uv env (editable). Needs a Rust toolchain.
+python-build:
+    cd crates/einheit-py && uv run maturin develop
+
+# Build the bindings, then run their pytest suite. Not a hygiene CI job (it compiles
+# Rust); run it locally or in a dedicated bindings-test workflow.
+python-test: python-build
+    cd crates/einheit-py && uv run pytest
+
 # Run the whole Code hygiene pipeline locally, in CI order.
-code-hygiene: rust-formatting rust-linting rust-testing spelling rust-dependencies python-linting python-typing
+code-hygiene: rust-formatting rust-linting rust-testing spelling rust-dependencies python-linting python-typing einheit-py-linting einheit-py-typing
 
 # --- Docs (outward-facing user docs: Astro Starlight guides + rustdoc API) ---
 #

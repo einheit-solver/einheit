@@ -1,0 +1,71 @@
+"""Type stubs for the compiled ``einheit._einheit`` extension (PyO3).
+
+Hand-maintained to mirror the Rust bindings in ``crates/einheit-py/src/lib.rs`` so
+basedpyright sees a typed surface for the native module. Keep in sync with that file.
+"""
+
+from typing import final
+
+__version__: str
+
+@final
+class Lp:
+    """A linear program: produced by :func:`parse_mps`, consumed by :func:`solve`.
+
+    Opaque, read-only handle over the Rust model. A native Python model builder lands
+    with the Rust model builder (issue #12); for now MPS is the input path.
+    """
+
+    @property
+    def num_cols(self) -> int:
+        """Number of variables (columns) ``n``."""
+
+    @property
+    def num_rows(self) -> int:
+        """Number of constraints (rows) ``m``."""
+
+    @property
+    def nnz(self) -> int:
+        """Number of structural nonzeros in the constraint matrix ``A``."""
+
+    @property
+    def name(self) -> str:
+        """Instance name (from the MPS ``NAME`` record), informational only."""
+
+    def __repr__(self) -> str: ...
+
+@final
+class Solution:
+    """The result of a :func:`solve`: a status plus, when optimal, the primal solution."""
+
+    @property
+    def status(self) -> str:
+        """Wire status: "optimal" | "infeasible" | "unbounded" | "iteration_limit"."""
+
+    @property
+    def objective(self) -> float:
+        """Optimal objective value in the model's original sense (``NaN`` unless optimal)."""
+
+    @property
+    def x(self) -> list[float]:
+        """Primal values, length ``n`` (empty unless optimal)."""
+
+    @property
+    def iterations(self) -> int:
+        """Simplex iterations performed."""
+
+    @property
+    def is_optimal(self) -> bool:
+        """``True`` iff the solve reached a proven optimum."""
+
+    def __repr__(self) -> str: ...
+
+def parse_mps(text: str) -> Lp:
+    """Parse an MPS-format model into an :class:`Lp`. Raises ``ValueError`` on a bad model."""
+
+def solve(lp: Lp, *, max_iters: int | None = None) -> Solution:
+    """Solve ``lp`` and return its :class:`Solution`.
+
+    ``max_iters`` caps simplex iterations (defaults to the Rust solver's default). The
+    solve releases the GIL while the CPU-bound simplex runs.
+    """

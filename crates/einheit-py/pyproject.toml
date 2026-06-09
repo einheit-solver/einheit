@@ -1,0 +1,52 @@
+[project]
+name = "einheit"
+version = "0.0.0"
+description = "Einheit — a racing LP/MIP solver. Python bindings over the Rust core (PyO3)."
+requires-python = ">=3.11"
+dependencies = []
+readme = "README.md"
+
+[build-system]
+# maturin builds the PyO3 extension (`crates/einheit-py`, the `_einheit` cdylib) and
+# packs it with the hand-written `python/einheit/` package into one wheel.
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+# Mixed Rust/Python layout: the Python package lives under `python/`, the compiled
+# module is dropped in as `einheit._einheit`. The Cargo manifest is this crate's.
+python-source = "python"
+module-name = "einheit._einheit"
+manifest-path = "Cargo.toml"
+# Enable the crate's `extension-module` feature for the wheel build only — it makes
+# PyO3 leave CPython symbols to the host interpreter (see crates/einheit-py/Cargo.toml).
+# abi3 (one wheel for CPython 3.11+) is always on via the crate's default pyo3 features.
+features = ["extension-module"]
+
+[tool.uv]
+# Dev-only tooling, identical set to benchmarks/: ruff (lint+format), basedpyright
+# (types), pytest (tests), maturin (local builds for `just python-build` / pytest).
+dev-dependencies = [
+  "ruff>=0.8",
+  "basedpyright>=1.21",
+  "pytest>=8",
+  "maturin>=1.7,<2",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.basedpyright]
+include = ["python", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# The native module `einheit._einheit` is a compiled extension with only a `.pyi`
+# stub — no `.py` source. That is correct and intended, so silence the "couldn't
+# resolve the source module" warning (types still come from the stub). This also lets
+# the CI typing job run without first building the Rust extension.
+reportMissingModuleSource = false

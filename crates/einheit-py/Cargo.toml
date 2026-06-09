@@ -1,0 +1,35 @@
+[package]
+name = "einheit-py"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "PyO3 bindings exposing Einheit's LP solver to Python as the `einheit` package."
+
+[lib]
+# The extension module Python imports. `cdylib` is the shared library maturin packs
+# into the wheel; the crate name becomes the module name (`einheit._einheit`).
+name = "_einheit"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The umbrella crate — we bind against its public `einheit::lp` surface, never
+# `lp-einheit` directly, so the Python API tracks the same root Rust users see.
+einheit = { path = "../einheit" }
+
+# abi3-py311: build a single stable-ABI wheel that works on CPython 3.11+ (matches
+# the project's `requires-python = ">=3.11"`), so we don't ship one wheel per minor.
+pyo3 = { version = "0.28", features = ["abi3-py311"] }
+
+[features]
+# `extension-module` tells PyO3 to leave the CPython symbols unresolved — the host
+# interpreter supplies them at import time. That is exactly what the maturin wheel
+# wants, but it makes a *standalone* `cargo build`/`test`/`nextest` fail to link (no
+# interpreter in the link line). So it is OFF by default — plain cargo links against
+# libpython normally (works locally and in CI, which both have Python) — and maturin
+# turns it on for the wheel via `[tool.maturin] features` in pyproject.toml.
+extension-module = ["pyo3/extension-module"]
+
+[lints]
+workspace = true
