@@ -30,12 +30,8 @@
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::model::{Lp, Sense};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
+use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
 use crate::solution::{Solution, Status};
-
-/// Relative slack within which two ratio-test steps count as tied, so the leaving variable can be
-/// chosen for the **largest pivot** (stability) rather than first-blocking-row. Small enough not to
-/// move the step materially, large enough to absorb degeneracy round-off (ratio-test).
-const RATIO_TIE_TOL: f64 = 1e-9;
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
@@ -84,24 +80,25 @@ impl Default for Options {
 
 /// Solve `lp` and return its [`Solution`].
 ///
-/// Uses the default [`SparseLu`] basis factorization and [`Devex`] pricing. The driver is generic
-/// over the [`Basis`] and [`Pricing`] strategies (ADR 0002); [`solve_with`] selects others.
+/// Uses the default [`SparseLu`] basis factorization, [`Devex`] pricing, and the [`Standard`]
+/// ratio test. The driver is generic over the [`Basis`], [`Pricing`], and [`RatioTest`] strategies
+/// (ADR 0002); the `solve_with*` entry points select others.
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     solve_with(lp, opts, basis)
 }
 
-/// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing). The
-/// factorization is rebuilt from the starting basis before the first solve, so it may be passed in
-/// fresh. Used to cross-check basis implementations against the same pricing.
+/// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
+/// ratio test). The factorization is rebuilt from the starting basis before the first solve, so it
+/// may be passed in fresh. Used to cross-check basis implementations against the same pricing.
 #[must_use]
 pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
-    Solver::new(lp, opts, basis, Devex::new()).run()
+    Solver::new(lp, opts, basis, Devex::new(), Standard).run()
 }
 
-/// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule — full control over
-/// both pluggable strategies (ADR 0002). Both may be passed in fresh.
+/// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule (default
+/// [`Standard`] ratio test). Both may be passed in fresh.
 #[must_use]
 pub fn solve_with_pricing<B: Basis, P: Pricing>(
     lp: &Lp,
@@ -109,7 +106,21 @@ pub fn solve_with_pricing<B: Basis, P: Pricing>(
     basis: B,
     pricing: P,
 ) -> Solution {
-    Solver::new(lp, opts, basis, pricing).run()
+    Solver::new(lp, opts, basis, pricing, Standard).run()
+}
+
+/// Solve `lp` with an explicit [`Basis`], [`Pricing`], **and** [`RatioTest`] rule — full control
+/// over all three pluggable strategies (ADR 0002). All may be passed in fresh. Used to cross-check
+/// ratio-test rules against the same pricing and factorization.
+#[must_use]
+pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
+    lp: &Lp,
+    opts: &Options,
+    basis: B,
+    pricing: P,
+    ratio: R,
+) -> Solution {
+    Solver::new(lp, opts, basis, pricing, ratio).run()
 }
 
 /// Which bound a nonbasic variable currently sits at.
@@ -131,6 +142,17 @@ impl From<NonbasicAt> for pricing::NonbasicAt {
     }
 }
 
+impl From<LeaveAt> for NonbasicAt {
+    fn from(at: LeaveAt) -> Self {
+        // A leaving variable always snaps onto a finite bound it reached, never the free `Zero`
+        // state — the ratio test only blocks on finite bounds.
+        match at {
+            LeaveAt::Lower => NonbasicAt::Lower,
+            LeaveAt::Upper => NonbasicAt::Upper,
+        }
+    }
+}
+
 /// Per-variable status in the simplex tableau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VarStatus {
@@ -142,7 +164,7 @@ enum VarStatus {
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
 /// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
-struct Solver<'a, B: Basis, P: Pricing> {
+struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     lp: &'a Lp,
     opts: &'a Options,
 
@@ -174,6 +196,14 @@ struct Solver<'a, B: Basis, P: Pricing> {
     /// The pluggable entering-variable rule (Dantzig / Devex), maintaining its own per-pivot state
     /// (ADR 0002, pricing).
     pricer: P,
+    /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002, ratio-test).
+    ratio: R,
+    /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
+    /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed
+    /// by variable). Reused to avoid per-iteration allocation.
+    basic_value_buf: Vec<f64>,
+    basic_lower_buf: Vec<f64>,
+    basic_upper_buf: Vec<f64>,
     /// Dense scratch RHS for FTRAN/BTRAN, length `m`; reused to avoid per-iteration allocation.
     rhs_buf: Vec<f64>,
     /// Dense scratch result for FTRAN/BTRAN, length `m`; reused likewise.
@@ -196,8 +226,8 @@ struct Solver<'a, B: Basis, P: Pricing> {
     iters: u64,
 }
 
-impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
-    fn new(lp: &'a Lp, opts: &'a Options, basis_fact: B, mut pricer: P) -> Self {
+impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+    fn new(lp: &'a Lp, opts: &'a Options, basis_fact: B, mut pricer: P, ratio: R) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let ntot = n + m;
@@ -257,6 +287,10 @@ impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
             x: vec![0.0; ntot],
             basis_fact,
             pricer,
+            ratio,
+            basic_value_buf: vec![0.0; m],
+            basic_lower_buf: vec![0.0; m],
+            basic_upper_buf: vec![0.0; m],
             rhs_buf: vec![0.0; m],
             out_buf: vec![0.0; m],
             reduced_buf: vec![0.0; ntot],
@@ -679,79 +713,42 @@ impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
 
     // --- Ratio test (leaving variable) -----------------------------------------------------
 
-    /// Bounded-variable primal ratio test for phase 2, with a **pivot-stability tiebreak**.
-    /// Determines how far the entering variable `q` can move in direction `dir` before a basic
-    /// variable hits a bound or `q` reaches its opposite bound (a bound flip).
+    /// Bounded-variable primal ratio test for phase 2 — chooses the step length and the leaving
+    /// variable through the pluggable [`RatioTest`] seam (ADR 0002, ratio-test). Determines how far
+    /// the entering variable `q` can move in direction `dir` before a basic variable hits a bound or
+    /// `q` reaches its own opposite bound (a bound flip).
     ///
-    /// Two passes (ratio-test, numerical-stability): pass 1 finds the minimum step `t_max`;
-    /// pass 2 chooses, among the rows whose ratio is within a small relative slack of `t_max`, the
-    /// one with the **largest pivot magnitude** `|col[i]|`. A pure first-blocking-row choice can pin
-    /// the basis on a tiny pivot, which compounds into a near-singular `B` that the
-    /// basis-factorization then cannot refactor — the max-pivot tiebreak keeps every basis the
-    /// LU sees well-conditioned, at no change to the optimum (any min-ratio row is a valid leave).
-    fn primal_ratio_test(&self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
-        let feas = self.opts.feasibility_tol;
-        let flip = self.entering_bound_flip(q, dir);
-
-        // Pass 1: the minimum blocking step.
-        let mut t_max = flip;
-        for (i, &ci) in col.iter().enumerate() {
-            let delta = -dir * ci; // d x_B[i] / dt
-            if delta.abs() <= feas {
-                continue;
-            }
+    /// The driver projects its per-*variable* state onto per-*row* slices (`basic_value/lower/upper`
+    /// indexed by basis row) into reused scratch, builds a [`RatioView`], and lets the strategy pick
+    /// the leave. The default [`Standard`] rule is the exact min-ratio test with a largest-pivot
+    /// tiebreak; either way the choice never changes the optimum (any valid blocking row is a legal
+    /// leave, correctness REQ-CORRECT-05). The driver then snaps the leaving variable exactly onto
+    /// its bound in [`apply_step`](Self::apply_step).
+    fn primal_ratio_test(&mut self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
+        // Project the basic variables' values and boxes onto per-row scratch slices the strategy
+        // indexes by basis row (the driver's `x`/`lo`/`hi` are per variable).
+        for i in 0..self.m {
             let b = self.basis[i];
-            let bound = if delta > 0.0 { self.hi[b] } else { self.lo[b] };
-            if !bound.is_finite() {
-                continue;
-            }
-            let t = ((bound - self.x[b]) / delta).max(0.0); // clamp tiny negative from degeneracy
-            if t < t_max {
-                t_max = t;
-            }
+            self.basic_value_buf[i] = self.x[b];
+            self.basic_lower_buf[i] = self.lo[b];
+            self.basic_upper_buf[i] = self.hi[b];
         }
-
-        if !t_max.is_finite() {
-            return RatioOutcome::Unbounded;
+        let view = RatioView {
+            col,
+            basic_value: &self.basic_value_buf,
+            basic_lower: &self.basic_lower_buf,
+            basic_upper: &self.basic_upper_buf,
+            dir,
+            entering_flip: self.entering_bound_flip(q, dir),
+            feas_tol: self.opts.feasibility_tol,
+        };
+        match self.ratio.choose(&view) {
+            ratio_test::RatioOutcome::Unbounded => RatioOutcome::Unbounded,
+            ratio_test::RatioOutcome::Step { t, leave } => RatioOutcome::Step {
+                t,
+                leave: leave.map(|(row, pivot, at)| (row, pivot, NonbasicAt::from(at))),
+            },
         }
-
-        // If the bound flip is (within slack) the binding event, q flips bounds — no row leaves,
-        // no pivot, the cheapest and most stable outcome. Otherwise a basic variable blocks first.
-        let slack = RATIO_TIE_TOL * (1.0 + t_max.abs());
-        if flip <= t_max + slack {
-            return RatioOutcome::Step {
-                t: t_max,
-                leave: None,
-            };
-        }
-
-        // Pass 2: among rows that block within a relative slack of t_max, take the largest pivot
-        // for stability. Any such row is a valid leaving choice (same step), so picking the best-
-        // conditioned one cannot change the optimum.
-        let mut leave: Option<(usize, f64, NonbasicAt)> = None;
-        let mut best_pivot = 0.0_f64;
-        for (i, &ci) in col.iter().enumerate() {
-            let delta = -dir * ci;
-            if delta.abs() <= feas {
-                continue;
-            }
-            let b = self.basis[i];
-            let (bound, at) = if delta > 0.0 {
-                (self.hi[b], NonbasicAt::Upper)
-            } else {
-                (self.lo[b], NonbasicAt::Lower)
-            };
-            if !bound.is_finite() {
-                continue;
-            }
-            let t = ((bound - self.x[b]) / delta).max(0.0);
-            if t <= t_max + slack && ci.abs() > best_pivot {
-                best_pivot = ci.abs();
-                leave = Some((i, ci, at));
-            }
-        }
-
-        RatioOutcome::Step { t: t_max, leave }
     }
 
     /// The step at which the entering variable would hit its *opposite* bound (a bound flip).
