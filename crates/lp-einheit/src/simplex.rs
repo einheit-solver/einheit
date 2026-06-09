@@ -1,0 +1,930 @@
+//! The simplex driver: solve an [`Lp`] to a proven optimum / infeasible / unbounded.
+//!
+//! Milestone 1–2 (issue #4) is a **bounded-variable primal simplex** on the augmented system
+//! `[A | -I]` (one logical/slack per row, the slack basis as the trivial start), two-phase
+//! (phase 1 drives out bound infeasibility), with a baseline **Dantzig** pricing rule and a
+//! standard ratio test plus a Bland anti-cycling fallback. Correctness first — sparse LU, the
+//! dual driver, Devex pricing, and warm-start are later milestones and stay behind interfaces
+//! (ADR 0002).
+//!
+//! ## Formulation
+//!
+//! We solve the **standard computational form**: variables are split into `n` *structural*
+//! columns `x` and `m` *logical* (slack) columns `s`, one per row, tied together by
+//! `s = A x` — i.e. the augmented equality system `A x − I s = 0`. Every variable `k` carries a
+//! box `[lo_k, hi_k]`: the structural boxes are the column bounds, the logical boxes are the row
+//! bounds. This turns every constraint kind (`≤ ≥ = ` ranged) into the same shape and makes the
+//! all-logical basis (`s` basic, `x` at a bound) a trivial starting basis.
+//!
+//! Each iteration solves two systems against the basis `B` (the columns of `[A | −I]` for the
+//! basic variables): **FTRAN** `B d = a_q` for the entering column and **BTRAN** `Bᵀ y = c_B` for
+//! the duals. These go through the pluggable [`Basis`] seam (ADR 0002): the
+//! driver is generic over the factorization, so it is statically dispatched on the hot path. The
+//! milestone 3 default is a **sparse LU** with Markowitz threshold pivoting and a product-form eta
+//! update ([`SparseLu`]); the milestone 1–2 dense `B⁻¹`
+//! ([`DenseInverse`](crate::basis::DenseInverse)) remains behind the same seam as a reference.
+//!
+//! Implemented by `math-engineer`. See `wiki/architecture/lp-einheit/simplex-driver.md`,
+//! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
+
+use crate::basis::{Basis, BasisColumns, SparseLu};
+use crate::model::{Lp, Sense};
+use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
+use crate::solution::{Solution, Status};
+
+/// Relative slack within which two ratio-test steps count as tied, so the leaving variable can be
+/// chosen for the **largest pivot** (stability) rather than first-blocking-row. Small enough not to
+/// move the step materially, large enough to absorb degeneracy round-off (ratio-test).
+const RATIO_TIE_TOL: f64 = 1e-9;
+
+/// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
+/// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
+/// `‖B·(B⁻¹a_q) − a_q‖∞` exceeds this, the product-form eta chain has drifted enough to risk
+/// misleading the ratio-test (a long chain can otherwise drift into a *false* unbounded
+/// declaration on ill-conditioned bases), so we rebuild the factorization. This is the
+/// conditioning-adaptive replacement for a fixed eta-count cap: well-conditioned instances run a
+/// long, cheap chain; ill-conditioned ones refactorize early. `1e-7` matches the feasibility scale.
+const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
+
+/// How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
+/// (greenbea) the eta chain can drift past tolerance within a handful of pivots, and a stale `col`
+/// then misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
+/// existential, so we check every iteration; the residual is a sparse `B·col` product (cost on the
+/// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
+/// [`Solver::refactorize_if_drifted`]). Itself a future hyper-sparse target.
+const RESIDUAL_CHECK_EVERY: u64 = 1;
+
+/// Don't bother measuring the residual until the eta chain is at least this long — a freshly
+/// refactorized basis (few etas) has negligible drift, so the check is pure overhead there. This
+/// keeps the common case (short chains right after a refactorize) free.
+const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
+
+/// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
+/// (`wiki/requirements/correctness.md`) and are documented where chosen.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Primal feasibility tolerance `ε_feas`.
+    pub feasibility_tol: f64,
+    /// Optimality (reduced-cost) tolerance.
+    pub optimality_tol: f64,
+    /// Hard cap on simplex iterations before returning [`crate::Status::IterationLimit`].
+    pub max_iters: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        // Defaults match the reference solvers' simplex tolerances (HiGHS/SCIP use 1e-7).
+        Self {
+            feasibility_tol: 1e-7,
+            optimality_tol: 1e-7,
+            max_iters: 1_000_000,
+        }
+    }
+}
+
+/// Solve `lp` and return its [`Solution`].
+///
+/// Uses the default [`SparseLu`] basis factorization and [`Devex`] pricing. The driver is generic
+/// over the [`Basis`] and [`Pricing`] strategies (ADR 0002); [`solve_with`] selects others.
+#[must_use]
+pub fn solve(lp: &Lp, opts: &Options) -> Solution {
+    let basis = SparseLu::new(lp.num_rows());
+    solve_with(lp, opts, basis)
+}
+
+/// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing). The
+/// factorization is rebuilt from the starting basis before the first solve, so it may be passed in
+/// fresh. Used to cross-check basis implementations against the same pricing.
+#[must_use]
+pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
+    Solver::new(lp, opts, basis, Devex::new()).run()
+}
+
+/// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule — full control over
+/// both pluggable strategies (ADR 0002). Both may be passed in fresh.
+#[must_use]
+pub fn solve_with_pricing<B: Basis, P: Pricing>(
+    lp: &Lp,
+    opts: &Options,
+    basis: B,
+    pricing: P,
+) -> Solution {
+    Solver::new(lp, opts, basis, pricing).run()
+}
+
+/// Which bound a nonbasic variable currently sits at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NonbasicAt {
+    Lower,
+    Upper,
+    /// A free variable (both bounds infinite) parked at value 0.
+    Zero,
+}
+
+impl From<NonbasicAt> for pricing::NonbasicAt {
+    fn from(at: NonbasicAt) -> Self {
+        match at {
+            NonbasicAt::Lower => pricing::NonbasicAt::Lower,
+            NonbasicAt::Upper => pricing::NonbasicAt::Upper,
+            NonbasicAt::Zero => pricing::NonbasicAt::Zero,
+        }
+    }
+}
+
+/// Per-variable status in the simplex tableau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VarStatus {
+    Basic,
+    Nonbasic(NonbasicAt),
+}
+
+/// The bounded-variable primal simplex over the augmented system `[A | −I]`.
+///
+/// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
+/// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
+struct Solver<'a, B: Basis, P: Pricing> {
+    lp: &'a Lp,
+    opts: &'a Options,
+
+    n: usize,    // structural variables
+    m: usize,    // rows == logical variables
+    ntot: usize, // n + m
+
+    /// Internal (minimization) objective cost per variable, length `ntot`. Logical vars cost 0.
+    /// This is `c` negated when the model sense is `Maximize`.
+    cost: Vec<f64>,
+    /// Lower/upper box per variable (structural then logical), length `ntot`.
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+
+    /// Column-wise nonzeros of `[A | −I]`. For structural `j`, the constraint coefficients; for
+    /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
+    cols: Vec<Vec<(usize, f64)>>,
+
+    /// `status[k]` — basic / nonbasic-at-bound. Length `ntot`.
+    status: Vec<VarStatus>,
+    /// The `m` basic variable indices, `basis[i]` is the variable basic in row `i`.
+    basis: Vec<usize>,
+    /// Current value of every variable, length `ntot` (kept consistent with the basis).
+    x: Vec<f64>,
+
+    /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
+    /// (ADR 0002, basis-factorization).
+    basis_fact: B,
+    /// The pluggable entering-variable rule (Dantzig / Devex), maintaining its own per-pivot state
+    /// (ADR 0002, pricing).
+    pricer: P,
+    /// Dense scratch RHS for FTRAN/BTRAN, length `m`; reused to avoid per-iteration allocation.
+    rhs_buf: Vec<f64>,
+    /// Dense scratch result for FTRAN/BTRAN, length `m`; reused likewise.
+    out_buf: Vec<f64>,
+    /// Reduced costs `d_k` for the pricer's [`PriceView`], length `ntot`; refilled each pricing.
+    reduced_buf: Vec<f64>,
+    /// Nonbasic-status view for the pricer, length `ntot`; `None` for basic, refilled each pricing.
+    status_view: Vec<Option<pricing::NonbasicAt>>,
+
+    iters: u64,
+}
+
+impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
+    fn new(lp: &'a Lp, opts: &'a Options, basis_fact: B, mut pricer: P) -> Self {
+        let n = lp.num_cols();
+        let m = lp.num_rows();
+        let ntot = n + m;
+        pricer.reset(ntot);
+
+        // Internal cost: minimize. Flip sign for a maximization model.
+        let sign = match lp.sense {
+            Sense::Minimize => 1.0,
+            Sense::Maximize => -1.0,
+        };
+        let mut cost = vec![0.0; ntot];
+        for (c, &oj) in cost.iter_mut().zip(&lp.obj) {
+            *c = sign * oj;
+        }
+
+        // Boxes: structural from column bounds, logical from row bounds.
+        let mut lo = vec![0.0; ntot];
+        let mut hi = vec![0.0; ntot];
+        lo[..n].copy_from_slice(&lp.col_lower);
+        hi[..n].copy_from_slice(&lp.col_upper);
+        lo[n..].copy_from_slice(&lp.row_lower);
+        hi[n..].copy_from_slice(&lp.row_upper);
+
+        // Column store for `[A | −I]`.
+        let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
+        for (j, col) in cols[..n].iter_mut().enumerate() {
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                col.push((lp.row_idx[k], lp.val[k]));
+            }
+        }
+        for i in 0..m {
+            cols[n + i].push((i, -1.0));
+        }
+
+        // Start with the all-logical basis: structural columns nonbasic at a bound, the `m`
+        // logical columns basic (one per row). The basic logicals MUST be marked `Basic` so the
+        // nonbasic-only passes (`init_nonbasic_at_bounds`, `recompute_basic_values`) skip them —
+        // otherwise a basic logical is double-counted as a nonbasic at its bound and the basic
+        // values come out wrong (the augmented RHS picks up a phantom `−1·lo` term).
+        let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
+        for i in 0..m {
+            status[n + i] = VarStatus::Basic;
+        }
+
+        Self {
+            lp,
+            opts,
+            n,
+            m,
+            ntot,
+            cost,
+            lo,
+            hi,
+            cols,
+            status,
+            basis: (n..ntot).collect(), // start with the all-logical basis
+            x: vec![0.0; ntot],
+            basis_fact,
+            pricer,
+            rhs_buf: vec![0.0; m],
+            out_buf: vec![0.0; m],
+            reduced_buf: vec![0.0; ntot],
+            status_view: vec![None; ntot],
+            iters: 0,
+        }
+    }
+
+    /// Drive the solve and package the result in the model's original sense.
+    fn run(mut self) -> Solution {
+        // Trivial model (no rows): the optimum is each variable pushed to its best finite bound.
+        if self.m == 0 {
+            return self.solve_no_rows();
+        }
+
+        // Factorize the all-logical starting basis (`B = −I`) before the first solve.
+        self.refactorize_basis();
+
+        // Park every nonbasic structural/logical variable at a finite bound (or 0 if free), then
+        // set the basic logicals to satisfy `A x − I s = 0`.
+        self.init_nonbasic_at_bounds();
+        self.recompute_basic_values();
+
+        // Phase 1: minimize the sum of bound infeasibilities until primal feasible.
+        if let Some(status) = self.phase1() {
+            return self.finish(status);
+        }
+        // Phase 2: optimize the true objective from a feasible basis.
+        let status = self.phase2();
+        self.finish(status)
+    }
+
+    /// No-constraint model: optimize each variable independently within its box.
+    fn solve_no_rows(&self) -> Solution {
+        let mut x = vec![0.0; self.n];
+        for j in 0..self.n {
+            let c = self.cost[j];
+            // Internal sense is minimization.
+            if c > 0.0 {
+                if self.lo[j].is_infinite() {
+                    return self.unbounded(x);
+                }
+                x[j] = self.lo[j];
+            } else if c < 0.0 {
+                if self.hi[j].is_infinite() {
+                    return self.unbounded(x);
+                }
+                x[j] = self.hi[j];
+            } else {
+                // Zero cost: any feasible value; prefer a finite bound, else 0.
+                x[j] = if self.lo[j].is_finite() {
+                    self.lo[j]
+                } else if self.hi[j].is_finite() {
+                    self.hi[j]
+                } else {
+                    0.0
+                };
+            }
+        }
+        let objective = self.report_objective(&x);
+        Solution {
+            status: Status::Optimal,
+            objective,
+            x,
+            iters: 0,
+        }
+    }
+
+    fn unbounded(&self, x: Vec<f64>) -> Solution {
+        Solution {
+            status: Status::Unbounded,
+            objective: f64::NAN,
+            x,
+            iters: self.iters,
+        }
+    }
+
+    /// Place each nonbasic variable at a finite bound, preferring the lower bound; a free variable
+    /// (both bounds infinite) is parked at 0.
+    fn init_nonbasic_at_bounds(&mut self) {
+        for k in 0..self.ntot {
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                let at = if self.lo[k].is_finite() {
+                    NonbasicAt::Lower
+                } else if self.hi[k].is_finite() {
+                    NonbasicAt::Upper
+                } else {
+                    NonbasicAt::Zero
+                };
+                self.status[k] = VarStatus::Nonbasic(at);
+                self.x[k] = self.nonbasic_value(k, at);
+            }
+        }
+    }
+
+    fn nonbasic_value(&self, k: usize, at: NonbasicAt) -> f64 {
+        match at {
+            NonbasicAt::Lower => self.lo[k],
+            NonbasicAt::Upper => self.hi[k],
+            NonbasicAt::Zero => 0.0,
+        }
+    }
+
+    /// Recompute the basic variables' values so that `A x − I s = 0` given the nonbasic values.
+    /// `x_B = B⁻¹ (−N x_N)` (an FTRAN), where `N x_N` is the contribution of the nonbasic columns
+    /// to each row.
+    fn recompute_basic_values(&mut self) {
+        // rhs_i = − Σ_{k nonbasic} a_{i,k} x_k   (the augmented system's RHS is 0)
+        self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
+        for k in 0..self.ntot {
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                let xk = self.x[k];
+                if xk != 0.0 {
+                    for &(row, val) in &self.cols[k] {
+                        self.rhs_buf[row] -= val * xk;
+                    }
+                }
+            }
+        }
+        self.basis_fact.ftran(&self.rhs_buf, &mut self.out_buf);
+        for i in 0..self.m {
+            self.x[self.basis[i]] = self.out_buf[i];
+        }
+    }
+
+    /// Rebuild the basis factorization from the current `basis[i]` columns of `[A | −I]`. Used at
+    /// startup and whenever the factorization asks to refactorize (eta budget / accuracy) or an
+    /// update reports a singular pivot.
+    fn refactorize_basis(&mut self) {
+        let view = BasisView {
+            cols: &self.cols,
+            basis: &self.basis,
+        };
+        let ok = self.basis_fact.refactorize(&view);
+        debug_assert!(ok, "starting/periodic refactorize hit a singular basis");
+    }
+
+    // --- Phase 1: minimize bound infeasibility ---------------------------------------------
+
+    /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven
+    /// infeasible or hits the iteration cap; `None` once a feasible basis is reached.
+    fn phase1(&mut self) -> Option<Status> {
+        let feas = self.opts.feasibility_tol;
+        loop {
+            if self.primal_infeasibility() <= feas {
+                return None; // feasible — hand off to phase 2
+            }
+            if self.iters >= self.opts.max_iters {
+                return Some(Status::IterationLimit);
+            }
+
+            // Phase-1 cost: +1 for each basic var above its upper bound, −1 for each below its
+            // lower bound, 0 otherwise. Duals price the entering variable against this objective.
+            let mut phase1_cost = vec![0.0; self.ntot];
+            for i in 0..self.m {
+                let b = self.basis[i];
+                if self.x[b] > self.hi[b] + feas {
+                    phase1_cost[b] = 1.0;
+                } else if self.x[b] < self.lo[b] - feas {
+                    phase1_cost[b] = -1.0;
+                }
+            }
+
+            let y = self.btran(&phase1_cost);
+            let Some((q, dir)) = self.price(&phase1_cost, &y) else {
+                // No improving direction but still infeasible → the model is infeasible.
+                return Some(Status::Infeasible);
+            };
+
+            let col = self.ftran_col(q);
+            let col = self.refactorize_if_drifted(q, col);
+            if !self.phase1_step(q, dir, &col) {
+                // Could not make progress (no blocking var and infeasibility cannot fall) —
+                // treat as infeasible to avoid spinning.
+                return Some(Status::Infeasible);
+            }
+            self.iters += 1;
+        }
+    }
+
+    /// Sum of bound violations across the basic variables.
+    fn primal_infeasibility(&self) -> f64 {
+        let feas = self.opts.feasibility_tol;
+        let mut s = 0.0;
+        for i in 0..self.m {
+            let b = self.basis[i];
+            let v = self.x[b];
+            if v > self.hi[b] + feas {
+                s += v - self.hi[b];
+            } else if v < self.lo[b] - feas {
+                s += self.lo[b] - v;
+            }
+        }
+        s
+    }
+
+    /// One phase-1 pivot, single-breakpoint ratio test. `dir = +1` means the entering variable
+    /// increases, `−1` decreases. We move the entering variable until the *first* event:
+    ///
+    /// * a **feasible** basic variable reaches one of its finite bounds (and would leave), or
+    /// * an **infeasible** basic variable returns to its violated bound (becoming feasible — also a
+    ///   valid leaving event, capping the step so infeasibility never overshoots), or
+    /// * the entering variable reaches its own opposite bound (a bound flip, no basis change).
+    ///
+    /// Taking the minimum positive breakpoint guarantees the total infeasibility does not increase.
+    /// Returns false if the step is unbounded (should not occur — phase 1 is bounded below by 0).
+    fn phase1_step(&mut self, q: usize, dir: f64, col: &[f64]) -> bool {
+        let feas = self.opts.feasibility_tol;
+
+        // The entering variable's own opposite-bound flip caps the step.
+        let mut t_max = self.entering_bound_flip(q, dir);
+        let mut leave: Option<(usize, f64, NonbasicAt)> = None;
+
+        for (i, &ci) in col.iter().enumerate() {
+            // d x_B[i] / dt = −dir * col[i].
+            let delta = -dir * ci;
+            if delta.abs() <= feas {
+                continue;
+            }
+            let b = self.basis[i];
+            let xb = self.x[b];
+
+            // The bound this basic variable runs into, depending on its feasibility and direction.
+            let target: Option<(f64, NonbasicAt)> = if xb > self.hi[b] + feas {
+                // Above its upper bound. Moving down (delta < 0) it re-enters at hi.
+                (delta < 0.0).then_some((self.hi[b], NonbasicAt::Upper))
+            } else if xb < self.lo[b] - feas {
+                // Below its lower bound. Moving up (delta > 0) it re-enters at lo.
+                (delta > 0.0).then_some((self.lo[b], NonbasicAt::Lower))
+            } else if delta > 0.0 && self.hi[b].is_finite() {
+                Some((self.hi[b], NonbasicAt::Upper))
+            } else if delta < 0.0 && self.lo[b].is_finite() {
+                Some((self.lo[b], NonbasicAt::Lower))
+            } else {
+                None
+            };
+
+            if let Some((bound, at)) = target {
+                let t = ((bound - xb) / delta).max(0.0);
+                if t < t_max {
+                    t_max = t;
+                    leave = Some((i, ci, at));
+                }
+            }
+        }
+
+        if !t_max.is_finite() {
+            return false;
+        }
+        self.apply_step(q, dir, t_max, col, leave)
+    }
+
+    // --- Phase 2: optimize the real objective ----------------------------------------------
+
+    fn phase2(&mut self) -> Status {
+        // Start phase 2 from a fresh Devex reference frame: phase 1 priced a different (infeasibility)
+        // objective without maintaining weights, so the current nonbasic set is the right frame for
+        // the real objective. Cheap, and keeps the approximation honest.
+        self.pricer.reset(self.ntot);
+        loop {
+            if self.iters >= self.opts.max_iters {
+                return Status::IterationLimit;
+            }
+            // `self.cost` is immutable for the solve; take it out so the `&mut self` pricing call
+            // doesn't alias it, then restore. Zero-copy (a Vec move each way).
+            let cost = std::mem::take(&mut self.cost);
+            let y = self.btran(&cost);
+            let entering = self.price(&cost, &y);
+            self.cost = cost;
+
+            let Some((q, dir)) = entering else {
+                return Status::Optimal;
+            };
+            // FTRAN the entering column, then refactorize if it has drifted — a drifted `col` could
+            // otherwise mislead the ratio test (even into a false unbounded) before the count cap.
+            let col = self.ftran_col(q);
+            let col = self.refactorize_if_drifted(q, col);
+            match self.primal_ratio_test(q, dir, &col) {
+                RatioOutcome::Unbounded => return Status::Unbounded,
+                RatioOutcome::Step { t, leave } => {
+                    // Capture the leaving variable + its row BEFORE apply_step mutates the basis, so
+                    // the pricer's weight update sees the correct pivot. On a bound flip (leave is
+                    // None) there is no basis change.
+                    let leaving = leave.map(|(row, _, _)| (row, self.basis[row]));
+                    if !self.apply_step(q, dir, t, &col, leave) {
+                        return Status::Optimal; // degenerate stall handled by Bland inside price
+                    }
+                    // Update the pricing rule's per-pivot state (no-op for Dantzig).
+                    self.notify_pricer(q, leaving, &col);
+                }
+            }
+            self.iters += 1;
+        }
+    }
+
+    /// Feed the pricing rule the pivot it just took. For a basis change (`leaving` is `Some((row,
+    /// var))`), a Devex-style rule also needs the **pivot row** `ρ = e_rᵀ B⁻¹` (`α_j = ρᵀ a_j`),
+    /// which costs one extra BTRAN — computed only when the rule asks ([`Pricing::needs_pivot_row`]).
+    /// On a bound flip (`leaving` is `None`) there is no basis change and nothing to update.
+    fn notify_pricer(&mut self, entering: usize, leaving: Option<(usize, usize)>, col: &[f64]) {
+        let Some((row, leaving_var)) = leaving else {
+            return;
+        };
+        let pivot = col[row];
+        let pivot_row = if self.pricer.needs_pivot_row() {
+            self.compute_pivot_row(row)
+        } else {
+            Vec::new()
+        };
+        let info = PivotInfo {
+            entering,
+            leaving: Some(leaving_var),
+            pivot,
+            pivot_row: &pivot_row,
+        };
+        self.pricer.on_pivot(&info);
+    }
+
+    /// Compute the pivot row `ρ = e_rᵀ B⁻¹` (a BTRAN of the unit vector `e_row`) and project it onto
+    /// every variable's column: `α_j = ρᵀ a_j`. Length `ntot`. Used by Devex pricing.
+    fn compute_pivot_row(&self, row: usize) -> Vec<f64> {
+        // BTRAN solves Bᵀ ρ = e_row.
+        let mut e = vec![0.0; self.m];
+        e[row] = 1.0;
+        let mut rho = vec![0.0; self.m];
+        self.basis_fact.btran(&e, &mut rho);
+        // α_j = ρᵀ a_j over the sparse columns of [A | −I].
+        let mut alpha = vec![0.0; self.ntot];
+        for (j, aj) in alpha.iter_mut().enumerate() {
+            let mut s = 0.0;
+            for &(r, v) in &self.cols[j] {
+                s += rho[r] * v;
+            }
+            *aj = s;
+        }
+        alpha
+    }
+
+    // --- Pricing (entering variable) -------------------------------------------------------
+
+    /// Choose the entering variable for objective `cost` and duals `y`. Delegates to the pluggable
+    /// [`Pricing`] rule on reduced costs `d_k = cost_k − yᵀ a_k`, except under the **Bland
+    /// override**: after many degenerate steps the driver bypasses the rule and takes the
+    /// first-eligible index (smallest), which guarantees termination regardless of the pricer
+    /// (ratio-test, pricing). Returns the entering variable and direction, or `None` at
+    /// optimality for this objective.
+    fn price(&mut self, cost: &[f64], y: &[f64]) -> Option<(usize, f64)> {
+        let tol = self.opts.optimality_tol;
+        let use_bland = self.iters > (self.ntot as u64) * 8 + 200;
+
+        if use_bland {
+            // Bland: first eligible nonbasic by index. Overrides the pricing rule for termination.
+            for k in 0..self.ntot {
+                let VarStatus::Nonbasic(at) = self.status[k] else {
+                    continue;
+                };
+                let d = self.reduced_cost(k, cost, y);
+                let dir = match at {
+                    NonbasicAt::Lower if d < -tol => 1.0,
+                    NonbasicAt::Upper if d > tol => -1.0,
+                    NonbasicAt::Zero if d < -tol => 1.0,
+                    NonbasicAt::Zero if d > tol => -1.0,
+                    _ => continue,
+                };
+                return Some((k, dir));
+            }
+            return None;
+        }
+
+        // Fill the pricer's view: reduced cost per variable + a nonbasic-status projection.
+        for k in 0..self.ntot {
+            match self.status[k] {
+                VarStatus::Nonbasic(at) => {
+                    self.reduced_buf[k] = self.reduced_cost(k, cost, y);
+                    self.status_view[k] = Some(at.into());
+                }
+                VarStatus::Basic => self.status_view[k] = None,
+            }
+        }
+        let view = PriceView {
+            status: &self.status_view,
+            reduced_cost: &self.reduced_buf,
+            tol,
+        };
+        self.pricer.select(&view)
+    }
+
+    /// Reduced cost `d_k = cost_k − yᵀ a_k`.
+    fn reduced_cost(&self, k: usize, cost: &[f64], y: &[f64]) -> f64 {
+        let mut d = cost[k];
+        for &(row, val) in &self.cols[k] {
+            d -= y[row] * val;
+        }
+        d
+    }
+
+    // --- Ratio test (leaving variable) -----------------------------------------------------
+
+    /// Bounded-variable primal ratio test for phase 2, with a **pivot-stability tiebreak**.
+    /// Determines how far the entering variable `q` can move in direction `dir` before a basic
+    /// variable hits a bound or `q` reaches its opposite bound (a bound flip).
+    ///
+    /// Two passes (ratio-test, numerical-stability): pass 1 finds the minimum step `t_max`;
+    /// pass 2 chooses, among the rows whose ratio is within a small relative slack of `t_max`, the
+    /// one with the **largest pivot magnitude** `|col[i]|`. A pure first-blocking-row choice can pin
+    /// the basis on a tiny pivot, which compounds into a near-singular `B` that the
+    /// basis-factorization then cannot refactor — the max-pivot tiebreak keeps every basis the
+    /// LU sees well-conditioned, at no change to the optimum (any min-ratio row is a valid leave).
+    fn primal_ratio_test(&self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
+        let feas = self.opts.feasibility_tol;
+        let flip = self.entering_bound_flip(q, dir);
+
+        // Pass 1: the minimum blocking step.
+        let mut t_max = flip;
+        for (i, &ci) in col.iter().enumerate() {
+            let delta = -dir * ci; // d x_B[i] / dt
+            if delta.abs() <= feas {
+                continue;
+            }
+            let b = self.basis[i];
+            let bound = if delta > 0.0 { self.hi[b] } else { self.lo[b] };
+            if !bound.is_finite() {
+                continue;
+            }
+            let t = ((bound - self.x[b]) / delta).max(0.0); // clamp tiny negative from degeneracy
+            if t < t_max {
+                t_max = t;
+            }
+        }
+
+        if !t_max.is_finite() {
+            return RatioOutcome::Unbounded;
+        }
+
+        // If the bound flip is (within slack) the binding event, q flips bounds — no row leaves,
+        // no pivot, the cheapest and most stable outcome. Otherwise a basic variable blocks first.
+        let slack = RATIO_TIE_TOL * (1.0 + t_max.abs());
+        if flip <= t_max + slack {
+            return RatioOutcome::Step {
+                t: t_max,
+                leave: None,
+            };
+        }
+
+        // Pass 2: among rows that block within a relative slack of t_max, take the largest pivot
+        // for stability. Any such row is a valid leaving choice (same step), so picking the best-
+        // conditioned one cannot change the optimum.
+        let mut leave: Option<(usize, f64, NonbasicAt)> = None;
+        let mut best_pivot = 0.0_f64;
+        for (i, &ci) in col.iter().enumerate() {
+            let delta = -dir * ci;
+            if delta.abs() <= feas {
+                continue;
+            }
+            let b = self.basis[i];
+            let (bound, at) = if delta > 0.0 {
+                (self.hi[b], NonbasicAt::Upper)
+            } else {
+                (self.lo[b], NonbasicAt::Lower)
+            };
+            if !bound.is_finite() {
+                continue;
+            }
+            let t = ((bound - self.x[b]) / delta).max(0.0);
+            if t <= t_max + slack && ci.abs() > best_pivot {
+                best_pivot = ci.abs();
+                leave = Some((i, ci, at));
+            }
+        }
+
+        RatioOutcome::Step { t: t_max, leave }
+    }
+
+    /// The step at which the entering variable would hit its *opposite* bound (a bound flip).
+    /// `+∞` when that bound is infinite.
+    fn entering_bound_flip(&self, q: usize, dir: f64) -> f64 {
+        if dir > 0.0 {
+            if self.hi[q].is_finite() {
+                self.hi[q] - self.x[q]
+            } else {
+                f64::INFINITY
+            }
+        } else if self.lo[q].is_finite() {
+            self.x[q] - self.lo[q]
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    // --- Pivot application -----------------------------------------------------------------
+
+    /// Apply a step of length `t` in direction `dir` for entering variable `q`. If `leave` is
+    /// `None`, the entering variable performed a bound flip (no basis change). Otherwise the basic
+    /// variable in row `leave.0` leaves to bound `leave.2` and `q` enters the basis there.
+    ///
+    /// Returns false only on a non-progressing degenerate situation that the caller treats as done.
+    fn apply_step(
+        &mut self,
+        q: usize,
+        dir: f64,
+        t: f64,
+        col: &[f64],
+        leave: Option<(usize, f64, NonbasicAt)>,
+    ) -> bool {
+        // Update primal values: entering moves by dir*t, each basic by −dir*col[i]*t.
+        if t != 0.0 {
+            self.x[q] += dir * t;
+            for (i, &ci) in col.iter().enumerate() {
+                self.x[self.basis[i]] -= dir * ci * t;
+            }
+        }
+
+        match leave {
+            None => {
+                // Bound flip: q stays nonbasic but switches bound side.
+                let new_at = if dir > 0.0 {
+                    NonbasicAt::Upper
+                } else {
+                    NonbasicAt::Lower
+                };
+                self.x[q] = self.nonbasic_value(q, new_at);
+                self.status[q] = VarStatus::Nonbasic(new_at);
+                true
+            }
+            Some((row, _pivot, at)) => {
+                let leaving = self.basis[row];
+                // Snap the leaving variable exactly onto its bound and mark its status.
+                self.x[leaving] = self.nonbasic_value(leaving, at);
+                self.status[leaving] = VarStatus::Nonbasic(at);
+                // q enters the basis in this row.
+                self.basis[row] = q;
+                self.status[q] = VarStatus::Basic;
+                // Update the factorization with the product-form (eta) update around the pivot
+                // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
+                // A singular update or a full eta file triggers a refactorize from the new basis.
+                let updated = self.basis_fact.update(row, col);
+                if !updated || self.basis_fact.needs_refactorize() {
+                    self.refactorize_basis();
+                    self.recompute_basic_values();
+                } else if self.iters.is_multiple_of(64) {
+                    // Periodically resync basic values to control round-off drift.
+                    self.recompute_basic_values();
+                }
+                true
+            }
+        }
+    }
+
+    // --- Linear algebra against the basis (through the pluggable factorization) ------------
+
+    /// FTRAN: solve `B d = a_q`, returning `d = B⁻¹ a_q` (the entering column in the basis).
+    fn ftran_col(&self, q: usize) -> Vec<f64> {
+        let mut a = vec![0.0; self.m];
+        for &(row, val) in &self.cols[q] {
+            a[row] = val;
+        }
+        let mut out = vec![0.0; self.m];
+        self.basis_fact.ftran(&a, &mut out);
+        out
+    }
+
+    /// The FTRAN residual `‖B·col − a_q‖∞` for the entering column `q` and its FTRAN image `col`.
+    /// Zero in exact arithmetic; it grows as the product-form eta chain accumulates round-off, so it
+    /// is the drift signal for a refactorize (lp-numerics, numerical-stability).
+    ///
+    /// `B·col = Σ_i col[i]·(column of the variable basic in row i)`; subtract `a_q` and take the max
+    /// magnitude. Sparse in both the basis columns and `a_q`.
+    fn ftran_residual(&self, q: usize, col: &[f64]) -> f64 {
+        // Accumulate B·col over the basic columns.
+        let mut bx = vec![0.0; self.m];
+        for (i, &ci) in col.iter().enumerate() {
+            if ci != 0.0 {
+                for &(row, val) in &self.cols[self.basis[i]] {
+                    bx[row] += val * ci;
+                }
+            }
+        }
+        // Subtract a_q (the entering column).
+        for &(row, val) in &self.cols[q] {
+            bx[row] -= val;
+        }
+        bx.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+    }
+
+    /// If the entering column's FTRAN has drifted past [`REFACTOR_RESIDUAL_TOL`] (checked every
+    /// [`RESIDUAL_CHECK_EVERY`] pivots), rebuild the factorization, resync the basic values, and
+    /// recompute `col` against the fresh factors. Returns the column to use for the pivot — refreshed
+    /// when a refactorize happened, otherwise the original. This is the conditioning-adaptive
+    /// refactorize trigger (basis-factorization): it lets the eta chain run long on
+    /// well-conditioned bases yet rebuilds early on ill-conditioned ones, before the drift can
+    /// mislead the ratio-test into a false unbounded.
+    fn refactorize_if_drifted(&mut self, q: usize, col: Vec<f64>) -> Vec<f64> {
+        // Skip while the eta chain is too short to have drifted, or off the check cadence.
+        if self.basis_fact.eta_count() < RESIDUAL_CHECK_MIN_ETAS
+            || !self.iters.is_multiple_of(RESIDUAL_CHECK_EVERY)
+        {
+            return col;
+        }
+        if self.ftran_residual(q, &col) <= REFACTOR_RESIDUAL_TOL {
+            return col;
+        }
+        self.refactorize_basis();
+        self.recompute_basic_values();
+        self.ftran_col(q)
+    }
+
+    /// BTRAN: solve `Bᵀ y = c_B`, returning the dual vector `y = (B⁻¹)ᵀ c_B`.
+    fn btran(&self, cost: &[f64]) -> Vec<f64> {
+        // c_B[i] = cost of the variable basic in row i.
+        let mut cb = vec![0.0; self.m];
+        for (i, cbi) in cb.iter_mut().enumerate() {
+            *cbi = cost[self.basis[i]];
+        }
+        let mut y = vec![0.0; self.m];
+        self.basis_fact.btran(&cb, &mut y);
+        y
+    }
+
+    // --- Finalization ----------------------------------------------------------------------
+
+    /// Package the structural solution and objective in the model's original sense.
+    fn finish(mut self, status: Status) -> Solution {
+        match status {
+            Status::Optimal => {
+                // One clean resync to remove accumulated round-off before reporting.
+                self.recompute_basic_values();
+                let x: Vec<f64> = self.x[..self.n].to_vec();
+                let objective = self.report_objective(&x);
+                Solution {
+                    status,
+                    objective,
+                    x,
+                    iters: self.iters,
+                }
+            }
+            Status::Infeasible | Status::Unbounded | Status::IterationLimit => Solution {
+                status,
+                objective: f64::NAN,
+                x: self.x[..self.n].to_vec(),
+                iters: self.iters,
+            },
+        }
+    }
+
+    /// Objective `cᵀx + c₀` in the model's **original** sense.
+    fn report_objective(&self, x: &[f64]) -> f64 {
+        let dot: f64 = self.lp.obj.iter().zip(x).map(|(&c, &xj)| c * xj).sum();
+        dot + self.lp.obj_offset
+    }
+}
+
+/// Outcome of the phase-2 primal ratio test.
+enum RatioOutcome {
+    /// The entering variable can improve without bound.
+    Unbounded,
+    /// Step length `t` with an optional leaving variable (`None` = bound flip).
+    Step {
+        t: f64,
+        leave: Option<(usize, f64, NonbasicAt)>,
+    },
+}
+
+/// A [`BasisColumns`] view over the driver's column store and basis map, handed to the
+/// factorization on (re)factorize so it can read the current basic columns of `[A | −I]` without
+/// the driver copying the matrix.
+struct BasisView<'a> {
+    cols: &'a [Vec<(usize, f64)>],
+    basis: &'a [usize],
+}
+
+impl BasisColumns for BasisView<'_> {
+    fn len(&self) -> usize {
+        self.basis.len()
+    }
+
+    fn column(&self, i: usize, f: &mut dyn FnMut(usize, f64)) {
+        for &(row, val) in &self.cols[self.basis[i]] {
+            f(row, val);
+        }
+    }
+}

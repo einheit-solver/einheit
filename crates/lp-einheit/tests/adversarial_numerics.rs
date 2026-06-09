@@ -1,0 +1,263 @@
+//! Adversarial numerical cases at the `solve()` level — the places a simplex
+//! breaks: **free variables**, **equality-heavy systems**, and **degeneracy /
+//! cycling**. Each has a hand-computed optimum so a wrong pivot path, a cycle, or
+//! a mishandled free column surfaces as a *wrong objective*, not merely a slow or
+//! flaky run. Correctness only, never which vertex or how many pivots
+//! (REQ-CORRECT-05); [[numerical-stability]], [[ratio-test]].
+
+mod common;
+
+use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
+use lp_einheit::model::{Lp, Sense};
+use lp_einheit::simplex::{Options, solve};
+use lp_einheit::solution::Status;
+
+const INF: f64 = f64::INFINITY;
+const NEG_INF: f64 = f64::NEG_INFINITY;
+
+/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes
+/// into CSC. Shared shape with the other solve()-level test binaries.
+fn build(
+    sense: Sense,
+    obj: &[f64],
+    col_bounds: &[(f64, f64)],
+    rows: &[(Vec<f64>, f64, f64)],
+) -> Lp {
+    let n = obj.len();
+    let m = rows.len();
+    let mut col_ptr = vec![0usize; n + 1];
+    let mut row_idx = Vec::new();
+    let mut val = Vec::new();
+    for j in 0..n {
+        for (i, (coeffs, _, _)) in rows.iter().enumerate() {
+            if coeffs[j] != 0.0 {
+                row_idx.push(i);
+                val.push(coeffs[j]);
+            }
+        }
+        col_ptr[j + 1] = row_idx.len();
+    }
+    Lp {
+        name: "adversarial".into(),
+        sense,
+        obj: obj.to_vec(),
+        obj_offset: 0.0,
+        col_ptr,
+        row_idx,
+        val,
+        col_lower: col_bounds.iter().map(|b| b.0).collect(),
+        col_upper: col_bounds.iter().map(|b| b.1).collect(),
+        row_lower: rows.iter().map(|r| r.1).collect(),
+        row_upper: rows.iter().map(|r| r.2).collect(),
+        col_names: (0..n).map(|j| format!("x{j}")).collect(),
+        row_names: (0..m).map(|i| format!("c{i}")).collect(),
+    }
+}
+
+// --- Free variables -------------------------------------------------------------------------
+
+/// A **free** variable (both bounds infinite) constrained to a finite optimum.
+/// `min y  s.t.  x + y = 4,  x ≤ 1,  y free`.
+/// y = 4 − x; minimizing y pushes x up to its cap x = 1, so y = 3. Optimum 3.
+/// The free y starts nonbasic-at-zero and must be driven negative-free correctly.
+#[test]
+fn free_variable_reaches_finite_optimum() {
+    let lp = build(
+        Sense::Minimize,
+        &[0.0, 1.0],
+        &[(NEG_INF, 1.0), (NEG_INF, INF)], // x ≤ 1 (free below), y fully free
+        &[(vec![1.0, 1.0], 4.0, 4.0)],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(
+        sol.objective,
+        3.0,
+        OPT_TOL,
+        "free var: min y s.t. x+y=4, x<=1",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A free variable that should settle at a **negative** value — the sign trap.
+/// `min x + y  s.t.  x − y = 2,  0 ≤ x ≤ 5,  y free`.
+/// y = x − 2; objective x + y = 2x − 2, minimized by x = 0 ⇒ y = −2, objective −2.
+#[test]
+fn free_variable_optimal_negative() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, 5.0), (NEG_INF, INF)],
+        &[(vec![1.0, -1.0], 2.0, 2.0)],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, -2.0, OPT_TOL, "free var settles negative");
+    assert_feasible_and_consistent(&lp, &sol);
+    // The free variable really is negative at the optimum (would be wrong if the
+    // solver clamped a free column at 0).
+    let y = sol.x[1];
+    assert!(
+        y <= -2.0 + OPT_TOL,
+        "free y should be ~-2 at optimum, got {y}"
+    );
+}
+
+/// Two free variables, an unbounded direction: a free column with an open
+/// objective direction must be detected as `Unbounded`, not parked at 0.
+/// `min x − y  s.t.  x − y = 0,  x,y free`  →  x = y, objective 0 on the whole
+/// line — bounded at 0. Tweak: `min -y s.t. x - y = 0, x free, y free` is
+/// unbounded (y → +∞, x follows). We assert the unbounded one.
+#[test]
+fn free_variables_unbounded_direction_detected() {
+    let lp = build(
+        Sense::Minimize,
+        &[0.0, -1.0],
+        &[(NEG_INF, INF), (NEG_INF, INF)],
+        &[(vec![1.0, -1.0], 0.0, 0.0)], // x = y
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Unbounded,
+        "min -y with x=y and both free is unbounded (y->+inf)"
+    );
+}
+
+// --- Equality-heavy systems -----------------------------------------------------------------
+
+/// A square equality system with a **unique** feasible point — the simplex must
+/// recover it exactly regardless of the objective. `x + y = 3, x − y = 1` ⇒
+/// x = 2, y = 1; objective `x + y` at that point is 3 (the only feasible value).
+#[test]
+fn unique_equality_system_is_recovered() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(NEG_INF, INF), (NEG_INF, INF)],
+        &[(vec![1.0, 1.0], 3.0, 3.0), (vec![1.0, -1.0], 1.0, 1.0)],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 3.0, OPT_TOL, "unique eq system optimum");
+    assert_feasible_and_consistent(&lp, &sol);
+    assert_close(sol.x[0], 2.0, 1e-6, "x = 2");
+    assert_close(sol.x[1], 1.0, 1e-6, "y = 1");
+}
+
+/// A small **Leontief / network-flow**-style equality system: every row is an
+/// equality, the matrix is sparse and the feasible region is a single point, so
+/// phase 1 must drive every logical out. `n = 4` chained equalities:
+/// `x0 = 1, x0 + x1 = 3, x1 + x2 = 4, x2 + x3 = 5` ⇒ x0=1,x1=2,x2=2,x3=3.
+/// Objective `Σx = 8`.
+#[test]
+fn chained_equality_system_unique_solution() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0, 1.0, 1.0],
+        &[(NEG_INF, INF); 4],
+        &[
+            (vec![1.0, 0.0, 0.0, 0.0], 1.0, 1.0),
+            (vec![1.0, 1.0, 0.0, 0.0], 3.0, 3.0),
+            (vec![0.0, 1.0, 1.0, 0.0], 4.0, 4.0),
+            (vec![0.0, 0.0, 1.0, 1.0], 5.0, 5.0),
+        ],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 8.0, OPT_TOL, "chained eq system Σx");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// An **inconsistent** equality system must be `Infeasible`, not a bogus optimum.
+/// `x + y = 1, x + y = 2` cannot both hold.
+#[test]
+fn inconsistent_equalities_are_infeasible() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, INF), (0.0, INF)],
+        &[(vec![1.0, 1.0], 1.0, 1.0), (vec![1.0, 1.0], 2.0, 2.0)],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Infeasible,
+        "x+y=1 and x+y=2 is infeasible"
+    );
+}
+
+// --- Degeneracy / cycling -------------------------------------------------------------------
+
+/// **Beale's cycling example** — the classic LP that cycles forever under naive
+/// Dantzig pricing with the textbook tie-break. The anti-cycling fallback
+/// (Bland's rule) must drive it to the true optimum.
+///
+/// `min −0.75 x4 + 150 x5 − 0.02 x6 + 6 x7`  s.t.
+///   `0.25 x4 − 60 x5 − 0.04 x6 + 9 x7 ≤ 0`
+///   `0.5 x4 − 90 x5 − 0.02 x6 + 3 x7 ≤ 0`
+///   `x6 ≤ 1`,  all `x ≥ 0`.
+/// Known optimum: **−0.05** (Beale 1955). A solver that cycles never returns;
+/// hitting −0.05 proves the anti-cycling path works.
+#[test]
+fn beale_cycling_example_reaches_optimum() {
+    let lp = build(
+        Sense::Minimize,
+        &[-0.75, 150.0, -0.02, 6.0],
+        &[(0.0, INF), (0.0, INF), (0.0, 1.0), (0.0, INF)],
+        &[
+            (vec![0.25, -60.0, -0.04, 9.0], NEG_INF, 0.0),
+            (vec![0.5, -90.0, -0.02, 3.0], NEG_INF, 0.0),
+        ],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "Beale's example must terminate at the optimum, not cycle"
+    );
+    assert_close(sol.objective, -0.05, OPT_TOL, "Beale optimum -0.05");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A **highly degenerate** transportation-style LP: total supply exactly meets
+/// demand with many zero-valued basic variables, so a large fraction of pivots
+/// are degenerate (step length 0). The optimum is hand-known; the test passes
+/// only if the solver makes progress through the degeneracy (anti-cycling) rather
+/// than stalling. `3 supplies of 1 each, 3 demands of 1 each, identity-ish costs`.
+#[test]
+fn highly_degenerate_assignment_reaches_optimum() {
+    // 3x3 assignment: x_{ij}, column index i*3 + j. Cost picks the diagonal.
+    let n = 9;
+    let cost = vec![
+        1.0, 9.0, 9.0, // source 0 cheapest to sink 0
+        9.0, 1.0, 9.0, // source 1 -> sink 1
+        9.0, 9.0, 1.0, // source 2 -> sink 2
+    ];
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
+    for i in 0..3 {
+        let mut r = vec![0.0; n];
+        for j in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0)); // each source ships 1
+    }
+    for j in 0..3 {
+        let mut r = vec![0.0; n];
+        for i in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0)); // each sink receives 1
+    }
+    let lp = build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows);
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    // Optimal assignment is the diagonal: cost 1+1+1 = 3.
+    assert_close(
+        sol.objective,
+        3.0,
+        OPT_TOL,
+        "degenerate assignment optimum 3",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}

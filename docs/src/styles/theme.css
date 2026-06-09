@@ -1,0 +1,49 @@
+/* Einheit docs theme — dark-first, with a racing-amber accent.
+ *
+ * Overrides Starlight's CSS custom properties. Starlight is dark-first by default
+ * (it honours the OS preference and ships a theme toggle); we tune the accent and
+ * surface palette here, and harmonize the rustdoc API reference to match via
+ * public/api-theme.css (injected when the rustdoc is assembled under /api/). */
+
+:root {
+  /* Accent — a warm "racing" amber/orange. Scaled per Starlight's accent ramp. */
+  --sl-color-accent-low: #3a2600;
+  --sl-color-accent: #f59e0b;
+  --sl-color-accent-high: #fcd9a0;
+
+  /* Slightly cooler neutrals so the amber accent pops. */
+  --sl-color-white: #f4f6f8;
+  --sl-color-gray-1: #e6e9ee;
+  --sl-color-gray-2: #c0c6cf;
+  --sl-color-gray-3: #8a929e;
+  --sl-color-gray-4: #59616c;
+  --sl-color-gray-5: #39404a;
+  --sl-color-gray-6: #232830;
+  --sl-color-black: #16191e;
+}
+
+/* Light theme: keep the same amber accent, darkened for contrast on white. */
+:root[data-theme="light"] {
+  --sl-color-accent-low: #ffe7bf;
+  --sl-color-accent: #b45309;
+  --sl-color-accent-high: #6b3403;
+}
+
+/* Hero on the landing page: a subtle amber glow behind the title. */
+.hero {
+  --overlay-blurple: color-mix(in srgb, var(--sl-color-accent) 18%, transparent);
+}
+
+/* Make inline code and code blocks read as "engine output": tighter, monospaced. */
+:root {
+  --sl-font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Menlo",
+    "Consolas", monospace;
+}
+
+/* Tasteful card accent on the landing page feature grid. */
+.card {
+  border-color: var(--sl-color-gray-5);
+}
+.card:hover {
+  border-color: var(--sl-color-accent);
+}

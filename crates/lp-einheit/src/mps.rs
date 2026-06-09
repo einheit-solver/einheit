@@ -1,0 +1,817 @@
+//! MPS parser: read an MPS file into an [`Lp`].
+//!
+//! MPS is the format MIPLIB and Netlib ship in (REQ-MODEL-04). We accept the common fixed/free
+//! hybrid: section headers (`NAME ROWS COLUMNS RHS RANGES BOUNDS ENDATA`), row senses
+//! `N L G E`, bound types `UP LO FX FR MI PL BV` (plus the integer variants `UI LI`), and ranged
+//! rows. The objective is the first `N` row; extra `N` rows (free rows) are ignored.
+//!
+//! Parsing is **free-form**: every record is split on ASCII whitespace into tokens. This reads
+//! both the column-aligned classics (Netlib `afiro`) and the looser modern exports (MIPLIB) with
+//! one code path. Integer markers (`MARKER INTORG/INTEND`) are recognized so embedded integer
+//! columns parse, but integrality is dropped here — this crate solves the **LP relaxation**, so an
+//! integer column is just a bounded continuous column (REQ-MODEL-02 integrality lives in B&B).
+//!
+//! Implemented by `math-engineer` (issue #4, milestone 1). See
+//! `wiki/architecture/file-formats.md` and `wiki/requirements/models.md`.
+
+use std::collections::HashMap;
+
+use crate::model::{Lp, Sense};
+
+/// A problem with the MPS input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MpsError {
+    /// Human-readable description of what went wrong.
+    pub message: String,
+    /// 1-based source line, if known.
+    pub line: Option<usize>,
+}
+
+impl MpsError {
+    fn at(line: usize, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            line: Some(line),
+        }
+    }
+
+    fn bare(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            line: None,
+        }
+    }
+}
+
+impl std::fmt::Display for MpsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(n) => write!(f, "MPS parse error (line {n}): {}", self.message),
+            None => write!(f, "MPS parse error: {}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for MpsError {}
+
+/// Which section of the file the reader is currently inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    /// Before any section header (only `NAME` is expected here).
+    Top,
+    /// Inside an `OBJSENSE` block, expecting a `MAXIMIZE`/`MINIMIZE` data line.
+    ObjSense,
+    Rows,
+    Columns,
+    Rhs,
+    Ranges,
+    Bounds,
+}
+
+/// The sense of a constraint row, before RHS/RANGES turn it into a `[lower, upper]` pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSense {
+    /// `L`: `Ax ≤ rhs`.
+    Le,
+    /// `G`: `Ax ≥ rhs`.
+    Ge,
+    /// `E`: `Ax = rhs`.
+    Eq,
+}
+
+/// One constraint row accumulated during parsing (the objective row is tracked separately).
+struct RowData {
+    name: String,
+    sense: RowSense,
+    /// RHS value (defaults to 0 when the row is absent from the `RHS` section).
+    rhs: f64,
+    /// Range value from the `RANGES` section, if any.
+    range: Option<f64>,
+}
+
+/// One variable column accumulated during parsing.
+struct ColData {
+    name: String,
+    /// Objective coefficient (coefficient in the objective `N` row).
+    obj: f64,
+    /// Sparse `(row, value)` entries against constraint rows, in insertion order.
+    entries: Vec<(usize, f64)>,
+    /// Lower bound; `None` until the `BOUNDS` section overrides the default.
+    lower: Option<f64>,
+    /// Upper bound; `None` until the `BOUNDS` section overrides the default.
+    upper: Option<f64>,
+    /// True once a `BOUNDS` record has touched this column (decides the default lower bound).
+    bounded: bool,
+}
+
+/// Parse the text of an MPS file into an [`Lp`].
+///
+/// The model is returned in [`Sense::Minimize`] by default (the Netlib/MIPLIB convention). An
+/// `OBJSENSE` section overrides it: both the bare-header-then-data-line form and the inline
+/// `OBJSENSE MAXIMIZE` form are accepted, with `MAX`/`MIN` as aliases of `MAXIMIZE`/`MINIMIZE`
+/// (all case-insensitive). The objective `N` row is read as-is; the objective constant is the
+/// **negated** RHS of the objective row, matching the standard MPS reading `obj = cᵀx − rhs_obj`.
+///
+/// # Errors
+/// Returns [`MpsError`] if the file is malformed (unknown section, bad numeric field, reference
+/// to an undeclared row/column, …).
+pub fn parse_mps(text: &str) -> Result<Lp, MpsError> {
+    let mut p = Parser::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        p.line_no = idx + 1;
+        p.feed(raw_line)?;
+    }
+    p.finish()
+}
+
+/// Mutable parsing state threaded through the file line by line.
+struct Parser {
+    line_no: usize,
+    section: Section,
+    name: String,
+
+    /// Optimization sense, set by an `OBJSENSE` section/inline keyword (default minimize).
+    sense: Sense,
+
+    /// Name of the objective `N` row (the first `N` row seen).
+    obj_row: Option<String>,
+    /// Objective constant (negated RHS of the objective row).
+    obj_offset: f64,
+
+    /// Constraint rows in declaration order.
+    rows: Vec<RowData>,
+    /// Row name → index into `rows`.
+    row_index: HashMap<String, usize>,
+    /// Free `N` rows other than the objective — recorded so references resolve but discarded.
+    free_rows: std::collections::HashSet<String>,
+
+    /// Columns in first-seen order.
+    cols: Vec<ColData>,
+    /// Column name → index into `cols`.
+    col_index: HashMap<String, usize>,
+    /// The most recently extended column (COLUMNS records often omit re-declaring the name).
+    last_col: Option<usize>,
+
+    /// Whether we are inside an `INTORG`/`INTEND` integer marker block.
+    in_integer_block: bool,
+}
+
+impl Parser {
+    fn new() -> Self {
+        Self {
+            line_no: 0,
+            section: Section::Top,
+            name: String::new(),
+            sense: Sense::Minimize,
+            obj_row: None,
+            obj_offset: 0.0,
+            rows: Vec::new(),
+            row_index: HashMap::new(),
+            free_rows: std::collections::HashSet::new(),
+            cols: Vec::new(),
+            col_index: HashMap::new(),
+            last_col: None,
+            in_integer_block: false,
+        }
+    }
+
+    /// Process one physical line of the file.
+    fn feed(&mut self, raw: &str) -> Result<(), MpsError> {
+        // Comment lines start with `*`; blank lines are skipped.
+        let line = raw;
+        if line.trim_start().starts_with('*') {
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+
+        // A section header begins in column 1 (no leading whitespace); data records are indented.
+        let is_header = !line.starts_with([' ', '\t']);
+        if is_header {
+            return self.feed_header(line);
+        }
+
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        match self.section {
+            Section::Top => Err(MpsError::at(
+                self.line_no,
+                "data record before any section header",
+            )),
+            Section::ObjSense => self.feed_objsense(&tokens),
+            Section::Rows => self.feed_row(&tokens),
+            Section::Columns => self.feed_column(&tokens),
+            Section::Rhs => self.feed_rhs(&tokens),
+            Section::Ranges => self.feed_ranges(&tokens),
+            Section::Bounds => self.feed_bounds(&tokens),
+        }
+    }
+
+    /// Handle a section-header line.
+    fn feed_header(&mut self, line: &str) -> Result<(), MpsError> {
+        let mut tokens = line.split_whitespace();
+        let kw = tokens.next().unwrap_or("");
+        match kw {
+            "NAME" => {
+                self.name = tokens.next().unwrap_or("").to_string();
+                self.section = Section::Top;
+            }
+            "ROWS" => self.section = Section::Rows,
+            "COLUMNS" => self.section = Section::Columns,
+            "RHS" => self.section = Section::Rhs,
+            "RANGES" => self.section = Section::Ranges,
+            "BOUNDS" => self.section = Section::Bounds,
+            "OBJSENSE" => {
+                // Two forms: inline `OBJSENSE MAXIMIZE` on the header line, or a bare `OBJSENSE`
+                // header followed by an indented `MAXIMIZE`/`MINIMIZE` data line. Read the inline
+                // keyword if present; otherwise enter the section and wait for the data line.
+                match tokens.next() {
+                    Some(word) => {
+                        self.set_objsense(word)?;
+                        self.section = Section::Top;
+                    }
+                    None => self.section = Section::ObjSense,
+                }
+            }
+            "ENDATA" => self.section = Section::Top,
+            other => {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("unknown section header `{other}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// An `OBJSENSE` data line: a single `MAXIMIZE`/`MINIMIZE` (or `MAX`/`MIN`) keyword.
+    fn feed_objsense(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        self.set_objsense(tokens[0])?;
+        // OBJSENSE holds exactly one keyword; the next header ends the block.
+        Ok(())
+    }
+
+    /// Set the optimization sense from an `OBJSENSE` keyword (case-insensitive).
+    fn set_objsense(&mut self, word: &str) -> Result<(), MpsError> {
+        match word.to_ascii_uppercase().as_str() {
+            "MAX" | "MAXIMIZE" => self.sense = Sense::Maximize,
+            "MIN" | "MINIMIZE" => self.sense = Sense::Minimize,
+            other => {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("unknown OBJSENSE `{other}` (expected MAXIMIZE/MINIMIZE)"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `ROWS` record: `<sense> <row-name>`.
+    fn feed_row(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        if tokens.len() < 2 {
+            return Err(MpsError::at(
+                self.line_no,
+                "ROWS record needs <sense> <name>",
+            ));
+        }
+        let sense = tokens[0];
+        let name = tokens[1].to_string();
+        match sense {
+            "N" => {
+                // First N row is the objective; later N rows are free rows (ignored).
+                if self.obj_row.is_none() {
+                    self.obj_row = Some(name);
+                } else {
+                    self.free_rows.insert(name);
+                }
+            }
+            "L" | "G" | "E" => {
+                let row_sense = match sense {
+                    "L" => RowSense::Le,
+                    "G" => RowSense::Ge,
+                    _ => RowSense::Eq,
+                };
+                if self.row_index.contains_key(&name) || self.free_rows.contains(&name) {
+                    return Err(MpsError::at(
+                        self.line_no,
+                        format!("duplicate row name `{name}`"),
+                    ));
+                }
+                let idx = self.rows.len();
+                self.row_index.insert(name.clone(), idx);
+                self.rows.push(RowData {
+                    name,
+                    sense: row_sense,
+                    rhs: 0.0,
+                    range: None,
+                });
+            }
+            other => {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("unknown row sense `{other}` (expected N/L/G/E)"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `COLUMNS` record: `<col> <row> <val> [<row> <val>]`, or an integer marker line.
+    fn feed_column(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        // Integer markers: `<marker-name> 'MARKER' 'INTORG'|'INTEND'`.
+        if tokens.iter().any(|t| t.trim_matches('\'') == "MARKER") {
+            if tokens.iter().any(|t| t.trim_matches('\'') == "INTORG") {
+                self.in_integer_block = true;
+            } else if tokens.iter().any(|t| t.trim_matches('\'') == "INTEND") {
+                self.in_integer_block = false;
+            }
+            return Ok(());
+        }
+
+        // A record may omit the column name to continue the previous column. We require a name on
+        // the first record (the common, unambiguous case the test instances use).
+        let (col_name, rest) = (tokens[0], &tokens[1..]);
+        if !rest.len().is_multiple_of(2) || rest.is_empty() {
+            return Err(MpsError::at(
+                self.line_no,
+                "COLUMNS record needs <col> followed by <row> <value> pairs",
+            ));
+        }
+
+        let col_idx = self.ensure_col(col_name);
+        self.last_col = Some(col_idx);
+
+        let mut i = 0;
+        while i < rest.len() {
+            let row_name = rest[i];
+            let value = parse_num(rest[i + 1], self.line_no)?;
+            i += 2;
+
+            if Some(row_name) == self.obj_row.as_deref() {
+                self.cols[col_idx].obj += value;
+            } else if self.free_rows.contains(row_name) {
+                // Reference to a free (ignored) N row — silently drop the coefficient.
+            } else if let Some(&ridx) = self.row_index.get(row_name) {
+                self.cols[col_idx].entries.push((ridx, value));
+            } else {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("column `{col_name}` references undeclared row `{row_name}`"),
+                ));
+            }
+        }
+        // Integrality is intentionally dropped (LP relaxation); `in_integer_block` only gates the
+        // default bounds question, handled at finalize via `bounded`/defaults.
+        let _ = self.in_integer_block;
+        Ok(())
+    }
+
+    /// An `RHS` record: `<rhs-name> <row> <val> [<row> <val>]`. The RHS set name is ignored.
+    fn feed_rhs(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        let pairs = skip_set_name(tokens);
+        if !pairs.len().is_multiple_of(2) || pairs.is_empty() {
+            return Err(MpsError::at(
+                self.line_no,
+                "RHS record needs [<set>] then <row> <value> pairs",
+            ));
+        }
+        let mut i = 0;
+        while i < pairs.len() {
+            let row_name = pairs[i];
+            let value = parse_num(pairs[i + 1], self.line_no)?;
+            i += 2;
+
+            if Some(row_name) == self.obj_row.as_deref() {
+                // RHS on the objective row is the negated objective constant: obj = cᵀx − rhs.
+                self.obj_offset = -value;
+            } else if self.free_rows.contains(row_name) {
+                // RHS on a free row is meaningless here.
+            } else if let Some(&ridx) = self.row_index.get(row_name) {
+                self.rows[ridx].rhs = value;
+            } else {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("RHS references undeclared row `{row_name}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `RANGES` record: `<set> <row> <val> [<row> <val>]`. The set name is ignored.
+    fn feed_ranges(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        let pairs = skip_set_name(tokens);
+        if !pairs.len().is_multiple_of(2) || pairs.is_empty() {
+            return Err(MpsError::at(
+                self.line_no,
+                "RANGES record needs [<set>] then <row> <value> pairs",
+            ));
+        }
+        let mut i = 0;
+        while i < pairs.len() {
+            let row_name = pairs[i];
+            let value = parse_num(pairs[i + 1], self.line_no)?;
+            i += 2;
+            if let Some(&ridx) = self.row_index.get(row_name) {
+                self.rows[ridx].range = Some(value);
+            } else if Some(row_name) == self.obj_row.as_deref() || self.free_rows.contains(row_name)
+            {
+                // RANGES on an N row is undefined; ignore.
+            } else {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("RANGES references undeclared row `{row_name}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `BOUNDS` record: `<type> <set> <col> [<value>]`. The bound set name is ignored.
+    fn feed_bounds(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        if tokens.len() < 3 {
+            return Err(MpsError::at(
+                self.line_no,
+                "BOUNDS record needs <type> <set> <col> [<value>]",
+            ));
+        }
+        let btype = tokens[0];
+        let col_name = tokens[2];
+        let col_idx = *self.col_index.get(col_name).ok_or_else(|| {
+            MpsError::at(
+                self.line_no,
+                format!("BOUNDS references undeclared column `{col_name}`"),
+            )
+        })?;
+
+        // Bound types that carry a numeric value need a 4th token.
+        let value = || -> Result<f64, MpsError> {
+            let t = tokens.get(3).ok_or_else(|| {
+                MpsError::at(self.line_no, format!("bound type `{btype}` needs a value"))
+            })?;
+            parse_num(t, self.line_no)
+        };
+
+        let col = &mut self.cols[col_idx];
+        col.bounded = true;
+        match btype {
+            "UP" => {
+                let v = value()?;
+                col.upper = Some(v);
+                // Classic MPS rule: a negative UP on a variable with no explicit lower bound
+                // makes the lower bound −∞ (the variable was implicitly [0, +inf)).
+                if v < 0.0 && col.lower.is_none() {
+                    col.lower = Some(f64::NEG_INFINITY);
+                }
+            }
+            "LO" => col.lower = Some(value()?),
+            "FX" => {
+                let v = value()?;
+                col.lower = Some(v);
+                col.upper = Some(v);
+            }
+            "FR" => {
+                col.lower = Some(f64::NEG_INFINITY);
+                col.upper = Some(f64::INFINITY);
+            }
+            "MI" => col.lower = Some(f64::NEG_INFINITY),
+            "PL" => col.upper = Some(f64::INFINITY),
+            "BV" => {
+                col.lower = Some(0.0);
+                col.upper = Some(1.0);
+            }
+            // Integer-typed bounds: same numeric effect for the LP relaxation.
+            "UI" => col.upper = Some(value()?),
+            "LI" => col.lower = Some(value()?),
+            other => {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("unknown bound type `{other}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Look up or create a column by name, preserving first-seen order.
+    fn ensure_col(&mut self, name: &str) -> usize {
+        if let Some(&idx) = self.col_index.get(name) {
+            return idx;
+        }
+        let idx = self.cols.len();
+        self.col_index.insert(name.to_string(), idx);
+        self.cols.push(ColData {
+            name: name.to_string(),
+            obj: 0.0,
+            entries: Vec::new(),
+            lower: None,
+            upper: None,
+            bounded: false,
+        });
+        idx
+    }
+
+    /// Materialize the accumulated state into an [`Lp`] in CSC form.
+    fn finish(self) -> Result<Lp, MpsError> {
+        if self.rows.is_empty() && self.cols.is_empty() {
+            return Err(MpsError::bare("empty model (no rows or columns)"));
+        }
+
+        let m = self.rows.len();
+        let n = self.cols.len();
+
+        // Row bounds from sense + rhs + range.
+        let mut row_lower = vec![0.0; m];
+        let mut row_upper = vec![0.0; m];
+        let mut row_names = Vec::with_capacity(m);
+        for (i, row) in self.rows.iter().enumerate() {
+            let (lo, hi) = row_bounds(row);
+            row_lower[i] = lo;
+            row_upper[i] = hi;
+            row_names.push(row.name.clone());
+        }
+
+        // Columns → CSC, objective, bounds, names.
+        let mut obj = Vec::with_capacity(n);
+        let mut col_lower = Vec::with_capacity(n);
+        let mut col_upper = Vec::with_capacity(n);
+        let mut col_names = Vec::with_capacity(n);
+        let mut col_ptr = Vec::with_capacity(n + 1);
+        let mut row_idx = Vec::new();
+        let mut val = Vec::new();
+
+        col_ptr.push(0);
+        for col in &self.cols {
+            obj.push(col.obj);
+            let (lo, hi) = col_bounds(col);
+            col_lower.push(lo);
+            col_upper.push(hi);
+            col_names.push(col.name.clone());
+            for &(r, v) in &col.entries {
+                row_idx.push(r);
+                val.push(v);
+            }
+            col_ptr.push(row_idx.len());
+        }
+
+        Ok(Lp {
+            name: self.name,
+            sense: self.sense,
+            obj,
+            obj_offset: self.obj_offset,
+            col_ptr,
+            row_idx,
+            val,
+            col_lower,
+            col_upper,
+            row_lower,
+            row_upper,
+            col_names,
+            row_names,
+        })
+    }
+}
+
+/// Convert a row's sense + RHS + optional range into a `[lower, upper]` pair.
+///
+/// Without a range:
+/// - `L`: `(-∞, rhs]`
+/// - `G`: `[rhs, +∞)`
+/// - `E`: `[rhs, rhs]`
+///
+/// With a range value `r` (standard MPS semantics):
+/// - `L`: `[rhs − |r|, rhs]`
+/// - `G`: `[rhs, rhs + |r|]`
+/// - `E`, `r ≥ 0`: `[rhs, rhs + r]`
+/// - `E`, `r < 0`: `[rhs + r, rhs]`
+fn row_bounds(row: &RowData) -> (f64, f64) {
+    let rhs = row.rhs;
+    match (row.sense, row.range) {
+        (RowSense::Le, None) => (f64::NEG_INFINITY, rhs),
+        (RowSense::Ge, None) => (rhs, f64::INFINITY),
+        (RowSense::Eq, None) => (rhs, rhs),
+        (RowSense::Le, Some(r)) => (rhs - r.abs(), rhs),
+        (RowSense::Ge, Some(r)) => (rhs, rhs + r.abs()),
+        (RowSense::Eq, Some(r)) => {
+            if r >= 0.0 {
+                (rhs, rhs + r)
+            } else {
+                (rhs + r, rhs)
+            }
+        }
+    }
+}
+
+/// Resolve a column's `[lower, upper]` from its (possibly partial) `BOUNDS` data.
+///
+/// Default is `[0, +∞)`. If `BOUNDS` set an upper but no lower, the lower stays `0` (unless the
+/// negative-`UP` rule already pushed it to `−∞`). An untouched column is `[0, +∞)`.
+fn col_bounds(col: &ColData) -> (f64, f64) {
+    let lower = col.lower.unwrap_or(0.0);
+    let upper = col.upper.unwrap_or(f64::INFINITY);
+    (lower, upper)
+}
+
+/// Parse a numeric field, attaching the source line on failure.
+fn parse_num(tok: &str, line: usize) -> Result<f64, MpsError> {
+    tok.parse::<f64>()
+        .map_err(|_| MpsError::at(line, format!("invalid numeric field `{tok}`")))
+}
+
+/// RHS/RANGES records optionally lead with a set name. We always ignore the set name; the columns
+/// that matter are the `<row> <value>` pairs. Heuristic: if the token count after dropping the
+/// first token is even, the first token was a set name; otherwise the record began with a row.
+///
+/// In practice every instance we target carries the set name, so we drop the first token whenever
+/// doing so yields an even number of remaining tokens (the pair structure), and otherwise keep all.
+fn skip_set_name<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
+    if tokens.len().is_multiple_of(2) {
+        // Even count: no set name, just pairs.
+        tokens
+    } else {
+        // Odd count: a leading set name + pairs.
+        &tokens[1..]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small, self-contained model exercising N/L/G/E rows, RHS, and a couple of bound types.
+    const TINY: &str = "\
+NAME          TINY
+ROWS
+ N  COST
+ L  C1
+ G  C2
+ E  C3
+COLUMNS
+    X1        COST           1.0   C1             1.0
+    X1        C2             1.0   C3             1.0
+    X2        COST           2.0   C1             1.0
+    X2        C3             1.0
+RHS
+    RHS       C1            10.0   C2             2.0
+    RHS       C3             5.0
+BOUNDS
+ UP BND       X1             8.0
+ FR BND       X2
+ENDATA
+";
+
+    #[test]
+    fn parses_dimensions_and_objective() {
+        let lp = parse_mps(TINY).expect("parse");
+        assert_eq!(lp.name, "TINY");
+        assert_eq!(lp.num_rows(), 3);
+        assert_eq!(lp.num_cols(), 2);
+        assert_eq!(lp.obj, vec![1.0, 2.0]);
+        assert_eq!(lp.obj_offset, 0.0);
+    }
+
+    #[test]
+    fn row_senses_become_two_sided_bounds() {
+        let lp = parse_mps(TINY).expect("parse");
+        // C1 is L with rhs 10 -> (-inf, 10]
+        assert_eq!(lp.row_lower[0], f64::NEG_INFINITY);
+        assert_eq!(lp.row_upper[0], 10.0);
+        // C2 is G with rhs 2 -> [2, +inf)
+        assert_eq!(lp.row_lower[1], 2.0);
+        assert_eq!(lp.row_upper[1], f64::INFINITY);
+        // C3 is E with rhs 5 -> [5, 5]
+        assert_eq!(lp.row_lower[2], 5.0);
+        assert_eq!(lp.row_upper[2], 5.0);
+    }
+
+    #[test]
+    fn bounds_default_and_override() {
+        let lp = parse_mps(TINY).expect("parse");
+        // X1: default lower 0, UP sets upper 8.
+        assert_eq!(lp.col_lower[0], 0.0);
+        assert_eq!(lp.col_upper[0], 8.0);
+        // X2: FR -> free.
+        assert_eq!(lp.col_lower[1], f64::NEG_INFINITY);
+        assert_eq!(lp.col_upper[1], f64::INFINITY);
+    }
+
+    #[test]
+    fn csc_layout_is_consistent() {
+        let lp = parse_mps(TINY).expect("parse");
+        // X1 hits C1,C2,C3 (3 entries); X2 hits C1,C3 (2 entries). COST is not a constraint row.
+        assert_eq!(lp.col_ptr, vec![0, 3, 5]);
+        assert_eq!(lp.nnz(), 5);
+        // Column 0 (X1): rows 0,1,2 with value 1.
+        assert_eq!(&lp.row_idx[0..3], &[0, 1, 2]);
+        assert_eq!(&lp.val[0..3], &[1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn objective_constant_is_negated_rhs() {
+        let src = "\
+NAME          OFF
+ROWS
+ N  COST
+ G  C1
+COLUMNS
+    X1        COST           1.0   C1             1.0
+RHS
+    RHS       C1             1.0   COST           7.0
+ENDATA
+";
+        let lp = parse_mps(src).expect("parse");
+        assert_eq!(lp.obj_offset, -7.0);
+    }
+
+    #[test]
+    fn ranges_make_rows_two_sided() {
+        let src = "\
+NAME          RNG
+ROWS
+ N  COST
+ L  C1
+ G  C2
+ E  C3
+COLUMNS
+    X1        COST           1.0   C1             1.0
+    X1        C2             1.0   C3             1.0
+RHS
+    RHS       C1            10.0   C2             2.0
+    RHS       C3             5.0
+RANGES
+    RNG       C1             4.0   C2             3.0
+    RNG       C3             2.0
+ENDATA
+";
+        let lp = parse_mps(src).expect("parse");
+        // L with range 4: [10-4, 10] = [6, 10].
+        assert_eq!((lp.row_lower[0], lp.row_upper[0]), (6.0, 10.0));
+        // G with range 3: [2, 2+3] = [2, 5].
+        assert_eq!((lp.row_lower[1], lp.row_upper[1]), (2.0, 5.0));
+        // E with range +2: [5, 5+2] = [5, 7].
+        assert_eq!((lp.row_lower[2], lp.row_upper[2]), (5.0, 7.0));
+    }
+
+    #[test]
+    fn objsense_section_sets_maximize() {
+        // Bare `OBJSENSE` header followed by an indented `MAXIMIZE` data line.
+        let src = "\
+NAME          MAX
+OBJSENSE
+    MAXIMIZE
+ROWS
+ N  COST
+ L  C1
+COLUMNS
+    X1        COST           1.0   C1             1.0
+RHS
+    RHS       C1             4.0
+ENDATA
+";
+        let lp = parse_mps(src).expect("parse");
+        assert_eq!(lp.sense, Sense::Maximize);
+    }
+
+    #[test]
+    fn objsense_inline_keyword_sets_maximize() {
+        // Inline `OBJSENSE MAX` on the header line (the looser modern form).
+        let src = "\
+NAME          MAX
+OBJSENSE MAX
+ROWS
+ N  COST
+ L  C1
+COLUMNS
+    X1        COST           1.0   C1             1.0
+RHS
+    RHS       C1             4.0
+ENDATA
+";
+        let lp = parse_mps(src).expect("parse");
+        assert_eq!(lp.sense, Sense::Maximize);
+    }
+
+    #[test]
+    fn default_sense_is_minimize() {
+        let lp = parse_mps(TINY).expect("parse");
+        assert_eq!(lp.sense, Sense::Minimize);
+    }
+
+    #[test]
+    fn unknown_row_reference_errors() {
+        let src = "\
+NAME          BAD
+ROWS
+ N  COST
+ L  C1
+COLUMNS
+    X1        COST           1.0   NOPE           1.0
+ENDATA
+";
+        let err = parse_mps(src).unwrap_err();
+        assert!(err.message.contains("NOPE"), "got: {}", err.message);
+    }
+}
