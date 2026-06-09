@@ -37,7 +37,7 @@ pub use presolve::{
     DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStatus, Presolver, Reductions,
 };
 pub use pricing::{Dantzig, Devex, Pricing};
-pub use ratio_test::{RatioTest, Standard};
+pub use ratio_test::{Harris, RatioTest, Standard};
 pub use simplex::{Options, solve, solve_with, solve_with_pricing, solve_with_ratio_test};
 pub use solution::{Solution, Status};
 

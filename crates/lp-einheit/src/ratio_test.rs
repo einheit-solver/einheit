@@ -9,15 +9,22 @@
 //!
 //! The driver depends on the [`RatioTest`] trait, not a fixed rule, and is **statically dispatched**
 //! over it on the hot path (ADR 0002, zero-cost), mirroring the [`Pricing`](crate::pricing::Pricing)
-//! seam (Dantzig/Devex). The baseline rule ships:
+//! seam (Dantzig/Devex). Two rules ship:
 //!
 //! - [`Standard`] — exact minimum ratio with a **largest-pivot tiebreak**: pass 1 finds the minimum
 //!   blocking step `t_max`; pass 2 picks, among the rows tied within a tiny relative slack of
 //!   `t_max`, the one with the biggest `|α_i|`. This is the prior milestone 1–3 behaviour, now
 //!   behind the seam, and the correctness **oracle** (any min-ratio row is a valid leave, so the
-//!   tiebreak never changes the optimum). The [Harris two-pass test] lands on top of this seam.
-//!
-//! [Harris two-pass test]: https://github.com/Dniskk/einheit/issues/16
+//!   tiebreak never changes the optimum). The **compiled default** (ADR 0003: no default change
+//!   without a measured win — [`Harris`] is iteration-flat on our current tier, so it stays opt-in).
+//! - [`Harris`] — the **Harris two-pass** test (Harris 1973). Pass 1 finds the largest step
+//!   admissible when every bound is **expanded** by the feasibility tolerance; pass 2 picks, among
+//!   the rows whose *true* breakpoint is `≤ θ_relax`, the largest `|α_i|`. Trading a
+//!   tolerance-sized bound violation for a bigger pivot lets the method step *through*
+//!   near-degenerate vertices — a correct, stable foundation. Selectable via
+//!   [`solve_with_ratio_test`](crate::simplex::solve_with_ratio_test); the larger-than-feasibility
+//!   expansion that turns it into a real iteration lever is the EXPAND scheme (a separate,
+//!   numerics-policy change tracked off this seam).
 //!
 //! ## Semantics, not policy
 //!
@@ -193,6 +200,117 @@ fn largest_pivot_within(view: &RatioView, t_max: f64, slack: f64) -> Option<(usi
     leave
 }
 
+// ---------------------------------------------------------------------------------------------
+// Harris — two-pass: expanded-tolerance relaxed pass, then largest-pivot tight pass.
+// ---------------------------------------------------------------------------------------------
+
+/// The **Harris two-pass ratio test** (Harris 1973). Selectable behind the seam; [`Standard`] is the
+/// compiled default (ADR 0003 — Harris is iteration-flat on our current tier, so no default change
+/// without a measured win).
+///
+/// Pass 1 (**relaxed**): expand every basic variable's bound *outward* by the feasibility tolerance
+/// and find the largest step `θ_relax` any row then allows. This is deliberately a touch farther
+/// than the exact minimum ratio, so it admits a *wider* set of candidate rows.
+///
+/// Pass 2 (**tight**): among the rows whose *true* (unexpanded) breakpoint is `≤ θ_relax`, pick the
+/// one with the largest pivot magnitude `|α_i|`, and take *its* true step. Trading a
+/// tolerance-sized bound violation for a bigger pivot avoids unstable tiny pivots and lets the
+/// method step through near-degenerate vertices in one go — fewer, better-conditioned pivots
+/// (ratio-test-techniques, numerical-stability).
+///
+/// A row is admitted to either pass only when its motion rate clears the feasibility tolerance
+/// (`|−dir·α_i| > ε_feas`), and `|dir| = 1`, so every candidate already has `|α_i| > ε_feas` — the
+/// feasibility scale *is* the pivot floor here, and a separate `min_pivot` would be dead weight. A
+/// degenerately small pivot that still clears it is caught downstream by the driver's
+/// residual-triggered refactorize and Bland anti-cycling fallback (like [`Devex`](crate::pricing::Devex)
+/// approximation).
+///
+/// Note: the relaxation here equals `ε_feas`, which keeps the returned solution feasible to within
+/// `ε_feas` but only opens a narrow candidate window — on our current tier this is iteration-flat
+/// versus [`Standard`]'s tiebreak. The larger-than-feasibility expansion (plus a bounded feasibility
+/// shift) that makes Harris a real iteration lever is the EXPAND scheme, a separate numerics-policy
+/// change that plugs into this same seam.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Harris;
+
+impl Harris {
+    /// A fresh Harris ratio test.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl RatioTest for Harris {
+    fn choose(&self, view: &RatioView) -> RatioOutcome {
+        let feas = view.feas_tol;
+
+        // Pass 1 (relaxed): largest step allowed when every bound is expanded outward by `feas`.
+        // The entering variable's own bound flip still caps the step (it is exact, not relaxed).
+        let mut theta_relax = view.entering_flip;
+        for i in 0..view.col.len() {
+            let delta = view.delta(i);
+            if delta.abs() <= feas {
+                continue;
+            }
+            let Some((bound, at)) = target_bound(view, i) else {
+                continue;
+            };
+            // Expand the blocking bound outward by `feas`: upper bounds move up, lower bounds down,
+            // so the relaxed breakpoint is slightly farther than the true one.
+            let relaxed = match at {
+                LeaveAt::Upper => bound + feas,
+                LeaveAt::Lower => bound - feas,
+            };
+            let t = ((relaxed - view.basic_value[i]) / delta).max(0.0);
+            if t < theta_relax {
+                theta_relax = t;
+            }
+        }
+
+        if !theta_relax.is_finite() {
+            return RatioOutcome::Unbounded;
+        }
+
+        // If the entering variable's bound flip binds within the relaxed step, q flips bounds — no
+        // basis change. (`Standard` uses a tie slack here; for Harris the relaxed θ already absorbs
+        // the tolerance, so a direct comparison suffices.)
+        if view.entering_flip <= theta_relax {
+            return RatioOutcome::Step {
+                t: theta_relax,
+                leave: None,
+            };
+        }
+
+        // Pass 2 (tight): among rows whose *true* breakpoint is ≤ θ_relax, leave on the largest
+        // pivot and take *that* row's true step. The motion guard already excludes near-zero pivots,
+        // so the largest blocker is always a sound leave; we never fabricate a bound flip here.
+        let mut leave: Option<(usize, f64, LeaveAt)> = None;
+        let mut best_pivot = 0.0_f64;
+        let mut chosen_t = theta_relax;
+        for i in 0..view.col.len() {
+            let delta = view.delta(i);
+            if delta.abs() <= feas {
+                continue;
+            }
+            let Some((bound, at)) = target_bound(view, i) else {
+                continue;
+            };
+            let t_true = ((bound - view.basic_value[i]) / delta).max(0.0);
+            if t_true <= theta_relax && view.col[i].abs() > best_pivot {
+                best_pivot = view.col[i].abs();
+                leave = Some((i, view.col[i], at));
+                chosen_t = t_true;
+            }
+        }
+
+        // `leave` is `None` only if no basic row blocks within θ_relax — impossible here, since the
+        // entering flip didn't bind (checked above) so some basic row set θ_relax. The chosen true
+        // step is ≤ θ_relax and ≥ 0, so feasibility holds within `feas`.
+        RatioOutcome::Step { t: chosen_t, leave }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +431,95 @@ mod tests {
             }
             other => panic!("expected a step, got {other:?}"),
         }
+    }
+
+    // --- Harris ----------------------------------------------------------------------------
+
+    impl RatioOutcome {
+        /// The leaving basis row, or `None` for unbounded / bound-flip. Test convenience.
+        fn leave_row(&self) -> Option<usize> {
+            match self {
+                RatioOutcome::Step { leave, .. } => leave.map(|l| l.0),
+                RatioOutcome::Unbounded => None,
+            }
+        }
+    }
+
+    #[test]
+    fn harris_unbounded_when_no_row_blocks() {
+        let col = [-1.0, -2.0];
+        let v = view(&col, &[0.0, 0.0], &[0.0, 0.0], &[INF, INF], INF);
+        assert_eq!(Harris::new().choose(&v), RatioOutcome::Unbounded);
+    }
+
+    #[test]
+    fn harris_matches_standard_on_a_clean_min_ratio() {
+        // No degeneracy: row 0 is the unique min-ratio with the bigger pivot too, so the relaxed
+        // window changes nothing — Harris and Standard agree on row 0 and the same step.
+        let col = [-2.0, -1.0];
+        let value = [0.0, 0.0];
+        let lower = [0.0, 0.0];
+        let upper = [2.0, 5.0]; // row0: 2/2=1, row1: 5/1=5 — row 0 wins outright
+        let v = view(&col, &value, &lower, &upper, INF);
+        assert_eq!(Standard.choose(&v).leave_row(), Some(0));
+        assert_eq!(Harris::new().choose(&v).leave_row(), Some(0));
+    }
+
+    #[test]
+    fn harris_admits_a_larger_pivot_beyond_standards_tie_slack() {
+        // Row 0 is the exact min-ratio with a *tiny* pivot (1e-3) ⇒ t0 = 1e-3/1e-3 = 1. Row 1's
+        // true breakpoint sits beyond row 0 — and beyond Standard's TIE_TOL (≈2e-9) slack, so the
+        // exact min-ratio rule pivots on the tiny element — yet within Harris's feasibility-relaxed
+        // window (which, through the tiny row-0 pivot, widens by feas/1e-3 = 1e-4). Harris must
+        // reach the big pivot in row 1. This is the whole point of the relaxed pass.
+        let big = 1000.0;
+        let col = [-1e-3, -big];
+        let value = [0.0, 0.0];
+        let lower = [0.0, 0.0];
+        // row1's true t = 1 + 1e-6: past Standard's 2e-9 tie, well within Harris's 1e-4 window.
+        let t1 = 1.0 + 1e-6;
+        let upper = [1e-3, t1 * big];
+        let v = view(&col, &value, &lower, &upper, INF);
+        assert_eq!(
+            Standard.choose(&v).leave_row(),
+            Some(0),
+            "Standard pins the tiny-pivot exact min-ratio row"
+        );
+        assert_eq!(
+            Harris::new().choose(&v).leave_row(),
+            Some(1),
+            "Harris reaches the larger pivot inside the relaxed window"
+        );
+    }
+
+    #[test]
+    fn harris_entering_bound_flip_binds_first_is_a_no_pivot_flip() {
+        // A basic row blocks at t=5, the entering variable flips at t=2 first. Harris reports a
+        // bound flip at t=2 (no leaving row), same as Standard.
+        let col = [-1.0];
+        let value = [0.0];
+        let lower = [0.0];
+        let upper = [5.0];
+        let v = view(&col, &value, &lower, &upper, 2.0);
+        match Harris::new().choose(&v) {
+            RatioOutcome::Step { t, leave } => {
+                assert!((t - 2.0).abs() < 1e-12, "flip caps the step at 2, got {t}");
+                assert!(leave.is_none(), "a bound flip has no leaving row");
+            }
+            other => panic!("expected a bound-flip step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn harris_sub_feasibility_pivot_is_non_blocking() {
+        // A pivot below the feasibility scale can't block — Harris, like Standard, treats it as
+        // non-blocking (here: unbounded), so the feasibility scale is the effective pivot floor.
+        let tiny = 1e-12;
+        let col = [-tiny];
+        let value = [0.0];
+        let lower = [0.0];
+        let upper = [tiny];
+        let v = view(&col, &value, &lower, &upper, INF);
+        assert_eq!(Harris::new().choose(&v), RatioOutcome::Unbounded);
     }
 }
