@@ -70,6 +70,20 @@ pub struct SparseLu {
     /// Diagonal pivot value at step `k` (`u_rows[k]`'s entry at column-step `k`).
     diag: Vec<f64>,
 
+    // --- transpose adjacency for the hyper-sparse back-solves (column views) ---
+    // The forward solves walk the row views (`l_cols`/`u_rows`) directly: their fill propagates
+    // along the stored edge `k → step`, so a reachability DFS over the row view is correct. The
+    // **back** solves' fill propagates the other way (`step → k`), so they need the *transpose*
+    // (column) view — "which steps reference column-step `s`". We build these once after each
+    // refactorize (and never touch the Markowitz loop, which the perf pass owns). Only the structure
+    // is stored; the numeric values stay in the row views.
+    /// `u_col_adj[s]` = the steps `k` with `s ∈ u_rows[k]` (`s ≠ k`) — U's column view, the FTRAN
+    /// U-back-solve reachability graph (`s → k`).
+    u_col_adj: Vec<Vec<usize>>,
+    /// `l_col_adj[s]` = the steps `k` with `s ∈ l_cols[k]` — L's column view (Lᵀ super-diagonal), the
+    /// BTRAN Lᵀ-back-solve reachability graph (`s → k`).
+    l_col_adj: Vec<Vec<usize>>,
+
     /// Whether the LU arrays hold a complete factorization. `false` before the first refactorize
     /// or after one failed (a singular basis), so the solves never index a partial factorization.
     factorized: bool,
@@ -86,6 +100,112 @@ pub struct SparseLu {
     work: std::cell::RefCell<Vec<f64>>,
     /// Dense scratch for BTRAN's eta pre-pass, length `m`; reused so BTRAN never allocates.
     btran_tmp: std::cell::RefCell<Vec<f64>>,
+    /// Dense scratch for the hyper-sparse solves' scatter step, length `m`. Separate from `work`
+    /// (which the inner `lu_ftran`/`lu_btran` own) so the sparse entry can scatter without colliding
+    /// with the dense solve's own `RefCell` borrow.
+    sparse_work: std::cell::RefCell<Vec<f64>>,
+    /// Reusable dual-form scratch for the sparse BTRAN's eta pre-pass, sized `m` once. Reused (not
+    /// reallocated per call) so the hyper-sparse BTRAN's only `O(m)` cost — the dense seed buffer —
+    /// is paid once, not every solve.
+    btran_sparse_tmp: std::cell::RefCell<super::SparseVec>,
+    /// Per-position membership epoch for the sparse eta application, sized `m` once. Marks which
+    /// positions are already in the working vector's support so eta fill is pushed exactly once (a
+    /// position that cancels to zero then refills must not be double-listed). An epoch counter
+    /// avoids an `O(m)` reset between solves.
+    support_mark: std::cell::RefCell<SupportMark>,
+    /// Reachability scratch for the hyper-sparse (Gilbert–Peierls) solves, sized `m` once. Holds the
+    /// per-step marker, the DFS stack, and the topological-order output — see [`Reach`]. Behind a
+    /// `RefCell` so the `&self` sparse solves can borrow it mutably without an allocation per call.
+    reach: std::cell::RefCell<Reach>,
+}
+
+/// Workspace for the depth-first reachability used by the hyper-sparse triangular solves
+/// (Gilbert–Peierls). All three buffers are sized `m` once at construction and reused every solve;
+/// the marker is reset in `O(touched)` (only the steps a solve actually visits), never `O(m)`.
+struct Reach {
+    /// `marker[k] == epoch` iff step `k` has already been pushed in the current DFS. A monotone
+    /// epoch counter avoids an `O(m)` clear between solves: bumping `epoch` invalidates every old
+    /// mark at once.
+    marker: Vec<u32>,
+    /// Current DFS epoch. Bumped at the start of each reachability pass.
+    epoch: u32,
+    /// Explicit DFS stack of in-progress steps so the traversal is iterative (no recursion blowup on
+    /// deep factors). A node stays on the stack until all its children are explored, then moves to
+    /// `topo`.
+    stack: Vec<usize>,
+    /// Reachable steps the DFS found, in finish order. The numeric solve reorders them (ascending for
+    /// a forward solve, descending for a back solve) — see [`SparseLu::lu_ftran_sparse`] /
+    /// [`SparseLu::lu_btran_sparse`].
+    topo: Vec<usize>,
+}
+
+/// An `O(1)`-membership set over `0..m` with epoch invalidation — used by the sparse eta application
+/// to push each fill position into the support exactly once (no `O(m)` reset between solves).
+struct SupportMark {
+    mark: Vec<u32>,
+    epoch: u32,
+}
+
+impl SupportMark {
+    fn new(m: usize) -> Self {
+        Self {
+            mark: vec![0; m],
+            epoch: 0,
+        }
+    }
+    /// Start a fresh membership epoch (invalidates all prior marks; re-zeroes once on wraparound).
+    fn begin(&mut self) {
+        if self.epoch == u32::MAX {
+            self.mark.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+    }
+    /// Insert `i`; returns `true` if it was newly inserted (not already present this epoch).
+    #[inline]
+    fn insert(&mut self, i: usize) -> bool {
+        if self.mark[i] == self.epoch {
+            false
+        } else {
+            self.mark[i] = self.epoch;
+            true
+        }
+    }
+}
+
+impl Reach {
+    fn new(m: usize) -> Self {
+        Self {
+            marker: vec![0; m],
+            epoch: 0,
+            stack: Vec::new(),
+            topo: Vec::with_capacity(m),
+        }
+    }
+
+    /// Begin a new reachability pass: bump the epoch (invalidating all old marks) and empty the
+    /// output. Handles `epoch` wraparound by re-zeroing the markers the one time it laps `u32::MAX`.
+    fn begin(&mut self) {
+        self.topo.clear();
+        self.stack.clear();
+        if self.epoch == u32::MAX {
+            self.marker.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+    }
+
+    /// Whether step `k` has been visited in the current pass.
+    #[inline]
+    fn seen(&self, k: usize) -> bool {
+        self.marker[k] == self.epoch
+    }
+
+    /// Mark step `k` visited in the current pass.
+    #[inline]
+    fn mark(&mut self, k: usize) {
+        self.marker[k] = self.epoch;
+    }
 }
 
 impl SparseLu {
@@ -116,11 +236,17 @@ impl SparseLu {
             l_cols: Vec::new(),
             u_rows: Vec::new(),
             diag: Vec::new(),
+            u_col_adj: Vec::new(),
+            l_col_adj: Vec::new(),
             factorized: false,
             etas: Vec::new(),
             eta_budget: k.max(1),
             work: std::cell::RefCell::new(vec![0.0; m]),
             btran_tmp: std::cell::RefCell::new(vec![0.0; m]),
+            sparse_work: std::cell::RefCell::new(vec![0.0; m]),
+            btran_sparse_tmp: std::cell::RefCell::new(super::SparseVec::zeros(m)),
+            support_mark: std::cell::RefCell::new(SupportMark::new(m)),
+            reach: std::cell::RefCell::new(Reach::new(m)),
         }
     }
 
@@ -239,6 +365,242 @@ impl SparseLu {
         }
         y[eta.row] = acc * eta.inv_pivot;
     }
+
+    /// Apply the whole eta file forward to a dual-form `out` (FTRAN's post-LU pass), maintaining the
+    /// support: every position an eta fills from zero is pushed into `out.index` exactly once (the
+    /// `support_mark` set guards against double-listing a position that cancels to zero then refills).
+    /// The numeric per-entry arithmetic is identical to [`apply_eta_ftran`](Self::apply_eta_ftran).
+    fn apply_etas_ftran_sparse(&self, out: &mut super::SparseVec) {
+        if self.etas.is_empty() {
+            return;
+        }
+        let mut mark = self.support_mark.borrow_mut();
+        mark.begin();
+        for &i in &out.index {
+            mark.insert(i as usize);
+        }
+        for eta in &self.etas {
+            let r = eta.row;
+            let xr = out.values[r] * eta.inv_pivot;
+            out.values[r] = xr;
+            // `x[r]` is now (re)written; if it became nonzero and wasn't tracked, list it.
+            if xr != 0.0 && mark.insert(r) {
+                out.index.push(r as u32);
+            }
+            if xr != 0.0 {
+                for &(i, di) in &eta.col {
+                    if i != r {
+                        let was_zero = out.values[i] == 0.0;
+                        out.values[i] -= di * xr;
+                        // Push i only on a genuine zero→nonzero fill it isn't already tracking.
+                        if was_zero && out.values[i] != 0.0 && mark.insert(i) {
+                            out.index.push(i as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply one eta transposed to a dual-form `tmp` (BTRAN's pre-LU pass), maintaining the support.
+    /// `(E⁻¹)ᵀ` reads `tmp` over `eta.col` and writes only `tmp[r]`; the single write is the only
+    /// position whose support membership can change, so the bookkeeping is one `insert`. Mirrors
+    /// [`apply_eta_btran`](Self::apply_eta_btran) numerically. `mark` must already track `tmp`'s
+    /// current support (the caller seeds it once before the reversed eta loop).
+    fn apply_eta_btran_sparse(eta: &Eta, tmp: &mut super::SparseVec, mark: &mut SupportMark) {
+        let r = eta.row;
+        let mut acc = tmp.values[r];
+        for &(i, di) in &eta.col {
+            if i != r {
+                acc -= di * tmp.values[i];
+            }
+        }
+        let yr = acc * eta.inv_pivot;
+        tmp.values[r] = yr;
+        if yr != 0.0 && mark.insert(r) {
+            tmp.index.push(r as u32);
+        }
+    }
+
+    // --- hyper-sparse (Gilbert–Peierls reachability) triangular solves -------------------------
+    //
+    // The dense `lu_ftran`/`lu_btran` sweep all `m` steps. When the solution touches only `k ≪ m`
+    // steps (the hyper-sparse case — the Devex pivot row on `80bau3b`/`greenbea`), that is `O(m)`
+    // work for `O(k)` output. Gilbert–Peierls instead does a depth-first reachability pass from the
+    // RHS support to find exactly the steps that can be nonzero, then a numeric solve over only
+    // those. Work becomes `O(nnz touched)`. These produce the **same** values as the dense path up
+    // to floating-point reassociation (the equivalence gate's scale-relative tolerance, not
+    // bit-for-bit), since the per-step arithmetic is identical — only the dead steps are skipped.
+
+    /// Build the transpose (column) adjacency `u_col_adj` / `l_col_adj` from the step-indexed row
+    /// views. For U, `u_col_adj[s]` lists the steps `k` whose row references column-step `s` (an
+    /// off-diagonal `s ∈ u_rows[k]`); for L, `l_col_adj[s]` lists the steps `k` whose column lists
+    /// `s` as an eliminated row (`s ∈ l_cols[k]`). These are exactly the back-solve fill graphs
+    /// (`s → k`). Called once at the end of `refactorize`.
+    fn build_transpose_adj(&mut self) {
+        let m = self.m;
+        self.u_col_adj = vec![Vec::new(); m];
+        self.l_col_adj = vec![Vec::new(); m];
+        for k in 0..m {
+            for &(s, _) in &self.u_rows[k] {
+                if s != k {
+                    self.u_col_adj[s].push(k);
+                }
+            }
+            for &(s, _) in &self.l_cols[k] {
+                self.l_col_adj[s].push(k);
+            }
+        }
+    }
+
+    /// Depth-first reachability over a step graph whose children of step `k` are given by
+    /// `children(k)` (a callback yielding each successor step). Seeds the DFS from `seeds` and fills
+    /// `reach.topo` with the set of reachable steps (order unspecified — the numeric caller sorts).
+    fn reach_dfs(
+        reach: &mut Reach,
+        seeds: impl Iterator<Item = usize>,
+        children: impl Fn(usize, &mut dyn FnMut(usize)),
+    ) {
+        reach.begin();
+        for s in seeds {
+            if reach.seen(s) {
+                continue;
+            }
+            reach.mark(s);
+            reach.stack.push(s);
+            // Iterative DFS: collect children of the top frame, then descend the first unseen one.
+            while let Some(&node) = reach.stack.last() {
+                // Find the next unseen child of `node` not yet pushed.
+                let mut next: Option<usize> = None;
+                children(node, &mut |c| {
+                    if next.is_none() && !reach.seen(c) {
+                        next = Some(c);
+                    }
+                });
+                match next {
+                    Some(c) => {
+                        reach.mark(c);
+                        reach.stack.push(c);
+                    }
+                    None => {
+                        // No more unseen children: this node is fully explored. `last()` matched
+                        // above, so the stack is non-empty; pop is the same frame, `node`.
+                        reach.stack.pop();
+                        reach.topo.push(node);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sparse `(L U) z = rhs` (FTRAN's LU part), writing the step-indexed solution into `out` (length
+    /// `m`) and returning the support (the reachable steps). `out` must be zero on entry at every
+    /// position this returns; the caller zeroes only what it later reads. The seed support `rhs_steps`
+    /// is the RHS in **step space** (already permuted by `row_step`), with the values pre-scattered
+    /// into `out`.
+    fn lu_ftran_sparse(&self, out: &mut [f64], rhs_steps: &[usize], support: &mut Vec<usize>) {
+        let mut reach = self.reach.borrow_mut();
+
+        // --- L forward solve: y[step] -= mult·y[k] for (step,mult) in l_cols[k]. Reachable set over
+        // edges k→step. ---
+        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
+            for &(step, _) in &self.l_cols[k] {
+                push(step);
+            }
+        });
+        // Process in ascending step order (a valid topological order for the forward solve — every
+        // edge goes k→step with step>k). Sorting the *reachable* set keeps this O(nnz log nnz),
+        // still far below the O(m) dense sweep on hyper-sparse instances.
+        reach.topo.sort_unstable();
+        for idx in 0..reach.topo.len() {
+            let k = reach.topo[idx];
+            let yk = out[k];
+            if yk != 0.0 {
+                for &(step, mult) in &self.l_cols[k] {
+                    out[step] -= mult * yk;
+                }
+            }
+        }
+        // The L-solve support is everything reachable from the RHS — the seed for the U back-solve.
+        let l_support: Vec<usize> = reach.topo.clone();
+
+        // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
+        // (step,val) in u_rows[k]. In the back solve out[k] depends on out[step] (step>k), so fill
+        // propagates step→k — the *transpose* of the row view. Reachability over u_col_adj (column
+        // view: s → {k : s ∈ u_rows[k]}) from the L-support gives U's fill; process descending. ---
+        Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
+            for &k in &self.u_col_adj[s] {
+                push(k);
+            }
+        });
+        reach.topo.sort_unstable();
+        // Descending step order is the valid topological order for the back solve.
+        for idx in (0..reach.topo.len()).rev() {
+            let k = reach.topo[idx];
+            let mut acc = out[k];
+            for &(step, val) in &self.u_rows[k] {
+                if step != k {
+                    acc -= val * out[step];
+                }
+            }
+            out[k] = acc / self.diag[k];
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+    }
+
+    /// Sparse `(L U)ᵀ w = rhs` (BTRAN's LU part), writing the step-indexed solution into `out` and
+    /// returning its support. `(L U)ᵀ = Uᵀ Lᵀ`: forward solve `Uᵀ s = rhs` then back solve
+    /// `Lᵀ w = s`, mirroring [`lu_btran`](Self::lu_btran). `rhs_steps` is the RHS in step space
+    /// (permuted by `col_step`), values pre-scattered into `out`.
+    fn lu_btran_sparse(&self, out: &mut [f64], rhs_steps: &[usize], support: &mut Vec<usize>) {
+        let mut reach = self.reach.borrow_mut();
+
+        // --- Forward Uᵀ s = d: s[k] = d[k]/diag[k], then scatter s[k] to steps>k that reference
+        // column-step k (i.e. (step in rows whose u_rows contains k)). The dense loop is
+        // out[step] -= val·sk for (step,val) in u_rows[k]; reachable set over edges k→step. ---
+        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
+            for &(step, _) in &self.u_rows[k] {
+                if step != k {
+                    push(step);
+                }
+            }
+        });
+        reach.topo.sort_unstable();
+        for idx in 0..reach.topo.len() {
+            let k = reach.topo[idx];
+            let sk = out[k] / self.diag[k];
+            out[k] = sk;
+            if sk != 0.0 {
+                for &(step, val) in &self.u_rows[k] {
+                    if step != k {
+                        out[step] -= val * sk;
+                    }
+                }
+            }
+        }
+        let u_support: Vec<usize> = reach.topo.clone();
+
+        // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill
+        // propagates step→k — the transpose of the row view. Reachability over l_col_adj (column
+        // view: s → {k : s ∈ l_cols[k]}) from the Uᵀ-support; process descending. ---
+        Self::reach_dfs(&mut reach, u_support.iter().copied(), |s, push| {
+            for &k in &self.l_col_adj[s] {
+                push(k);
+            }
+        });
+        reach.topo.sort_unstable();
+        for idx in (0..reach.topo.len()).rev() {
+            let k = reach.topo[idx];
+            let mut acc = out[k];
+            for &(step, mult) in &self.l_cols[k] {
+                acc -= mult * out[step];
+            }
+            out[k] = acc;
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+    }
 }
 
 impl Basis for SparseLu {
@@ -252,6 +614,8 @@ impl Basis for SparseLu {
         self.l_cols.clear();
         self.u_rows.clear();
         self.diag.clear();
+        self.u_col_adj.clear();
+        self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;
             return true;
@@ -437,6 +801,10 @@ impl Basis for SparseLu {
                 entry.0 = self.row_step[entry.0];
             }
         }
+        // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
+        // structure derived from the now-step-indexed row views; the numeric values stay in the row
+        // views. O(nnz(L)+nnz(U)) once per refactorize, off the Markowitz hot loop.
+        self.build_transpose_adj();
         self.factorized = true;
         true
     }
@@ -461,6 +829,119 @@ impl Basis for SparseLu {
             Self::apply_eta_btran(eta, &mut tmp);
         }
         self.lu_btran(&tmp, out);
+    }
+
+    fn ftran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
+        debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        out.clear();
+        let m = self.m;
+        if m == 0 {
+            return;
+        }
+        // Adaptive switch (hyper-sparsity): a dense-ish RHS gives a dense-ish result, where the
+        // `0..m` sweep beats the reachability bookkeeping — take the dense path and read the support
+        // out. A sparse RHS (the Devex `e_row` case) takes the Gilbert–Peierls path. The threshold
+        // lives here so the caller never has to choose. (Phase 1 keys the switch off the *input*
+        // density; the Phase-2 refinement is HiGHS's running *result*-density estimate.)
+        if !rhs.is_sparse(super::K_HYPER_FTRAN) {
+            // Dense fallback. `self.ftran` borrows `self.work` internally, so the output goes to the
+            // independent `sparse_work` scratch, then the support is read out.
+            let mut dense_out = self.sparse_work.borrow_mut();
+            self.ftran(&rhs.values, &mut dense_out);
+            out.scatter_from_dense(&dense_out);
+            return;
+        }
+
+        // --- sparse path: solve the LU part by reachability, then apply the eta file sparsely. ---
+        // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
+        // it with the RHS in step space: y[row_step[r]] = rhs[r].
+        let mut step_seeds: Vec<usize> = Vec::with_capacity(rhs.index.len());
+        for &r in &rhs.index {
+            let r = r as usize;
+            let step = self.row_step[r];
+            out.values[step] = rhs.values[r];
+            step_seeds.push(step);
+        }
+        let mut step_support: Vec<usize> = Vec::new();
+        self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+
+        // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
+        // then move it into the dual-form `out` (whose `values` we first zero over the step support).
+        let mut work = self.sparse_work.borrow_mut();
+        for &k in &step_support {
+            work[self.piv_col[k]] = out.values[k];
+            out.values[k] = 0.0;
+        }
+        debug_assert!(out.index.is_empty());
+        for &k in &step_support {
+            let col = self.piv_col[k];
+            out.push(col, work[col]);
+            work[col] = 0.0;
+        }
+        drop(work);
+
+        // Apply the eta file in order, maintaining the support as new fill appears.
+        self.apply_etas_ftran_sparse(out);
+    }
+
+    fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
+        debug_assert!(self.factorized, "BTRAN against an unfactorized basis");
+        out.clear();
+        let m = self.m;
+        if m == 0 {
+            return;
+        }
+        if !rhs.is_sparse(super::K_HYPER_BTRAN) {
+            let mut dense_out = self.sparse_work.borrow_mut();
+            self.btran(&rhs.values, &mut dense_out);
+            out.scatter_from_dense(&dense_out);
+            return;
+        }
+
+        // --- sparse path: apply the eta file (reversed, transposed) sparsely, then the LU-transpose
+        // solve by reachability. (B⁻¹)ᵀ = (LU)⁻ᵀ (E_1⁻¹)ᵀ … (E_k⁻¹)ᵀ. ---
+        // Apply the transposed etas in reverse onto the reusable dual-form `tmp`, seeded from rhs.
+        let mut tmp = self.btran_sparse_tmp.borrow_mut();
+        tmp.clear();
+        for &r in &rhs.index {
+            tmp.push(r as usize, rhs.values[r as usize]);
+        }
+        {
+            let mut mark = self.support_mark.borrow_mut();
+            mark.begin();
+            for &i in &tmp.index {
+                mark.insert(i as usize);
+            }
+            for eta in self.etas.iter().rev() {
+                Self::apply_eta_btran_sparse(eta, &mut tmp, &mut mark);
+            }
+        }
+
+        // Seed the LU-transpose solve in step space (using `out.values`): s[col_step[c]] = tmp[c].
+        let mut step_seeds: Vec<usize> = Vec::with_capacity(tmp.index.len());
+        for &c in &tmp.index {
+            let c = c as usize;
+            let step = self.col_step[c];
+            out.values[step] = tmp.values[c];
+            step_seeds.push(step);
+        }
+        // Done reading `tmp` — release the borrow before the LU solve (which borrows other scratch).
+        drop(tmp);
+        let mut step_support: Vec<usize> = Vec::new();
+        self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+
+        // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
+        let mut work = self.sparse_work.borrow_mut();
+        for &k in &step_support {
+            work[self.piv_row[k]] = out.values[k];
+            out.values[k] = 0.0;
+        }
+        debug_assert!(out.index.is_empty());
+        for &k in &step_support {
+            let row = self.piv_row[k];
+            out.push(row, work[row]);
+            work[row] = 0.0;
+        }
     }
 
     fn update(&mut self, leaving: usize, ftran_col: &[f64]) -> bool {

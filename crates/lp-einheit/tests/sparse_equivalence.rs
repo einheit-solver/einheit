@@ -1,0 +1,498 @@
+//! **The hyper-sparse equivalence gate** (milestone-4-scope, issue #18) — the
+//! correctness net that guards the hyper-sparse FTRAN/BTRAN work (#13). The sparse
+//! [`ftran_sparse`](lp_einheit::basis::Basis::ftran_sparse) /
+//! [`btran_sparse`](lp_einheit::basis::Basis::btran_sparse) path does
+//! `O(nnz touched)` reachability work and must compute the **same vector** the dense
+//! `O(m)` sweep does — a faster path that drops a row, fills a spurious entry, or
+//! loses digits is the one regression we never ship ([[numerical-stability]],
+//! REQ-CORRECT-01).
+//!
+//! ## What "the same vector" means here (and what it does *not*)
+//!
+//! The gate is **two properties, not bit-for-bit equality**:
+//!
+//! 1. **Support match.** Every position where the dense result is a genuine nonzero
+//!    (`|dense| > 1e-10`) must appear in the sparse result's `index`. The sparse
+//!    path may *additionally* carry explicit/cancelled zeros in `index` (the
+//!    [`SparseVec`][sv] contract makes the support an *upper* bound, never a missed
+//!    nonzero) — so a "spurious" entry is only a failure if it carries a *real*
+//!    value the dense path doesn't have. We check both directions: no dense nonzero
+//!    is missing from `index`, and no `index` entry holds a value the dense result
+//!    lacks.
+//! 2. **Scale-relative values.** `‖sparse.values − dense‖∞ ≤ 1e-9·(1 + ‖dense‖∞)`.
+//!    **Not** bit-for-bit: the Gilbert–Peierls topological order sums the same terms
+//!    in a *different order* than the dense `0..m` sweep, so floating-point
+//!    reassociation makes last-ulp differences expected and correct
+//!    (milestone-4-scope). A tight *absolute* equality would reject a correct solve;
+//!    a scale-relative band is the right tool.
+//!
+//! ## Both paths are covered
+//!
+//! [`SparseLu`] switches internally between the reachability solve and a dense
+//! sweep on the input density ([`is_sparse`][isparse], `kHyperFtranU ≈ 0.10` /
+//! `kHyperBtranU ≈ 0.15`). The gate exercises **both** for FTRAN and BTRAN:
+//!
+//! * a **sparse RHS** (1–3 nonzeros) → `is_sparse` true → the Gilbert–Peierls path;
+//! * a **near-dense RHS** (every position filled) → `is_sparse` false → the dense
+//!   fallback + scatter.
+//!
+//! The dense oracle is [`DenseInverse`], whose `ftran_sparse`/`btran_sparse` come
+//! from the trait's **default** (dense solve + scatter) — i.e. it *is* the dense
+//! answer — cross-checked against [`SparseLu`]'s own dense `ftran`/`btran`, so the
+//! oracle is itself two independent computations.
+//!
+//! Asserts on support and value only, never on `index` *order* or how many rows the
+//! solve touched (REQ-CORRECT-05): the sparse path may visit positions in any
+//! reachable order as long as the resulting vector is right.
+//!
+//! [sv]: lp_einheit::basis::SparseVec
+//! [isparse]: lp_einheit::basis::SparseVec::is_sparse
+
+// Dense matrix helpers index a buffer by an explicit row/column counter — the index
+// *is* the math (`a[j*m + i]`), so the range loop reads truer than an iterator
+// adapter. Suppress the lint here rather than obscure the matrix code.
+#![allow(clippy::needless_range_loop)]
+
+use lp_einheit::basis::{Basis, BasisColumns, DenseInverse, SparseLu, SparseVec};
+
+/// A genuine nonzero in the *dense* reference is anything above this. The support
+/// match keys off it: every such position must be in the sparse `index`.
+const DENSE_NONZERO: f64 = 1e-10;
+
+/// Tiny deterministic LCG (mirrors the other lp-einheit test binaries).
+struct Rng(u64);
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        let u = (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        lo + u * (hi - lo)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+}
+
+/// Dense `m×m` basis that is also a [`BasisColumns`] view (column-major store).
+struct DenseBasis {
+    m: usize,
+    a: Vec<f64>, // a[j*m + i] = B[i][j]
+}
+impl DenseBasis {
+    fn zeros(m: usize) -> Self {
+        Self {
+            m,
+            a: vec![0.0; m * m],
+        }
+    }
+    fn at(&self, i: usize, j: usize) -> f64 {
+        self.a[j * self.m + i]
+    }
+    fn set(&mut self, i: usize, j: usize, v: f64) {
+        self.a[j * self.m + i] = v;
+    }
+}
+impl BasisColumns for DenseBasis {
+    fn len(&self) -> usize {
+        self.m
+    }
+    fn column(&self, i: usize, f: &mut dyn FnMut(usize, f64)) {
+        for r in 0..self.m {
+            let v = self.at(r, i);
+            if v != 0.0 {
+                f(r, v);
+            }
+        }
+    }
+}
+
+fn norm_inf(v: &[f64]) -> f64 {
+    v.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()))
+}
+
+/// A random **sparse, well-conditioned** basis: strong unit-ish diagonal plus a few
+/// small off-diagonals, so a sparse RHS FTRANs to a genuinely sparse result (the
+/// hyper-sparse case worth gating). Mirrors `hyper_sparse.rs::sparse_basis`.
+fn sparse_basis(rng: &mut Rng, m: usize) -> DenseBasis {
+    let mut b = DenseBasis::zeros(m);
+    for i in 0..m {
+        b.set(i, i, if rng.below(2) == 0 { 1.0 } else { -1.0 });
+        for j in 0..m {
+            if i != j && rng.below(20) < 1 {
+                b.set(i, j, rng.uniform(-0.25, 0.25));
+            }
+        }
+    }
+    b
+}
+
+/// Build a [`SparseVec`] RHS with `nnz` random nonzeros at random positions (the
+/// sparse-activate path: low density → `is_sparse` true).
+fn sparse_rhs(rng: &mut Rng, m: usize, nnz: usize) -> SparseVec {
+    let mut dense = vec![0.0; m];
+    for _ in 0..nnz {
+        dense[rng.below(m as u64) as usize] = rng.uniform(-5.0, 5.0);
+    }
+    let mut v = SparseVec::zeros(m);
+    v.scatter_from_dense(&dense);
+    v
+}
+
+/// Build a **near-dense** [`SparseVec`] RHS (every position a nonzero → high density
+/// → `is_sparse` false → the dense-fallback path).
+fn dense_rhs(rng: &mut Rng, m: usize) -> SparseVec {
+    let dense: Vec<f64> = (0..m).map(|_| rng.uniform(-5.0, 5.0)).collect();
+    let mut v = SparseVec::zeros(m);
+    v.scatter_from_dense(&dense);
+    v
+}
+
+/// The core assertion at the gate's primary `1e-9` value tolerance (a single fresh
+/// factorization vs its own dense sweep — the reassociation is the only difference).
+#[track_caller]
+fn assert_sparse_matches_dense(got: &SparseVec, dense: &[f64], what: &str) {
+    assert_sparse_matches_dense_tol(got, dense, 1e-9, what);
+}
+
+/// The core assertion: the sparse result `got` matches the dense reference `dense`
+/// in **support** and **scale-relative value** `‖got − dense‖∞ ≤ rel·(1 + ‖dense‖∞)`,
+/// per the gate's two properties. `rel` is `1e-9` for the same-factorization cases
+/// and is loosened (`1e-7`) only when cross-checking two *different* factorizations
+/// through an eta chain. `what` names the case for failure messages.
+#[track_caller]
+fn assert_sparse_matches_dense_tol(got: &SparseVec, dense: &[f64], rel: f64, what: &str) {
+    let m = dense.len();
+    assert_eq!(got.values.len(), m, "{what}: sparse result wrong length");
+
+    // (1a) Every genuine dense nonzero appears in the sparse support.
+    let mut in_index = vec![false; m];
+    for &i in &got.index {
+        in_index[i as usize] = true;
+    }
+    for (i, &d) in dense.iter().enumerate() {
+        if d.abs() > DENSE_NONZERO {
+            assert!(
+                in_index[i],
+                "{what}: dense nonzero at {i} (= {d:e}) missing from sparse index — \
+                 the reachability solve dropped a position the dense sweep reaches"
+            );
+        }
+    }
+
+    // (1b) No spurious *real* value: every index position whose dense value is ~0
+    // must itself be ~0 in the sparse values (an explicit/cancelled zero is allowed
+    // in `index`, a real value the dense path lacks is not).
+    for &i in &got.index {
+        let i = i as usize;
+        if dense[i].abs() <= DENSE_NONZERO {
+            let v = got.values[i];
+            assert!(
+                v.abs() <= rel * (1.0 + norm_inf(dense)),
+                "{what}: sparse index carries a spurious nonzero at {i} (= {v:e}) where the \
+                 dense result is ~0 — the sparse path invented a value"
+            );
+        }
+    }
+
+    // (1c) Positions NOT in the sparse index must be exactly the held zero (the
+    // SparseVec contract: values off the support are 0.0). Guards a producer that
+    // wrote a value but forgot to push its index.
+    for (i, &keep) in in_index.iter().enumerate() {
+        if !keep {
+            assert_eq!(
+                got.values[i], 0.0,
+                "{what}: position {i} is off the sparse support but values[{i}] = {} ≠ 0 — \
+                 a nonzero was written without being recorded in index",
+                got.values[i]
+            );
+        }
+    }
+
+    // (2) Scale-relative value match across the whole vector — NOT bit-for-bit
+    // (Gilbert–Peierls reassociates the sums vs the dense 0..m sweep).
+    let bound = rel * (1.0 + norm_inf(dense));
+    let mut worst = 0.0_f64;
+    for i in 0..m {
+        worst = worst.max((got.values[i] - dense[i]).abs());
+    }
+    assert!(
+        worst <= bound,
+        "{what}: ‖sparse − dense‖∞ = {worst:e} exceeds scale-relative tol \
+         {rel:e}·(1 + ‖dense‖∞) = {bound:e} (m = {m})"
+    );
+}
+
+/// FTRAN equivalence on the **sparse-activate** path: a 1–3-nonzero RHS (so
+/// `is_sparse` is true and the Gilbert–Peierls solve runs) must give the same vector
+/// as the dense `ftran`, in support and scale-relative value.
+#[test]
+fn ftran_sparse_matches_dense_on_sparse_rhs() {
+    let mut rng = Rng(0x_F7A0_0001_0609_2026);
+    for _ in 0..150u32 {
+        // m large enough that 1–3 nonzeros land below the 0.10 FTRAN density
+        // threshold (3/40 = 0.075 < 0.10), so the switch takes the sparse path.
+        let m = 40 + rng.below(24) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        let mut oracle = DenseInverse::neg_identity(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+        assert!(oracle.refactorize(&b), "oracle nonsingular");
+
+        let nnz = 1 + rng.below(3) as usize;
+        let rhs = sparse_rhs(&mut rng, m, nnz);
+        // The case is only meaningful if the switch actually takes the sparse path.
+        assert!(
+            rhs.is_sparse(0.10),
+            "constructed RHS must be sparse enough for the sparse path (nnz = {nnz}, m = {m})"
+        );
+
+        // Dense reference: SparseLu's own dense ftran AND the DenseInverse oracle.
+        let mut dense_ref = vec![0.0; m];
+        lu.ftran(&rhs.values, &mut dense_ref);
+        let mut oracle_ref = vec![0.0; m];
+        oracle.ftran(&rhs.values, &mut oracle_ref);
+        // The two dense computations must themselves agree (oracle sanity).
+        let oracle_gap = (0..m)
+            .map(|i| (dense_ref[i] - oracle_ref[i]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            oracle_gap <= 1e-7 * (1.0 + norm_inf(&dense_ref)),
+            "FTRAN dense oracle disagreement {oracle_gap:e} (m = {m}) — the reference itself is suspect"
+        );
+
+        let mut got = SparseVec::zeros(m);
+        lu.ftran_sparse(&rhs, &mut got);
+        assert_sparse_matches_dense(&got, &dense_ref, "FTRAN sparse-RHS");
+    }
+}
+
+/// FTRAN equivalence on the **dense-fallback** path: a near-dense RHS (`is_sparse`
+/// false) must take the dense sweep inside `ftran_sparse` and still scatter out a
+/// result equal to the dense `ftran`.
+#[test]
+fn ftran_sparse_matches_dense_on_dense_rhs() {
+    let mut rng = Rng(0x_F7A0_0002_0609_2026);
+    for _ in 0..150u32 {
+        let m = 4 + rng.below(24) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+
+        let rhs = dense_rhs(&mut rng, m);
+        assert!(
+            !rhs.is_sparse(0.10),
+            "constructed RHS must be dense enough to force the dense-fallback path (m = {m})"
+        );
+
+        let mut dense_ref = vec![0.0; m];
+        lu.ftran(&rhs.values, &mut dense_ref);
+
+        let mut got = SparseVec::zeros(m);
+        lu.ftran_sparse(&rhs, &mut got);
+        assert_sparse_matches_dense(&got, &dense_ref, "FTRAN dense-RHS (fallback)");
+    }
+}
+
+/// BTRAN equivalence on the **sparse-activate** path — the Devex pivot-row case
+/// (`ρ = eᵣᵀ B⁻¹`, a single-nonzero RHS) that motivates hyper-sparse BTRAN. A unit
+/// RHS plus a couple extra nonzeros stays sparse; the result must match dense
+/// `btran`.
+#[test]
+fn btran_sparse_matches_dense_on_sparse_rhs() {
+    let mut rng = Rng(0x_B7A0_0003_0609_2026);
+    for _ in 0..150u32 {
+        // m large enough that 1–2 nonzeros stay below the 0.15 BTRAN threshold.
+        let m = 40 + rng.below(24) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        let mut oracle = DenseInverse::neg_identity(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+        assert!(oracle.refactorize(&b), "oracle nonsingular");
+
+        // Bias toward the single-nonzero (e_row) case BTRAN actually hits.
+        let nnz = 1 + rng.below(2) as usize;
+        let rhs = sparse_rhs(&mut rng, m, nnz);
+        assert!(
+            rhs.is_sparse(0.15),
+            "constructed RHS must be sparse enough for the BTRAN sparse path (nnz = {nnz}, m = {m})"
+        );
+
+        let mut dense_ref = vec![0.0; m];
+        lu.btran(&rhs.values, &mut dense_ref);
+        let mut oracle_ref = vec![0.0; m];
+        oracle.btran(&rhs.values, &mut oracle_ref);
+        let oracle_gap = (0..m)
+            .map(|i| (dense_ref[i] - oracle_ref[i]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            oracle_gap <= 1e-7 * (1.0 + norm_inf(&dense_ref)),
+            "BTRAN dense oracle disagreement {oracle_gap:e} (m = {m})"
+        );
+
+        let mut got = SparseVec::zeros(m);
+        lu.btran_sparse(&rhs, &mut got);
+        assert_sparse_matches_dense(&got, &dense_ref, "BTRAN sparse-RHS");
+    }
+}
+
+/// BTRAN equivalence on the **dense-fallback** path.
+#[test]
+fn btran_sparse_matches_dense_on_dense_rhs() {
+    let mut rng = Rng(0x_B7A0_0004_0609_2026);
+    for _ in 0..150u32 {
+        let m = 4 + rng.below(24) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+
+        let rhs = dense_rhs(&mut rng, m);
+        assert!(
+            !rhs.is_sparse(0.15),
+            "constructed RHS must be dense enough to force the BTRAN dense fallback (m = {m})"
+        );
+
+        let mut dense_ref = vec![0.0; m];
+        lu.btran(&rhs.values, &mut dense_ref);
+
+        let mut got = SparseVec::zeros(m);
+        lu.btran_sparse(&rhs, &mut got);
+        assert_sparse_matches_dense(&got, &dense_ref, "BTRAN dense-RHS (fallback)");
+    }
+}
+
+/// **Equivalence through an eta chain** — the path the real solve hits. A fresh
+/// `refactorize` has no eta file, so the tests above exercise only the LU
+/// reachability solve; but `ftran_sparse`/`btran_sparse` must also be correct
+/// *after* product-form `update`s, where the sparse path applies the eta file
+/// (`apply_etas_ftran_sparse` / the BTRAN analog) on top of the LU solve. We build a
+/// short eta chain by replacing columns (driving `update` with each replacement's
+/// pre-pivot FTRAN image), tracking the true basis in `DenseInverse`, then check both
+/// sparse solves against that oracle on a sparse RHS. This is the coverage that pins
+/// the eta-application support/value bookkeeping, the most bug-prone part of the
+/// hyper-sparse path.
+#[test]
+fn sparse_solves_match_oracle_through_an_eta_chain() {
+    let mut rng = Rng(0x_E7A0_0006_0609_2026);
+    let mut exercised_etas = false;
+    for _ in 0..80u32 {
+        // Large m so a sparse RHS stays under the density thresholds.
+        let m = 40 + rng.below(20) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        // DenseInverse is the moving oracle: we apply the *same* column replacements
+        // to it via its own `update`, so it tracks the identical basis B'.
+        let mut oracle = DenseInverse::neg_identity(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+        assert!(oracle.refactorize(&b), "oracle nonsingular");
+
+        // Build a short eta chain: replace a few columns with modest random columns.
+        let chain = 1 + rng.below(6) as usize;
+        for _ in 0..chain {
+            let q: Vec<f64> = (0..m).map(|_| rng.uniform(-1.0, 1.0)).collect();
+            // Pre-pivot FTRAN image d = B⁻¹ q (the pivot is d[leaving]); use the
+            // dense oracle's image so both factorizations update on the same data.
+            let mut d = vec![0.0; m];
+            oracle.ftran(&q, &mut d);
+            let leaving = rng.below(m as u64) as usize;
+            if d[leaving].abs() <= 1e-3 {
+                continue; // skip a tiny pivot — the driver would pick another row
+            }
+            // Both factorizations take the identical update (same leaving, same image).
+            if lu.update(leaving, &d) && oracle.update(leaving, &d) {
+                exercised_etas = true;
+            }
+        }
+
+        // Sparse RHS → both sparse solves must match the (moved) dense oracle.
+        let nnz = 1 + rng.below(2) as usize;
+        let rhs = sparse_rhs(&mut rng, m, nnz);
+        if !rhs.is_sparse(0.10) {
+            continue;
+        }
+
+        let mut f_ref = vec![0.0; m];
+        oracle.ftran(&rhs.values, &mut f_ref);
+        let mut f_got = SparseVec::zeros(m);
+        lu.ftran_sparse(&rhs, &mut f_got);
+        // Looser scale-relative tol here: the eta chain accumulates more round-off
+        // than a fresh LU, and we cross-check two *different* factorizations
+        // (sparse-LU+eta vs dense-inverse+eta), so 1e-7 is the agreement band, not
+        // bit-for-bit — the support match is still exact.
+        assert_sparse_matches_dense_tol(&f_got, &f_ref, 1e-7, "FTRAN through eta chain");
+
+        let mut b_ref = vec![0.0; m];
+        oracle.btran(&rhs.values, &mut b_ref);
+        let mut b_got = SparseVec::zeros(m);
+        lu.btran_sparse(&rhs, &mut b_got);
+        assert_sparse_matches_dense_tol(&b_got, &b_ref, 1e-7, "BTRAN through eta chain");
+    }
+    assert!(
+        exercised_etas,
+        "no eta chain was ever built — this test would not cover the sparse eta path"
+    );
+}
+
+/// **Structural sparsity preservation.** On a *diagonal* basis, FTRAN of a unit RHS
+/// `eₖ` has support exactly `{k}` — the sharpest support check: the sparse path must
+/// reach exactly the one reachable position and leave every other entry off the
+/// support (and exactly zero), where a dense fill or a leaked round-off speck would
+/// widen `index`. (The dense oracle would also be sparse here, but the point is the
+/// *sparse path's* `index` is not padded.)
+#[test]
+fn diagonal_basis_unit_rhs_keeps_support_exact() {
+    let mut rng = Rng(0x_D1A6_0005_0609_2026);
+    for _ in 0..60u32 {
+        let m = 3 + rng.below(24) as usize;
+        let mut b = DenseBasis::zeros(m);
+        for i in 0..m {
+            b.set(
+                i,
+                i,
+                rng.uniform(0.5, 4.0) * if rng.below(2) == 0 { 1.0 } else { -1.0 },
+            );
+        }
+        let mut lu = SparseLu::new(m);
+        assert!(lu.refactorize(&b), "diagonal basis nonsingular");
+
+        let k = rng.below(m as u64) as usize;
+        let mut rhs = SparseVec::zeros(m);
+        rhs.scatter_from_dense(&{
+            let mut d = vec![0.0; m];
+            d[k] = 1.0;
+            d
+        });
+
+        let mut got = SparseVec::zeros(m);
+        lu.ftran_sparse(&rhs, &mut got);
+
+        // The genuine support is exactly {k}. The sparse path may carry explicit
+        // zeros, but the only *nonzero* entry must be position k.
+        let real_support: Vec<usize> = got
+            .index
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| got.values[i].abs() > DENSE_NONZERO)
+            .collect();
+        assert_eq!(
+            real_support,
+            vec![k],
+            "diagonal FTRAN of e_{k}: nonzero support must be {{{k}}}, got {real_support:?} (m = {m})"
+        );
+        let expected = 1.0 / b.at(k, k);
+        assert!(
+            (got.values[k] - expected).abs() <= 1e-9 * (1.0 + expected.abs()),
+            "diagonal FTRAN value x[{k}] = {} expected {expected}",
+            got.values[k]
+        );
+    }
+}

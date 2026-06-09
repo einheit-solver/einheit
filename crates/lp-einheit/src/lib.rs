@@ -30,7 +30,7 @@ pub mod pricing;
 pub mod simplex;
 pub mod solution;
 
-pub use basis::{Basis, DenseInverse, SparseLu};
+pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use model::{Lp, Sense};
 pub use presolve::{
     DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStatus, Presolver, Reductions,

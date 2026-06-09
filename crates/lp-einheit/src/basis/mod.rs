@@ -25,6 +25,154 @@ mod sparse_lu;
 
 pub use sparse_lu::SparseLu;
 
+// ---------------------------------------------------------------------------------------------
+// SparseVec — the dual-form working vector for hyper-sparse FTRAN/BTRAN (hyper-sparsity).
+// ---------------------------------------------------------------------------------------------
+
+/// A vector held in **dual form**: a dense `values` array (length `m`, O(1) random access) plus a
+/// compact `index` list of its support — the positions where `values` is (logically) nonzero. This
+/// is the HiGHS `HVector` analog (hyper-sparsity): the dense side keeps scatter/gather and the next
+/// consumer's random reads O(1), while `index` lets a caller iterate *only* the nonzeros when the
+/// result is far sparser than `m` (the hyper-sparse case the Devex pivot row hits on the large LPs
+/// — `ρ` is 98–99 % zeros on `80bau3b`/`greenbea`).
+///
+/// ## The contract (and the trap)
+///
+/// `values[i]` is meaningful **only for `i ∈ index`**; positions not in `index` are held at `0.0`.
+/// The invariant a producer maintains: every entry it writes a nonzero into is pushed to `index`,
+/// and [`clear`](SparseVec::clear) resets **only** the `index`'d entries before emptying `index` —
+/// it is never an `O(m)` memset, or the whole result-side win is erased (the point is `O(nnz)`
+/// work, not `O(m)`). `index` may carry a position whose value rounds to exactly `0.0` (an
+/// explicit/cancelled zero); consumers tolerate that, so the support is an *upper bound* on the true
+/// nonzeros, never a missed one.
+#[derive(Debug, Clone)]
+pub struct SparseVec {
+    /// Dense values, length `m`. Authoritative **only** at the positions listed in `index`; every
+    /// other position is held at `0.0`.
+    pub values: Vec<f64>,
+    /// The support: the positions of `values` a producer wrote into. `u32` (halves footprint vs
+    /// `usize`, streams better, aligns with the `u32` CSC column store; `m` never exceeds `u32`).
+    pub index: Vec<u32>,
+}
+
+impl SparseVec {
+    /// A zero vector sized for `m` positions: a dense all-zero `values` and an empty support.
+    #[must_use]
+    pub fn zeros(m: usize) -> Self {
+        Self {
+            values: vec![0.0; m],
+            index: Vec::new(),
+        }
+    }
+
+    /// Length `m` (the dense dimension), regardless of how many entries are in the support.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Whether the dense dimension is `0`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Number of entries in the support (an upper bound on the true nonzero count — see the type
+    /// contract; an explicit zero may sit in `index`).
+    #[must_use]
+    pub fn nnz(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Reset to the zero vector by clearing **only** the `index`'d positions, then emptying the
+    /// support. `O(nnz)`, never `O(m)` — the invariant that keeps the hyper-sparse win (zeroing all
+    /// `m` entries every solve would dominate the `O(nnz)` solve itself).
+    pub fn clear(&mut self) {
+        for &i in &self.index {
+            self.values[i as usize] = 0.0;
+        }
+        self.index.clear();
+    }
+
+    /// Density `nnz / m` — the signal the adaptive sparse-vs-dense switch reads. `0.0` for an empty
+    /// vector (`m == 0`).
+    #[must_use]
+    pub fn density(&self) -> f64 {
+        if self.values.is_empty() {
+            0.0
+        } else {
+            self.index.len() as f64 / self.values.len() as f64
+        }
+    }
+
+    /// Whether the vector is sparse enough (`density < threshold`) to take the hyper-sparse path.
+    /// Keeping the test here puts the adaptive switch in one place (hyper-sparsity).
+    #[must_use]
+    pub fn is_sparse(&self, threshold: f64) -> bool {
+        self.density() < threshold
+    }
+
+    /// Push position `i` into the support and set its value, assuming `i` is **not** already in the
+    /// support (the caller owns that invariant — the sparse solves visit each reachable position
+    /// exactly once). Debug-asserts `i < m`.
+    #[inline]
+    pub(crate) fn push(&mut self, i: usize, v: f64) {
+        debug_assert!(i < self.values.len());
+        self.values[i] = v;
+        self.index.push(i as u32);
+    }
+
+    /// Rebuild the support from a dense vector: clear, then scatter every entry of `dense` whose
+    /// magnitude exceeds the structural-zero tolerance into `values`/`index`. The bridge used by
+    /// the default sparse impl (solve dense, then read the support out) and by tests building an
+    /// oracle/expected vector. `dense.len()` must equal `m`.
+    pub fn scatter_from_dense(&mut self, dense: &[f64]) {
+        debug_assert_eq!(dense.len(), self.values.len());
+        self.clear();
+        for (i, &v) in dense.iter().enumerate() {
+            if v.abs() > SPARSE_ZERO_TOL {
+                self.push(i, v);
+            }
+        }
+    }
+}
+
+/// Magnitude below which a scattered value counts as a structural zero and is left out of the
+/// support. Matches the support tolerance the equivalence gate uses (milestone-4-scope), so the
+/// dense oracle and the sparse path agree on what "nonzero" means.
+pub(crate) const SPARSE_ZERO_TOL: f64 = 1e-12;
+
+// Density-switch thresholds, mirrored from HiGHS `HFactorConst.h` (hyper-sparsity). Take the
+// hyper-sparse (reachability) path only when the *expected* result density is below the threshold;
+// above it the dense `0..m` sweep wins and the bookkeeping of the sparse path is pure overhead
+// (`25fv47`'s ~77 % BTRAN density takes the dense path, `80bau3b`/`greenbea`'s ~0–2 % the sparse).
+
+/// FTRAN hyper-sparse density threshold (HiGHS `kHyperFtranU`).
+pub(crate) const K_HYPER_FTRAN: f64 = 0.10;
+/// BTRAN hyper-sparse density threshold (HiGHS `kHyperBtranU`).
+pub(crate) const K_HYPER_BTRAN: f64 = 0.15;
+
+/// The default sparse solve: gather `rhs` to a dense buffer, run `solve` (the implementation's dense
+/// FTRAN/BTRAN), and scatter the support back into `out`. Always correct — it *is* the dense solve —
+/// so it is the oracle the specialized reachability path is checked against (the equivalence gate,
+/// milestone-4-scope). It allocates two `m`-length scratch buffers; that is fine because this path
+/// is the fallback / reference, never the hot path (a specialized `Basis` overrides the sparse
+/// methods to avoid both the allocation and the `O(m)` sweep).
+fn default_sparse_solve(
+    out: &mut SparseVec,
+    rhs: &SparseVec,
+    solve: impl FnOnce(&[f64], &mut [f64]),
+) {
+    let m = out.values.len();
+    debug_assert_eq!(rhs.values.len(), m);
+    // Gather the RHS into a dense buffer. `rhs.values` is already dense and zero off its support, so
+    // a clone is the dense form; clone keeps it independent of the caller's buffer.
+    let dense_in = rhs.values.clone();
+    let mut dense_out = vec![0.0; m];
+    solve(&dense_in, &mut dense_out);
+    out.scatter_from_dense(&dense_out);
+}
+
 /// A read-only view of the current basis: for each basis position `i` (a row of `B`), the
 /// nonzeros of the basic variable's column in `[A | −I]`, as `(row, value)`.
 ///
@@ -44,9 +192,15 @@ pub trait BasisColumns {
 /// The basis-factorization strategy (ADR 0002): FTRAN / BTRAN against a maintained factorization
 /// of `B`, a cheap per-pivot `update`, and a from-scratch `refactorize`.
 ///
-/// All solves are dense-in / dense-out for Phase 1 (hyper-sparse vectors are Phase 2). The driver
-/// owns the working buffers and passes them in, so a solve never allocates on the hot path once
-/// warmed.
+/// Two solve forms share the same factors: the **dense** [`ftran`](Basis::ftran)/[`btran`](Basis::btran)
+/// (dense-in / dense-out, the always-correct path and the oracle) and the **hyper-sparse**
+/// [`ftran_sparse`](Basis::ftran_sparse)/[`btran_sparse`](Basis::btran_sparse), which take and return
+/// the dual-form [`SparseVec`] and do `O(nnz touched)` work when the result is far sparser than `m`
+/// (hyper-sparsity). The sparse pair has a **default implementation** that wraps the dense solve and
+/// scatters the support out, so every `Basis` answers it correctly; [`SparseLu`] overrides it with a
+/// reachability (Gilbert–Peierls) solve and an internal density-threshold switch back to the dense
+/// sweep. The driver owns the working buffers and passes them in, so a solve never allocates on the
+/// hot path once warmed.
 pub trait Basis {
     /// Rebuild the factorization from scratch for the given basis columns. Returns `false` if the
     /// basis is numerically singular (no usable pivot) — the driver must not let that happen, but
@@ -58,6 +212,30 @@ pub trait Basis {
 
     /// BTRAN: solve `Bᵀ y = rhs`, writing `y` into `out` (length `m`).
     fn btran(&self, rhs: &[f64], out: &mut [f64]);
+
+    /// Hyper-sparse FTRAN: solve `B x = rhs` for a (typically sparse) `rhs`, writing `x` into `out`
+    /// in dual form ([`SparseVec`]: dense values + the support `index`). `out` is `clear`ed first,
+    /// so the caller may reuse a buffer across solves without an `O(m)` reset.
+    ///
+    /// The default implementation scatters `rhs` to a dense buffer, calls the dense
+    /// [`ftran`](Basis::ftran), and reads the support back out — always correct, the same answer the
+    /// dense path gives (it *is* the dense path), so it serves as the oracle. An implementation that
+    /// can exploit sparsity (e.g. [`SparseLu`]) overrides this with a reachability solve and decides
+    /// **internally** whether the sparse path or a dense sweep is cheaper for the observed density
+    /// (the adaptive switch lives here, not in the caller).
+    fn ftran_sparse(&self, rhs: &SparseVec, out: &mut SparseVec) {
+        default_sparse_solve(out, rhs, |dense_in, dense_out| {
+            self.ftran(dense_in, dense_out)
+        });
+    }
+
+    /// Hyper-sparse BTRAN: solve `Bᵀ y = rhs` for a (typically sparse) `rhs`, writing `y` into `out`
+    /// in dual form. Same contract and default-impl shape as [`ftran_sparse`](Basis::ftran_sparse).
+    fn btran_sparse(&self, rhs: &SparseVec, out: &mut SparseVec) {
+        default_sparse_solve(out, rhs, |dense_in, dense_out| {
+            self.btran(dense_in, dense_out)
+        });
+    }
 
     /// Update the factorization after the basic variable in position `leaving` is replaced by a
     /// column whose **pre-pivot FTRAN image** is `ftran_col` (so `ftran_col[leaving]` is the

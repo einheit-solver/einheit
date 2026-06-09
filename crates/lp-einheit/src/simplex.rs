@@ -27,7 +27,7 @@
 //! Implemented by `math-engineer`. See `wiki/architecture/lp-einheit/simplex-driver.md`,
 //! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
 
-use crate::basis::{Basis, BasisColumns, SparseLu};
+use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::model::{Lp, Sense};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::solution::{Solution, Status};
@@ -183,6 +183,16 @@ struct Solver<'a, B: Basis, P: Pricing> {
     /// Nonbasic-status view for the pricer, length `ntot`; `None` for basic, refilled each pricing.
     status_view: Vec<Option<pricing::NonbasicAt>>,
 
+    /// Hyper-sparse working vectors for the Devex pivot-row solve (`ρ = e_rᵀ B⁻¹`): the unit RHS
+    /// `e_row` and the BTRAN result `ρ`, both dual-form ([`SparseVec`]) and reused across pivots so
+    /// the pivot-row BTRAN never allocates. `ρ` comes back hyper-sparse on the big LPs (its support
+    /// is most of the projection's saving — hyper-sparsity).
+    e_buf: SparseVec,
+    rho_buf: SparseVec,
+    /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
+    /// the previous fill so the projection never allocates or sweeps `ntot` to clear.
+    alpha_buf: Vec<f64>,
+
     iters: u64,
 }
 
@@ -251,6 +261,9 @@ impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
             out_buf: vec![0.0; m],
             reduced_buf: vec![0.0; ntot],
             status_view: vec![None; ntot],
+            e_buf: SparseVec::zeros(m),
+            rho_buf: SparseVec::zeros(m),
+            alpha_buf: vec![0.0; ntot],
             iters: 0,
         }
     }
@@ -551,38 +564,59 @@ impl<'a, B: Basis, P: Pricing> Solver<'a, B, P> {
             return;
         };
         let pivot = col[row];
-        let pivot_row = if self.pricer.needs_pivot_row() {
-            self.compute_pivot_row(row)
+        if self.pricer.needs_pivot_row() {
+            // Compute the pivot row into the reusable `alpha_buf`; take it out so the `&mut self`
+            // `on_pivot` call doesn't alias it, then restore (a Vec move each way, zero-copy).
+            let mut alpha = std::mem::take(&mut self.alpha_buf);
+            self.compute_pivot_row(row, &mut alpha);
+            let info = PivotInfo {
+                entering,
+                leaving: Some(leaving_var),
+                pivot,
+                pivot_row: &alpha,
+            };
+            self.pricer.on_pivot(&info);
+            self.alpha_buf = alpha;
         } else {
-            Vec::new()
-        };
-        let info = PivotInfo {
-            entering,
-            leaving: Some(leaving_var),
-            pivot,
-            pivot_row: &pivot_row,
-        };
-        self.pricer.on_pivot(&info);
+            let info = PivotInfo {
+                entering,
+                leaving: Some(leaving_var),
+                pivot,
+                pivot_row: &[],
+            };
+            self.pricer.on_pivot(&info);
+        }
     }
 
-    /// Compute the pivot row `ρ = e_rᵀ B⁻¹` (a BTRAN of the unit vector `e_row`) and project it onto
-    /// every variable's column: `α_j = ρᵀ a_j`. Length `ntot`. Used by Devex pricing.
-    fn compute_pivot_row(&self, row: usize) -> Vec<f64> {
-        // BTRAN solves Bᵀ ρ = e_row.
-        let mut e = vec![0.0; self.m];
-        e[row] = 1.0;
-        let mut rho = vec![0.0; self.m];
-        self.basis_fact.btran(&e, &mut rho);
-        // α_j = ρᵀ a_j over the sparse columns of [A | −I].
-        let mut alpha = vec![0.0; self.ntot];
+    /// Compute the Devex pivot row `α_j = ρᵀ a_j` (with `ρ = e_rᵀ B⁻¹`) into `alpha` (length `ntot`).
+    ///
+    /// The BTRAN of the unit RHS `e_row` is a **trivially sparse** solve, so it goes through the
+    /// hyper-sparse [`btran_sparse`](Basis::btran_sparse): on the large LPs `ρ` comes back 98–99 %
+    /// zeros (`80bau3b`/`greenbea`), and the entry's own density switch falls back to a dense sweep
+    /// when `ρ` is dense (`25fv47`). The projection then reads `ρ` in **dual form**: a column `j`
+    /// contributes only through the rows `r` where `ρ[r] ≠ 0`, so guarding on `ρ.values[r]` skips the
+    /// zero-`ρ` multiplies. (Phase 1 keeps the column sweep; iterating `ρ.index` against a CSR
+    /// row-view of `A` to make the projection itself fully sparse is phase 2, the perf layout pass —
+    /// milestone-4-scope.) `α` is cleared in `O(ntot)` here; the dual-form `ρ` is what stays sparse.
+    fn compute_pivot_row(&mut self, row: usize, alpha: &mut [f64]) {
+        // BTRAN solves Bᵀ ρ = e_row — a single-nonzero (hyper-sparse) RHS.
+        self.e_buf.clear();
+        self.e_buf.push(row, 1.0);
+        self.basis_fact.btran_sparse(&self.e_buf, &mut self.rho_buf);
+
+        // α_j = ρᵀ a_j over the sparse columns of [A | −I], skipping rows where ρ is zero. `ρ.values`
+        // is dense (O(1) read) and zero off its support, so the guard drops the dead multiplies.
+        let rho = &self.rho_buf.values;
         for (j, aj) in alpha.iter_mut().enumerate() {
             let mut s = 0.0;
             for &(r, v) in &self.cols[j] {
-                s += rho[r] * v;
+                let rr = rho[r];
+                if rr != 0.0 {
+                    s += rr * v;
+                }
             }
             *aj = s;
         }
-        alpha
     }
 
     // --- Pricing (entering variable) -------------------------------------------------------
