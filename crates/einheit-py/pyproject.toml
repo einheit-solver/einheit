@@ -6,6 +6,11 @@ requires-python = ">=3.11"
 dependencies = []
 readme = "README.md"
 
+# Optional modeling-layer backends. `pip install einheit[pyomo]` pulls Pyomo so
+# `import einheit.pyomo` registers the SolverFactory("einheit") backend (issue #23).
+[project.optional-dependencies]
+pyomo = ["pyomo>=6.8"]
+
 [build-system]
 # maturin builds the PyO3 extension (`crates/einheit-py`, the `_einheit` cdylib) and
 # packs it with the hand-written `python/einheit/` package into one wheel.
@@ -26,11 +31,13 @@ features = ["extension-module"]
 [tool.uv]
 # Dev-only tooling, identical set to benchmarks/: ruff (lint+format), basedpyright
 # (types), pytest (tests), maturin (local builds for `just python-build` / pytest).
+# pyomo is here too so the einheit.pyomo backend + its tests run in the dev env.
 dev-dependencies = [
   "ruff>=0.8",
   "basedpyright>=1.21",
   "pytest>=8",
   "maturin>=1.7,<2",
+  "pyomo>=6.8",
 ]
 
 [tool.ruff]

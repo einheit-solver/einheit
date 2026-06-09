@@ -1,0 +1,105 @@
+"""End-to-end tests for the einheit Pyomo backend (``einheit.pyomo``).
+
+Build a Pyomo model, solve it through ``SolverFactory("einheit")``, and assert the
+optimum plus that primal values load back into the model's ``Var`` objects — the whole
+point of the backend. Pyomo is an optional dependency, so skip cleanly if absent.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+pyo = pytest.importorskip("pyomo.environ")
+from pyomo.contrib.solver.common.factory import SolverFactory  # noqa: E402
+from pyomo.contrib.solver.common.results import (  # noqa: E402
+    Results,
+    SolutionStatus,
+    TerminationCondition,
+)
+
+import einheit.pyomo  # noqa: E402,F401  (registers SolverFactory("einheit"))
+
+OPT_TOL = 1e-6
+
+
+def _solver():
+    return SolverFactory("einheit")
+
+
+def _load_vars(res: Results) -> None:
+    # Results.solution_loader is declared as a config value, so it is dynamically
+    # typed; the loader exposes load_vars() at runtime (the Pyomo contract).
+    loader: object = res.solution_loader
+    loader.load_vars()  # type: ignore[attr-defined]
+
+
+def test_backend_is_registered() -> None:
+    # The import side effect registered the name on the modern SolverFactory.
+    assert "einheit" in SolverFactory
+
+
+def test_solve_loads_primals_back_into_model() -> None:
+    # max 3x + 2y  s.t.  x + y <= 4,  x + 3y <= 6,  x,y >= 0  -> 12 at (4, 0).
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(domain=pyo.NonNegativeReals)
+    m.y = pyo.Var(domain=pyo.NonNegativeReals)
+    m.obj = pyo.Objective(expr=3 * m.x + 2 * m.y, sense=pyo.maximize)
+    m.c1 = pyo.Constraint(expr=m.x + m.y <= 4)
+    m.c2 = pyo.Constraint(expr=m.x + 3 * m.y <= 6)
+
+    res = _solver().solve(m)
+    assert res.solution_status == SolutionStatus.optimal
+    assert res.termination_condition == TerminationCondition.convergenceCriteriaSatisfied
+    assert res.incumbent_objective == pytest.approx(12.0, abs=OPT_TOL)
+
+    _load_vars(res)
+    assert pyo.value(m.x) == pytest.approx(4.0, abs=OPT_TOL)
+    assert pyo.value(m.y) == pytest.approx(0.0, abs=OPT_TOL)
+
+
+def test_solve_maps_indexed_variables() -> None:
+    # Indexed vars stress the name bridge: MPS labels x(1)/x(2), not x[1]/x[2].
+    # min x[1] + x[2]  s.t.  x[1] + x[2] >= 10,  x[1] <= 3  ->  x[1]=3, x[2]=7, obj 10.
+    m = pyo.ConcreteModel()
+    m.I = pyo.Set(initialize=[1, 2])
+    m.x = pyo.Var(m.I, domain=pyo.NonNegativeReals)
+    m.x[1].setub(3.0)
+    m.obj = pyo.Objective(expr=m.x[1] + m.x[2], sense=pyo.minimize)
+    m.c = pyo.Constraint(expr=m.x[1] + m.x[2] >= 10)
+
+    res = _solver().solve(m)
+    assert res.solution_status == SolutionStatus.optimal
+    assert res.incumbent_objective == pytest.approx(10.0, abs=OPT_TOL)
+
+    _load_vars(res)
+    assert pyo.value(m.x[1]) == pytest.approx(3.0, abs=OPT_TOL)
+    assert pyo.value(m.x[2]) == pytest.approx(7.0, abs=OPT_TOL)
+
+
+def test_infeasible_model_reports_proven_infeasible() -> None:
+    # x >= 5 and x <= 1 — no feasible point.
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(bounds=(0, 1))
+    m.obj = pyo.Objective(expr=m.x, sense=pyo.minimize)
+    m.c = pyo.Constraint(expr=m.x >= 5)
+
+    res = _solver().solve(m)
+    assert res.solution_status == SolutionStatus.infeasible
+    assert res.termination_condition == TerminationCondition.provenInfeasible
+
+
+def test_integer_variable_is_rejected() -> None:
+    # einheit is LP-only (issue #23) — integrality must error, never be silently relaxed.
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(domain=pyo.NonNegativeIntegers)
+    m.obj = pyo.Objective(expr=m.x, sense=pyo.minimize)
+    m.c = pyo.Constraint(expr=m.x >= 3)
+
+    with pytest.raises(ValueError, match="linear programs only"):
+        _solver().solve(m)
+
+
+def test_version_is_a_tuple() -> None:
+    v = _solver().version()
+    assert isinstance(v, tuple)
+    assert all(isinstance(p, int) for p in v)
