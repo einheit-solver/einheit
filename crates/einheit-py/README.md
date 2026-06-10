@@ -26,7 +26,7 @@ if sol.is_optimal:
 
 ## Install from a GitHub Release
 
-Pre-built wheels (Linux x86_64, macOS arm64/x86_64, Windows x86_64) attach to every
+Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) attach to every
 [GitHub Release](https://github.com/Dniskk/einheit/releases). No Rust toolchain required —
 the compiled core is bundled inside the wheel.
 
