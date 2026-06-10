@@ -10,16 +10,33 @@
 //!
 //! ## Activation status (per the spec's sub-issue → gate map)
 //!
-//! #137 (the phase-2 spine + the `Options { driver: Driver::Dual, .. }` selector) is LIVE, so
-//! [`dual_solve`] routes to the **real dual driver** and Gate 1 on the dual-feasible fixtures
-//! ([`gate1_dual_matches_primal_on_dual_feasible_fixtures`]) runs unignored — the load-bearing
-//! phase-2 correctness check. The rest stay `#[ignore]`d on their **own** remaining dependency, NOT
-//! the (now-landed) selector — each `#[ignore]` reason names its real blocker:
-//!   * Gate 1 hard-tier — cold Netlib roots aren't dual-feasible at the all-logical basis ⇒ dual
-//!     **phase 1** (#141). The spine assumes a dual-feasible start.
+//! #137 (the phase-2 spine + the `Options { driver: Driver::Dual, .. }` selector) and **#141 (dual
+//! phase 1 + the lazy Farkas ray)** are both LIVE, so [`dual_solve`] routes to the **real dual
+//! driver** on a cold start. Per the spec map (`dual phase-1 → Gate 1 widens to the cold root +
+//! Gate 3 (Farkas)`) the activated gates are now:
+//!   * Gate 1 dual-feasible fixtures ([`gate1_dual_matches_primal_on_dual_feasible_fixtures`]).
+//!   * Gate 1 **hard Netlib tier** ([`gate1_dual_matches_known_optima_hard_tier`]) — the cold-root
+//!     widening: phase 1 (#141) cost-shifts 25fv47/80bau3b to a dual-feasible basis. **Slow**, so it
+//!     carries `#[ignore]` for the `--run-ignored` lane (a *speed* gate, not a missing dependency),
+//!     mirroring the slow Netlib tests in `solve_factorization.rs`.
+//!   * Gate 3 **Farkas certificate** ([`gate3_dual_reports_infeasible_as_a_proof`]) — upgraded from
+//!     status-only to the full `yᵀA ≤ 0 < yᵀb` check now that #141 surfaces `Solution.farkas_ray`.
+//!   * The two **#162 regressions** ([`dual_cold_start_never_false_optimal`],
+//!     [`dual_25fv47_no_panic_correct_optimum`]) — the cold-start false-`Optimal` and the
+//!     `btran_sparse` panic, both fixed by #166; the second is **slow**, so `#[ignore]`d for speed.
+//!
+//! Still staged `#[ignore]`d on their **own** remaining dependency (NOT the now-landed selector or
+//! phase 1) — each `#[ignore]` reason names its real blocker:
 //!   * Gate 2 (degeneracy/anti-cycling) — the dual's own EXPAND-equivalent (a later sub-issue).
-//!   * Gate 3 (Farkas) — `Infeasible` + the ray come with dual phase 1 (#141).
 //!   * Gate 4 (DSE weights) — DSE weight exposure (#139).
+//!
+//! ## COVERAGE BOUNDARY — what a green Gate 1 dual-feasible run does and does NOT prove
+//!
+//! The dual-feasible Gate 1 alone validates the dual-feasible PATH only — *given a dual-feasible
+//! start*, phase 2 reaches the known optimum. It is **not** "the dual works in general": that is the
+//! job of the cold-root hard-tier Gate 1 + the two #162 regressions below (the cold-start
+//! false-`Optimal` and the `btran_sparse` panic the dual-feasible fixtures cannot reach). The dual is
+//! *validated* only when those go green together — which, post-#166, they now do.
 //!
 //! ## What was live before the dual existed (seam-independent, so it couldn't sit on a stub)
 //!
@@ -32,7 +49,7 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::simplex::{Driver, Options, solve};
+use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
 use lp_einheit::solution::{Solution, Status};
 
 // =================================================================================================
@@ -157,14 +174,16 @@ fn dual_feasible_fixtures_are_solvable_to_known_optima() {
 }
 
 // =================================================================================================
-// Gate 1 — dual-vs-primal same-optimum oracle (the spine). #[ignore] until #137.
+// Gate 1 — dual-vs-primal same-optimum oracle (the spine). Dual-feasible fixtures + hard tier ACTIVE.
 // =================================================================================================
 
 /// Hard Netlib instances both drivers solve — assert the dual hits the SAME known optimum as the
-/// primal already does (value, never the vertex). Spec Gate 1.
+/// primal already does (value, never the vertex). Spec Gate 1's hard tier (25fv47, 80bau3b,
+/// greenbea); the same accepted optima the primal hard-tier tests assert in `solve_factorization.rs`.
 const HARD_TIER: &[(&str, f64)] = &[
     ("25fv47.mps", 5_501.845_888_3),
     ("80bau3b.mps", 987_224.192_41),
+    ("greenbea.mps", -72_555_248.130),
 ];
 
 /// **Gate 1 (dual-feasible fixtures) — LIVE as of #137.** The dual driver reaches the same optimum
@@ -195,16 +214,21 @@ fn gate1_dual_matches_primal_on_dual_feasible_fixtures() {
     }
 }
 
-/// **Gate 1 (hard Netlib tier).** The dual hits the published optima on the instances the primal
-/// already passes — the same known-optimum assertion, via the dual.
+/// **Gate 1 (hard Netlib tier) — ACTIVE as of #141.** The dual hits the published optima on the
+/// instances the primal already passes — the same known-optimum assertion, via the dual. This is the
+/// cold-root widening from the spec map (`dual phase-1 → Gate 1 widens to the cold root`): the cold
+/// Netlib roots (25fv47/80bau3b/greenbea) are NOT dual-feasible at the all-logical basis, so dual
+/// **phase 1** (#141, cost-shifting to a dual-feasible basis) must run before phase 2 — and now does.
 ///
-/// STAYS `#[ignore]`d past #137: the phase-2 spine assumes a **dual-feasible start**, but the cold
-/// Netlib roots (25fv47/80bau3b) are NOT dual-feasible at the all-logical basis (their reduced costs
-/// have invalid signs there). The spine cannot reach these optima until dual **phase 1** (#141,
-/// cost-shifting to a dual-feasible basis) lands — activating this on the spine alone would be a
-/// false failure, not a real gate. Drop the ignore with #141.
+/// Carries `#[ignore]` for **speed only** (these are large LPs through long eta chains, ~20s in
+/// release), exactly like the slow Netlib gates in `solve_factorization.rs`; run it in the
+/// `--run-ignored` lane. This is NOT a "missing dependency" ignore — the dependency (phase 1) landed.
+///
+/// Tolerance is **scale-relative** (`1e-6·(1+|opt|)`), not absolute `OPT_TOL`: greenbea's optimum is
+/// `−7.26e7`, where an absolute few-`e-6` band is meaningless and these ill-conditioned bases carry a
+/// few ulps of accumulated rounding. Same band math's own cold-root probe (`dual_phase1.rs`) uses.
 #[test]
-#[ignore = "phase-2 spine needs a dual-feasible start; cold Netlib roots need dual phase 1 (#141)"]
+#[ignore = "slow large Netlib LPs (~20s release); run with --run-ignored to gate the cold dual hard tier"]
 fn gate1_dual_matches_known_optima_hard_tier() {
     for &(name, opt) in HARD_TIER {
         let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
@@ -212,24 +236,25 @@ fn gate1_dual_matches_known_optima_hard_tier() {
         let primal = solve(&lp, &opts);
         let dual = dual_solve(&lp, &opts);
         assert_eq!(dual.status, Status::Optimal, "{name}: dual Optimal");
-        assert_close(
+        // Scale-relative band: absolute OPT_TOL is meaningless at greenbea's |opt| ≈ 7e7.
+        let scale = 1e-6 * (1.0 + opt.abs());
+        assert!(
+            (dual.objective - opt).abs() <= scale,
+            "{name}: dual hard-tier optimum {} vs known {opt} (scale {scale:e})",
             dual.objective,
-            opt,
-            OPT_TOL,
-            "dual hard-tier optimum vs known",
         );
-        assert_close(
+        assert!(
+            (dual.objective - primal.objective).abs() <= scale,
+            "{name}: dual {} vs primal {} (cross-check)",
             dual.objective,
             primal.objective,
-            OPT_TOL,
-            "dual vs primal on {name}",
         );
         assert_feasible_and_consistent(&lp, &dual);
     }
 }
 
 // =================================================================================================
-// Gate 2 — degeneracy & anti-cycling (terminate, not stall). #[ignore] until #137.
+// Gate 2 — degeneracy & anti-cycling (terminate, not stall). #[ignore] until the dual's EXPAND-equiv.
 // =================================================================================================
 
 /// A small, highly-degenerate LP (many constraints through one vertex) the primal solves — the
@@ -283,16 +308,18 @@ fn gate2_dual_terminates_on_a_degenerate_lp() {
 }
 
 // =================================================================================================
-// Gate 3 — Farkas-ray infeasibility certificate (status floor today). #[ignore] until #137.
+// Gate 3 — Farkas-ray infeasibility certificate. ACTIVE as of #141 (the ray is on `Solution`).
 // =================================================================================================
 
-/// The dual must report `Infeasible` (a dual-unbounded ray = Farkas certificate of primal
-/// infeasibility), never `Optimal` or an iteration cap. Reuses the `solve_status.rs` infeasible
-/// constructions. Spec Gate 3: status-only until dual phase-1 surfaces the ray on `Solution` (no
-/// ray field today — verified against main); the certificate check (`yᵀA ≤ 0, yᵀb > 0`) is added
-/// when the API exposes the ray.
+/// **Gate 3 — ACTIVE as of #141.** The dual must report `Infeasible` (a dual-unbounded ray = Farkas
+/// certificate of primal infeasibility), never `Optimal` or an iteration cap. Reuses a `solve_status`
+/// contradictory construction. Now **upgraded from status-only to the full certificate check**: #141
+/// surfaces the lazy ray on `Solution.farkas_ray` (verified present on main), so beyond `status ==
+/// Infeasible` we assert the ray is a *valid* Farkas certificate (`yᵀA ≤ 0 < yᵀb` to tolerance, via
+/// the public `farkas_ray_is_valid` box-interval oracle) — an observable proof the infeasibility is
+/// real, not a premature stop. An `Optimal` or cap-hit here is the failure; a status without a ray is
+/// also a failure (the API contract is: Infeasible ⇒ Some(ray)).
 #[test]
-#[ignore = "#137 selector live, but Infeasible/Farkas ray needs dual phase 1 (#141); spine assumes a dual-feasible start"]
 fn gate3_dual_reports_infeasible_as_a_proof() {
     // Contradictory: x ≥ 2 and x ≤ 1 (x ≥ 0). No feasible point.
     let contradictory = build(
@@ -310,10 +337,21 @@ fn gate3_dual_reports_infeasible_as_a_proof() {
         Status::Infeasible,
         "dual must certify infeasibility (Farkas), not return Optimal or hit the cap"
     );
+    // Certificate check (spec Gate 3 stretch, now required — the ray field exists): the ray must be
+    // present on an Infeasible dual and must pass yᵀA ≤ 0 < yᵀb. A status without a valid ray is a
+    // hollow "proof".
+    let ray = dual
+        .farkas_ray
+        .as_ref()
+        .expect("an Infeasible dual must carry a Farkas ray (#141 contract)");
+    assert!(
+        farkas_ray_is_valid(&contradictory, ray, OPT_TOL),
+        "the Farkas ray must certify infeasibility (box-interval test): {ray:?}"
+    );
 }
 
 // =================================================================================================
-// Gate 4 — DSE-weight sanity vs exact recompute through a chain. #[ignore] until #137 + DSE.
+// Gate 4 — DSE-weight sanity vs exact recompute through a chain. #[ignore] until DSE (#139).
 // =================================================================================================
 
 /// **Gate 4 (placeholder for the DSE-weight oracle).** When dual steepest-edge lands, drive ≥2 dual
@@ -330,4 +368,69 @@ fn gate4_dse_weights_match_exact_recompute_through_a_chain() {
     // Placeholder kept ignored + non-empty so the gate's intent is recorded and lint-clean.
     let (lp, _opt) = dual_feasible_min();
     let _ = dual_solve(&lp, &Options::default());
+}
+
+// =================================================================================================
+// #162 regressions — the two live dual phase-2 defects the dual-feasible Gate 1 does NOT catch.
+// Both are FIXED by #166 (phase-1 + the cold-start guard + the BTRAN off-by-one). These are the
+// load-bearing "the dual actually works on a COLD start" checks. The first is fast (afiro) and runs
+// in the DEFAULT lane; the second is a large Netlib LP and `#[ignore]`d for SPEED (--run-ignored),
+// not for a missing dependency.
+// =================================================================================================
+
+/// **#162 bug 1 — cold-start must NOT return a false `Optimal`.** Before #166 the spine returned
+/// `Optimal @ 0.0` on a COLD all-slack basis that is primal-feasible-but-not-dual-feasible
+/// (afiro/avgas/syn-tiny), terminating without solving — *a wrong answer reported as optimal*, the
+/// worst class of bug. After phase 1 (#141, cost-shifting) the dual must EITHER reach the true
+/// optimum OR report a non-`Optimal` status (an honest refusal) — but NEVER `Optimal` at the wrong
+/// objective. We assert exactly that disjunction so the test is robust to whether the fix is "phase 1
+/// solves it" or "a guard rejects a non-dual-feasible start": a false-Optimal fails, a correct solve
+/// passes, an honest non-Optimal status passes. afiro's true optimum is −464.753.
+///
+/// Verified load-bearing (not a tautology): this FAILED on the pre-#166 dual (false-`Optimal` @ 0.0).
+/// Post-#166 the dual solves afiro to the true optimum, so the `Optimal` branch is the live path.
+#[test]
+fn dual_cold_start_never_false_optimal() {
+    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
+    let true_opt = -464.753_142_857_143;
+    let dual = dual_solve(&lp, &Options::default());
+    // The load-bearing assertion: a reported `Optimal` MUST be the true optimum, never a false 0.0.
+    // An honest non-`Optimal` status (a guard refusing a non-dual-feasible start, or the iteration
+    // cap) is acceptable — a *silent wrong* Optimal is the only failure this guards against.
+    if dual.status == Status::Optimal {
+        assert_close(
+            dual.objective,
+            true_opt,
+            OPT_TOL,
+            "dual cold-start reported Optimal — it MUST be the true optimum, not a false 0.0 (#162)",
+        );
+        assert_feasible_and_consistent(&lp, &dual);
+    }
+}
+
+/// **#162 bug 2 — `--driver dual` on 25fv47 must not panic, and must reach the known optimum.** Before
+/// #166 the spine panicked `index out of bounds (len 820, index 820)` in `btran_sparse`
+/// (`sparse_lu.rs`, via `compute_pivot_row → notify_pricer`) — a real off-by-one in the dual's BTRAN
+/// pivot-row path, independent of phase 1. The fix must (a) not panic and (b) reach 25fv47's known
+/// optimum under the dual. **Slow** (a large Netlib LP) so `#[ignore]`d for the `--run-ignored` lane —
+/// a speed gate, the BTRAN fix itself is landed.
+#[test]
+#[ignore = "slow large Netlib LP (~seconds release); run with --run-ignored. The #162 BTRAN fix is landed."]
+fn dual_25fv47_no_panic_correct_optimum() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    // Must not panic (the test reaching this assertion at all proves the off-by-one is fixed) and
+    // must reach the known optimum — same value the primal already passes.
+    let dual = dual_solve(&lp, &Options::default());
+    assert_eq!(
+        dual.status,
+        Status::Optimal,
+        "25fv47 under --driver dual must reach Optimal (no panic, no false status)",
+    );
+    assert_close(
+        dual.objective,
+        5_501.845_888_3,
+        OPT_TOL,
+        "25fv47 dual optimum vs known",
+    );
+    assert_feasible_and_consistent(&lp, &dual);
 }
