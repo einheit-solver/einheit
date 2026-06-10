@@ -24,6 +24,19 @@ if sol.is_optimal:
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
   `is_optimal`, `objective`, `x`, `iterations`.
 
+## Install from a GitHub Release
+
+Pre-built wheels (Linux x86_64, macOS arm64/x86_64, Windows x86_64) attach to every
+[GitHub Release](https://github.com/Dniskk/einheit/releases). No Rust toolchain required —
+the compiled core is bundled inside the wheel.
+
+```sh
+# Replace <tag> with the release tag, e.g. v0.1.0.
+# A GitHub personal-access token (read:packages scope) is required for private repos.
+pip install einheit \
+  --find-links https://github.com/Dniskk/einheit/releases/expanded_assets/<tag>
+```
+
 ## Build from source
 
 Built with [maturin](https://www.maturin.rs) (needs a Rust toolchain):
@@ -34,4 +47,10 @@ uv run maturin develop      # build + install into the uv env (editable)
 uv run pytest               # run the tests
 ```
 
-Or `just python-build` / `just python-test` from the repo root.
+Or from the repo root:
+
+```sh
+just python-build   # editable install into the uv dev env
+just python-test    # build + run pytest
+just python-wheel   # build a release wheel into crates/einheit-py/target/wheels/
+```

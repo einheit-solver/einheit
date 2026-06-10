@@ -93,6 +93,12 @@ python-build:
 python-test: python-build
     cd crates/einheit-py && uv run pytest
 
+# Build a release wheel (bundled Rust + Python) via maturin. The wheel lands in
+# crates/einheit-py/target/wheels/ and can be installed with `pip install --find-links`.
+# Mirrors the publish-wheels CI job; needs a Rust toolchain.
+python-wheel:
+    cd crates/einheit-py && uv run maturin build --release --features extension-module
+
 # Run the whole Code hygiene pipeline locally, in CI order.
 code-hygiene: rust-formatting rust-linting rust-testing spelling rust-dependencies python-linting python-typing einheit-py-linting einheit-py-typing
 
