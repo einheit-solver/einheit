@@ -124,6 +124,7 @@ fn solve_via_presolve(lp: &Lp) -> Solution {
         residual_refactorizes: reduced.residual_refactorizes,
         eta_budget_refactorizes: reduced.eta_budget_refactorizes,
         refactorizes: reduced.refactorizes,
+        farkas_ray: reduced.farkas_ray,
     }
 }
 

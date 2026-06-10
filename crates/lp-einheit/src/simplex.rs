@@ -203,6 +203,70 @@ pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
     Solver::new(lp, opts, basis, pricing, ratio).run()
 }
 
+/// Validate a **Farkas / dual-infeasibility ray** `y` against `lp` (#141): does it actually *prove*
+/// the primal is infeasible? Returns `true` iff `y` certifies infeasibility of `{A x = s,
+/// l ≤ x ≤ u, rl ≤ s ≤ ru}` ([[lp-duality]]). This is the observable oracle the validation gate's
+/// Gate 3 asserts against [`Solution::farkas_ray`].
+///
+/// **The certificate.** Project the ray onto the columns, `z_j = (Aᵀy)_j`. Any feasible point
+/// satisfies `z·x = yᵀ(A x) = yᵀs`, so the scalar `yᵀs` is pinned to `z·x`. But each side is
+/// independently *bounded by its box*: `z·x` ranges over `[Σ minⱼ, Σ maxⱼ]` of `z_j·x_j` across the
+/// column boxes, and `yᵀs` over the row boxes. If those two reachable intervals are **disjoint**,
+/// no point can satisfy `z·x = yᵀs` — the system is infeasible, and `y` is a valid certificate. This
+/// box-interval test is sign-convention-free and exact (it never needs the dual's internal pivot
+/// signs), so it is a sound oracle for *any* valid ray, however the driver produced it.
+///
+/// A relatively-tiny `z_j` (noise from the BTRAN through an ill-conditioned basis) is zeroed against
+/// the feasibility scale before it can spoil an interval bound, mirroring HiGHS's `small_matrix_value`
+/// guard in `proofOfPrimalInfeasibility`.
+#[must_use]
+pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
+    let n = lp.num_cols();
+    let m = lp.num_rows();
+    if y.len() != m {
+        return false;
+    }
+    // z_j = (Aᵀ y)_j over the sparse columns of A.
+    let mut z = vec![0.0; n];
+    for (j, zj) in z.iter_mut().enumerate() {
+        let mut s = 0.0;
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            s += lp.val[k] * y[lp.row_idx[k]];
+        }
+        *zj = s;
+    }
+
+    // The reachable interval of `z·x` over the column boxes, and of `yᵀs` over the row boxes. A
+    // coefficient pointing toward an infinite bound makes that side unbounded (`±∞`), which can never
+    // be disjoint from the other — so a finite-gap certificate needs the relevant bounds finite.
+    let interval = |coeffs: &[f64], lo: &[f64], hi: &[f64]| -> (f64, f64) {
+        let mut min = 0.0;
+        let mut max = 0.0;
+        for (i, &c) in coeffs.iter().enumerate() {
+            // Drop noise-level coefficients (relative to the feasibility scale) before they bound an
+            // interval — the same guard HiGHS applies to the ray projection.
+            if c.abs() <= feas_tol {
+                continue;
+            }
+            if c > 0.0 {
+                min += c * lo[i];
+                max += c * hi[i];
+            } else {
+                min += c * hi[i];
+                max += c * lo[i];
+            }
+        }
+        (min, max)
+    };
+
+    let (zx_min, zx_max) = interval(&z, &lp.col_lower, &lp.col_upper);
+    let (ys_min, ys_max) = interval(y, &lp.row_lower, &lp.row_upper);
+
+    // Disjoint reachable intervals ⇒ `z·x = yᵀs` is unsatisfiable ⇒ the ray proves infeasibility.
+    // A strict gap past the feasibility tolerance guards against a touching-but-not-crossing pair.
+    zx_min > ys_max + feas_tol || ys_min > zx_max + feas_tol
+}
+
 /// Which bound a nonbasic variable currently sits at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NonbasicAt {
@@ -409,6 +473,11 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// catches every trigger (startup + residual + eta-budget) at the one choke point. Surfaced on
     /// [`Solution::refactorizes`]. Diagnostics only.
     refactorizes: u64,
+    /// Farkas-ray **seed** (#141): set to `Some((row, sign))` when the dual loop concludes the primal
+    /// is infeasible — the leaving row with no eligible entering variable, and the sign of the
+    /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
+    /// one BTRAN in [`finish`](Self::finish), so the optimal path pays nothing (`dual-phase-1`).
+    farkas_seed: Option<(usize, f64)>,
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
@@ -495,6 +564,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            farkas_seed: None,
         }
     }
 
@@ -514,14 +584,29 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         self.recompute_basic_values();
 
         // Dual driver (#131): keep the basis dual-feasible and drive out primal infeasibility. The
-        // phase-2 spine (#137) assumes a **dual-feasible start** — for a cold root that means the
-        // all-logical basis already has valid-signed reduced costs (the gate's dual-feasible
-        // fixtures, and the warm-start node hot path). Dual **phase 1** (cost-shifting to reach dual
-        // feasibility on an arbitrary cold root) is a later sub-issue; until it lands the dual path
-        // runs phase 2 directly on a basis assumed dual-feasible (`dual-driver-design`).
-        //
+        // cold all-logical basis is generally **not** dual-feasible, so dual **phase 1** (#141) first
+        // makes it dual-feasible by cost-shifting (`dual-phase-1`); then the phase-2 spine (#137)
+        // drives out primal infeasibility. After phase 2 reaches the *shifted* optimum (a
+        // primal-feasible basis) the shift is removed and a short primal phase 2 re-optimizes under the
+        // true costs — the clean handoff. (Warm starts skip phase 1; the parent basis is already
+        // dual-feasible — the B&B hot path, a later sub-issue.)
         if self.opts.driver == Driver::Dual {
+            let shift = self.dual_phase1();
             let status = self.dual_phase2();
+            // A conclusive non-optimal status (infeasible / iteration limit) stands as-is.
+            if status != Status::Optimal {
+                return self.finish(status);
+            }
+            // Remove the phase-1 cost shift and re-optimize under the true costs from the now
+            // primal-feasible basis. With no shift this is a no-op handoff; otherwise the primal
+            // finishes in a few cleanup pivots (the basis is already primal-feasible).
+            if shift.iter().any(|&s| s != 0.0) {
+                for (c, s) in self.cost.iter_mut().zip(&shift) {
+                    *c -= s;
+                }
+                let status = self.phase2();
+                return self.finish(status);
+            }
             return self.finish(status);
         }
 
@@ -570,6 +655,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            farkas_ray: None,
         }
     }
 
@@ -582,6 +668,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: self.residual_refactorizes,
             eta_budget_refactorizes: self.eta_budget_refactorizes,
             refactorizes: self.refactorizes,
+            farkas_ray: None,
         }
     }
 
@@ -849,12 +936,92 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
     }
 
+    // --- Dual phase 1 (#141): reach a dual-feasible basis ----------------------------------
+
+    /// Dual **phase 1** (#141): make the current (cold-root) basis **dual-feasible** before the
+    /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
+    /// (`dual-phase-1`, HiGHS / Koberstein — never big-M). Two cheap structural devices, no separate
+    /// driver:
+    ///
+    /// 1. **Bound flips (free).** A nonbasic variable whose reduced cost is wrong-signed *and* has a
+    ///    finite opposite bound is simply moved to that bound — the side where its reduced-cost sign is
+    ///    valid. No pivot, no basis change; it just fixes dual feasibility for that column outright.
+    /// 2. **Cost shift (the remainder).** A nonbasic variable still wrong-signed after (1) — i.e. it has
+    ///    no finite opposite bound to flip to — gets its cost **temporarily shifted** by exactly its
+    ///    reduced cost, so `d̄_j` becomes 0 (boundary-valid). After shifting every such offender the
+    ///    basis is dual-feasible for the **shifted** costs, so [`dual_phase2`](Self::dual_phase2) can run.
+    ///
+    /// The shift is removed by the caller after phase 2 reaches the shifted optimum (a **primal-feasible**
+    /// basis), which a short primal [`phase2`](Self::phase2) then re-optimizes under the true costs — the
+    /// clean handoff (a primal-feasible basis is exactly the primal's start; only a few cleanup pivots).
+    /// Returns the shift vector `c_shift` (length `ntot`, the amount added to each cost — zero except on
+    /// shifted columns) so the caller can subtract it back out. A variable with a wrong-signed cost and
+    /// **both** bounds infinite (a free variable that cannot be made dual-feasible) signals the original
+    /// LP is **dual-infeasible** — caught downstream as the dual-unbounded / primal-unbounded case.
+    ///
+    /// At the all-logical start `y = 0`, so `d̄_j = c_j` for every nonbasic `j` — phase 1 reads costs
+    /// directly. (After future warm starts the parent basis is already dual-feasible and phase 1 is a
+    /// no-op, the B&B hot path — `dual-phase-1`.)
+    fn dual_phase1(&mut self) -> Vec<f64> {
+        let opt = self.opts.optimality_tol;
+        let y = self.btran(&self.cost.clone());
+        let mut shift = vec![0.0; self.ntot];
+
+        // Indexes several parallel per-variable arrays (`status`, `cost`, `x`, `lo`/`hi`) plus
+        // `shift` by `k` — the loop is over variables, not over one collection.
+        #[allow(clippy::needless_range_loop)]
+        for k in 0..self.ntot {
+            let VarStatus::Nonbasic(at) = self.status[k] else {
+                continue;
+            };
+            let d = self.reduced_cost(k, &self.cost, &y);
+            match at {
+                // At lower bound, dual feasibility wants `d̄ ≥ 0`. A negative reduced cost is wrong.
+                NonbasicAt::Lower if d < -opt => {
+                    if self.hi[k].is_finite() {
+                        // Flip to the upper bound, where `d̄ ≤ 0` is the valid sign — free fix.
+                        self.status[k] = VarStatus::Nonbasic(NonbasicAt::Upper);
+                        self.x[k] = self.hi[k];
+                    } else {
+                        // No finite upper to flip to: shift the cost so `d̄_k` becomes 0.
+                        shift[k] = -d;
+                        self.cost[k] -= d;
+                    }
+                }
+                // At upper bound, dual feasibility wants `d̄ ≤ 0`. A positive reduced cost is wrong.
+                NonbasicAt::Upper if d > opt => {
+                    if self.lo[k].is_finite() {
+                        self.status[k] = VarStatus::Nonbasic(NonbasicAt::Lower);
+                        self.x[k] = self.lo[k];
+                    } else {
+                        shift[k] = -d;
+                        self.cost[k] -= d;
+                    }
+                }
+                // A free nonbasic (parked at 0) wants `d̄ = 0`. Any nonzero reduced cost is a dual
+                // infeasibility with no bound to flip to — shift it to 0 (a free var that cannot be
+                // shifted feasibly surfaces as dual-unbounded in phase 2).
+                NonbasicAt::Zero if d.abs() > opt => {
+                    shift[k] = -d;
+                    self.cost[k] -= d;
+                }
+                _ => {}
+            }
+        }
+
+        // Bound flips moved some nonbasic values, so the basic variables must be recomputed to keep
+        // `A x − I s = 0` before phase 2 reads them.
+        self.recompute_basic_values();
+        shift
+    }
+
     // --- Dual phase 2 (the #131 spine) -----------------------------------------------------
 
     /// The **dual simplex** phase-2 loop (#131 spine). Assumes a **dual-feasible** start (all reduced
-    /// costs valid-signed; for a cold root that is the gate's dual-feasible fixtures, and on a B&B node
-    /// the warm-started parent basis). Keeps dual feasibility and drives out **primal** infeasibility —
-    /// the mirror of [`phase2`](Self::phase2). One iteration (`dual-driver-design`):
+    /// costs valid-signed; for a cold root that is dual phase 1's cost-shifted basis or the gate's
+    /// dual-feasible fixtures, and on a B&B node the warm-started parent basis). Keeps dual feasibility
+    /// and drives out **primal** infeasibility — the mirror of [`phase2`](Self::phase2). One iteration
+    /// (`dual-driver-design`):
     ///
     /// 1. **Price (choose leaving row `p`)** — a primal-infeasible basic variable, Dantzig =
     ///    most-infeasible (DSE is a later sub-issue).
@@ -896,6 +1063,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             let Some((q, dir, t)) = entering else {
                 // No eligible entering variable ⇒ the dual is unbounded ⇒ the primal is infeasible.
+                // Record the Farkas-ray seed: the leaving row `p` and the sign of the unbounded dual
+                // direction (`+1` when `p` was below its lower bound, `−1` when above its upper — the
+                // same `s` the dual ratio test uses). `finish` reconstructs `y = sign·B⁻ᵀe_p`.
+                let sign = match leave_at {
+                    NonbasicAt::Lower => 1.0,
+                    NonbasicAt::Upper => -1.0,
+                    NonbasicAt::Zero => 1.0,
+                };
+                self.farkas_seed = Some((p, sign));
                 return Status::Infeasible;
             };
 
@@ -1428,18 +1604,42 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     residual_refactorizes: self.residual_refactorizes,
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
+                    farkas_ray: None,
                 }
             }
-            Status::Infeasible | Status::Unbounded | Status::IterationLimit => Solution {
-                status,
-                objective: f64::NAN,
-                x: self.x[..self.n].to_vec(),
-                iters: self.iters,
-                residual_refactorizes: self.residual_refactorizes,
-                eta_budget_refactorizes: self.eta_budget_refactorizes,
-                refactorizes: self.refactorizes,
-            },
+            Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
+                // On a dual-concluded `Infeasible`, materialize the Farkas ray from the seed — one
+                // BTRAN here, nothing per-iteration (`dual-phase-1`). `None` for every other path.
+                let farkas_ray = self.farkas_ray_from_seed();
+                Solution {
+                    status,
+                    objective: f64::NAN,
+                    x: self.x[..self.n].to_vec(),
+                    iters: self.iters,
+                    residual_refactorizes: self.residual_refactorizes,
+                    eta_budget_refactorizes: self.eta_budget_refactorizes,
+                    refactorizes: self.refactorizes,
+                    farkas_ray,
+                }
+            }
         }
+    }
+
+    /// Reconstruct the Farkas ray `y = sign·B⁻ᵀ e_row` from the [`farkas_seed`](Self::farkas_seed)
+    /// recorded when the dual loop declared the primal infeasible — a single unit BTRAN (the same
+    /// `ρ` shape the loop forms every iteration), signed. `None` when no seed was set (the primal
+    /// driver, or a non-dual conclusion). The ray proves `yᵀA ≤ 0 < yᵀb` ([[lp-duality]]); the caller
+    /// validates it with [`farkas_ray_is_valid`].
+    fn farkas_ray_from_seed(&self) -> Option<Vec<f64>> {
+        let (row, sign) = self.farkas_seed?;
+        let mut e = vec![0.0; self.m];
+        e[row] = 1.0;
+        let mut y = vec![0.0; self.m];
+        self.basis_fact.btran(&e, &mut y);
+        for yi in &mut y {
+            *yi *= sign;
+        }
+        Some(y)
     }
 
     /// Objective `cᵀx + c₀` in the model's **original** sense.

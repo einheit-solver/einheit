@@ -60,4 +60,13 @@ pub struct Solution {
     /// `refactorize_basis` choke point, so it is the true total regardless of which trigger fired.
     /// The headline number for refactorize-cost / FT-frequency telemetry. Diagnostics only.
     pub refactorizes: u64,
+    /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
+    /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
+    /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the
+    /// row multiplier `y = ±B⁻ᵀ e_{p}` of the leaving row that had no eligible entering variable
+    /// (dual unbounded ⇔ primal infeasible), formed by one BTRAN at the `Infeasible` exit — not
+    /// per-iteration. Length `m`. Validate with [`farkas_ray_is_valid`](crate::simplex::farkas_ray_is_valid).
+    /// `Infeasible` is already a *proof* status (REQ-CORRECT-04); this is the observable certificate
+    /// (validation-gate Gate 3, and the seed for infeasibility-based conflict analysis later).
+    pub farkas_ray: Option<Vec<f64>>,
 }
