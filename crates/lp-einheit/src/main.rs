@@ -1,7 +1,9 @@
-//! `lp-einheit` CLI: parse an MPS file, solve its LP, and print a HiGHS-style report.
+//! `lp-einheit` CLI: parse an MPS or CPLEX LP file, solve its LP, and print a HiGHS-style report.
 //!
-//! Output is line-oriented and intentionally mirrors HiGHS so the benchmark harness
-//! (`benchmarks/src/bench/solvers.py`) can parse it with the same regexes:
+//! The input format is chosen by extension — `.lp` is read as [CPLEX LP format](lp_einheit::lp_format),
+//! anything else (incl. `.mps`) as [MPS](lp_einheit::mps). Output is line-oriented and intentionally
+//! mirrors HiGHS so the benchmark harness (`benchmarks/src/bench/solvers.py`) can parse it with the
+//! same regexes:
 //!
 //! ```text
 //! Running lp-einheit 0.0.0
@@ -17,8 +19,9 @@
 
 use std::process::ExitCode;
 
+use lp_einheit::model::Lp;
 use lp_einheit::solution::Status;
-use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, mps, simplex};
+use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 
 fn main() -> ExitCode {
     let mut path = None;
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
         }
     }
     let Some(path) = path else {
-        eprintln!("usage: lp-einheit <instance.mps> [--pricer devex|dantzig]");
+        eprintln!("usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig]");
         return ExitCode::FAILURE;
     };
 
@@ -60,7 +63,17 @@ fn main() -> ExitCode {
         }
     };
 
-    let lp = match mps::parse_mps(&text) {
+    // Route by extension: `.lp` → CPLEX LP format, everything else → MPS. Both readers produce the
+    // same `Lp`, so the rest of the pipeline is format-agnostic.
+    let is_lp = std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
+    let parsed: Result<Lp, String> = if is_lp {
+        lp_format::parse_lp(&text).map_err(|e| e.to_string())
+    } else {
+        mps::parse_mps(&text).map_err(|e| e.to_string())
+    };
+    let lp = match parsed {
         Ok(lp) => lp,
         Err(e) => {
             eprintln!("lp-einheit: {e}");
