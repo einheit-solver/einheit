@@ -12,9 +12,11 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
+//! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
+//!   The dual driver (#131) is opt-in until proven on the hard tier.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines.
@@ -42,6 +44,7 @@ use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 fn main() -> ExitCode {
     let mut path = None;
     let mut pricer = "devex";
+    let mut driver = simplex::Driver::Primal;
     let mut stats = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -60,6 +63,20 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--driver" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --driver needs a value (primal|dual)");
+                    return ExitCode::FAILURE;
+                };
+                driver = match value.as_str() {
+                    "primal" => simplex::Driver::Primal,
+                    "dual" => simplex::Driver::Dual,
+                    other => {
+                        eprintln!("lp-einheit: unknown driver '{other}' (want primal|dual)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--stats" => stats = true,
             _ if path.is_none() => path = Some(arg),
             other => {
@@ -70,7 +87,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -102,8 +119,12 @@ fn main() -> ExitCode {
     };
 
     println!("Running lp-einheit {VERSION}");
-    let opts = simplex::Options::default();
+    let opts = simplex::Options {
+        driver,
+        ..simplex::Options::default()
+    };
     // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.
+    // `opts.driver` (primal/dual) composes with either pricer through the shared `solve_with*` path.
     let t0 = Instant::now();
     let sol = match pricer {
         "dantzig" => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Dantzig),

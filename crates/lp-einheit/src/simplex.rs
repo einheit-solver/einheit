@@ -56,6 +56,28 @@ const RESIDUAL_CHECK_EVERY: u64 = 1;
 /// keeps the common case (short chains right after a refactorize) free.
 const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 
+/// Which simplex driver runs the solve (ADR 0002 pluggable strategy, selected on [`Options`]).
+///
+/// The driver is the *loop* — primal drives out dual (reduced-cost) infeasibility from a
+/// primal-feasible basis; dual drives out primal (bound) infeasibility from a dual-feasible basis
+/// (`dual-simplex`). Both share the same [`Basis`] factorization, hyper-sparse FTRAN/BTRAN, and pivot
+/// machinery; only the per-iteration choice of leaving/entering variable differs (see
+/// `dual-driver-design`).
+///
+/// [`Primal`](Driver::Primal) is the **default** — the dual stays opt-in until it is proven on the hard
+/// tier (the #131 milestone). This selector is the load-bearing API the correctness gate and the
+/// benchmark harness wire to (`Options { driver: Driver::Dual, .. }` composes with every `solve_with*`
+/// entry point for free, no new overloads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Driver {
+    /// The bounded-variable **primal** simplex (the milestone 1–3 driver). The compiled default.
+    #[default]
+    Primal,
+    /// The **dual** simplex (#131): keep the basis dual-feasible, drive out primal infeasibility. The
+    /// factor-2 iteration-count lever on the SGM-dominating instances (`iteration-count-levers`).
+    Dual,
+}
+
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
 /// (`wiki/requirements/correctness.md`) and are documented where chosen.
 #[derive(Debug, Clone)]
@@ -66,6 +88,9 @@ pub struct Options {
     pub optimality_tol: f64,
     /// Hard cap on simplex iterations before returning [`crate::Status::IterationLimit`].
     pub max_iters: u64,
+    /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Primal`]; the dual
+    /// is opt-in behind this selector (ADR 0002) until proven on the hard tier (#131).
+    pub driver: Driver,
 }
 
 impl Default for Options {
@@ -75,6 +100,7 @@ impl Default for Options {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
             max_iters: 1_000_000,
+            driver: Driver::Primal,
         }
     }
 }
@@ -487,6 +513,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         self.init_nonbasic_at_bounds();
         self.recompute_basic_values();
 
+        // Dual driver (#131): keep the basis dual-feasible and drive out primal infeasibility. The
+        // phase-2 spine (#137) assumes a **dual-feasible start** — for a cold root that means the
+        // all-logical basis already has valid-signed reduced costs (the gate's dual-feasible
+        // fixtures, and the warm-start node hot path). Dual **phase 1** (cost-shifting to reach dual
+        // feasibility on an arbitrary cold root) is a later sub-issue; until it lands the dual path
+        // runs phase 2 directly on a basis assumed dual-feasible (`dual-driver-design`).
+        //
+        if self.opts.driver == Driver::Dual {
+            let status = self.dual_phase2();
+            return self.finish(status);
+        }
+
         // Phase 1: minimize the sum of bound infeasibilities until primal feasible.
         if let Some(status) = self.phase1() {
             return self.finish(status);
@@ -809,6 +847,178 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             }
             self.iters += 1;
         }
+    }
+
+    // --- Dual phase 2 (the #131 spine) -----------------------------------------------------
+
+    /// The **dual simplex** phase-2 loop (#131 spine). Assumes a **dual-feasible** start (all reduced
+    /// costs valid-signed; for a cold root that is the gate's dual-feasible fixtures, and on a B&B node
+    /// the warm-started parent basis). Keeps dual feasibility and drives out **primal** infeasibility —
+    /// the mirror of [`phase2`](Self::phase2). One iteration (`dual-driver-design`):
+    ///
+    /// 1. **Price (choose leaving row `p`)** — a primal-infeasible basic variable, Dantzig =
+    ///    most-infeasible (DSE is a later sub-issue).
+    /// 2. **Pivotal row** — `α_pj = (B⁻¹ a_j)_p = ρᵀ a_j` via [`compute_pivot_row`](Self::compute_pivot_row)
+    ///    (BTRAN of `e_p`, then the hyper-sparse projection — reused verbatim from Devex).
+    /// 3. **Dual ratio test (choose entering `q`)** — the nonbasic `j` of the right sign that bounds the
+    ///    dual step `|d̄_j / α_pj|` (exact, largest-pivot tiebreak; bound-flipping/BFRT is a later
+    ///    sub-issue).
+    /// 4. **FTRAN** the entering column and **pivot** — `apply_step` (FT update + basis swap), then
+    ///    update the reduced costs from the dual step.
+    ///
+    /// Termination: no primal-infeasible basic var → **optimal**; the dual ratio test finds no bounding
+    /// entering var → **primal infeasible** (the dual is unbounded — a Farkas certificate, a later
+    /// sub-issue; here we return [`Status::Infeasible`]).
+    fn dual_phase2(&mut self) -> Status {
+        loop {
+            if self.iters >= self.opts.max_iters {
+                return Status::IterationLimit;
+            }
+
+            // 1. Choose the leaving row: the most primal-infeasible basic variable.
+            let Some((p, leave_at, infeas)) = self.dual_choose_leaving() else {
+                return Status::Optimal; // primal feasible + dual feasible ⇒ optimal
+            };
+
+            // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j (reuse the Devex projection).
+            let mut alpha = std::mem::take(&mut self.alpha_buf);
+            self.compute_pivot_row(p, &mut alpha);
+
+            // The reduced costs d̄_j feed the dual ratio test; recompute them against the current
+            // duals (cheap BTRAN + a per-variable dot, same as phase-2 pricing).
+            let cost = std::mem::take(&mut self.cost);
+            let y = self.btran(&cost);
+
+            // 3. Dual ratio test: the entering q that bounds the dual step.
+            let entering = self.dual_ratio_test(leave_at, infeas, &alpha, &cost, &y);
+            self.cost = cost;
+            self.alpha_buf = alpha;
+
+            let Some((q, dir, t)) = entering else {
+                // No eligible entering variable ⇒ the dual is unbounded ⇒ the primal is infeasible.
+                return Status::Infeasible;
+            };
+
+            // 4. FTRAN the entering column, guard against eta drift, then pivot. `col[p]` is the
+            // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`.
+            let col = self.ftran_col(q);
+            let col = self.refactorize_if_drifted(q, col);
+            let leaving = Some((p, self.basis[p]));
+            if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
+                return Status::Optimal;
+            }
+            self.notify_pricer(q, leaving, &col);
+            self.iters += 1;
+        }
+    }
+
+    /// Choose the leaving basic variable for a dual pivot: the **most primal-infeasible** one
+    /// (Dantzig leaving rule; DSE — infeasibility ÷ edge norm — is a later sub-issue). Returns the
+    /// basis row `p`, the bound it must snap to ([`NonbasicAt::Lower`] if below its lower bound,
+    /// [`NonbasicAt::Upper`] if above its upper), and the **signed** infeasibility `Δ = bound − x_p`
+    /// (how far and which way the leaving variable must move). `None` when every basic variable is
+    /// within `feasibility_tol` of its box — primal feasible, so the dual is done.
+    fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
+        let feas = self.opts.feasibility_tol;
+        let mut worst_row = None;
+        let mut worst_viol = feas; // only consider violations strictly past the tolerance
+        for i in 0..self.m {
+            let b = self.basis[i];
+            let x = self.x[b];
+            let below = self.lo[b] - x; // > 0 ⇒ below lower bound
+            let above = x - self.hi[b]; // > 0 ⇒ above upper bound
+            if below > worst_viol {
+                worst_viol = below;
+                worst_row = Some((i, NonbasicAt::Lower, self.lo[b] - x));
+            }
+            if above > worst_viol {
+                worst_viol = above;
+                worst_row = Some((i, NonbasicAt::Upper, self.hi[b] - x));
+            }
+        }
+        worst_row
+    }
+
+    /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
+    /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,
+    /// and the reduced costs `d̄_j`, choose the entering variable `q` that bounds the dual step while
+    /// keeping every reduced cost valid-signed (dual feasibility).
+    ///
+    /// **Eligibility & sign (bounded-variable dual).** As the leaving variable is driven to its
+    /// violated bound the dual step `θ_D ≥ 0` grows; each nonbasic `d̄_j` moves by `−θ_D·s·α_pj`,
+    /// where `s = +1` if `p` leaves **at its lower bound** (it was below, must rise) and `s = −1` if at
+    /// its **upper** (was above, must fall). A nonbasic `j` is **eligible** iff that motion drives its
+    /// reduced cost toward (not away from) the zero that would break dual feasibility:
+    /// - `j` at its **lower** bound (`d̄_j ≥ 0`) is eligible iff `s·α_pj < 0` (so `d̄_j` falls to 0);
+    /// - `j` at its **upper** bound (`d̄_j ≤ 0`) is eligible iff `s·α_pj > 0` (so `d̄_j` rises to 0);
+    /// - a **free** nonbasic (`d̄_j = 0`) is immediately blocking — its ratio is 0 (it would go
+    ///   infeasible at once), so it enters first if present.
+    ///
+    /// The entering `q` is the eligible `j` with the **smallest ratio** `|d̄_j / α_pj|` — the first
+    /// reduced cost to reach 0. Among ties we keep the **largest |α_pj|** (the stable pivot, mirroring
+    /// the primal [`Standard`] tiebreak). The returned `(q, dir, t)` is the entering variable, its
+    /// primal direction, and the primal step `t = |delta_p / α_pq|` that snaps `x_p` exactly onto its
+    /// bound. `None` ⇒ no eligible column ⇒ dual unbounded ⇒ primal infeasible.
+    fn dual_ratio_test(
+        &self,
+        leave_at: NonbasicAt,
+        delta_p: f64,
+        alpha: &[f64],
+        cost: &[f64],
+        y: &[f64],
+    ) -> Option<(usize, f64, f64)> {
+        let feas = self.opts.feasibility_tol;
+        // s: the sign the dual step applies through the pivotal row (see the doc above).
+        let s = match leave_at {
+            NonbasicAt::Lower => 1.0,
+            NonbasicAt::Upper => -1.0,
+            NonbasicAt::Zero => unreachable!("a leaving basic snaps to a finite bound, never Zero"),
+        };
+
+        let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
+        for (j, &a) in alpha.iter().enumerate() {
+            let VarStatus::Nonbasic(at) = self.status[j] else {
+                continue; // only nonbasic columns can enter
+            };
+            if a.abs() <= feas {
+                continue; // a sub-feasibility pivot can't bound the step (near-singular guard)
+            }
+            let sa = s * a;
+            // Eligibility by the side `j` sits at (see the doc): the dual motion must push d̄_j
+            // toward 0, not away. A free nonbasic is always eligible (its d̄ is already 0).
+            let eligible = match at {
+                NonbasicAt::Lower => sa < 0.0,
+                NonbasicAt::Upper => sa > 0.0,
+                NonbasicAt::Zero => true,
+            };
+            if !eligible {
+                continue;
+            }
+            let dj = self.reduced_cost(j, cost, y);
+            // Ratio: how far the dual step can grow before d̄_j hits 0. Clamp tiny negative reduced
+            // costs (round-off past the valid sign) to 0 so the ratio stays ≥ 0.
+            let ratio = (dj / sa).abs().max(0.0);
+            let pivot = a.abs();
+            let take = match best {
+                None => true,
+                Some((_, best_ratio, best_pivot)) => {
+                    ratio < best_ratio - feas * (1.0 + best_ratio)
+                        || (ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+                }
+            };
+            if take {
+                best = Some((j, ratio, pivot));
+            }
+        }
+
+        let (q, _ratio, _pivot) = best?;
+        // Primal step: x_p must move by delta_p, and x_B[p] changes by −dir·α_pq·t under a step of
+        // length t in direction dir of the entering variable. So dir·t = delta_p / (−α_pq); split
+        // into a non-negative length and a sign.
+        let signed = delta_p / -alpha[q];
+        let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
+        let t = signed.abs();
+        Some((q, dir, t))
     }
 
     /// Feed the pricing rule the pivot it just took. For a basis change (`leaving` is `Some((row,
