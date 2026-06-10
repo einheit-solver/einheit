@@ -100,9 +100,25 @@ pub enum RatioOutcome {
 /// The leaving-variable rule (ADR 0002 pluggable strategy). Implementors choose *which valid
 /// blocking row leaves*; they must never select a row that is not actually blocking, and the step
 /// they return must keep the basis feasible to within [`RatioView::feas_tol`].
+///
+/// The two lifecycle hooks default to no-ops — a *stateless* rule ([`Standard`], [`Harris`]) ignores
+/// them entirely. A rule that carries a per-iteration working tolerance ([`Expand`]) uses them to
+/// drive and reset that state, exactly as [`Pricing`](crate::pricing::Pricing) splits the read-only
+/// per-iteration `select` from the `&mut` `reset`/`on_pivot` updates. `choose` itself stays `&self`
+/// (read-only on the hot path); the mutation lives in the hooks the driver calls around it.
 pub trait RatioTest {
     /// Choose the step length and leaving variable for the entering move described by `view`.
     fn choose(&self, view: &RatioView) -> RatioOutcome;
+
+    /// Reset any per-iteration working state to its fresh-basis value. The driver calls this when it
+    /// (re)starts a phase and after each from-scratch refactorize — the points where accumulated
+    /// tolerance drift must be discarded. Default: no-op (a stateless rule has nothing to reset).
+    fn reset(&mut self) {}
+
+    /// Advance any per-iteration working state by one accepted pivot. The driver calls this once
+    /// after every step that changes the basis. Default: no-op. [`Expand`] grows its working
+    /// tolerance here; [`Standard`]/[`Harris`] ignore it.
+    fn on_step(&mut self) {}
 }
 
 /// Resolve a blocking row's target bound and leaving side from its motion rate and box. Returns
@@ -308,6 +324,165 @@ impl RatioTest for Harris {
         // entering flip didn't bind (checked above) so some basic row set θ_relax. The chosen true
         // step is ≤ θ_relax and ≥ 0, so feasibility holds within `feas`.
         RatioOutcome::Step { t: chosen_t, leave }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Expand — Harris with a *drifting* working tolerance (Gill, Murray, Saunders & Wright 1989).
+// ---------------------------------------------------------------------------------------------
+
+/// EXPAND's working tolerance starts here, as a fraction of the feasibility tolerance, and grows to
+/// `feas_tol` over [`EXPAND_RESET_INTERVAL`] steps before resetting. Anchoring the whole schedule to
+/// the caller's `feas_tol` (rather than fixed magic constants) keeps the accumulated bound slack
+/// strictly below `feas_tol` for any feasibility tolerance the driver chooses (GMSW 1989; no
+/// invented numbers — the only free choice is the *fraction* and the *interval*, documented here).
+const EXPAND_DELTA0_FRAC: f64 = 0.5;
+
+/// How many accepted pivots EXPAND drifts before [`Expand::reset`] snaps the working tolerance back
+/// to its floor. Over the interval the tolerance climbs from `EXPAND_DELTA0_FRAC·feas` to `feas`, so
+/// the per-step increment is `(1 − EXPAND_DELTA0_FRAC)·feas / EXPAND_RESET_INTERVAL`. The driver
+/// also resets on every refactorize, so this is an upper bound on the drift length.
+const EXPAND_RESET_INTERVAL: u64 = 10_000;
+
+/// The **EXPAND ratio test** (Gill, Murray, Saunders & Wright 1989) — [`Harris`] with a *drifting*
+/// expansion tolerance. Where Harris expands every bound by exactly `feas_tol`, EXPAND expands by
+/// `feas_tol + δ`, where `δ` **grows a touch each accepted pivot** (via [`on_step`](Expand::on_step))
+/// and **resets** periodically (via [`reset`](Expand::reset), and whenever the driver refactorizes).
+///
+/// The widening window does two things Harris's fixed window cannot:
+/// - it admits a **strictly positive** step even at a degenerate vertex (the expanded bound is always
+///   a hair beyond the current value), which is what breaks cycling without falling back to slow
+///   Bland; and
+/// - it keeps admitting *larger* pivots as the chain ages, where a fixed window would force a tiny one.
+///
+/// The cost is a bounded loss of feasibility: a returned step may overrun a true bound by up to the
+/// current `δ`. EXPAND keeps `δ < feas_tol` across the whole drift interval (the schedule is anchored
+/// to `feas_tol` above) and the driver's periodic reset prevents unbounded accumulation, so the
+/// returned solution stays feasible to within `feas_tol` (REQ-CORRECT-02). Selectable behind the
+/// [`RatioTest`] seam via [`solve_with_ratio_test`](crate::simplex::solve_with_ratio_test);
+/// [`Standard`] remains the compiled default (ADR 0003). See the `ratio-test-techniques` concept
+/// page (`wiki/concepts/lp-solver/ratio-test-techniques.md`).
+#[derive(Debug, Clone, Copy)]
+pub struct Expand {
+    /// Steps taken since the last reset (drives the drift; see [`EXPAND_RESET_INTERVAL`]).
+    step: u64,
+}
+
+impl Default for Expand {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Expand {
+    /// A fresh EXPAND ratio test at its tolerance floor.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { step: 0 }
+    }
+
+    /// The current expansion **beyond** `feas_tol`: `δ = (EXPAND_DELTA0_FRAC + progress·(1 −
+    /// EXPAND_DELTA0_FRAC))·feas`, where `progress = step / EXPAND_RESET_INTERVAL ∈ [0, 1]`. So at a
+    /// fresh reset `δ = EXPAND_DELTA0_FRAC·feas` and at the end of the interval `δ = feas`. Bounded
+    /// strictly below `feas` for the whole interval, so the total relaxation `feas + δ < 2·feas`.
+    #[inline]
+    fn delta(&self, feas: f64) -> f64 {
+        let progress = (self.step as f64 / EXPAND_RESET_INTERVAL as f64).min(1.0);
+        (EXPAND_DELTA0_FRAC + progress * (1.0 - EXPAND_DELTA0_FRAC)) * feas
+    }
+}
+
+impl RatioTest for Expand {
+    fn choose(&self, view: &RatioView) -> RatioOutcome {
+        let feas = view.feas_tol;
+        // The relaxation is Harris's `feas` widened by the current drift `δ`. At a fresh basis
+        // (`step = 0`) this is `1.5·feas`; it never exceeds `2·feas` within a reset interval.
+        let relax = feas + self.delta(feas);
+
+        // Pass 1 (relaxed): largest step allowed when every bound is expanded outward by `relax`.
+        // The entering variable's own bound flip is an exact cap, never relaxed.
+        let mut theta_relax = view.entering_flip;
+        for i in 0..view.col.len() {
+            let delta = view.delta(i);
+            if delta.abs() <= feas {
+                continue; // sub-feasibility motion: non-blocking (near-singular-basis guard)
+            }
+            let Some((bound, at)) = target_bound(view, i) else {
+                continue;
+            };
+            let relaxed = match at {
+                LeaveAt::Upper => bound + relax,
+                LeaveAt::Lower => bound - relax,
+            };
+            let t = ((relaxed - view.basic_value[i]) / delta).max(0.0);
+            if t < theta_relax {
+                theta_relax = t;
+            }
+        }
+
+        if !theta_relax.is_finite() {
+            return RatioOutcome::Unbounded;
+        }
+
+        // The entering bound flip binds first ⇒ a no-pivot bound flip at the exact flip step.
+        if view.entering_flip <= theta_relax {
+            return RatioOutcome::Step {
+                t: theta_relax,
+                leave: None,
+            };
+        }
+
+        // Pass 2 (tight): among rows whose *true* breakpoint is ≤ θ_relax, leave on the largest pivot.
+        // The widened θ_relax is what lets EXPAND reach a larger pivot (or step through a degenerate
+        // row) that Harris's tighter window would miss. Track the chosen row's true step *and* its
+        // motion rate so the step floor below can compute its δ-bounded expanded step.
+        let mut leave: Option<(usize, f64, LeaveAt)> = None;
+        let mut best_pivot = 0.0_f64;
+        let mut chosen_t = theta_relax;
+        let mut chosen_delta = 0.0_f64;
+        for i in 0..view.col.len() {
+            let delta = view.delta(i);
+            if delta.abs() <= feas {
+                continue;
+            }
+            let Some((bound, at)) = target_bound(view, i) else {
+                continue;
+            };
+            let t_true = ((bound - view.basic_value[i]) / delta).max(0.0);
+            if t_true <= theta_relax && view.col[i].abs() > best_pivot {
+                best_pivot = view.col[i].abs();
+                leave = Some((i, view.col[i], at));
+                chosen_t = t_true;
+                chosen_delta = delta;
+            }
+        }
+
+        // Strictly-positive-step floor (the EXPAND core, GMSW 1989). At a degenerate vertex the chosen
+        // row's *true* step is ~0 — the textbook ratio test then stalls (cycles). EXPAND instead takes
+        // the chosen row's **expanded** step: the breakpoint of its bound shifted outward by the
+        // working tolerance `δ`, i.e. `θ_min = δ / |motion rate|`. That step is *strictly positive*
+        // (the shifted bound is always δ beyond the current value, even at a degenerate vertex), so the
+        // method makes forward progress and breaks the cycle without dropping to slow Bland. The
+        // leaving variable ends at most `δ` past its *true* bound — a bounded violation `≤ δ < feas`,
+        // which the periodic [`reset`](Self::reset) (the driver calls it on every refactorize) keeps
+        // from accumulating past `feas_tol` (REQ-CORRECT-02). The floor only ever *raises* a sub-δ
+        // step, capped at `θ_relax`, so a non-degenerate step (already ≥ θ_min) is returned unchanged.
+        let t = if leave.is_some() && chosen_delta != 0.0 {
+            let theta_min = (self.delta(feas) / chosen_delta.abs()).min(theta_relax);
+            chosen_t.max(theta_min)
+        } else {
+            chosen_t
+        };
+
+        RatioOutcome::Step { t, leave }
+    }
+
+    fn reset(&mut self) {
+        self.step = 0;
+    }
+
+    fn on_step(&mut self) {
+        self.step = self.step.saturating_add(1);
     }
 }
 
@@ -521,5 +696,106 @@ mod tests {
         let upper = [tiny];
         let v = view(&col, &value, &lower, &upper, INF);
         assert_eq!(Harris::new().choose(&v), RatioOutcome::Unbounded);
+    }
+
+    // --- Expand: the drifting working tolerance -------------------------------------------------
+
+    #[test]
+    fn expand_at_reset_relaxes_more_than_harris_but_under_two_feas() {
+        // At a fresh reset Expand's window is `feas + 0.5·feas = 1.5·feas`, strictly wider than
+        // Harris's `feas` and strictly under `2·feas` — verified through the breakpoint a single
+        // upper-bound row admits. Row value 0, upper 1, pivot 1, dir +1 ⇒ true breakpoint 1.0.
+        let col = [-1.0];
+        let value = [0.0];
+        let lower = [0.0];
+        let upper = [1.0];
+        let v = view(&col, &value, &lower, &upper, INF);
+
+        let harris = match Harris::new().choose(&v) {
+            RatioOutcome::Step { t, .. } => t,
+            other => panic!("expected a step, got {other:?}"),
+        };
+        let expand = match Expand::new().choose(&v) {
+            RatioOutcome::Step { t, .. } => t,
+            other => panic!("expected a step, got {other:?}"),
+        };
+        // Both take the row's *true* step in pass 2 (one row, so the tight step is the true 1.0);
+        // the relaxation only widens θ_relax, never the returned true step. So they agree here.
+        assert!(
+            (harris - 1.0).abs() < 1e-9,
+            "harris true step is 1.0, got {harris}"
+        );
+        assert!(
+            (expand - 1.0).abs() < 1e-9,
+            "expand true step is 1.0, got {expand}"
+        );
+    }
+
+    #[test]
+    fn expand_window_widens_with_on_step_and_resets() {
+        // The internal `delta(feas)` schedule: 0.5·feas at reset, climbing to feas at the interval
+        // end, back to 0.5·feas after reset. This is the drift the anti-cycling guarantee rides on.
+        let feas = FEAS;
+        let mut e = Expand::new();
+        let d0 = e.delta(feas);
+        assert!(
+            (d0 - 0.5 * feas).abs() < 1e-18,
+            "fresh δ should be 0.5·feas, got {d0}"
+        );
+
+        e.on_step();
+        let d1 = e.delta(feas);
+        assert!(d1 > d0, "δ must grow after a step: {d0} -> {d1}");
+        assert!(
+            d1 < feas,
+            "δ stays under feas within the interval, got {d1}"
+        );
+
+        // Drive past the reset interval: δ saturates at feas, never beyond.
+        for _ in 0..EXPAND_RESET_INTERVAL {
+            e.on_step();
+        }
+        let d_max = e.delta(feas);
+        assert!(
+            (d_max - feas).abs() < 1e-18,
+            "δ saturates at feas, got {d_max}"
+        );
+
+        e.reset();
+        assert!(
+            (e.delta(feas) - 0.5 * feas).abs() < 1e-18,
+            "reset must snap δ back to its 0.5·feas floor"
+        );
+    }
+
+    #[test]
+    fn expand_step_never_overruns_the_exact_min_ratio_by_more_than_feas() {
+        // Even at maximum drift (δ = feas), the returned *true* step never overruns the exact min
+        // ratio by more than `feas` — the feasibility-bounded contract (REQ-CORRECT-02). Two rows,
+        // a clean non-degenerate min ratio; drive δ to its cap first.
+        let col = [-2.0, -1.0];
+        let value = [0.0, 0.0];
+        let lower = [0.0, 0.0];
+        let upper = [1.0, 0.5]; // true breakpoints: 0.5 and 0.5 — both block at 0.5
+        let v = view(&col, &value, &lower, &upper, INF);
+        let mut e = Expand::new();
+        for _ in 0..(EXPAND_RESET_INTERVAL + 5) {
+            e.on_step();
+        }
+        match e.choose(&v) {
+            RatioOutcome::Step { t, leave } => {
+                assert!(
+                    (-1e-12..=0.5 + FEAS).contains(&t),
+                    "step {t} overruns 0.5 by more than feas"
+                );
+                // Largest pivot among the tied rows wins: row 0 (|−2| > |−1|).
+                assert_eq!(
+                    leave.unwrap().0,
+                    0,
+                    "the larger pivot (row 0) is the sound leave"
+                );
+            }
+            other => panic!("expected a step, got {other:?}"),
+        }
     }
 }

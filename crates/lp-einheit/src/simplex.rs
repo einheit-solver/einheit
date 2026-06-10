@@ -608,6 +608,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // Single choke point for every from-scratch factorization (startup, residual-drift, and
         // eta-budget / singular-update), so this is the true total regardless of trigger.
         self.refactorizes += 1;
+        // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
+        // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
+        self.ratio.reset();
     }
 
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
@@ -767,6 +770,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // objective without maintaining weights, so the current nonbasic set is the right frame for
         // the real objective. Cheap, and keeps the approximation honest.
         self.pricer.reset(self.ntot);
+        // Discard any accumulated ratio-test tolerance drift entering phase 2 (no-op except EXPAND).
+        self.ratio.reset();
         loop {
             if self.iters >= self.opts.max_iters {
                 return Status::IterationLimit;
@@ -797,6 +802,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     }
                     // Update the pricing rule's per-pivot state (no-op for Dantzig).
                     self.notify_pricer(q, leaving, &col);
+                    // Advance the ratio rule's per-iteration state (no-op except EXPAND, whose
+                    // working tolerance drifts one tick per accepted pivot).
+                    self.ratio.on_step();
                 }
             }
             self.iters += 1;

@@ -46,7 +46,9 @@ use lp_einheit::Devex;
 use lp_einheit::basis::SparseLu;
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::ratio_test::{Harris, LeaveAt, RatioOutcome, RatioTest, RatioView, Standard};
+use lp_einheit::ratio_test::{
+    Expand, Harris, LeaveAt, RatioOutcome, RatioTest, RatioView, Standard,
+};
 use lp_einheit::simplex::{Options, solve_with_ratio_test};
 use lp_einheit::solution::Status;
 
@@ -67,7 +69,7 @@ fn rules() -> Vec<(&'static str, Box<dyn RatioTest>)> {
     vec![
         ("Standard", Box::new(Standard)),
         ("Harris", Box::new(Harris::new())),
-        // TODO(#29): ("Expand", Box::new(Expand::new())),
+        ("Expand", Box::new(Expand::new())),
     ]
 }
 
@@ -300,9 +302,9 @@ fn every_rule_handles_a_degenerate_tie_soundly() {
 // the harness + fixtures are sound and that the seam-swapped solve still hits every known optimum.
 // =================================================================================================
 
-/// The ratio-test rule the integration cross-checks drive. TODO(#29): return `Expand` here.
+/// The ratio-test rule the integration cross-checks drive (#29: now `Expand`).
 fn ratio() -> impl RatioTest + Clone {
-    Harris::new()
+    Expand::new()
 }
 
 /// Solve `lp` with the staged ratio rule (default `SparseLu` basis + `Devex` pricing) and the
