@@ -49,4 +49,15 @@ pub struct Solution {
     /// whatever this is); it lets a test assert the drift trigger demonstrably fired on an
     /// ill-conditioned instance, and feeds the Forrest–Tomlin refactorize-frequency telemetry.
     pub residual_refactorizes: u64,
+    /// How many **eta-budget / singular-update** refactorizes fired — a from-scratch rebuild forced
+    /// because the product-form (eta) file hit its budget or an update reported a singular pivot,
+    /// as distinct from the [residual][Self::residual_refactorizes] and startup paths. This is the
+    /// refactorize **frequency** Forrest–Tomlin cuts (it replaces most of these full rebuilds with
+    /// cheap in-place U updates), so it is the FT before/after headline. Diagnostics only.
+    pub eta_budget_refactorizes: u64,
+    /// **Total** from-scratch factorizations over the solve, i.e. startup (1) plus
+    /// `residual_refactorizes` plus `eta_budget_refactorizes`. Counted at the single
+    /// `refactorize_basis` choke point, so it is the true total regardless of which trigger fired.
+    /// The headline number for refactorize-cost / FT-frequency telemetry. Diagnostics only.
+    pub refactorizes: u64,
 }

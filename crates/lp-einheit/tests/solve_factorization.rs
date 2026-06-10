@@ -562,5 +562,31 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
                  control, so a 0 means the trigger is silent and the gate is hollow"
             );
         }
+
+        // The total counter (#66) is the single choke-point count, so it must equal the sum of
+        // the per-trigger breakdown plus the one startup factorization at every budget — a drift
+        // in this invariant means a refactorize path stopped going through `refactorize_basis`.
+        assert_eq!(
+            sol.refactorizes,
+            1 + sol.residual_refactorizes + sol.eta_budget_refactorizes,
+            "greenbea at eta budget {k}: total refactorizes ({}) must equal startup(1) + \
+             residual({}) + eta_budget({})",
+            sol.refactorizes,
+            sol.residual_refactorizes,
+            sol.eta_budget_refactorizes,
+        );
+
+        // Inverse of the residual story: a SMALL eta budget forces frequent from-scratch rebuilds
+        // via the eta-budget path (the count cap is the active drift control there), so the
+        // eta-budget counter MUST fire many times — this is exactly the refactorize *frequency*
+        // Forrest–Tomlin sets out to cut, so the FT before/after proof reads off this number.
+        if k == 50 {
+            assert!(
+                sol.eta_budget_refactorizes >= 10,
+                "greenbea at eta budget {k}: eta-budget refactorizes = {} — a tight budget must \
+                 force frequent rebuilds; near-zero means the eta-budget trigger isn't counted",
+                sol.eta_budget_refactorizes
+            );
+        }
     }
 }

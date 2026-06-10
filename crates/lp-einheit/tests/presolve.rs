@@ -122,6 +122,8 @@ fn solve_via_presolve(lp: &Lp) -> Solution {
         x,
         iters: reduced.iters,
         residual_refactorizes: reduced.residual_refactorizes,
+        eta_budget_refactorizes: reduced.eta_budget_refactorizes,
+        refactorizes: reduced.refactorizes,
     }
 }
 

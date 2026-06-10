@@ -321,6 +321,14 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// assert the drift trigger *demonstrably fired* (issue #42) and feeds Forrest–Tomlin's
     /// refactorize-frequency telemetry.
     residual_refactorizes: u64,
+    /// How many **eta-budget / singular-update** refactorizes fired (the post-pivot
+    /// `!updated || needs_refactorize()` path). Surfaced on [`Solution::eta_budget_refactorizes`];
+    /// this is the refactorize frequency Forrest–Tomlin cuts. Diagnostics only.
+    eta_budget_refactorizes: u64,
+    /// **Total** from-scratch factorizations, incremented inside [`Self::refactorize_basis`] so it
+    /// catches every trigger (startup + residual + eta-budget) at the one choke point. Surfaced on
+    /// [`Solution::refactorizes`]. Diagnostics only.
+    refactorizes: u64,
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
@@ -405,6 +413,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             alpha_dense: false,
             iters: 0,
             residual_refactorizes: 0,
+            eta_budget_refactorizes: 0,
+            refactorizes: 0,
         }
     }
 
@@ -466,6 +476,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             x,
             iters: 0,
             residual_refactorizes: 0,
+            eta_budget_refactorizes: 0,
+            refactorizes: 0,
         }
     }
 
@@ -476,6 +488,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             x,
             iters: self.iters,
             residual_refactorizes: self.residual_refactorizes,
+            eta_budget_refactorizes: self.eta_budget_refactorizes,
+            refactorizes: self.refactorizes,
         }
     }
 
@@ -537,6 +551,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         };
         let ok = self.basis_fact.refactorize(&view);
         debug_assert!(ok, "starting/periodic refactorize hit a singular basis");
+        // Single choke point for every from-scratch factorization (startup, residual-drift, and
+        // eta-budget / singular-update), so this is the true total regardless of trigger.
+        self.refactorizes += 1;
     }
 
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
@@ -1000,6 +1017,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 // A singular update or a full eta file triggers a refactorize from the new basis.
                 let updated = self.basis_fact.update(row, col);
                 if !updated || self.basis_fact.needs_refactorize() {
+                    // Eta budget hit or a singular update: count this trigger (diagnostics only),
+                    // then rebuild. This is the frequency Forrest–Tomlin cuts.
+                    self.eta_budget_refactorizes += 1;
                     self.refactorize_basis();
                     self.recompute_basic_values();
                 } else if self.iters.is_multiple_of(64) {
@@ -1099,6 +1119,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     x,
                     iters: self.iters,
                     residual_refactorizes: self.residual_refactorizes,
+                    eta_budget_refactorizes: self.eta_budget_refactorizes,
+                    refactorizes: self.refactorizes,
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => Solution {
@@ -1107,6 +1129,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 x: self.x[..self.n].to_vec(),
                 iters: self.iters,
                 residual_refactorizes: self.residual_refactorizes,
+                eta_budget_refactorizes: self.eta_budget_refactorizes,
+                refactorizes: self.refactorizes,
             },
         }
     }
