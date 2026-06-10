@@ -3,10 +3,7 @@ name = "einheit-docs"
 version = "0.0.0"
 description = "Outward-facing user docs for Einheit — mkdocs-material guides + rustdoc API reference."
 requires-python = ">=3.11"
-dependencies = [
-    "mkdocs-material>=9.6",
-    "mkdocstrings[python]>=0.29",
-]
+dependencies = ["mkdocs-material>=9.6", "mkdocstrings[python]>=0.29"]
 
 [tool.uv]
 dev-dependencies = []
