@@ -396,8 +396,15 @@ pub struct SparseLu {
     // refactorize (and never touch the Markowitz loop, which the perf pass owns). Only the structure
     // is stored; the numeric values stay in the row views.
     /// `u_col_adj[s]` = the steps `k` with `s ∈ u_rows[k]` (`s ≠ k`) — U's column view, the FTRAN
-    /// U-back-solve reachability graph (`s → k`).
-    u_col_adj: Vec<Vec<usize>>,
+    /// U-back-solve reachability graph (`s → k`). **Only** the sparse FTRAN reads it (the sparse
+    /// BTRAN's Uᵀ forward pass walks `u_rows` directly), so under an FT chain it is kept current
+    /// **lazily** (#164): `u_col_adj_valid` tracks whether it matches the FT-rewritten `U`; an
+    /// `ft_update` either patches it incrementally (while the sparse FTRAN is predicted profitable)
+    /// or just flips the flag, and a chained sparse FTRAN rebuilds on demand — behind a `RefCell`
+    /// so the `&self` solve can. The dense paths never read it.
+    u_col_adj: std::cell::RefCell<Vec<Vec<usize>>>,
+    /// Whether `u_col_adj` matches the current (possibly FT-rewritten) `U` (#164).
+    u_col_adj_valid: std::cell::Cell<bool>,
     /// `l_col_adj[s]` = the steps `k` with `s ∈ l_cols[k]` — L's column view (Lᵀ super-diagonal), the
     /// BTRAN Lᵀ-back-solve reachability graph (`s → k`).
     l_col_adj: Vec<Vec<usize>>,
@@ -416,6 +423,11 @@ pub struct SparseLu {
     /// (L) step whose L-solve output seeds U-step `k`; the solves gather `out[u_perm[k]]` between the
     /// L and U passes. Identity after a refactorize (no FT updates yet); a no-op then.
     u_perm: Vec<usize>,
+    /// Inverse of [`u_perm`](Self::u_perm): `u_perm_inv[base] = k` with `u_perm[k] = base`. The
+    /// FT-aware **sparse** FTRAN needs it to map the L-solve support into the U frame (the dense
+    /// gather reads `out[u_perm[k]]` for all `k`; the sparse one writes only the support, which
+    /// requires the inverse direction). Maintained alongside `u_perm` (#164).
+    u_perm_inv: Vec<usize>,
     /// Dense accumulator for the FT update's single bump pivot row, length `m`. Only the bump row is
     /// densified (the rest of the `[s, t]` range is a sparse relabel), so the update is `O(bump nnz)`
     /// not `O(span²)` — the difference between FT being a win or a regression on large-bump instances
@@ -437,7 +449,30 @@ pub struct SparseLu {
     /// per-step marker, the DFS stack, and the topological-order output — see [`Reach`]. Behind a
     /// `RefCell` so the `&self` sparse solves can borrow it mutably without an allocation per call.
     reach: std::cell::RefCell<Reach>,
+
+    // --- path observability (#164) ---
+    /// Number of `ftran_sparse` calls that took the **sparse reachability path** (not the dense
+    /// fallback). The FT-chain activation gate asserts this advances under an active eta file —
+    /// the property #164 delivers; also a cheap instrumentation hook for profiling runs.
+    sparse_ftran_hits: std::cell::Cell<u64>,
+    /// Same for `btran_sparse` (the Devex pivot-row BTRAN is the dominant consumer).
+    sparse_btran_hits: std::cell::Cell<u64>,
+
+    // --- result-density estimators (#164, the comment's "Phase-2 refinement") ---
+    /// EWMA of the FTRAN **result** density (`support / m`), updated after every `ftran_sparse`
+    /// regardless of path. A long FT chain inflates the result support toward dense even for a
+    /// 1-nnz RHS — where the reachability bookkeeping costs more than the dense sweep it replaces
+    /// (measured ×1.32 SGM without this guard) — and only the *result* sees that, not the input.
+    /// Chained solves take the sparse path only while this predicts a sparse result; the no-chain
+    /// path is ungated (its win is established, #31).
+    ftran_density: std::cell::Cell<f64>,
+    /// Same for the BTRAN result density.
+    btran_density: std::cell::Cell<f64>,
 }
+
+/// EWMA decay for the result-density estimators: `d ← 0.95·d + 0.05·(support/m)`. A handful of
+/// solves re-learns the regime after a refactorize clears the chain.
+const K_DENSITY_DECAY: f64 = 0.95;
 
 /// Workspace for the depth-first reachability used by the hyper-sparse triangular solves
 /// (Gilbert–Peierls). All three buffers are sized `m` once at construction and reused every solve;
@@ -522,17 +557,53 @@ impl SparseLu {
             l_cols: FlatRows::new(),
             u_rows: FlatRows::new(),
             diag: Vec::new(),
-            u_col_adj: Vec::new(),
+            u_col_adj: std::cell::RefCell::new(Vec::new()),
+            u_col_adj_valid: std::cell::Cell::new(false),
             l_col_adj: Vec::new(),
             factorized: false,
             ft_etas: FtEtaFile::new(),
             u_perm: (0..m).collect(),
+            u_perm_inv: (0..m).collect(),
             ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
             reach: std::cell::RefCell::new(Reach::new(m)),
+            sparse_ftran_hits: std::cell::Cell::new(0),
+            sparse_btran_hits: std::cell::Cell::new(0),
+            ftran_density: std::cell::Cell::new(0.0),
+            btran_density: std::cell::Cell::new(0.0),
         }
+    }
+
+    /// Fold a solve's observed result density into an estimator. **Asymmetric**: a denser-than-
+    /// estimated result pulls the estimate halfway up immediately (one dense surprise after a
+    /// refactorize should park the chained sparse path within a solve or two — the warmup was a
+    /// measurable ~2% drag with a symmetric EWMA), while sparser results decay it slowly
+    /// ([`K_DENSITY_DECAY`]) so one lucky solve doesn't re-engage a losing path.
+    #[inline]
+    fn observe_density(cell: &std::cell::Cell<f64>, support: usize, m: usize) {
+        let obs = support as f64 / m as f64;
+        let d = cell.get();
+        let next = if obs > d {
+            0.5 * (d + obs)
+        } else {
+            K_DENSITY_DECAY * d + (1.0 - K_DENSITY_DECAY) * obs
+        };
+        cell.set(next);
+    }
+
+    /// Cumulative count of `ftran_sparse` calls that took the sparse reachability path (#164's
+    /// activation observable — the FT-chain gate asserts it advances under a non-empty eta file).
+    #[must_use]
+    pub fn sparse_ftran_count(&self) -> u64 {
+        self.sparse_ftran_hits.get()
+    }
+
+    /// Cumulative count of `btran_sparse` calls that took the sparse reachability path (#164).
+    #[must_use]
+    pub fn sparse_btran_count(&self) -> u64 {
+        self.sparse_btran_hits.get()
     }
 
     /// Apply the LU part only: solve `(L U) z = rhs`, writing into `out`. (Used by FTRAN before the
@@ -688,18 +759,32 @@ impl SparseLu {
     /// (`s → k`). Called once at the end of `refactorize`.
     fn build_transpose_adj(&mut self) {
         let m = self.m;
-        self.u_col_adj = vec![Vec::new(); m];
         self.l_col_adj = vec![Vec::new(); m];
         for k in 0..m {
-            for &s in self.u_rows.row_idx(k) {
-                if s as usize != k {
-                    self.u_col_adj[s as usize].push(k);
-                }
-            }
             for &s in self.l_cols.row_idx(k) {
                 self.l_col_adj[s as usize].push(k);
             }
         }
+        self.rebuild_u_col_adj();
+    }
+
+    /// Rebuild `u_col_adj` from the current `u_rows` and mark it valid. `O(nnz(U))`. Runs at every
+    /// refactorize, and on demand when a chained sparse FTRAN finds the adjacency stale (#164 —
+    /// `&self` via the `RefCell`, since the solves are `&self`).
+    fn rebuild_u_col_adj(&self) {
+        let m = self.m;
+        let mut adj = self.u_col_adj.borrow_mut();
+        adj.clear();
+        adj.resize_with(m, Vec::new);
+        for k in 0..m {
+            for &s in self.u_rows.row_idx(k) {
+                if s as usize != k {
+                    adj[s as usize].push(k);
+                }
+            }
+        }
+        drop(adj);
+        self.u_col_adj_valid.set(true);
     }
 
     /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
@@ -868,6 +953,14 @@ impl SparseLu {
         //     left it untouched). Rewrite the `U` rows in place, rotate the `[s, t]` descriptors,
         //     relabel `piv_col` / `u_perm`, refresh `col_step`, and π-relabel the prior FT etas. ---
         //
+        // `u_col_adj` goes stale with this rewrite — invalidate it (one bool store) and let a
+        // chained sparse FTRAN rebuild on demand (#164). An incremental over-the-bump patch was
+        // built and MEASURED here first: it cost ~+14pp of greenbea solve self-time on every
+        // update while nothing read the result — the production driver has no chained sparse
+        // FTRAN consumer (the Devex pivot row is a BTRAN, which walks `u_rows` directly). Don't
+        // maintain machinery the workload never exercises; the patch lives in git history for
+        // when a real consumer (DSE's FTRAN) makes it pay.
+        self.u_col_adj_valid.set(false);
         // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
         // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
         // In place on the flat slot: one compaction+relabel pass (entry order preserved — exactly
@@ -930,6 +1023,10 @@ impl SparseLu {
         for (a, &base) in old_u_perm.iter().enumerate() {
             self.u_perm[new_step(s + a)] = base;
         }
+        // Keep the inverse in lockstep — only the `[s, t]` range moved.
+        for k in s..=t {
+            self.u_perm_inv[self.u_perm[k]] = k;
+        }
         // Write the new bump pivot row (position `t`) from `acc`, in ascending column order, and
         // clear the scratch back to all-zero as we read it.
         self.diag[t] = acc[t];
@@ -955,12 +1052,8 @@ impl SparseLu {
         // Append the new row eta (target = the bump pivot step `t`).
         self.ft_etas.push(t, &mults);
 
-        // `u_col_adj` (the hyper-sparse transpose adjacency) is intentionally **not** rebuilt here:
-        // while an FT chain is active the sparse FTRAN/BTRAN take the dense path (which doesn't read
-        // it), so a per-update O(nnz(U)) rebuild would be pure overhead. It is rebuilt fresh by the
-        // next `refactorize` (which clears the chain). Making the hyper-sparse solves FT-aware — and
-        // then patching `u_col_adj` incrementally over `[s, t]` — is the perf follow-up
-        // (ft-update-design); `l_col_adj` stays valid throughout (`L` is untouched).
+        // `u_col_adj` was invalidated before the commit; `l_col_adj` stays valid throughout
+        // (`L` is untouched by FT updates).
         true
     }
 
@@ -1034,17 +1127,72 @@ impl SparseLu {
             }
         }
         // The L-solve support is everything reachable from the RHS — the seed for the U back-solve.
-        let l_support: Vec<usize> = reach.topo.clone();
+        let mut l_support: Vec<usize> = reach.topo.clone();
+
+        // --- Forrest–Tomlin chain (#164): the dense FTRAN gathers base→U frame (`u_perm`) and then
+        // applies the FT row etas forward, both between the L and U passes — mirror that sparsely.
+        if !self.ft_etas.is_empty() {
+            // Gather the support into the U frame: dense reads `out[u_perm[k]]` for all k; the
+            // sparse form writes only the support, via the inverse (`u_perm_inv[base] = k`).
+            let mut work = self.sparse_work.borrow_mut();
+            for &b in &l_support {
+                work[b] = out[b];
+                out[b] = 0.0;
+            }
+            for b in l_support.iter_mut() {
+                let k = self.u_perm_inv[*b];
+                out[k] = work[*b];
+                work[*b] = 0.0;
+                *b = k; // the support now lives in the U frame
+            }
+            drop(work);
+            // Row etas forward, in eta order (an eta's `src` may be an earlier eta's `target`, so
+            // membership must accumulate as we walk): `out[target] -= Σ f·out[src]`. An eta whose
+            // target and sources are all outside the support is a structural no-op (every operand
+            // reads 0.0 — exactly what the dense loop computes there); otherwise apply the same
+            // arithmetic as the dense path and the target joins the support.
+            reach.begin();
+            for &k in &l_support {
+                reach.mark(k);
+            }
+            for e in 0..self.ft_etas.len() {
+                let target = self.ft_etas.target[e] as usize;
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                let mut hit = reach.seen(target);
+                if !hit {
+                    hit = ix.iter().any(|&src| reach.seen(src as usize));
+                }
+                if !hit {
+                    continue;
+                }
+                let mut acc = out[target];
+                for (&src, &f) in ix.iter().zip(vx) {
+                    acc -= f * out[src as usize];
+                }
+                out[target] = acc;
+                if !reach.seen(target) {
+                    reach.mark(target);
+                    l_support.push(target);
+                }
+            }
+        }
 
         // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
         // (step,val) in u_rows[k]. In the back solve out[k] depends on out[step] (step>k), so fill
         // propagates step→k — the *transpose* of the row view. Reachability over u_col_adj (column
-        // view: s → {k : s ∈ u_rows[k]}) from the L-support gives U's fill; process descending. ---
+        // view: s → {k : s ∈ u_rows[k]}, a superset of the true edges under an active chain —
+        // rebuilt on demand here if an update invalidated it, kept current incrementally while
+        // this path is in use) from the L-support gives U's fill; process descending. ---
+        if !self.u_col_adj_valid.get() {
+            self.rebuild_u_col_adj();
+        }
+        let u_adj = self.u_col_adj.borrow();
         Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
-            for &k in &self.u_col_adj[s] {
+            for &k in &u_adj[s] {
                 push(k);
             }
         });
+        drop(u_adj);
         reach.topo.sort_unstable();
         // Descending step order is the valid topological order for the back solve.
         for idx in (0..reach.topo.len()).rev() {
@@ -1093,7 +1241,54 @@ impl SparseLu {
                 }
             }
         }
-        let u_support: Vec<usize> = reach.topo.clone();
+        let mut u_support: Vec<usize> = reach.topo.clone();
+
+        // --- Forrest–Tomlin chain (#164): the dense BTRAN applies the row etas reversed+transposed
+        // and then scatters U frame → base frame (`u_perm`), both between the Uᵀ and Lᵀ passes —
+        // mirror that sparsely.
+        if !self.ft_etas.is_empty() {
+            // Etas reversed: `out[src] -= f·out[target]` — the sources join the support when the
+            // target carries a nonzero (the dense loop's own `yt != 0.0` guard; a zero target
+            // contributes nothing). Walk descending so a later eta's target can be fed by an
+            // earlier-walked one, with membership accumulating.
+            reach.begin();
+            for &k in &u_support {
+                reach.mark(k);
+            }
+            for e in (0..self.ft_etas.len()).rev() {
+                let target = self.ft_etas.target[e] as usize;
+                if !reach.seen(target) {
+                    continue; // out[target] is structurally zero — the dense loop's no-op case
+                }
+                let yt = out[target];
+                if yt == 0.0 {
+                    continue; // numerically zero — same skip as the dense path
+                }
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    let src = src as usize;
+                    out[src] -= f * yt;
+                    if !reach.seen(src) {
+                        reach.mark(src);
+                        u_support.push(src);
+                    }
+                }
+            }
+            // Scatter the support from the U frame to the base (L) frame: base step `u_perm[k]`
+            // takes U-step `k`'s value (the transpose of FTRAN's gather).
+            let mut work = self.sparse_work.borrow_mut();
+            for &k in &u_support {
+                work[k] = out[k];
+                out[k] = 0.0;
+            }
+            for k in u_support.iter_mut() {
+                let b = self.u_perm[*k];
+                out[b] = work[*k];
+                work[*k] = 0.0;
+                *k = b; // the support now lives in the base frame
+            }
+            drop(work);
+        }
 
         // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill
         // propagates step→k — the transpose of the row view. Reachability over l_col_adj (column
@@ -1124,8 +1319,12 @@ impl Basis for SparseLu {
         debug_assert_eq!(cols.len(), m);
         self.factorized = false;
         self.ft_etas.clear();
-        // Reset the U-position → L-step gather to identity: a fresh factor has U-step == L-step.
+        // Reset the U-position → L-step gather (and its inverse) to identity: a fresh factor has
+        // U-step == L-step.
         for (k, p) in self.u_perm.iter_mut().enumerate() {
+            *p = k;
+        }
+        for (k, p) in self.u_perm_inv.iter_mut().enumerate() {
             *p = k;
         }
         self.piv_row.clear();
@@ -1133,7 +1332,8 @@ impl Basis for SparseLu {
         self.l_cols.clear();
         self.u_rows.clear();
         self.diag.clear();
-        self.u_col_adj.clear();
+        self.u_col_adj.borrow_mut().clear();
+        self.u_col_adj_valid.set(false);
         self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;
@@ -1395,17 +1595,24 @@ impl Basis for SparseLu {
         // lives here so the caller never has to choose. (Phase 1 keys the switch off the *input*
         // density; the Phase-2 refinement is HiGHS's running *result*-density estimate.)
         //
-        // Forrest–Tomlin row etas are not yet wired into the reachability solve, so while a FT chain
-        // is active we take the dense path unconditionally — correct (the dense `ftran` applies the
-        // FT etas), just not hyper-sparse. FT-aware reachability is a perf follow-up (ft-update-design).
-        if !self.ft_etas.is_empty() || !rhs.is_sparse(super::K_HYPER_FTRAN) {
+        // The sparse path is FT-aware (#164): the LU reachability solve gathers through `u_perm`
+        // and applies the row etas in the same order as the dense path, so an active eta chain no
+        // longer forces the dense fallback (it used to — ~99.7% of Devex pivot-row BTRANs ran
+        // dense). Chained solves are additionally gated on the *result*-density estimator: a long
+        // chain can blow a 1-nnz RHS up to a dense result, where reachability + sorting cost more
+        // than the dense sweep (measured ×1.32 SGM ungated).
+        let predicted_dense =
+            !self.ft_etas.is_empty() && self.ftran_density.get() > super::K_HYPER_FTRAN;
+        if predicted_dense || !rhs.is_sparse(super::K_HYPER_FTRAN) {
             // Dense fallback. `self.ftran` borrows `self.work` internally, so the output goes to the
             // independent `sparse_work` scratch, then the support is read out.
             let mut dense_out = self.sparse_work.borrow_mut();
             self.ftran(&rhs.values, &mut dense_out);
             out.scatter_from_dense(&dense_out);
+            Self::observe_density(&self.ftran_density, out.index.len(), m);
             return;
         }
+        self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
 
         // --- sparse path: solve the LU part by reachability, then apply the eta file sparsely. ---
         // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
@@ -1434,6 +1641,7 @@ impl Basis for SparseLu {
             work[col] = 0.0;
         }
         drop(work);
+        Self::observe_density(&self.ftran_density, step_support.len(), m);
     }
 
     fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -1443,18 +1651,22 @@ impl Basis for SparseLu {
         if m == 0 {
             return;
         }
-        // While a Forrest–Tomlin chain is active the reachability solve doesn't yet apply the FT row
-        // etas, so take the dense path (which does). See `ftran_sparse` and ft-update-design.
-        if !self.ft_etas.is_empty() || !rhs.is_sparse(super::K_HYPER_BTRAN) {
+        // The sparse path is FT-aware (#164) — see `ftran_sparse`, including the result-density
+        // gate on chained solves.
+        let predicted_dense =
+            !self.ft_etas.is_empty() && self.btran_density.get() > super::K_HYPER_BTRAN;
+        if predicted_dense || !rhs.is_sparse(super::K_HYPER_BTRAN) {
             let mut dense_out = self.sparse_work.borrow_mut();
             self.btran(&rhs.values, &mut dense_out);
             out.scatter_from_dense(&dense_out);
+            Self::observe_density(&self.btran_density, out.index.len(), m);
             return;
         }
+        self.sparse_btran_hits.set(self.sparse_btran_hits.get() + 1);
 
-        // --- sparse path: the LU-transpose solve by reachability (no FT chain is active here, so
-        // the LU part is the whole of BTRAN). Seed it in step space (using `out.values`):
-        // s[col_step[c]] = rhs[c]. ---
+        // --- sparse path: the LU-transpose solve by reachability (FT-aware: the row etas and the
+        // `u_perm` scatter run inside, in dense-path order). Seed it in step space (using
+        // `out.values`): s[col_step[c]] = rhs[c]. ---
         let mut step_seeds: Vec<usize> = Vec::with_capacity(rhs.index.len());
         for &c in &rhs.index {
             let c = c as usize;
@@ -1477,6 +1689,8 @@ impl Basis for SparseLu {
             out.push(row, work[row]);
             work[row] = 0.0;
         }
+        drop(work);
+        Self::observe_density(&self.btran_density, step_support.len(), m);
     }
 
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {

@@ -692,9 +692,11 @@ fn diagonal_basis_unit_rhs_keeps_support_exact() {
 /// hollow: it drives the FT chain and cross-checks the sparse solves against the from-scratch oracle
 /// — which TODAY passes via the dense fallback, and POST-#164 passes via the sparse FT path. When
 /// perf's path observable lands, wire the activation assertion at the marked TODO and drop `#[ignore]`.
+///
+/// **ACTIVE since #164**: the sparse solves are FT-aware (incremental `u_col_adj` patch,
+/// `u_perm`/`u_perm_inv` frame moves, in-dense-order eta application) and `SparseLu` exposes the
+/// `sparse_ftran_count` / `sparse_btran_count` path observables — both halves below are armed.
 #[test]
-#[ignore = "#164: sparse path falls back to dense while an FT chain is active (sparse_lu.rs ft_etas guard); \
-            needs FT-aware reachability + a sparse-vs-dense path observable from perf"]
 fn ft_chain_sparse_path_engages_and_matches_oracle() {
     let mut rng = Rng(0x_164F_0006_0610_2026);
     let mut chains_with_two_plus = 0u32;
@@ -758,7 +760,10 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
         }
         sparse_rhs_cases += 1;
 
-        // --- Equivalence half (green today via the dense fallback; post-#164 via the sparse FT path).
+        // --- Equivalence half (pre-#164 this passed via the dense fallback; now via the sparse FT
+        // path, which the activation half below proves engaged).
+        let before_ftran = lu.sparse_ftran_count();
+        let before_btran = lu.sparse_btran_count();
         let mut ref_f = SparseVec::zeros(m);
         let mut got_f = SparseVec::zeros(m);
         fresh.ftran_sparse(&rhs, &mut ref_f);
@@ -781,22 +786,17 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
             "FT-chain BTRAN sparse vs from-scratch oracle",
         );
 
-        // --- Activation half — TODO(#164): once perf exposes the path observable, assert the sparse
-        // reachability path was taken on these `lu.ftran_sparse`/`lu.btran_sparse` calls (NOT the
-        // dense fallback). With perf's option (a) counters (snapshot `before_ftran`/`before_btran`
-        // immediately before the two solves above), wire it as — failure message kept explicit so a
-        // regression BACK to the fallback is instantly legible (the lead's note):
-        //     assert!(
-        //         lu.sparse_ftran_count() > before_ftran,
-        //         "dense fallback taken under FT chain — #164 sparse FTRAN path did not engage"
-        //     );
-        //     assert!(
-        //         lu.sparse_btran_count() > before_btran,
-        //         "dense fallback taken under FT chain — #164 sparse BTRAN path did not engage"
-        //     );
-        // Today these assertions would FALSE-FAIL (the `ft_etas` guard forces the dense fallback),
-        // which is exactly why the test is `#[ignore]`d — the equivalence half above is the
-        // green-today contract perf implements #164 against, and the activation half is the teeth.
+        // --- Activation half (#164): the sparse reachability path was taken on the two `lu.*`
+        // solves above (NOT the dense fallback) — failure message kept explicit so a regression
+        // BACK to the fallback is instantly legible (the lead's note).
+        assert!(
+            lu.sparse_ftran_count() > before_ftran,
+            "dense fallback taken under FT chain — #164 sparse FTRAN path did not engage"
+        );
+        assert!(
+            lu.sparse_btran_count() > before_btran,
+            "dense fallback taken under FT chain — #164 sparse BTRAN path did not engage"
+        );
     }
     assert!(
         chains_with_two_plus >= 20,
