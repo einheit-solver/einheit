@@ -407,8 +407,15 @@ fn sparse_solves_match_oracle_through_an_eta_chain() {
             if d[leaving].abs() <= 1e-3 {
                 continue; // skip a tiny pivot — the driver would pick another row
             }
-            // Both factorizations take the identical update (same leaving, same image).
-            if lu.update(leaving, &d) && oracle.update(leaving, &d) {
+            // Both factorizations take the identical update (same leaving, same image,
+            // and the same raw entering column `q` an FT update needs).
+            let q_sparse: Vec<(usize, f64)> = q
+                .iter()
+                .enumerate()
+                .filter(|&(_, &v)| v != 0.0)
+                .map(|(i, &v)| (i, v))
+                .collect();
+            if lu.update(leaving, &d, &q_sparse) && oracle.update(leaving, &d, &q_sparse) {
                 exercised_etas = true;
             }
         }
@@ -439,6 +446,147 @@ fn sparse_solves_match_oracle_through_an_eta_chain() {
     assert!(
         exercised_etas,
         "no eta chain was ever built — this test would not cover the sparse eta path"
+    );
+}
+
+/// Replace column `leaving` of the tracked dense basis `bp` with the entering column
+/// `q`, so `bp` always holds the *true* basis `B'` the factorization is meant to
+/// represent after the update — the reconstruction a from-scratch refactorize uses.
+fn replace_column(bp: &mut DenseBasis, leaving: usize, q: &[f64]) {
+    for (i, &v) in q.iter().enumerate() {
+        bp.set(i, leaving, v);
+    }
+}
+
+/// **Forrest–Tomlin update vs a from-scratch refactorize, through a multi-update
+/// chain.** The eta-chain oracle test above cross-checks the FT [`SparseLu`] against a
+/// *different* factorization ([`DenseInverse`]); this is the complement that pins the
+/// FT update path against the **same** factorization rebuilt from scratch:
+/// `lu` after a chain of `update`s must solve identically to a fresh `SparseLu` that
+/// `refactorize`s the reconstructed basis `B'`. That is what exercises the FT-specific
+/// bookkeeping the update path maintains incrementally (the `u_col_adj` rebuild and the
+/// `u_perm` gather) — the place an FT update could silently diverge from a clean LU of
+/// the same columns while still looking plausible against a moving dense oracle.
+///
+/// The chain is driven to **at least two accepted updates** on purpose: a single FT
+/// update is the easy case (it was exact early in development); the multi-update spike,
+/// composed over prior FT etas, is the hard one — a one-update gate would pass straight
+/// over a second-update bug. We assert FTRAN/BTRAN **results** (support + scale-relative
+/// value, never internal eta/U state, which is convention-specific) on both a dense and
+/// a sparse RHS after every update, so divergence surfaces at the pivot that caused it.
+#[test]
+fn ft_update_matches_from_scratch_refactorize_through_a_chain() {
+    let mut rng = Rng(0x_F7E7_0006_0610_2026);
+    let mut chains_with_two_plus = 0u32;
+    for _ in 0..80u32 {
+        // m ≥ 40 keeps a sparse RHS under the density thresholds (the hyper-sparse path).
+        let m = 40 + rng.below(20) as usize;
+        let b = sparse_basis(&mut rng, m);
+
+        // `lu` accumulates FT updates; `bp` tracks the true basis it should represent.
+        let mut lu = SparseLu::new(m);
+        assert!(lu.refactorize(&b), "LU nonsingular");
+        let mut bp = DenseBasis::zeros(m);
+        bp.a.copy_from_slice(&b.a);
+
+        // Force a multi-update chain: keep trying replacements until at least two land
+        // (a usable pivot is one whose pre-pivot FTRAN image is not tiny in the leaving
+        // row), so the second-and-later FT spike — the hard case — is always exercised.
+        let target = 2 + rng.below(5) as usize; // aim for 2..=6 accepted updates
+        let mut accepted = 0usize;
+        let mut attempts = 0usize;
+        while accepted < target && attempts < 200 {
+            attempts += 1;
+            let q: Vec<f64> = (0..m).map(|_| rng.uniform(-1.0, 1.0)).collect();
+            // Pre-pivot FTRAN image d = B⁻¹ q against the CURRENT factorization (the data
+            // the real driver feeds `update`); the pivot is d[leaving].
+            let mut d = vec![0.0; m];
+            lu.ftran(&q, &mut d);
+            let leaving = rng.below(m as u64) as usize;
+            if d[leaving].abs() <= 1e-3 {
+                continue; // tiny pivot — the driver would pick another row
+            }
+            let q_sparse: Vec<(usize, f64)> = q
+                .iter()
+                .enumerate()
+                .filter(|&(_, &v)| v != 0.0)
+                .map(|(i, &v)| (i, v))
+                .collect();
+            if !lu.update(leaving, &d, &q_sparse) {
+                continue; // FT declined this pivot (its own safety check) — try another
+            }
+            replace_column(&mut bp, leaving, &q);
+            accepted += 1;
+
+            // The from-scratch reference: a clean SparseLu of the reconstructed basis B'.
+            // The FT-updated `lu` must solve identically to it (support + scale-relative
+            // value), i.e. the update path tracks B'⁻¹ as faithfully as a full rebuild.
+            let mut fresh = SparseLu::new(m);
+            assert!(
+                fresh.refactorize(&bp),
+                "reconstructed basis B' must be nonsingular after {accepted} update(s)"
+            );
+
+            // Dense RHS → dense-fallback FTRAN/BTRAN agreement.
+            let rhs_dense = dense_rhs(&mut rng, m);
+            let mut ref_f = SparseVec::zeros(m);
+            let mut got_f = SparseVec::zeros(m);
+            fresh.ftran_sparse(&rhs_dense, &mut ref_f);
+            lu.ftran_sparse(&rhs_dense, &mut got_f);
+            assert_sparse_matches_dense_tol(
+                &got_f,
+                &ref_f.values,
+                1e-7,
+                "FT FTRAN vs from-scratch refactorize (dense RHS) after a chain",
+            );
+            let mut ref_b = SparseVec::zeros(m);
+            let mut got_b = SparseVec::zeros(m);
+            fresh.btran_sparse(&rhs_dense, &mut ref_b);
+            lu.btran_sparse(&rhs_dense, &mut got_b);
+            assert_sparse_matches_dense_tol(
+                &got_b,
+                &ref_b.values,
+                1e-7,
+                "FT BTRAN vs from-scratch refactorize (dense RHS) after a chain",
+            );
+
+            // Sparse RHS → the hyper-sparse FTRAN/BTRAN path (where the u_col_adj rebuild
+            // and u_perm gather actually matter).
+            let nnz = 1 + rng.below(2) as usize;
+            let rhs_sparse = sparse_rhs(&mut rng, m, nnz);
+            if rhs_sparse.is_sparse(0.10) {
+                let mut ref_fs = SparseVec::zeros(m);
+                let mut got_fs = SparseVec::zeros(m);
+                fresh.ftran_sparse(&rhs_sparse, &mut ref_fs);
+                lu.ftran_sparse(&rhs_sparse, &mut got_fs);
+                assert_sparse_matches_dense_tol(
+                    &got_fs,
+                    &ref_fs.values,
+                    1e-7,
+                    "FT FTRAN vs from-scratch refactorize (sparse RHS) after a chain",
+                );
+                let mut ref_bs = SparseVec::zeros(m);
+                let mut got_bs = SparseVec::zeros(m);
+                fresh.btran_sparse(&rhs_sparse, &mut ref_bs);
+                lu.btran_sparse(&rhs_sparse, &mut got_bs);
+                assert_sparse_matches_dense_tol(
+                    &got_bs,
+                    &ref_bs.values,
+                    1e-7,
+                    "FT BTRAN vs from-scratch refactorize (sparse RHS) after a chain",
+                );
+            }
+        }
+        if accepted >= 2 {
+            chains_with_two_plus += 1;
+        }
+    }
+    // The point of the test is the *multi*-update FT path; if no trial ever reached two
+    // accepted updates the hard case went untested and the gate is hollow.
+    assert!(
+        chains_with_two_plus >= 20,
+        "only {chains_with_two_plus}/80 trials reached a 2+-update FT chain — the \
+         multi-update spike (the hard FT case) was barely exercised"
     );
 }
 

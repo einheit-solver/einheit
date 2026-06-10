@@ -176,6 +176,30 @@ struct Eta {
     inv_pivot: f64,
 }
 
+/// One **Forrest–Tomlin row eta** — the "R matrix" entry of a single FT [`update`](Basis::update),
+/// living in **elimination-step space**. The factorization is `B = Pᵀ L R U`: `L` is the base
+/// factor (untouched by updates), `R` the product of these row etas, `U` the evolving upper factor.
+///
+/// Each FT update replaces `U`'s leaving column with the spike, cyclically permutes the bump range
+/// `[s, t]`, and eliminates the single residual bump row at step `target` (`= t`); the forward
+/// multipliers from that elimination are this eta.
+///
+/// Application (ordering is load-bearing — see `wiki/architecture/lp-einheit/ft-update-design.md`):
+/// FTRAN runs the row etas **forward, before** the `U` back-solve — `y[target] -= Σ f·y[src]` over
+/// `(src, f)` in `mults`. BTRAN runs them **reversed and transposed, after** the `Uᵀ` solve —
+/// `y[src] -= f·y[target]`. Every `src` is an earlier elimination step (`src < target`).
+struct FtRowEta {
+    /// The bump row's elimination step (`= t`). FTRAN reads it; BTRAN writes it.
+    target: usize,
+    /// `(src, f)` forward-elimination multipliers (`src < target`) that cleared the bump row's
+    /// sub-diagonal against the already-upper rows above it.
+    mults: Vec<(usize, f64)>,
+}
+
+/// A Forrest–Tomlin update's shifted bump row: `(destination step, diagonal value, the π-relabeled
+/// sparse `U` row)`. The bump pivot eliminates against these (see `SparseLu::ft_update`).
+type ShiftedRow = (usize, f64, Vec<(usize, f64)>);
+
 /// Sparse LU factorization of the basis with a product-form update file.
 ///
 /// `B = Pᵀ L U Qᵀ`, captured by the elimination-order arrays below; the `Eta` file carries the
@@ -220,7 +244,23 @@ pub struct SparseLu {
     factorized: bool,
 
     // --- product-form update file (since last refactorize) ---
+    /// Product-form (PFI) etas. The milestone-3 fallback update; empty once Forrest–Tomlin updates
+    /// are in use (the two never mix within one chain).
     etas: Vec<Eta>,
+    /// Forrest–Tomlin row etas (the "R matrix"), in application order. `B = Pᵀ L R U` with `R` the
+    /// product of these. Applied inside the step-space LU solves (FTRAN before `U`, BTRAN after `Uᵀ`).
+    ft_etas: Vec<FtRowEta>,
+    /// **U-position → L-step** gather, reconciling the FT column permutation with the fixed base `L`.
+    /// An FT update permutes only the U/column side (`piv_col`, `u_rows`, `diag`); `L` (`l_cols`,
+    /// `piv_row`) stays the base order so its triangularity is preserved. `u_perm[k]` is the base
+    /// (L) step whose L-solve output seeds U-step `k`; the solves gather `out[u_perm[k]]` between the
+    /// L and U passes. Identity after a refactorize (no FT updates yet); a no-op then.
+    u_perm: Vec<usize>,
+    /// Dense accumulator for the FT update's single bump pivot row, length `m`. Only the bump row is
+    /// densified (the rest of the `[s, t]` range is a sparse relabel), so the update is `O(bump nnz)`
+    /// not `O(span²)` — the difference between FT being a win or a regression on large-bump instances
+    /// like greenbea (ft-update-design). Reused across updates; always returned to all-zero.
+    ft_acc: Vec<f64>,
     /// Eta-file budget: refactorize once the file reaches this many updates. Bounding the eta chain
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
@@ -371,6 +411,9 @@ impl SparseLu {
             l_col_adj: Vec::new(),
             factorized: false,
             etas: Vec::new(),
+            ft_etas: Vec::new(),
+            u_perm: (0..m).collect(),
+            ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
             work: std::cell::RefCell::new(vec![0.0; m]),
             btran_tmp: std::cell::RefCell::new(vec![0.0; m]),
@@ -402,6 +445,25 @@ impl SparseLu {
                     out[step] -= mult * yk;
                 }
             }
+        }
+        // Gather the L output from base (L) step order into U step order: U-step `k` reads the L
+        // output of base step `u_perm[k]`. Identity (a no-op) until an FT update permutes the U side.
+        if !self.ft_etas.is_empty() {
+            let mut work = self.work.borrow_mut();
+            for k in 0..m {
+                work[k] = out[self.u_perm[k]];
+            }
+            out[..m].copy_from_slice(&work[..m]);
+        }
+        // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
+        // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
+        // (ft-update-design). No-op when there are no FT updates.
+        for eta in &self.ft_etas {
+            let mut acc = out[eta.target];
+            for &(src, f) in &eta.mults {
+                acc -= f * out[src];
+            }
+            out[eta.target] = acc;
         }
         // Back solve U (Qᵀ x) = y, in elimination order; result still indexed by step in `out`.
         for k in (0..m).rev() {
@@ -451,6 +513,26 @@ impl SparseLu {
                     }
                 }
             }
+        }
+        // Apply the Forrest–Tomlin row etas transposed (R⁻ᵀ), between the Uᵀ and Lᵀ solves, in
+        // **reverse** order: `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ`, and `R⁻ᵀ` of one row eta scatters its single
+        // `target` row back over its `src` columns — `s[src] -= f·s[target]` (ft-update-design).
+        for eta in self.ft_etas.iter().rev() {
+            let yt = out[eta.target];
+            if yt != 0.0 {
+                for &(src, f) in &eta.mults {
+                    out[src] -= f * yt;
+                }
+            }
+        }
+        // Scatter from U step order back to base (L) step order — the transpose of FTRAN's gather:
+        // U-step `k`'s value belongs to base step `u_perm[k]` for the Lᵀ solve. No-op until FT.
+        if !self.ft_etas.is_empty() {
+            let mut work = self.work.borrow_mut();
+            for k in 0..m {
+                work[self.u_perm[k]] = out[k];
+            }
+            out[..m].copy_from_slice(&work[..m]);
         }
         // Back Lᵀ w = s: Lᵀ is upper-triangular in step order. l_cols[k] holds (step, mult) with
         // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
@@ -582,6 +664,230 @@ impl SparseLu {
                 self.l_col_adj[s].push(k);
             }
         }
+    }
+
+    /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
+    /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
+    /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
+    /// one [`FtRowEta`] to `R`, and patches the step↔original maps and the hyper-sparse transpose
+    /// adjacency. Returns `false` (and leaves the factorization untouched) when the spike's pivot is
+    /// numerically unsafe — the driver then refactorizes. See `ft-update-design.md`.
+    ///
+    /// Step space (`pos = 0..m`, the elimination order) is the working frame:
+    /// `piv_col[pos]` / `piv_row[pos]` are the original column / row a step owns;
+    /// `col_step` / `row_step` are their inverses.
+    fn ft_update(&mut self, leaving: usize, entering_col: &[(usize, f64)]) -> bool {
+        let m = self.m;
+        debug_assert!(self.factorized, "FT update against an unfactorized basis");
+
+        // --- spike₀ = L⁻¹ P a_q : forward-solve the base L against the raw entering column, in
+        //     step space. (P maps original row → step via `row_step`.) ---
+        let mut spike = vec![0.0; m];
+        for &(row, v) in entering_col {
+            spike[self.row_step[row]] = v;
+        }
+        for k in 0..m {
+            let yk = spike[k];
+            if yk != 0.0 {
+                for &(step, mult) in &self.l_cols[k] {
+                    spike[step] -= mult * yk;
+                }
+            }
+        }
+        // Gather from base (L) step order into U step order (`u_perm`), the same reconciliation the
+        // solves do between L and U. No-op when `u_perm` is identity (no prior FT update).
+        if !self.ft_etas.is_empty() {
+            let gathered: Vec<f64> = self.u_perm.iter().map(|&p| spike[p]).collect();
+            spike = gathered;
+        }
+        // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
+        //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
+        for eta in &self.ft_etas {
+            let mut acc = spike[eta.target];
+            for &(src, f) in &eta.mults {
+                acc -= f * spike[src];
+            }
+            spike[eta.target] = acc;
+        }
+
+        // The leaving column is owned by elimination step `s`; the spike replaces U's column `s`.
+        // The spike's entry at `s` may be (structurally) zero — that is exactly the bump the cyclic
+        // permutation + elimination repair; the *real* pivot is the retriangularized diagonal at `t`
+        // checked below. The spike must have *some* support at or beyond `s`, or the new column is
+        // structurally singular.
+        let s = self.col_step[leaving];
+        // Bump extent: the last step the spike reaches (`t ≥ s`).
+        let mut t = s;
+        let mut any = false;
+        for (pos, &v) in spike.iter().enumerate().skip(s) {
+            if v.abs() > ZERO_PIVOT {
+                t = pos;
+                any = true;
+            }
+        }
+        if !any {
+            return false; // spike empty over `[s, m)` → structurally singular column; refactorize
+        }
+
+        // The cyclic permutation π (`s → t`, `c → c-1` for `s < c ≤ t`) relabels every column-step in
+        // `[s, t]`. Rows **above** the range (`k < s`) keep their position but (a) have their old
+        // `(·, s)` entry replaced by the spike (which π carries to column `t`), and (b) have any
+        // in-range column `(s, t]` shifted down by one. Rows in `[s, t]` go through the block below;
+        // rows `> t` are upper with columns `> t`, untouched. Compute π once for reuse.
+        let new_step = |old: usize| -> usize {
+            if old == s {
+                t
+            } else if old > s && old <= t {
+                old - 1
+            } else {
+                old
+            }
+        };
+        // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
+        // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
+        for (k, row) in self.u_rows[..s].iter_mut().enumerate() {
+            row.retain(|&(col, _)| col != s);
+            for (col, _) in row.iter_mut() {
+                *col = new_step(*col);
+            }
+            let v = spike[k];
+            if v != 0.0 {
+                row.push((t, v));
+            }
+        }
+
+        // --- Sparse bump. The bump range `[s, t]` can span most of the factor (greenbea: ~810 of
+        //     2392), so the bump must be processed **sparsely** — a dense `span × m` block would be
+        //     quadratic. Only the single bump pivot row (old step `s`, moving to `t`) needs a dense
+        //     accumulator for elimination; the other rows are a sparse relabel (ft-update-design). ---
+        //
+        // Shifted rows: old steps `s+1..=t` (already upper) move to positions `s..t-1`. Each gets its
+        // columns π-relabeled and the spike's sub-diagonal entry (`spike[k]` at new column `t`). They
+        // are the pivot rows the bump row eliminates against. Each is `(dest, diag, π-relabeled row)`.
+        let mut shifted: Vec<ShiftedRow> = Vec::with_capacity(t - s);
+        for (off, src_row) in self.u_rows[(s + 1)..=t].iter().enumerate() {
+            let k = s + 1 + off;
+            let dest = new_step(k); // = k - 1
+            let mut diag_k = 0.0;
+            let mut row: Vec<(usize, f64)> = Vec::with_capacity(src_row.len() + 1);
+            for &(step, val) in src_row {
+                if step == k {
+                    diag_k = val;
+                }
+                row.push((new_step(step), val));
+            }
+            let sv = spike[k];
+            if sv != 0.0 {
+                row.push((t, sv)); // spike sub-diagonal → above-diagonal at column `t`
+            }
+            shifted.push((dest, diag_k, row));
+        }
+
+        // Bump pivot row (old step `s` → position `t`): seed a dense accumulator with old row `s`'s
+        // off-diagonals (π-relabeled) plus the spike's own entry `spike[s]` at column `t`. Track the
+        // touched support so the accumulator is `O(nnz)` to read and clear, never `O(m)`.
+        let mut acc = std::mem::take(&mut self.ft_acc);
+        let mut acc_support: Vec<usize> = Vec::new();
+        let seed = |acc: &mut [f64], support: &mut Vec<usize>, col: usize, v: f64| {
+            if v != 0.0 {
+                if acc[col] == 0.0 {
+                    support.push(col);
+                }
+                acc[col] += v;
+            }
+        };
+        for &(step, val) in &self.u_rows[s] {
+            if step != s {
+                seed(&mut acc, &mut acc_support, new_step(step), val);
+            }
+        }
+        seed(&mut acc, &mut acc_support, t, spike[s]);
+
+        // Forward-eliminate the bump row against the shifted rows (ascending `dest`): each clears the
+        // sub-diagonal entry `acc[dest]` using that row's diagonal as pivot, recording one row-eta
+        // multiplier. Fill lands in `acc` and is tracked in `acc_support`.
+        let mut mults: Vec<(usize, f64)> = Vec::new();
+        for (dest, diag_k, row) in &shifted {
+            let dest = *dest;
+            if acc[dest] != 0.0 && *diag_k != 0.0 {
+                let f = acc[dest] / diag_k;
+                if f != 0.0 {
+                    mults.push((dest, f));
+                    for &(c, v) in row {
+                        if c != dest {
+                            if acc[c] == 0.0 {
+                                acc_support.push(c);
+                            }
+                            acc[c] -= f * v;
+                        }
+                    }
+                    acc[dest] = 0.0; // eliminated
+                }
+            }
+        }
+        if acc[t].abs() <= ZERO_PIVOT {
+            for &c in &acc_support {
+                acc[c] = 0.0; // restore scratch to all-zero before bailing
+            }
+            self.ft_acc = acc;
+            return false; // the retriangularized pivot collapsed — refactorize instead
+        }
+
+        // --- Commit. Relabel `piv_col` / `u_perm` over `[s, t]` by π, refresh `col_step`, write the
+        //     shifted rows + the new bump row, and relabel the prior FT etas' step indices by π. ---
+        let old_piv_col: Vec<usize> = (s..=t).map(|k| self.piv_col[k]).collect();
+        for (a, &col) in old_piv_col.iter().enumerate() {
+            self.piv_col[new_step(s + a)] = col;
+        }
+        // The bump pivot now sits at step `t` and owns the entering column `leaving`.
+        self.piv_col[t] = leaving;
+        for k in s..=t {
+            self.col_step[self.piv_col[k]] = k;
+        }
+        // `piv_row` / `row_step` / `l_cols` are the **base / L order** and stay fixed (permuting `L`
+        // would break its triangularity). The U-side permutation is reconciled at solve time by
+        // `u_perm`, the U-position → L-step gather: compose π into it.
+        let old_u_perm: Vec<usize> = (s..=t).map(|k| self.u_perm[k]).collect();
+        for (a, &base) in old_u_perm.iter().enumerate() {
+            self.u_perm[new_step(s + a)] = base;
+        }
+        // Write the shifted rows (positions `s..t-1`) and their diagonals.
+        for (dest, diag_k, row) in shifted {
+            self.diag[dest] = diag_k;
+            self.u_rows[dest] = row;
+        }
+        // Write the new bump pivot row (position `t`) from `acc`, in ascending column order, and
+        // clear the scratch back to all-zero as we read it.
+        self.diag[t] = acc[t];
+        acc_support.sort_unstable();
+        let mut bump_row: Vec<(usize, f64)> = Vec::with_capacity(acc_support.len());
+        for &c in &acc_support {
+            let v = acc[c];
+            acc[c] = 0.0;
+            if v != 0.0 {
+                bump_row.push((c, v));
+            }
+        }
+        self.u_rows[t] = bump_row;
+        self.ft_acc = acc; // return the (now all-zero) scratch
+        // Relabel the prior FT etas' step indices by π (only steps in `[s, t]` move; `new_step` is
+        // the identity outside the range).
+        for eta in &mut self.ft_etas {
+            eta.target = new_step(eta.target);
+            for (src, _) in &mut eta.mults {
+                *src = new_step(*src);
+            }
+        }
+        // Append the new row eta (target = the bump pivot step `t`).
+        self.ft_etas.push(FtRowEta { target: t, mults });
+
+        // `u_col_adj` (the hyper-sparse transpose adjacency) is intentionally **not** rebuilt here:
+        // while an FT chain is active the sparse FTRAN/BTRAN take the dense path (which doesn't read
+        // it), so a per-update O(nnz(U)) rebuild would be pure overhead. It is rebuilt fresh by the
+        // next `refactorize` (which clears the chain). Making the hyper-sparse solves FT-aware — and
+        // then patching `u_col_adj` incrementally over `[s, t]` — is the perf follow-up
+        // (ft-update-design); `l_col_adj` stays valid throughout (`L` is untouched).
+        true
     }
 
     /// Depth-first reachability over a step graph whose children of step `k` are given by
@@ -740,6 +1046,11 @@ impl Basis for SparseLu {
         debug_assert_eq!(cols.len(), m);
         self.factorized = false;
         self.etas.clear();
+        self.ft_etas.clear();
+        // Reset the U-position → L-step gather to identity: a fresh factor has U-step == L-step.
+        for (k, p) in self.u_perm.iter_mut().enumerate() {
+            *p = k;
+        }
         self.piv_row.clear();
         self.piv_col.clear();
         self.l_cols.clear();
@@ -1011,7 +1322,11 @@ impl Basis for SparseLu {
         // out. A sparse RHS (the Devex `e_row` case) takes the Gilbert–Peierls path. The threshold
         // lives here so the caller never has to choose. (Phase 1 keys the switch off the *input*
         // density; the Phase-2 refinement is HiGHS's running *result*-density estimate.)
-        if !rhs.is_sparse(super::K_HYPER_FTRAN) {
+        //
+        // Forrest–Tomlin row etas are not yet wired into the reachability solve, so while a FT chain
+        // is active we take the dense path unconditionally — correct (the dense `ftran` applies the
+        // FT etas), just not hyper-sparse. FT-aware reachability is a perf follow-up (ft-update-design).
+        if !self.ft_etas.is_empty() || !rhs.is_sparse(super::K_HYPER_FTRAN) {
             // Dense fallback. `self.ftran` borrows `self.work` internally, so the output goes to the
             // independent `sparse_work` scratch, then the support is read out.
             let mut dense_out = self.sparse_work.borrow_mut();
@@ -1059,7 +1374,9 @@ impl Basis for SparseLu {
         if m == 0 {
             return;
         }
-        if !rhs.is_sparse(super::K_HYPER_BTRAN) {
+        // While a Forrest–Tomlin chain is active the reachability solve doesn't yet apply the FT row
+        // etas, so take the dense path (which does). See `ftran_sparse` and ft-update-design.
+        if !self.ft_etas.is_empty() || !rhs.is_sparse(super::K_HYPER_BTRAN) {
             let mut dense_out = self.sparse_work.borrow_mut();
             self.btran(&rhs.values, &mut dense_out);
             out.scatter_from_dense(&dense_out);
@@ -1112,31 +1429,20 @@ impl Basis for SparseLu {
         }
     }
 
-    fn update(&mut self, leaving: usize, ftran_col: &[f64]) -> bool {
-        let pivot = ftran_col[leaving];
-        if pivot.abs() <= ZERO_PIVOT {
+    fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
+        if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
         }
-        // Store the eta sparsely (skip structural zeros). Keep the pivot entry too.
-        let col: Vec<(usize, f64)> = ftran_col
-            .iter()
-            .enumerate()
-            .filter(|&(_, &v)| v != 0.0)
-            .map(|(i, &v)| (i, v))
-            .collect();
-        self.etas.push(Eta {
-            row: leaving,
-            col,
-            inv_pivot: 1.0 / pivot,
-        });
-        true
+        self.ft_update(leaving, entering_col)
     }
 
     fn needs_refactorize(&self) -> bool {
-        self.etas.len() >= self.eta_budget
+        // The chain length is the total of both update files; FT and PFI never mix, so exactly one
+        // is non-empty at a time, but summing is correct either way.
+        self.etas.len() + self.ft_etas.len() >= self.eta_budget
     }
 
     fn eta_count(&self) -> usize {
-        self.etas.len()
+        self.etas.len() + self.ft_etas.len()
     }
 }

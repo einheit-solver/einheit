@@ -367,8 +367,14 @@ fn product_form_update_tracks_a_column_replacement() {
             bp.set(i, leaving, q[i]);
         }
 
+        let q_sparse: Vec<(usize, f64)> = q
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v != 0.0)
+            .map(|(i, &v)| (i, v))
+            .collect();
         assert!(
-            lu.update(leaving, &d),
+            lu.update(leaving, &d, &q_sparse),
             "update with a usable pivot succeeds"
         );
 

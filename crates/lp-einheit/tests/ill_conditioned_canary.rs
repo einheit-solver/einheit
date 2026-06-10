@@ -195,7 +195,13 @@ fn eta_chain_drifts_past_refactor_tolerance() {
 
         let mut d = vec![0.0; m];
         lu.ftran(&q, &mut d);
-        if d[leaving].abs() < 1e-30 || !lu.update(leaving, &d) {
+        let q_sparse: Vec<(usize, f64)> = q
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v != 0.0)
+            .map(|(i, &v)| (i, v))
+            .collect();
+        if d[leaving].abs() < 1e-30 || !lu.update(leaving, &d, &q_sparse) {
             continue; // unusable pivot — the real driver would pick another
         }
         for i in 0..m {
@@ -206,6 +212,14 @@ fn eta_chain_drifts_past_refactor_tolerance() {
         let mut x = vec![0.0; m];
         lu.ftran(&rhs, &mut x);
         worst = worst.max(scaled_residual(&bp, &x, &rhs));
+        // Stop once the chain has drifted comfortably past the trigger (10× the tolerance). The
+        // canary only needs *enough* drift to prove the residual trigger would fire; running the
+        // full adversarial chain to the end can land the tracked basis `bp` on a (genuinely)
+        // singular point, which the recovery refactorize below must not see. The drift crosses
+        // `REFACTOR_RESIDUAL_TOL` within a handful of steps regardless of the update scheme.
+        if worst > 10.0 * REFACTOR_RESIDUAL_TOL {
+            break;
+        }
     }
     assert!(
         worst > REFACTOR_RESIDUAL_TOL,

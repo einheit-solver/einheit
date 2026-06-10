@@ -237,13 +237,15 @@ pub trait Basis {
         });
     }
 
-    /// Update the factorization after the basic variable in position `leaving` is replaced by a
-    /// column whose **pre-pivot FTRAN image** is `ftran_col` (so `ftran_col[leaving]` is the
-    /// pivot). The product-form (eta) update: `B_new⁻¹ = E⁻¹ B⁻¹`.
+    /// Update the factorization after the basic variable in position `leaving` is replaced by the
+    /// entering column. `ftran_col` is the entering column's **pre-pivot FTRAN image** `B⁻¹ a_q`
+    /// (so `ftran_col[leaving]` is the pivot); `entering_col` is the **raw** sparse column `a_q`
+    /// (original row indices), which a Forrest–Tomlin update needs to form the spike `L⁻¹ P a_q`.
+    /// A product-form (eta) update only needs `ftran_col` and ignores `entering_col`.
     ///
     /// Returns `false` if the pivot is too small to use (numerically singular update); the driver
     /// should refactorize and retry, or treat the basis as singular.
-    fn update(&mut self, leaving: usize, ftran_col: &[f64]) -> bool;
+    fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool;
 
     /// Whether the factorization wants a refactorize before the next pivot (eta file grown past
     /// its budget, or accuracy/age limit). The driver checks this each iteration.
@@ -324,7 +326,14 @@ impl Basis for DenseInverse {
         }
     }
 
-    fn update(&mut self, leaving: usize, ftran_col: &[f64]) -> bool {
+    fn update(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        _entering_col: &[(usize, f64)],
+    ) -> bool {
+        // The dense inverse updates from the FTRAN image alone (product form); the raw column an FT
+        // update would need is unused here.
         let p = ftran_col[leaving];
         if p == 0.0 {
             return false;

@@ -1015,7 +1015,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 // Update the factorization with the product-form (eta) update around the pivot
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.
-                let updated = self.basis_fact.update(row, col);
+                let updated = self.basis_fact.update(row, col, &self.cols[q]);
                 if !updated || self.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
