@@ -1,7 +1,4 @@
----
-title: Library API
-description: Use the solver from Rust through the einheit umbrella crate — parse, solve, and build a model with the einheit::lp API.
----
+# Library API
 
 The solver is available as a Rust library through the **`einheit`** umbrella crate, which re-exports
 the LP engine as the **`einheit::lp`** module. Add it to a project that vendors the
@@ -21,11 +18,11 @@ Three pieces cover the whole flow:
 
 - `lp::model::Lp` — a linear program in sparse column-major (CSC) form. The **problem model**
   everything shares.
-- `lp::mps::parse_mps` — parse the text of an [MPS file](../input-format/) into an `Lp`.
+- `lp::mps::parse_mps` — parse the text of an [MPS file](input-format.md) into an `Lp`.
 - `lp::simplex::solve` — solve an `Lp`, returning a `lp::solution::Solution` (a `Status` plus the
   objective, primal point, and iteration count).
 
-The full signatures and field docs are in the **API reference (rustdoc)** (sidebar).
+The full signatures and field docs are in the **[API Reference (rustdoc)](api/einheit/index.html)**.
 
 ## Parse a file and solve it
 
@@ -127,7 +124,6 @@ let opts = Options {
     optimality_tol: 1e-7,
     max_iters: 1_000_000,
 };
-# let _ = opts;
 ```
 
 If the solve reaches `max_iters` before a conclusion it returns `Status::IterationLimit` — a "no
@@ -148,4 +144,4 @@ match parse_mps(bad) {
 }
 ```
 
-See [Input format (MPS)](../input-format/) for exactly which MPS subset the parser accepts.
+See [Input format (MPS)](input-format.md) for exactly which MPS subset the parser accepts.

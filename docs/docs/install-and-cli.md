@@ -1,7 +1,4 @@
----
-title: Install & CLI usage
-description: Build lp einheit from source and run the lp-einheit CLI on an MPS file — output format and exit codes.
----
+# Install & CLI usage
 
 ## Build from source
 
@@ -26,7 +23,7 @@ $ cargo run --release -p lp-einheit -- instance.mps
 
 ## Running the solver
 
-The CLI takes a single argument: the path to an [MPS file](../input-format/).
+The CLI takes a single argument: the path to an [MPS file](input-format.md).
 
 ```console
 $ lp-einheit afiro.mps

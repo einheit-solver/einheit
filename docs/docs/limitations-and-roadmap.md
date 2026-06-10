@@ -1,7 +1,4 @@
----
-title: Limitations & roadmap
-description: What lp einheit does today (LP relaxation, primal simplex, sparse LU, Devex) versus what is planned (hyper-sparsity, Forrest–Tomlin, presolve, dual driver, warm-start).
----
+# Limitations & roadmap
 
 lp einheit is early and deliberately honest about what it does today versus what is planned. This
 page is the current picture; it tracks the shipped code, not aspirations.
@@ -10,7 +7,7 @@ page is the current picture; it tracks the shipped code, not aspirations.
 
 - **Problem model** — linear programs in the two-sided ranged-row / bounded-column form, stored
   column-major (CSC).
-- **MPS parser** — the [subset](../input-format/) MIPLIB and Netlib ship in, including `OBJSENSE`
+- **MPS parser** — the [subset](input-format.md) MIPLIB and Netlib ship in, including `OBJSENSE`
   `MAXIMIZE` / `MINIMIZE`, ranged rows, and the common bound types.
 - **Primal simplex** — a two-phase, bounded-variable **primal** simplex with **Devex** pricing that
   solves a model to a proven optimum, or proves it infeasible or unbounded. Validated against known
@@ -19,7 +16,7 @@ page is the current picture; it tracks the shipped code, not aspirations.
   LU** (sparse `L`/`U`, an eta-file per-pivot update, **residual-triggered refactorize**), so
   per-pivot work no longer scales with the dense `O(m²)`. (The earlier dense `B⁻¹` is kept as a
   reference implementation behind the same swappable interface.)
-- **Both interfaces** — a [CLI](../install-and-cli/) and a [Rust library](../library-api/).
+- **Both interfaces** — a [CLI](install-and-cli.md) and a [Rust library](library-api.md).
 
 ## Performance today (be realistic)
 
@@ -35,7 +32,7 @@ Three changes drove that: the **sparse LU** factorization (removing the dense `O
 wall), **Devex pricing** (fewer iterations than Dantzig), and a **residual-triggered refactorize**
 (numerical robustness on the hardest instance).
 
-The remaining ~27× gap, and the path to the **factor-2 target**, is the next milestone:
+The remaining gap, and the path to the **factor-2 target**, is the next milestone:
 
 - **Hyper-sparse triangular solves** and **Forrest–Tomlin LU updates** — the per-pivot constant
   factor.
@@ -69,9 +66,9 @@ for performance-critical work an established solver is still faster until the mi
 
 These are planned upgrades. The solver is built so each slots in behind a stable interface — pricing,
 the factorization-update scheme, and the primal-vs-dual driver are all swappable, so adding them does
-not change the public API you see in the [Library API](../library-api/).
+not change the public API you see in the [Library API](library-api.md).
 
-**Milestone 4 — closing the remaining ~27× to the factor-2 target:**
+**Milestone 4 — closing the remaining gap to the factor-2 target:**
 
 - **Hyper-sparse FTRAN/BTRAN** and **Forrest–Tomlin** LU updates — cut the per-pivot constant
   factor, building on the sparse LU that already ships.
@@ -84,7 +81,6 @@ not change the public API you see in the [Library API](../library-api/).
 - A **bound-flipping (long-step) ratio test** and **steepest-edge** pricing.
 - **CPLEX LP format** input, alongside MPS.
 
-:::note
-The public API (`einheit::lp::{model, mps, simplex, solution}`) is stable across these changes; this
-site and the API reference are updated as each milestone lands.
-:::
+!!! note
+    The public API (`einheit::lp::{model, mps, simplex, solution}`) is stable across these changes;
+    this site and the API reference are updated as each milestone lands.
