@@ -133,13 +133,50 @@ pub fn objective_of(lp: &Lp, x: &[f64]) -> f64 {
 /// respects every column bound and every row's `[lower, upper]` window, and the
 /// reported [`Solution::objective`] matches `cᵀx + c₀` recomputed from the model
 /// (REQ-CORRECT-01). Tolerant of `±∞` bounds.
+///
+/// Uses an **absolute** [`FEAS_TOL`] band on every bound/activity. This is the right
+/// oracle for well-scaled LPs (the common case), but it is *too strict* on
+/// large-magnitude rows: a row whose activity is `~6700` carries a residual of
+/// `~κ·ε·M` through an ill-conditioned basis that can exceed `1e-6` while the point
+/// is genuinely feasible (`~1e-9` *relative*). For those, use
+/// [`assert_feasible_and_consistent_rel`] — the same check with the solver's own
+/// **relative** bar (`feas·(1 + |scale|)`, [`crate`]'s `bound_violation_tol`, #103).
 #[track_caller]
 pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
+    // Absolute policy: a fixed band regardless of the bound/activity magnitude.
+    assert_feasible_and_consistent_with(lp, sol, |_scale| FEAS_TOL);
+}
+
+/// Like [`assert_feasible_and_consistent`] but with a **relative** feasibility band,
+/// `FEAS_TOL·(1 + |scale|)`, where `scale` is the magnitude of the value and the bound
+/// it is compared against — mirroring the solver's own relative certification bar
+/// (`Solver::bound_violation_tol`, #103). Use this for **ill-conditioned or
+/// large-magnitude** LPs (e.g. the #33 Vandermonde, row activities `~6700`), where an
+/// absolute `1e-6` band would itself falsely reject a genuinely feasible point — the
+/// very pitfall #33 is about. The objective consistency check stays relative to the
+/// objective magnitude for the same reason.
+#[track_caller]
+pub fn assert_feasible_and_consistent_rel(lp: &Lp, sol: &Solution) {
+    // Relative policy: the band scales with the magnitude of what is being compared,
+    // so a large-magnitude row is judged on its *relative* residual.
+    assert_feasible_and_consistent_with(lp, sol, |scale| FEAS_TOL * (1.0 + scale));
+}
+
+/// Shared core of the feasibility/consistency oracle, parameterised by a per-element
+/// tolerance `band(scale) -> tol` where `scale` is the magnitude of the value and the
+/// bound being compared. The absolute and relative public variants differ only in
+/// `band`. `±∞` bounds are skipped (never violated, and would make a relative band
+/// infinite).
+#[track_caller]
+fn assert_feasible_and_consistent_with(lp: &Lp, sol: &Solution, band: impl Fn(f64) -> f64) {
     assert_eq!(
         sol.x.len(),
         lp.num_cols(),
         "primal vector length must equal the number of variables"
     );
+
+    // Finite magnitude, so an `±∞` bound contributes 0 to the scale instead of `inf`.
+    let finite = |x: f64| if x.is_finite() { x.abs() } else { 0.0 };
 
     for (j, (&xj, (&lo, &hi))) in sol
         .x
@@ -148,8 +185,15 @@ pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
         .enumerate()
     {
         assert!(xj.is_finite(), "x[{j}] is not finite: {xj}");
-        assert!(xj >= lo - FEAS_TOL, "x[{j}] = {xj} below lower bound {lo}");
-        assert!(xj <= hi + FEAS_TOL, "x[{j}] = {xj} above upper bound {hi}");
+        let tol = band(finite(xj).max(finite(lo)).max(finite(hi)));
+        assert!(
+            xj >= lo - tol,
+            "x[{j}] = {xj} below lower bound {lo} (tol {tol:e})"
+        );
+        assert!(
+            xj <= hi + tol,
+            "x[{j}] = {xj} above upper bound {hi} (tol {tol:e})"
+        );
     }
 
     let act = row_activities(lp, &sol.x);
@@ -158,20 +202,23 @@ pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
         .zip(lp.row_lower.iter().zip(&lp.row_upper))
         .enumerate()
     {
+        let tol = band(finite(a).max(finite(lo)).max(finite(hi)));
         assert!(
-            a >= lo - FEAS_TOL,
-            "row {i} activity {a} below row_lower {lo}"
+            a >= lo - tol,
+            "row {i} activity {a} below row_lower {lo} (tol {tol:e})"
         );
         assert!(
-            a <= hi + FEAS_TOL,
-            "row {i} activity {a} above row_upper {hi}"
+            a <= hi + tol,
+            "row {i} activity {a} above row_upper {hi} (tol {tol:e})"
         );
     }
 
+    // Objective consistency, relative to the objective magnitude (the same reasoning:
+    // a large objective carries a proportionally larger round-off).
     assert_close(
         sol.objective,
         objective_of(lp, &sol.x),
-        FEAS_TOL,
+        band(sol.objective.abs()),
         "reported objective vs cᵀx + c₀ recomputed from the model",
     );
 }

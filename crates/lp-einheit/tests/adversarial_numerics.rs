@@ -7,7 +7,9 @@
 
 mod common;
 
-use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, row_activities};
+use common::{
+    OPT_TOL, assert_close, assert_feasible_and_consistent, assert_feasible_and_consistent_rel,
+};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::simplex::{Options, solve};
 use lp_einheit::solution::Status;
@@ -306,16 +308,44 @@ fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
         "Vandermonde optimum Σx = 12 at x = ones",
     );
 
-    // Feasibility is asserted **relative to the row magnitude**, not against an absolute bar: these
-    // rows reach `~6700`, so an absolute `1e-6` residual check would itself fail on a genuinely
-    // feasible point (the very pitfall #33 is about). The recovered `x` satisfies every equality to a
-    // small *relative* residual.
-    let act = row_activities(&lp, &sol.x);
-    for (i, (&a, &b)) in act.iter().zip(lp.row_lower.iter()).enumerate() {
-        let rel = (a - b).abs() / (1.0 + b.abs());
-        assert!(
-            rel < 1e-6,
-            "row {i} relative residual {rel:e} (activity {a}, rhs {b})"
-        );
-    }
+    // Feasibility is asserted **relative to the row magnitude**: these rows reach `~6700`, so an
+    // absolute `1e-6` residual check would itself falsely reject a genuinely feasible point (the
+    // very pitfall #33 is about). `assert_feasible_and_consistent_rel` applies the solver's own
+    // relative bar (`feas·(1+|scale|)`), so the test oracle agrees with the certification it gates.
+    assert_feasible_and_consistent_rel(&lp, &sol);
+}
+
+/// **Masking guard for the relative bar (#103 / #33 follow-up).** The relative feasibility
+/// tolerance is `feas·(1 + max(|v|, |lo|, |hi|))` — it scales the *acceptance band* with the
+/// variable/bound magnitude. That is safe (a violating variable sits at `v ≈ bound`, so the
+/// admitted absolute violation stays `≈ feas·(1+|bound|)`, bounded by the data), but the property
+/// must be **guarded**: the relative bar must never grow so large that a genuinely infeasible
+/// LP on a *large-magnitude* row is certified feasible. The existing infeasible tests
+/// ([`inconsistent_equalities_are_infeasible`], `disjoint_halfspaces`, `contradictory_constraints`)
+/// only exercise origin-scale infeasibility, where the bar is `≈ feas` and the risk does not appear.
+///
+/// Here `x0` is forced onto a magnitude-`1e6` row that demands `x0 = 5`, while `x0 ∈ [0, 2]`: a
+/// genuine infeasibility whose violation lives entirely on a huge row. If `|v|` in the tolerance
+/// scale could inflate the band enough to mask it, this is exactly where it would — so the solver
+/// must still report `Infeasible` (REQ-CORRECT-04).
+#[test]
+fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
+    // Row 0: 1e6·x0 = 5e6  ⇒  x0 = 5, but x0 is capped at 2 — infeasible on a magnitude-1e6 row.
+    // Row 1: x1 = 1 (a feasible companion, so only row 0 carries the infeasibility).
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, 2.0), (0.0, 2.0)],
+        &[
+            (vec![1e6, 0.0], 5e6, 5e6), // x0 = 5 required, unreachable in [0, 2]
+            (vec![0.0, 1.0], 1.0, 1.0), // x1 = 1, fine
+        ],
+    );
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Infeasible,
+        "x0 = 5 is required on a magnitude-1e6 row but capped at 2 — the relative feasibility \
+         bar must NOT mask this large-magnitude infeasibility (#103 masking guard)"
+    );
 }
