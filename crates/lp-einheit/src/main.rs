@@ -12,12 +12,27 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps> [--pricer devex|dantzig]`. The pricer flag selects the
-//! entering-variable rule (ADR 0002, pricing); it defaults to `devex`, the shipped default
-//! ([`simplex::solve`]). It exists so the benchmark harness can run a Devex-vs-Dantzig study
-//! over the same instances without recompiling.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--stats]`.
+//!
+//! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
+//! - `--stats`: after the solve, print a `stats.*=value` block to **stderr** (one key per line).
+//!   Emitting to stderr keeps the existing stdout format intact for benchmark harness parsing.
+//!   Keys emitted:
+//!
+//! ```text
+//! stats.iters=417
+//! stats.wall_secs=0.042
+//! stats.refactorizes=3
+//! stats.residual_refactorizes=1
+//! stats.eta_budget_refactorizes=2
+//! ```
+//!
+//! The `stats.eta_budget_refactorizes` value is the refactorize frequency that Forrest–Tomlin
+//! reduces (it measures full from-scratch rebuilds forced by eta-budget exhaustion or a singular
+//! update). Use it as the FT before/after headline in benchmark studies.
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use lp_einheit::model::Lp;
 use lp_einheit::solution::Status;
@@ -26,6 +41,7 @@ use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 fn main() -> ExitCode {
     let mut path = None;
     let mut pricer = "devex";
+    let mut stats = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,6 +59,7 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--stats" => stats = true,
             _ if path.is_none() => path = Some(arg),
             other => {
                 eprintln!("lp-einheit: unexpected argument '{other}'");
@@ -51,7 +68,9 @@ fn main() -> ExitCode {
         }
     }
     let Some(path) = path else {
-        eprintln!("usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig]");
+        eprintln!(
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--stats]"
+        );
         return ExitCode::FAILURE;
     };
 
@@ -84,10 +103,12 @@ fn main() -> ExitCode {
     println!("Running lp-einheit {VERSION}");
     let opts = simplex::Options::default();
     // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.
+    let t0 = Instant::now();
     let sol = match pricer {
         "dantzig" => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Dantzig),
         _ => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Devex::new()),
     };
+    let wall_secs = t0.elapsed().as_secs_f64();
 
     let status = match sol.status {
         Status::Optimal => "Optimal",
@@ -100,5 +121,20 @@ fn main() -> ExitCode {
         println!("Objective value: {:.12}", sol.objective);
     }
     println!("Simplex iterations: {}", sol.iters);
+
+    // --stats: machine-readable counters on stderr, one key=value per line.
+    // Emitting to stderr keeps the stdout format intact for the benchmark harness.
+    // eta_budget_refactorizes is the FT before/after headline — the frequency FT cuts.
+    if stats {
+        eprintln!("stats.iters={}", sol.iters);
+        eprintln!("stats.wall_secs={wall_secs:.6}");
+        eprintln!("stats.refactorizes={}", sol.refactorizes);
+        eprintln!("stats.residual_refactorizes={}", sol.residual_refactorizes);
+        eprintln!(
+            "stats.eta_budget_refactorizes={}",
+            sol.eta_budget_refactorizes
+        );
+    }
+
     ExitCode::SUCCESS
 }
