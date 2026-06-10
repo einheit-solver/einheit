@@ -1,4 +1,4 @@
-//! **The dual-driver correctness gate (STAGED).**
+//! **The dual-driver correctness gate.**
 //!
 //! Implements the observable correctness-gate spec
 //! (`wiki/architecture/lp-einheit/dual-driver-validation-gate.md`, #136) for the dual simplex
@@ -8,50 +8,53 @@
 //! results, objective, status, weights vs an exact recompute) — never the dual's internal
 //! eta/weight representation, which is a valid-but-implementation-specific choice.
 //!
-//! ## Why most of this is `#[ignore]` today
+//! ## Activation status (per the spec's sub-issue → gate map)
 //!
-//! The dual driver does not exist yet, and there is **no driver selector** on `main` — so the
-//! primal-vs-dual oracle (Gate 1), the cross-run anti-cycling check (Gate 2), the dual infeasibility
-//! status (Gate 3), and the DSE-weight oracle (Gate 4) cannot *run* until math lands the selector
-//! (#137). They are written here against a single `dual_solve()` **seam stub** and marked
-//! `#[ignore]` so the file is inert and green on `main`. When #137 lands:
-//!   * point `dual_solve()` at the real selector (one `TODO(#137)` edit), and
-//!   * drop the `#[ignore]` on each gate as its #131 sub-issue lands, per the spec's
-//!     sub-issue → gate activation map.
+//! #137 (the phase-2 spine + the `Options { driver: Driver::Dual, .. }` selector) is LIVE, so
+//! [`dual_solve`] routes to the **real dual driver** and Gate 1 on the dual-feasible fixtures
+//! ([`gate1_dual_matches_primal_on_dual_feasible_fixtures`]) runs unignored — the load-bearing
+//! phase-2 correctness check. The rest stay `#[ignore]`d on their **own** remaining dependency, NOT
+//! the (now-landed) selector — each `#[ignore]` reason names its real blocker:
+//!   * Gate 1 hard-tier — cold Netlib roots aren't dual-feasible at the all-logical basis ⇒ dual
+//!     **phase 1** (#141). The spine assumes a dual-feasible start.
+//!   * Gate 2 (degeneracy/anti-cycling) — the dual's own EXPAND-equivalent (a later sub-issue).
+//!   * Gate 3 (Farkas) — `Infeasible` + the ray come with dual phase 1 (#141).
+//!   * Gate 4 (DSE weights) — DSE weight exposure (#139).
 //!
-//! ## What IS live today (seam-independent, so it can't sit on a stub)
+//! ## What was live before the dual existed (seam-independent, so it couldn't sit on a stub)
 //!
-//! The **dual-feasible fixtures** are real and **validated now through the PRIMAL driver**
-//! ([`dual_feasible_fixtures_are_solvable_to_known_optima`], not ignored). The spec's Gate 1 needs a
-//! dual-feasible start; constructing one is a real test-authoring dependency, so we build it and
-//! prove it correct (feasible, bounded, known optimum) *before* the dual exists — when the gate
-//! flips on, the only new variable is the dual driver itself, not the fixture.
+//! The **dual-feasible fixtures** were validated through the PRIMAL driver
+//! ([`dual_feasible_fixtures_are_solvable_to_known_optima`], not ignored) *before* #137 — so when
+//! Gate 1 flipped on, the only new variable was the dual driver itself, not the fixture.
 
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::simplex::{Options, solve};
+use lp_einheit::simplex::{Driver, Options, solve};
 use lp_einheit::solution::{Solution, Status};
 
 // =================================================================================================
 // The invocation seam — how the gate forces the dual driver.
 //
-// TODO(#137): when math lands the driver selector, point this at it. Expected shape (per the seam
-// coordination): `Options { driver: Driver::Dual, .. }` reusing `solve`, OR
-// `solve_with_driver(lp, opts, Driver::Dual)`. Until then it routes to the PRIMAL `solve` so the
-// non-ignored fixture-validation test below actually exercises the fixtures; every gate that needs
-// the *dual* specifically is `#[ignore]`d, so this primal fallback never gives a false dual pass.
+// #137 landed the driver selector: `Options { driver: Driver::Dual, .. }` composes with the existing
+// `solve` (no new overload). This seam now routes to the REAL dual driver, so the activated gates
+// assert genuine dual behaviour. The caller's tolerances and iteration cap are preserved — only the
+// driver field is overridden — so a gate's `max_iters` (the anti-cycling cap signal) still applies.
 // =================================================================================================
 
-/// Solve `lp` with the **dual** driver. STUB: routes to the primal `solve` until #137 lands the
-/// selector — so the `#[ignore]`d gates compile and the live fixture test runs, without ever
-/// claiming a dual result the dual didn't produce (the gates that assert dual-specific behaviour
-/// stay ignored until the seam is real).
+/// Solve `lp` with the **dual** driver (#137): the caller's `Options` with `driver` forced to
+/// [`Driver::Dual`]. Preserving the rest of `opts` keeps the iteration cap meaningful for the
+/// degeneracy gate (a dual stall surfaces as `IterationLimit`, not a silent wrong answer).
 fn dual_solve(lp: &Lp, opts: &Options) -> Solution {
-    // TODO(#137): `solve_with_driver(lp, opts, Driver::Dual)` or `solve(lp, &Options{ driver: Dual, .. })`.
-    solve(lp, opts)
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Dual,
+            ..opts.clone()
+        },
+    )
 }
 
 // =================================================================================================
@@ -164,12 +167,12 @@ const HARD_TIER: &[(&str, f64)] = &[
     ("80bau3b.mps", 987_224.192_41),
 ];
 
-/// **Gate 1 (dual-feasible fixtures).** The dual driver reaches the same optimum as the primal on
-/// the dual-feasible fixtures — the milestone spine, dual-feasible start, no phase 1. Observable:
-/// objective + feasibility, never the vertex (LPs have ties; the dual may land on a different
-/// optimal corner — asserting the vertex would be a false failure).
+/// **Gate 1 (dual-feasible fixtures) — LIVE as of #137.** The dual driver reaches the same optimum
+/// as the primal on the dual-feasible fixtures — the milestone spine, dual-feasible start, no
+/// phase-1 needed. Observable: objective + feasibility, never the vertex (LPs have ties; the dual
+/// may land on a different optimal corner — asserting the vertex would be a false failure). This is
+/// the load-bearing phase-2 correctness gate: a dual that drifts off the known optimum fails here.
 #[test]
-#[ignore = "needs the #137 dual driver selector; staged ahead of phase-2 (see dual_solve TODO)"]
 fn gate1_dual_matches_primal_on_dual_feasible_fixtures() {
     for (lp, opt) in [dual_feasible_min(), dual_feasible_min_nontrivial()] {
         let opts = Options::default();
@@ -193,10 +196,15 @@ fn gate1_dual_matches_primal_on_dual_feasible_fixtures() {
 }
 
 /// **Gate 1 (hard Netlib tier).** The dual hits the published optima on the instances the primal
-/// already passes — the same known-optimum assertion, via the dual. Slow; `#[ignore]` like the
-/// primal hard-tier tests.
+/// already passes — the same known-optimum assertion, via the dual.
+///
+/// STAYS `#[ignore]`d past #137: the phase-2 spine assumes a **dual-feasible start**, but the cold
+/// Netlib roots (25fv47/80bau3b) are NOT dual-feasible at the all-logical basis (their reduced costs
+/// have invalid signs there). The spine cannot reach these optima until dual **phase 1** (#141,
+/// cost-shifting to a dual-feasible basis) lands — activating this on the spine alone would be a
+/// false failure, not a real gate. Drop the ignore with #141.
 #[test]
-#[ignore = "needs the #137 dual driver selector + slow hard Netlib; staged ahead of phase-2"]
+#[ignore = "phase-2 spine needs a dual-feasible start; cold Netlib roots need dual phase 1 (#141)"]
 fn gate1_dual_matches_known_optima_hard_tier() {
     for &(name, opt) in HARD_TIER {
         let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
@@ -231,7 +239,7 @@ fn gate1_dual_matches_known_optima_hard_tier() {
 /// primal Harris/EXPAND, so this exercises the dual's OWN anti-cycling — EXPAND's primal gate does
 /// not cover it (spec refinement 5).
 #[test]
-#[ignore = "needs the #137 dual driver selector + the dual's own EXPAND-equivalent; staged ahead"]
+#[ignore = "#137 selector live, but needs the dual's own anti-cycling (EXPAND-equivalent), a later sub-issue"]
 fn gate2_dual_terminates_on_a_degenerate_lp() {
     // Reuse the degenerate-box construction from the EXPAND gate's anti-cycling case: min −Σx over
     // [0,1]^n with diagonal x_j ≤ 1 rows plus redundant x_j+x_{j+1} ≤ 2 rows (slack at all-ones).
@@ -284,7 +292,7 @@ fn gate2_dual_terminates_on_a_degenerate_lp() {
 /// ray field today — verified against main); the certificate check (`yᵀA ≤ 0, yᵀb > 0`) is added
 /// when the API exposes the ray.
 #[test]
-#[ignore = "needs the #137 dual driver selector; certificate check waits on dual phase-1 ray exposure"]
+#[ignore = "#137 selector live, but Infeasible/Farkas ray needs dual phase 1 (#141); spine assumes a dual-feasible start"]
 fn gate3_dual_reports_infeasible_as_a_proof() {
     // Contradictory: x ≥ 2 and x ≤ 1 (x ≥ 0). No feasible point.
     let contradictory = build(
@@ -315,7 +323,7 @@ fn gate3_dual_reports_infeasible_as_a_proof() {
 /// DUAL DRIVER's stored weight (must FAIL vs the recompute), mirroring the FT gate. Inert until the
 /// DSE sub-issue exposes the weights.
 #[test]
-#[ignore = "needs the #137 dual driver + DSE weight exposure; observable-oracle pattern from the FT gate"]
+#[ignore = "#137 selector live, but needs DSE weight exposure (#139); observable-oracle pattern from the FT gate"]
 fn gate4_dse_weights_match_exact_recompute_through_a_chain() {
     // TODO(#131 DSE): build the through-a-chain weight oracle (DenseInverse btran(e_p) → ‖·‖²),
     // scale-relative tol, resync-trigger assertion, and the perturb-the-stored-weight mutation test.
