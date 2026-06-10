@@ -115,6 +115,22 @@ fn norm_inf(v: &[f64]) -> f64 {
     v.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()))
 }
 
+/// A **lower-bidiagonal** basis (`B[i][i] = 1`, `B[i][i-1] = c`) whose inverse is dense-lower-
+/// triangular: FTRAN of a 1-nnz RHS `e_0` propagates down every row (`x[i] = −c·x[i-1]`), so a
+/// *sparse input* gives a *dense result*. That is exactly what the result-density estimator must
+/// react to — used by the parking gate to push the estimate over `K_HYPER` and force a fall-back.
+/// `|c| = 0.9` keeps it well-conditioned (no growth) while the fill stays full.
+fn dense_result_basis(m: usize) -> DenseBasis {
+    let mut b = DenseBasis::zeros(m);
+    for i in 0..m {
+        b.set(i, i, 1.0);
+        if i > 0 {
+            b.set(i, i - 1, 0.9);
+        }
+    }
+    b
+}
+
 /// A random **sparse, well-conditioned** basis: strong unit-ish diagonal plus a few
 /// small off-diagonals, so a sparse RHS FTRANs to a genuinely sparse result (the
 /// hyper-sparse case worth gating). Mirrors `hyper_sparse.rs::sparse_basis`.
@@ -807,5 +823,127 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
         sparse_rhs_cases >= 5,
         "only {sparse_rhs_cases} sparse-RHS cases cleared the density threshold — the hyper-sparse \
          path was barely exercised; bump m or the trial count"
+    );
+}
+
+/// **The estimator-PARKING gate (#164, the x1.32-regression direction).** The sparse FT path is a
+/// loss when the *result* is dense (chained solves amplify support), so #164 gates engagement on a
+/// running result-density estimator: once it predicts dense, a sparse-INPUT solve must **park to the
+/// dense fallback** rather than pay reachability + sort for a dense answer. This gate pins that
+/// behaviour from the other side of the activation gate: the activation gate proves the sparse path
+/// CAN engage; this proves it correctly STOPS engaging when it shouldn't.
+///
+/// Construction makes the fall-back attributable to the ESTIMATOR alone, not the input: a
+/// lower-bidiagonal basis ([`dense_result_basis`]) FTRANs a 1-nnz RHS to a *dense* result, and the
+/// RHS we feed is provably `is_sparse` — so the `!rhs.is_sparse` fallback disjunct is false and the
+/// only way to park is `predicted_dense` (the estimator over `K_HYPER`). We:
+///   1. drive a ≥2-update FT chain (the parking branch needs a non-empty eta file), then
+///   2. issue repeated sparse-input solves; the first few take the sparse path (estimator starts
+///      optimistic at 0) and ratchet the estimate up on each dense result, until it parks; and
+///   3. assert the sparse counter STOPS advancing (parked — i.e. the dense fallback ran) AND every
+///      result stays correct vs the from-scratch oracle (parking must not corrupt the answer).
+///
+/// What this distinguishes (the two signals the lead called out): a counter that *stops* advancing
+/// while the result is right = **parked on purpose** (the win-preserving behaviour). A wrong result
+/// = the fallback broke. A counter that *keeps* advancing on a dense-result chain = the estimator
+/// failed to park = the x1.32 regression direction. This gate fails the last two.
+#[test]
+fn ft_chain_dense_result_parks_to_fallback_and_stays_correct() {
+    let m = 60usize;
+    let b = dense_result_basis(m);
+    let mut lu = SparseLu::new(m);
+    assert!(lu.refactorize(&b), "bidiagonal basis nonsingular");
+    let mut bp = DenseBasis::zeros(m);
+    bp.a.copy_from_slice(&b.a);
+
+    // A ≥2-update FT chain (the parking branch is guarded on `!ft_etas.is_empty()`). Replace a few
+    // interior columns with near-unit + one sub-diagonal coupling, so B' stays well-conditioned and
+    // dense-inverse (the result stays dense). Deterministic leaving sequence — no RNG needed.
+    let mut accepted = 0usize;
+    for leaving in [m / 4, m / 2, 3 * m / 4] {
+        let mut q = vec![0.0; m];
+        q[leaving] = 1.0;
+        q[leaving - 1] = 0.9;
+        let mut d = vec![0.0; m];
+        lu.ftran(&q, &mut d);
+        if d[leaving].abs() <= 1e-3 {
+            continue;
+        }
+        let q_sparse: Vec<(usize, f64)> = q
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v != 0.0)
+            .map(|(i, &v)| (i, v))
+            .collect();
+        if !lu.update(leaving, &d, &q_sparse) {
+            continue;
+        }
+        replace_column(&mut bp, leaving, &q);
+        accepted += 1;
+    }
+    assert!(
+        accepted >= 2,
+        "needed a ≥2-update FT chain for the parking branch"
+    );
+    assert!(lu.eta_count() >= 2, "FT chain must carry ≥2 etas");
+
+    let mut fresh = SparseLu::new(m);
+    assert!(fresh.refactorize(&bp), "reconstructed B' nonsingular");
+
+    // A 1-nnz RHS at row 0 → dense result on a lower-bidiagonal inverse. Provably sparse INPUT, so
+    // any fall-back is the estimator's doing, never the `!rhs.is_sparse` disjunct.
+    let mut rhs = SparseVec::zeros(m);
+    rhs.scatter_from_dense(&{
+        let mut v = vec![0.0; m];
+        v[0] = 1.0;
+        v
+    });
+    // 0.10 mirrors the crate-private K_HYPER_FTRAN (not re-exported to integration tests); 1/60 nnz
+    // is far below it, so the input is unambiguously sparse and parking can only be the estimator.
+    assert!(
+        rhs.is_sparse(0.10),
+        "input RHS must be sparse so parking is attributable to the estimator, not the RHS density"
+    );
+
+    // Issue the same solve repeatedly: the estimator climbs on each dense result until it parks.
+    let mut parked_after: Option<usize> = None;
+    let mut last_count = lu.sparse_ftran_count();
+    for k in 0..12usize {
+        let before = lu.sparse_ftran_count();
+        let mut got = SparseVec::zeros(m);
+        lu.ftran_sparse(&rhs, &mut got);
+        // Correctness holds on EVERY iteration — sparse path or parked fallback, the answer is the
+        // same vector the from-scratch oracle gives.
+        let mut ref_f = SparseVec::zeros(m);
+        fresh.ftran_sparse(&rhs, &mut ref_f);
+        assert_sparse_matches_dense_tol(
+            &got,
+            &ref_f.values,
+            1e-7,
+            "parking gate: result correct whether sparse path or parked fallback",
+        );
+        let advanced = lu.sparse_ftran_count() > before;
+        if !advanced && parked_after.is_none() {
+            parked_after = Some(k);
+        }
+        last_count = lu.sparse_ftran_count();
+    }
+    let _ = last_count;
+
+    // The load-bearing assertions: the estimator DID park (the counter stopped advancing within the
+    // window) — a dense-result chain that kept taking the sparse path is the x1.32 regression.
+    let parked = parked_after.expect(
+        "estimator never parked: the sparse FTRAN path kept engaging on a dense-result chain — \
+         the x1.32-regression direction (#164 result-density gate not firing)",
+    );
+    // And once parked it STAYS parked (the estimate decays slowly; one window must not re-engage).
+    let after_park = lu.sparse_ftran_count();
+    let mut got = SparseVec::zeros(m);
+    lu.ftran_sparse(&rhs, &mut got);
+    assert_eq!(
+        lu.sparse_ftran_count(),
+        after_park,
+        "estimator re-engaged the sparse path after parking on a still-dense result (parked at \
+         iter {parked}) — the slow-decay guard is not holding"
     );
 }
