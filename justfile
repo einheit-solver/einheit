@@ -135,10 +135,11 @@ docs-serve: docs-deps
 
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 
-# Install + pin the reference solvers (macOS) and fetch the quick instances.
+# Install + pin the reference solvers (macOS) and fetch the quick + medium instances.
 bench-setup:
     ./benchmarks/setup-macos.sh
     uv run --project benchmarks bench --root benchmarks setup-instances --suite quick
+    uv run --project benchmarks bench --root benchmarks setup-instances --suite medium
 
 # Quick benchmark suite: HiGHS vs SCIP on small instances (seconds).
 bench-quick:
@@ -149,6 +150,15 @@ bench-lp-quick:
     cargo build --release -p lp-einheit
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run --suite quick
+
+# Medium tier: mid-size Netlib LPs (1-15 s each, ~2-5 min total) — selected by
+# size/difficulty only, never by where lp-einheit wins (benchmark-integrity rule).
+# 30s/solver time-limit, 3 repeats. Run bench-setup first to fetch instances.
+bench-lp-medium:
+    cargo build --release -p lp-einheit
+    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
+        uv run --project benchmarks bench --root benchmarks run \
+        --suite medium --repeats 3 --time-limit 30
 
 # Hard tier: large Netlib LPs (solve time >> startup) — HiGHS vs SCIP vs lp-einheit.
 # The real goal-verdict measurement: lp-einheit's dense-B⁻¹ v1 takes seconds to minutes
