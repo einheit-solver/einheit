@@ -1,0 +1,38 @@
+[package]
+name = "einheit-good-lp"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "good_lp solver backend for Einheit — solve good_lp models with lp einheit."
+
+[dependencies]
+# The umbrella crate — we bind against `einheit::lp` so the public API surface
+# matches what direct Rust users see.
+einheit = { path = "../einheit" }
+
+# good_lp is the only extra dep and is an optional feature so consumers that
+# don't want a good_lp dep can still pull this crate without it.
+#
+# We enable `lp-solvers` on good_lp so we can implement a SolverTrait that
+# intercepts the serialized LP format.  `microlp` satisfies good_lp's
+# compile-time requirement for at least one built-in solver; it is a small
+# pure-Rust LP solver (Apache-2.0) with no native deps.
+good_lp = { version = "1", default-features = false, features = [
+  "microlp",
+  "lp-solvers",
+], optional = true }
+
+# Used to implement the SolverTrait bridge: we receive the good_lp problem as
+# an lp_solvers::problem::Problem, format it to LP text, and parse it with our
+# own lp_format reader.  Version pinned to the same transitive dep good_lp pulls.
+lp-solvers = { version = "1", optional = true }
+
+[features]
+# Activate the good_lp integration.  Off by default so `cargo build` without
+# `--features good_lp` does not pull good_lp's or lp-solvers' transitive deps.
+good_lp = ["dep:good_lp", "dep:lp-solvers"]
+
+[lints]
+workspace = true

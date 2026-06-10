@@ -783,6 +783,11 @@ fn split_constraints(block: &[Token]) -> Vec<&[Token]> {
 
 /// Split a bounds block into individual bound statements (`var rel value`, `lo rel var rel hi`,
 /// `var = v`, or `var free`). One bound per statement; `free` closes immediately.
+///
+/// A statement that begins with a value could be either `lo rel var` (one relation — a lower-only
+/// bound with no upper) or `lo rel var rel hi` (two relations — a full double bound). We decide by
+/// looking at the token immediately *after* the first-seen variable name: if it is another
+/// relation, it is a double bound; otherwise the statement is complete after the first relation.
 fn split_bounds(block: &[Token]) -> Vec<&[Token]> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -795,10 +800,32 @@ fn split_bounds(block: &[Token]) -> Vec<&[Token]> {
             start = k;
             continue;
         }
-        // A double bound `lo rel var rel hi` has two relations; otherwise one. Decide by whether the
-        // statement starts with a value.
+        // Determine the relation budget.  A statement beginning with a value is either
+        // `lo rel var` (1-relation lower-only bound) or `lo rel var rel hi` (2-relation double
+        // bound).  We peek ahead to disambiguate: after the first relation + variable, if the
+        // next token is another relation we have a double bound; otherwise budget is 1.
         let budget = if starts_with_value(&block[start..]) {
-            2
+            // Scan forward to find the first relation and the token after the variable that follows
+            // it.  If that token is also a relation, this is a double bound.
+            let mut peek = start;
+            let mut is_double = false;
+            while peek < block.len() {
+                if as_rel(&block[peek].text).is_some() {
+                    // The next token should be the variable name.  Check the one after it.
+                    let var_pos = peek + 1;
+                    let after_var = peek + 2;
+                    if var_pos < block.len()
+                        && is_name(&block[var_pos].text)
+                        && after_var < block.len()
+                        && as_rel(&block[after_var].text).is_some()
+                    {
+                        is_double = true;
+                    }
+                    break;
+                }
+                peek += 1;
+            }
+            if is_double { 2 } else { 1 }
         } else {
             1
         };
