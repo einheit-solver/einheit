@@ -10,7 +10,7 @@ page is the current picture; it tracks the shipped code, not aspirations.
 
 - **Problem model** — linear programs in the two-sided ranged-row / bounded-column form, stored
   column-major (CSC).
-- **MPS parser** — the [subset](/input-format/) MIPLIB and Netlib ship in, including `OBJSENSE`
+- **MPS parser** — the [subset](../input-format/) MIPLIB and Netlib ship in, including `OBJSENSE`
   `MAXIMIZE` / `MINIMIZE`, ranged rows, and the common bound types.
 - **Primal simplex** — a two-phase, bounded-variable **primal** simplex with **Devex** pricing that
   solves a model to a proven optimum, or proves it infeasible or unbounded. Validated against known
@@ -19,7 +19,7 @@ page is the current picture; it tracks the shipped code, not aspirations.
   LU** (sparse `L`/`U`, an eta-file per-pivot update, **residual-triggered refactorize**), so
   per-pivot work no longer scales with the dense `O(m²)`. (The earlier dense `B⁻¹` is kept as a
   reference implementation behind the same swappable interface.)
-- **Both interfaces** — a [CLI](/install-and-cli/) and a [Rust library](/library-api/).
+- **Both interfaces** — a [CLI](../install-and-cli/) and a [Rust library](../library-api/).
 
 ## Performance today (be realistic)
 
@@ -69,7 +69,7 @@ for performance-critical work an established solver is still faster until the mi
 
 These are planned upgrades. The solver is built so each slots in behind a stable interface — pricing,
 the factorization-update scheme, and the primal-vs-dual driver are all swappable, so adding them does
-not change the public API you see in the [Library API](/library-api/).
+not change the public API you see in the [Library API](../library-api/).
 
 **Milestone 4 — closing the remaining ~27× to the factor-2 target:**
 

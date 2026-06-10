@@ -21,7 +21,7 @@ Three pieces cover the whole flow:
 
 - `lp::model::Lp` — a linear program in sparse column-major (CSC) form. The **problem model**
   everything shares.
-- `lp::mps::parse_mps` — parse the text of an [MPS file](/input-format/) into an `Lp`.
+- `lp::mps::parse_mps` — parse the text of an [MPS file](../input-format/) into an `Lp`.
 - `lp::simplex::solve` — solve an `Lp`, returning a `lp::solution::Solution` (a `Status` plus the
   objective, primal point, and iteration count).
 
@@ -148,4 +148,4 @@ match parse_mps(bad) {
 }
 ```
 
-See [Input format (MPS)](/input-format/) for exactly which MPS subset the parser accepts.
+See [Input format (MPS)](../input-format/) for exactly which MPS subset the parser accepts.

@@ -6,7 +6,7 @@ hero:
   tagline: A racing MIP solver. Solve a linear program from an MPS file with a bounded-variable primal simplex — fast, and honestly documented.
   actions:
     - text: Get started
-      link: /introduction/
+      link: ./introduction/
       icon: right-arrow
       variant: primary
     - text: View on GitHub
@@ -20,31 +20,31 @@ import { Card, CardGrid } from "@astrojs/starlight/components";
 ## What is Einheit?
 
 **Einheit** is a high-performance mixed-integer programming (MIP) solver. Its core is **`einheit::lp`**
-— a sparse LP solver that reads a linear program from an [MPS file](/input-format/), solves it with a
+— a sparse LP solver that reads a linear program from an [MPS file](./input-format/), solves it with a
 two-phase bounded-variable primal [simplex](https://en.wikipedia.org/wiki/Simplex_algorithm), and
 reports the optimum, or proves the problem infeasible or unbounded.
 
 <CardGrid stagger>
   <Card title="Run it" icon="seti:powershell">
     `lp-einheit instance.mps` parses, solves, and prints a compact HiGHS-style report. See
-    [Install & CLI usage](/install-and-cli/).
+    [Install & CLI usage](./install-and-cli/).
   </Card>
   <Card title="Embed it" icon="seti:rust">
     `use einheit::lp::{mps, simplex};` to parse and solve in-process and get a structured
-    `Solution`. See the [Library API](/library-api/).
+    `Solution`. See the [Library API](./library-api/).
   </Card>
   <Card title="Feed it" icon="document">
     Reads the MPS subset MIPLIB and Netlib ship in — ranged rows, bounds, `OBJSENSE`. See the
-    [input format](/input-format/).
+    [input format](./input-format/).
   </Card>
   <Card title="Honest about it" icon="warning">
     LP relaxation only today; dense maintained basis; sparse LU, the dual driver, and warm-start are
-    later milestones. See [limitations & roadmap](/limitations-and-roadmap/).
+    later milestones. See [limitations & roadmap](./limitations-and-roadmap/).
   </Card>
 </CardGrid>
 
 :::note[Early and honest]
 Einheit is early. The shipped core is a validated problem model, an MPS parser, and a two-phase
-primal simplex (Netlib `afiro` = −464.7531428571). The [roadmap](/limitations-and-roadmap/) is the
+primal simplex (Netlib `afiro` = −464.7531428571). The [roadmap](./limitations-and-roadmap/) is the
 honest picture of what is and isn't built yet.
 :::

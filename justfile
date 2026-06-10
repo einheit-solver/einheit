@@ -133,22 +133,24 @@ docs: docs-deps docs-api
 docs-serve: docs-deps
     cd docs && npm run dev
 
-# Open the built docs in the default browser (no server — static open of docs/dist/).
+# Open the built docs in the default browser via Astro preview.
 # Builds first if docs/dist/index.html is missing. Use `just docs` to force a rebuild.
-# Note: the site is built with base="/einheit" for GitHub Pages; assets resolve fully when
-# served via a real HTTP server. For local previewing with full navigation use `just docs-serve`.
+# Astro preview serves the built site at http://localhost:4321/einheit/ — the same base
+# path as GitHub Pages — so assets, internal links, and the /api/ sidebar link all resolve.
+# Opens the browser then starts the preview server (Ctrl-C to stop).
 # macOS: open(1); Linux: xdg-open; Windows: start.
-docs-open:
+docs-open: docs-deps
     #!/usr/bin/env sh
     if [ ! -f docs/dist/index.html ]; then
         just docs
     fi
     case "$(uname -s)" in
-        Darwin) open docs/dist/index.html ;;
-        Linux)  xdg-open docs/dist/index.html ;;
-        CYGWIN*|MINGW*|MSYS*) start docs/dist/index.html ;;
-        *) echo "Unsupported platform — open docs/dist/index.html manually." ;;
+        Darwin) open http://localhost:4321/einheit/ ;;
+        Linux)  xdg-open http://localhost:4321/einheit/ ;;
+        CYGWIN*|MINGW*|MSYS*) start http://localhost:4321/einheit/ ;;
+        *) echo "Open http://localhost:4321/einheit/ in your browser." ;;
     esac
+    cd docs && npm run preview
 
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 

@@ -70,7 +70,7 @@ The sparse `A` entries and objective coefficients, column by column: each data l
 and one or two `row value` pairs. Integer blocks delimited by `MARKER` `INTORG` / `INTEND` are
 recognized so files with integer columns parse — but **integrality is dropped**: lp einheit solves
 the LP relaxation, so an integer column becomes a bounded continuous one. (See
-[limitations & roadmap](/limitations-and-roadmap/).)
+[limitations & roadmap](../limitations-and-roadmap/).)
 
 ### `RHS`
 
@@ -104,7 +104,7 @@ Every row and column collapses onto the uniform two-sided form
 `row_lower ≤ Aᵢx ≤ row_upper` / `col_lower ≤ xⱼ ≤ col_upper` (a `=` row sets both equal; a one-sided
 row sets the other side to ±∞). No tightening or scaling happens during parsing — the parser's only
 job is faithful translation. The result is the `Lp` you can also build by hand; see the
-[Library API](/library-api/).
+[Library API](../library-api/).
 
 ## Errors
 
@@ -115,5 +115,5 @@ Malformed input — an unknown section, a bad numeric field, a reference to an u
 ## What's not supported
 
 The **CPLEX LP** format (the human-readable algebraic `obj: 2 x1 + 3 x2` form) is on the
-[roadmap](/limitations-and-roadmap/) but **not implemented** — the benchmark corpora ship as MPS, so
+[roadmap](../limitations-and-roadmap/) but **not implemented** — the benchmark corpora ship as MPS, so
 MPS came first.

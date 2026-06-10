@@ -26,7 +26,7 @@ $ cargo run --release -p lp-einheit -- instance.mps
 
 ## Running the solver
 
-The CLI takes a single argument: the path to an [MPS file](/input-format/).
+The CLI takes a single argument: the path to an [MPS file](../input-format/).
 
 ```console
 $ lp-einheit afiro.mps
