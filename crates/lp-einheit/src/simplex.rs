@@ -561,9 +561,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven
     /// infeasible or hits the iteration cap; `None` once a feasible basis is reached.
     fn phase1(&mut self) -> Option<Status> {
-        let feas = self.opts.feasibility_tol;
         loop {
-            if self.primal_infeasibility() <= feas {
+            // `primal_infeasibility` already measures each violation against the relative bar
+            // (`bound_violation_tol`); a strictly-positive sum means some variable is still violating
+            // beyond its own tolerance. Comparing the relative sum to a bare `feas` would re-introduce
+            // the absolute bar #33 fixes, so terminate as soon as the (already relatively-screened)
+            // sum is zero.
+            if self.primal_infeasibility() <= 0.0 {
                 return None; // feasible — hand off to phase 2
             }
             if self.iters >= self.opts.max_iters {
@@ -572,12 +576,16 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             // Phase-1 cost: +1 for each basic var above its upper bound, −1 for each below its
             // lower bound, 0 otherwise. Duals price the entering variable against this objective.
+            // The same relative bar as the termination test, so a variable the loop prices as
+            // infeasible is exactly one the termination test still counts (no oscillation at the
+            // tolerance boundary).
             let mut phase1_cost = vec![0.0; self.ntot];
             for i in 0..self.m {
                 let b = self.basis[i];
-                if self.x[b] > self.hi[b] + feas {
+                let tol = self.bound_violation_tol(self.x[b], self.lo[b], self.hi[b]);
+                if self.x[b] > self.hi[b] + tol {
                     phase1_cost[b] = 1.0;
-                } else if self.x[b] < self.lo[b] - feas {
+                } else if self.x[b] < self.lo[b] - tol {
                     phase1_cost[b] = -1.0;
                 }
             }
@@ -599,16 +607,39 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
     }
 
-    /// Sum of bound violations across the basic variables.
+    /// The feasibility tolerance for a single bound violation, made **relative** to the magnitude of
+    /// the value and the bound it is compared against: `feas · (1 + max(|v|, |lo|, |hi|))`.
+    ///
+    /// A purely *absolute* tolerance (`feas`) is too strict on ill-conditioned or badly-scaled LPs:
+    /// the achievable residual on a basic variable of magnitude `M`, recovered through a basis of
+    /// condition `κ`, is on the order of `κ · ε · M` — which can exceed `feas` even though the point
+    /// is genuinely feasible (the [[scaling]] concept page; issue #33). On the #33 Vandermonde system
+    /// the solver stalls at a violation of `1.3e-7` on a variable of magnitude `~40`: above the
+    /// absolute `1e-7` bar, so the feasible vertex is falsely rejected as `Infeasible` — but only
+    /// `~3e-9` *relative*, comfortably inside this bar (`1e-7 · 41 ≈ 4e-6`). Scaling (part 2) is the
+    /// deeper fix; this relative bar is the cheap, immediate one, and the two compose
+    /// ([[scaling#scaling-vs-relative-tolerances]]). For a well-scaled variable near magnitude 1 the
+    /// bar is `≈ 2·feas`, so it does not loosen the common case meaningfully.
+    fn bound_violation_tol(&self, v: f64, lo: f64, hi: f64) -> f64 {
+        // Infinite bounds are never violated, so they must not inflate the scale (an `inf` bound
+        // would make the bar `inf` and certify any violation against the *finite* bound). Only finite
+        // magnitudes count.
+        let finite = |x: f64| if x.is_finite() { x.abs() } else { 0.0 };
+        let scale = finite(v).max(finite(lo)).max(finite(hi));
+        self.opts.feasibility_tol * (1.0 + scale)
+    }
+
+    /// Sum of bound violations across the basic variables, each measured against a **relative**
+    /// feasibility bar (see [`bound_violation_tol`](Self::bound_violation_tol)).
     fn primal_infeasibility(&self) -> f64 {
-        let feas = self.opts.feasibility_tol;
         let mut s = 0.0;
         for i in 0..self.m {
             let b = self.basis[i];
             let v = self.x[b];
-            if v > self.hi[b] + feas {
+            let tol = self.bound_violation_tol(v, self.lo[b], self.hi[b]);
+            if v > self.hi[b] + tol {
                 s += v - self.hi[b];
-            } else if v < self.lo[b] - feas {
+            } else if v < self.lo[b] - tol {
                 s += self.lo[b] - v;
             }
         }
@@ -642,10 +673,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             let xb = self.x[b];
 
             // The bound this basic variable runs into, depending on its feasibility and direction.
-            let target: Option<(f64, NonbasicAt)> = if xb > self.hi[b] + feas {
+            // The feasibility classification uses the same relative bar as `primal_infeasibility`, so
+            // a variable counted infeasible here is exactly one the termination test still counts (a
+            // variable inside its relative tolerance falls through to the feasible-leaving branches).
+            let viol_tol = self.bound_violation_tol(xb, self.lo[b], self.hi[b]);
+            let target: Option<(f64, NonbasicAt)> = if xb > self.hi[b] + viol_tol {
                 // Above its upper bound. Moving down (delta < 0) it re-enters at hi.
                 (delta < 0.0).then_some((self.hi[b], NonbasicAt::Upper))
-            } else if xb < self.lo[b] - feas {
+            } else if xb < self.lo[b] - viol_tol {
                 // Below its lower bound. Moving up (delta > 0) it re-enters at lo.
                 (delta > 0.0).then_some((self.lo[b], NonbasicAt::Lower))
             } else if delta > 0.0 && self.hi[b].is_finite() {

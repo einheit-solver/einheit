@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
+use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, row_activities};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::simplex::{Options, solve};
 use lp_einheit::solution::Status;
@@ -260,4 +260,62 @@ fn highly_degenerate_assignment_reaches_optimum() {
         "degenerate assignment optimum 3",
     );
     assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// **Regression for #33** — a feasible but ill-conditioned equality system must reach its optimum at
+/// the *default* feasibility tolerance, not be falsely rejected as `Infeasible`.
+///
+/// The system is a 12×12 **Vandermonde** equality `A x = b` with `A[i][j] = node_i^j`,
+/// `node_i = 1 + 0.1·i` (nodes `1.0 … 2.1`), and `b_i = Σ_j A[i][j]` — so `x = 1` is feasible with
+/// residual *exactly* zero. Objective `min Σ x` over the box `[0, 2]`, optimum `12` at `x = 1`.
+///
+/// Vandermonde matrices are notoriously ill-conditioned (`κ ≈ 1e10` here) and the row activities
+/// reach `~6700`, so the simplex drives the bound violation down to only `~1.3e-7` on a basic variable
+/// of magnitude `~40` — genuinely feasible (`~3e-9` *relative*) but past a bare *absolute* `1e-7`.
+/// Before #33 this returned `Infeasible` / objective `NaN`; the **relative feasibility tolerance**
+/// (`feas·(1 + |reference|)`) certifies the point. This is the cheap half of the [[scaling]] fix;
+/// geometric-mean scaling is the deeper half. Asserts only the status + objective (REQ-CORRECT-05).
+#[test]
+fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
+    let m = 12usize;
+    let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
+    for &node in &nodes {
+        let mut coeffs = vec![0.0; m];
+        let mut b = 0.0;
+        for (j, c) in coeffs.iter_mut().enumerate() {
+            let a = node.powi(j as i32);
+            *c = a;
+            b += a; // RHS for x = ones
+        }
+        rows.push((coeffs, b, b)); // equality row A·x = b
+    }
+    let lp = build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows);
+
+    // Default options — feasibility_tol = 1e-7. The bug surfaced at exactly this tolerance.
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "feasible Vandermonde must be Optimal at the default tol, not falsely Infeasible (#33)"
+    );
+    assert_close(
+        sol.objective,
+        12.0,
+        OPT_TOL,
+        "Vandermonde optimum Σx = 12 at x = ones",
+    );
+
+    // Feasibility is asserted **relative to the row magnitude**, not against an absolute bar: these
+    // rows reach `~6700`, so an absolute `1e-6` residual check would itself fail on a genuinely
+    // feasible point (the very pitfall #33 is about). The recovered `x` satisfies every equality to a
+    // small *relative* residual.
+    let act = row_activities(&lp, &sol.x);
+    for (i, (&a, &b)) in act.iter().zip(lp.row_lower.iter()).enumerate() {
+        let rel = (a - b).abs() / (1.0 + b.abs());
+        assert!(
+            rel < 1e-6,
+            "row {i} relative residual {rel:e} (activity {a}, rhs {b})"
+        );
+    }
 }
