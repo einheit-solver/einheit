@@ -774,9 +774,18 @@ impl Basis for SparseLu {
         // max-achiever refcount and lazily repairs only columns whose max actually dropped; a
         // debug-build assert checks it against the fresh recompute at every step.
         let mut stats = ColStats::new(m);
-        for row in &rows {
+        // Column→rows adjacency over the active submatrix, **lazy**: `col_rows[j]` over-approximates
+        // the rows holding a live entry of column `j`. Fill creation pushes; nothing is ever removed
+        // (cancellation and a pivot row's departure leave stale ids, and a re-filled entry can
+        // duplicate one), so a reader validates each id against the authoritative `rows`. Each
+        // column's list is consumed exactly once — at the step where it pivots — so the garbage
+        // costs amortized O(total fill) instead of the full live-row sweep the elimination loop
+        // used to pay per step (profiled at ~27–34% of refactorize; engine-mindset).
+        let mut col_rows: Vec<Vec<usize>> = vec![Vec::new(); m];
+        for (i, row) in rows.iter().enumerate() {
             for &(j, v) in row {
                 stats.insert(j, v);
+                col_rows[j].push(i);
             }
         }
 
@@ -784,6 +793,9 @@ impl Basis for SparseLu {
         let mut dense = vec![0.0; m];
         // Per-column "is this column present in the row being eliminated" scratch, cleared each row.
         let mut in_row = vec![false; m];
+        // Validated `(row, value-at-pivot-col)` pairs for the step's elimination, rebuilt from
+        // `col_rows[pc]` each step; reused so the per-step collection never allocates at steady state.
+        let mut elim: Vec<(usize, f64)> = Vec::new();
 
         for step in 0..m {
             #[cfg(debug_assertions)]
@@ -836,8 +848,9 @@ impl Basis for SparseLu {
 
             // --- the pivot row becomes a U row; spread it (minus the pivot col) into `dense` ---
             // U row = the live entries of the pivot row (pivot included). Off-pivot live columns
-            // drive the elimination.
-            let u_row: Vec<(usize, f64)> = rows[pr].clone();
+            // drive the elimination. Take, don't clone: row `pr` is dead after this step (excluded
+            // by `row_live` everywhere, including the stale ids `col_rows` keeps pointing at it).
+            let u_row: Vec<(usize, f64)> = std::mem::take(&mut rows[pr]);
             let mut touched: Vec<usize> = Vec::with_capacity(u_row.len());
             for &(j, v) in &u_row {
                 if j != pc {
@@ -847,15 +860,26 @@ impl Basis for SparseLu {
             }
 
             // --- eliminate column pc from every other live row that has it ---
-            let mut l_col: Vec<(usize, f64)> = Vec::new();
-            for i in 0..m {
+            // Those rows come from `col_rows[pc]` instead of a full live-row sweep. The lazy list
+            // over-approximates: validate each id (live, not the pivot row, row really still holds
+            // `pc` — the probe also fetches the value, which the elimination needs anyway), then
+            // sort ascending and drop duplicate ids (a cancelled-then-refilled entry lists its row
+            // twice). Ascending row order is exactly the order the old `for i in 0..m` sweep
+            // visited, so the `l_col` order, the stats insert/remove sequence, and every float op
+            // are unchanged — the factors are bit-identical.
+            elim.clear();
+            for &i in &col_rows[pc] {
                 if !row_live[i] || i == pr {
                     continue;
                 }
-                // Does row i have column pc? (rows hold live columns; pc is still live here.)
-                let Some(a_ipc) = rows[i].iter().find(|(c, _)| *c == pc).map(|&(_, v)| v) else {
-                    continue;
-                };
+                if let Some(&(_, v)) = rows[i].iter().find(|&&(c, _)| c == pc) {
+                    elim.push((i, v));
+                }
+            }
+            elim.sort_unstable_by_key(|&(i, _)| i);
+            elim.dedup_by_key(|&mut (i, _)| i);
+            let mut l_col: Vec<(usize, f64)> = Vec::new();
+            for &(i, a_ipc) in &elim {
                 let mult = a_ipc / pval;
                 if mult == 0.0 {
                     // Degenerate underflow: the entry exists but the multiplier is zero — just
@@ -890,13 +914,15 @@ impl Basis for SparseLu {
                         new_row.push((j, v));
                     }
                 }
-                // Fill: pivot-row columns the row lacked.
+                // Fill: pivot-row columns the row lacked. The new entry joins the column's lazy
+                // adjacency too — the one place `col_rows` gains an id after the initial build.
                 for &j in &touched {
                     if !in_row[j] {
                         let nv = -mult * dense[j];
                         if nv != 0.0 {
                             new_row.push((j, nv));
                             stats.insert(j, nv);
+                            col_rows[j].push(i);
                         }
                     }
                 }
