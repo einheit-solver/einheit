@@ -545,5 +545,22 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             &format!("greenbea optimum at eta budget {k}"),
         );
         assert_feasible_and_consistent(&lp, &sol);
+
+        // At the huge budget the count-cap backstop is effectively off, so the
+        // residual-triggered refactorize is the *sole* drift control — and on
+        // greenbea (the ill-conditioned cliff instance) it MUST actually fire.
+        // Asserting it did converts "the answer happens to be correct" into "the
+        // drift trigger demonstrably did the work": if a regression silenced the
+        // trigger, this count drops to 0 here even when the answer is still right
+        // by luck (issue #42). Only checked at the huge budget — at small budgets
+        // the eta-count cap pre-empts the residual trigger, so a 0 there is fine.
+        if k == 100_000 {
+            assert!(
+                sol.residual_refactorizes >= 1,
+                "greenbea at eta budget {k}: the residual-triggered refactorize never fired \
+                 (residual_refactorizes = 0) — with the count cap off it is the only drift \
+                 control, so a 0 means the trigger is silent and the gate is hollow"
+            );
+        }
     }
 }

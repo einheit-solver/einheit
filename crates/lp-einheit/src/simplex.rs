@@ -314,6 +314,13 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     alpha_dense: bool,
 
     iters: u64,
+    /// How many times the **residual-triggered** refactorize fired (the `refactorize_if_drifted`
+    /// path: entering-column FTRAN residual past `REFACTOR_RESIDUAL_TOL`). Diagnostics only —
+    /// surfaced on [`Solution::residual_refactorizes`]. Distinct from eta-budget / singular-update /
+    /// startup refactorizes, which are a different mechanism and are not counted here. Lets a gate
+    /// assert the drift trigger *demonstrably fired* (issue #42) and feeds Forrest–Tomlin's
+    /// refactorize-frequency telemetry.
+    residual_refactorizes: u64,
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
@@ -397,6 +404,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             alpha_touched: Vec::new(),
             alpha_dense: false,
             iters: 0,
+            residual_refactorizes: 0,
         }
     }
 
@@ -457,6 +465,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             objective,
             x,
             iters: 0,
+            residual_refactorizes: 0,
         }
     }
 
@@ -466,6 +475,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             objective: f64::NAN,
             x,
             iters: self.iters,
+            residual_refactorizes: self.residual_refactorizes,
         }
     }
 
@@ -1054,6 +1064,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         if self.ftran_residual(q, &col) <= REFACTOR_RESIDUAL_TOL {
             return col;
         }
+        // The drift trigger fired: count it (diagnostics only) before rebuilding.
+        self.residual_refactorizes += 1;
         self.refactorize_basis();
         self.recompute_basic_values();
         self.ftran_col(q)
@@ -1086,6 +1098,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     objective,
                     x,
                     iters: self.iters,
+                    residual_refactorizes: self.residual_refactorizes,
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => Solution {
@@ -1093,6 +1106,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 objective: f64::NAN,
                 x: self.x[..self.n].to_vec(),
                 iters: self.iters,
+                residual_refactorizes: self.residual_refactorizes,
             },
         }
     }

@@ -43,4 +43,10 @@ pub struct Solution {
     pub x: Vec<f64>,
     /// Simplex iterations performed.
     pub iters: u64,
+    /// How many **residual-triggered** refactorizes fired during the solve — the conditioning-adaptive
+    /// drift trigger (`‖B·col − a_q‖∞ > 1e-7`) rebuilding the factorization, as distinct from
+    /// eta-budget / singular-update / startup refactorizes. Diagnostics only (the solve is identical
+    /// whatever this is); it lets a test assert the drift trigger demonstrably fired on an
+    /// ill-conditioned instance, and feeds the Forrest–Tomlin refactorize-frequency telemetry.
+    pub residual_refactorizes: u64,
 }

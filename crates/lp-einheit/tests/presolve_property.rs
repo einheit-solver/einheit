@@ -80,6 +80,7 @@ fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
                     objective: reduced.objective,
                     x,
                     iters: reduced.iters,
+                    residual_refactorizes: reduced.residual_refactorizes,
                 }),
                 shrank,
             }
