@@ -197,10 +197,13 @@ fn chosen_leave_is_blocking_and_step_is_feasibility_bounded() {
         ((state >> 33) as f64) / (1u64 << 31) as f64 // in [0,1)
     };
 
-    // EXPAND may overrun the exact min ratio by its expanding tolerance; bound the band generously
-    // for the scaffold rules (Standard: TIE_TOL slack; Harris: ~feas_tol window). The real `Expand`
-    // rule should tighten the asserted `relax_band` to its documented maximum δ; TODO(#29).
-    let relax_band = 1e-3;
+    // Each rule may overrun the exact min ratio only by its documented working tolerance: Standard a
+    // hair of TIE_TOL slack, Harris its `feas_tol` window, and EXPAND `feas_tol + δ` with `δ < feas_tol`
+    // (so `< 2·feas_tol`). Assert against EXPAND's documented maximum overrun — `2·feas_tol`, with a
+    // `+ feas_tol` headroom for the floating breakpoint arithmetic — NOT a loose `1e-3`. This is the
+    // load-bearing EXPAND check (#29): a runaway shift that overran a bound by even `1e-4` (1000× the
+    // δ < 1e-7 guarantee — an infeasible solution) must FAIL here. A larger band would let it pass.
+    let relax_band = 3.0 * FEAS;
 
     for _ in 0..200 {
         let m = 2 + (next() * 6.0) as usize; // 2..=7 basic rows
@@ -349,9 +352,12 @@ fn cross_check(lp: &Lp, opt: f64, relative: bool) -> (u64, u64) {
 fn staged_ratio_solves_afiro_to_optimum() {
     let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
     let (staged_iters, std_iters) = cross_check(&lp, -464.753_142_857_143, false);
-    // Iteration cross-check (regression guard, not the headline). For Harris this is ≈ Standard;
-    // for EXPAND it must not be WORSE. A strict `<=` would be over-tight for Harris's flat tier, so
-    // we only assert it is not pathologically larger; TODO(#29): tighten to `<=` for Expand.
+    // Iteration cross-check (regression guard, not the headline). Deliberately a *generous* band, NOT
+    // a strict `<=`: measured EXPAND-vs-Standard iters are mixed — fewer on 25fv47 (7079 vs 7121) and
+    // 80bau3b (8471 vs 9076) but MORE on greenbea (33881 vs 31724). EXPAND's expanding tolerance is a
+    // robustness/anti-cycling device, not a per-instance iteration win (that is the researcher's SGM
+    // claim, #19), so a strict `<=` here would be a *false* correctness assertion that fails on
+    // greenbea. afiro is flat anyway (17 = 17); the band only catches a pathological blow-up.
     assert!(
         staged_iters <= std_iters * 2 + 50,
         "staged rule used {staged_iters} iters vs Standard {std_iters} — unexpected blow-up"
