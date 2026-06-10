@@ -31,6 +31,7 @@ use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::model::{Lp, Sense};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
+use crate::scaling::Scaler;
 use crate::solution::{Solution, Status};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
@@ -80,9 +81,13 @@ impl Default for Options {
 
 /// Solve `lp` and return its [`Solution`].
 ///
-/// Uses the default [`SparseLu`] basis factorization, [`Devex`] pricing, and the [`Standard`]
-/// ratio test. The driver is generic over the [`Basis`], [`Pricing`], and [`RatioTest`] strategies
+/// Uses the default [`SparseLu`] basis factorization, [`Devex`] pricing, and the [`Standard`] ratio
+/// test. The driver is generic over the [`Basis`], [`Pricing`], and [`RatioTest`] strategies
 /// (ADR 0002); the `solve_with*` entry points select others.
+///
+/// **No matrix scaling is applied** — pass an explicit scaler via [`solve_with_scaler`] to enable
+/// it. Scaling is off by default because it changes the pivot path (and so the benchmark) on
+/// badly-scaled instances and is not unconditionally a win; see [`crate::scaling`].
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
@@ -90,15 +95,64 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
 }
 
 /// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
-/// ratio test). The factorization is rebuilt from the starting basis before the first solve, so it
-/// may be passed in fresh. Used to cross-check basis implementations against the same pricing.
+/// ratio test, **no scaling**). The factorization is rebuilt from the starting basis before the
+/// first solve, so it may be passed in fresh. Used to cross-check basis implementations against the
+/// same pricing.
 #[must_use]
 pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
     Solver::new(lp, opts, basis, Devex::new(), Standard).run()
 }
 
+/// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002), default [`SparseLu`] /[`Devex`] /
+/// [`Standard`]. The scaler is applied once before the first factorization and the primal solution
+/// is **unscaled** on return (the objective is already in original units — see [`crate::scaling`]).
+/// This is the opt-in path; the default [`solve`] does not scale.
+///
+/// Pass [`GeometricMean`](crate::scaling::GeometricMean) for iterated geometric-mean scaling, the
+/// fix for severely ill-conditioned instances where a relative feasibility tolerance alone is not
+/// enough to certify a feasible point.
+#[must_use]
+pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution {
+    let basis_rows = lp.num_rows();
+    solve_scaled(lp, scaler, |scaled| {
+        Solver::new(
+            scaled,
+            opts,
+            SparseLu::new(basis_rows),
+            Devex::new(),
+            Standard,
+        )
+        .run()
+    })
+}
+
+/// Apply a [`Scaler`] to `lp`, solve the scaled problem with `solve_fn`, and **unscale** the primal
+/// solution before returning it (the objective is already in original units — see
+/// [`crate::scaling`]). When the scaler declines (an [identity][Scaling::is_identity] scaling — an
+/// already-balanced matrix, or the improvement gate rejecting), the original `lp` is solved with no
+/// clone and no unscale, so the well-scaled common case pays nothing.
+///
+/// This is the single choke point where scaling enters the solve, keeping the [`Solver`] itself
+/// scaling-agnostic (it only ever sees a better-conditioned `Lp`).
+fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
+    lp: &Lp,
+    scaler: &S,
+    solve_fn: F,
+) -> Solution {
+    let scaling = scaler.compute(lp);
+    if scaling.is_identity() {
+        return solve_fn(lp);
+    }
+    let scaled = scaling.apply(lp);
+    let mut sol = solve_fn(&scaled);
+    if !sol.x.is_empty() {
+        scaling.unscale_x(&mut sol.x);
+    }
+    sol
+}
+
 /// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule (default
-/// [`Standard`] ratio test). Both may be passed in fresh.
+/// [`Standard`] ratio test, **no scaling**). Both may be passed in fresh.
 #[must_use]
 pub fn solve_with_pricing<B: Basis, P: Pricing>(
     lp: &Lp,
@@ -110,8 +164,8 @@ pub fn solve_with_pricing<B: Basis, P: Pricing>(
 }
 
 /// Solve `lp` with an explicit [`Basis`], [`Pricing`], **and** [`RatioTest`] rule — full control
-/// over all three pluggable strategies (ADR 0002). All may be passed in fresh. Used to cross-check
-/// ratio-test rules against the same pricing and factorization.
+/// over all three pluggable strategies (ADR 0002), **no scaling**. All may be passed in fresh. Used
+/// to cross-check ratio-test rules against the same pricing and factorization.
 #[must_use]
 pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
     lp: &Lp,

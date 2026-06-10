@@ -30,6 +30,7 @@ pub mod mps;
 pub mod presolve;
 pub mod pricing;
 pub mod ratio_test;
+pub mod scaling;
 pub mod simplex;
 pub mod solution;
 
@@ -42,7 +43,10 @@ pub use presolve::{
 };
 pub use pricing::{Dantzig, Devex, Pricing};
 pub use ratio_test::{Harris, RatioTest, Standard};
-pub use simplex::{Options, solve, solve_with, solve_with_pricing, solve_with_ratio_test};
+pub use scaling::{GeometricMean, Scaler, Scaling};
+pub use simplex::{
+    Options, solve, solve_with, solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
+};
 pub use solution::{Solution, Status};
 
 /// The crate version, as reported by Cargo at build time.
