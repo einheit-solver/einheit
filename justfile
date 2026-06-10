@@ -168,6 +168,12 @@ bench-full:
 bench-report FILE:
     uv run --project benchmarks bench report {{FILE}}
 
+# Run CMD under the global benchmark lock so manual profiling/timing runs don't
+# contaminate a concurrent bench-* run.  Pass --wait to block instead of fail fast.
+# Example: just bench-exec '/usr/bin/time lp-einheit afiro.mps'
+bench-exec CMD:
+    ./scripts/with-bench-lock.sh {{CMD}}
+
 # --- Setup ---------------------------------------------------------------
 
 # Install the prek git hooks and report any missing dev tools.
