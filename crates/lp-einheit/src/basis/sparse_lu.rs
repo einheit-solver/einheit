@@ -165,40 +165,201 @@ impl ColStats {
     }
 }
 
-/// One product-form eta of the update file: applying it left-multiplies a vector by `E⁻¹`, the
-/// inverse of the elementary column matrix for a replaced basis column.
-struct Eta {
-    /// Basis position (row of `B`) that was replaced — the eta's special column `r`.
-    row: usize,
-    /// The transformed pivot column `d = B⁻¹ a_q` at update time. `d[row]` is the pivot.
-    col: Vec<(usize, f64)>,
-    /// `1 / d[row]`, precomputed.
-    inv_pivot: f64,
-}
-
-/// One **Forrest–Tomlin row eta** — the "R matrix" entry of a single FT [`update`](Basis::update),
+/// The **Forrest–Tomlin row-eta file** — the "R matrix" of the FT [`update`](Basis::update) chain,
 /// living in **elimination-step space**. The factorization is `B = Pᵀ L R U`: `L` is the base
 /// factor (untouched by updates), `R` the product of these row etas, `U` the evolving upper factor.
 ///
 /// Each FT update replaces `U`'s leaving column with the spike, cyclically permutes the bump range
 /// `[s, t]`, and eliminates the single residual bump row at step `target` (`= t`); the forward
-/// multipliers from that elimination are this eta.
+/// multipliers from that elimination are one row eta.
 ///
 /// Application (ordering is load-bearing — see `wiki/architecture/lp-einheit/ft-update-design.md`):
 /// FTRAN runs the row etas **forward, before** the `U` back-solve — `y[target] -= Σ f·y[src]` over
-/// `(src, f)` in `mults`. BTRAN runs them **reversed and transposed, after** the `Uᵀ` solve —
-/// `y[src] -= f·y[target]`. Every `src` is an earlier elimination step (`src < target`).
-struct FtRowEta {
-    /// The bump row's elimination step (`= t`). FTRAN reads it; BTRAN writes it.
-    target: usize,
+/// the eta's `(src, f)` multipliers. BTRAN runs them **reversed and transposed, after** the `Uᵀ`
+/// solve — `y[src] -= f·y[target]`. Every `src` is an earlier elimination step (`src < target`).
+///
+/// Stored flat (#83): `target[e]` is eta `e`'s bump-row step, and its `(src, f)` multipliers are
+/// row `e` of the [`FlatRows`] arena — the dense solves walk every eta of the chain twice per
+/// iteration, so the file streams instead of chasing one heap pointer per eta. Rows are append-only
+/// (an update π-relabels indices in place but never grows an existing eta), so the arena carries no
+/// relocation garbage and the π-relabel can sweep `mults.idx` whole.
+struct FtEtaFile {
+    /// The bump row's elimination step (`= t`) per eta. FTRAN reads it; BTRAN writes it.
+    target: Vec<u32>,
     /// `(src, f)` forward-elimination multipliers (`src < target`) that cleared the bump row's
-    /// sub-diagonal against the already-upper rows above it.
-    mults: Vec<(usize, f64)>,
+    /// sub-diagonal against the already-upper rows above it. Row `e` belongs to eta `e`.
+    mults: FlatRows,
 }
 
-/// A Forrest–Tomlin update's shifted bump row: `(destination step, diagonal value, the π-relabeled
-/// sparse `U` row)`. The bump pivot eliminates against these (see `SparseLu::ft_update`).
-type ShiftedRow = (usize, f64, Vec<(usize, f64)>);
+impl FtEtaFile {
+    fn new() -> Self {
+        Self {
+            target: Vec::new(),
+            mults: FlatRows::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.target.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.target.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.target.clear();
+        self.mults.clear();
+    }
+
+    /// Append one row eta (its multipliers in stored order).
+    fn push(&mut self, target: usize, mults: &[(usize, f64)]) {
+        self.target.push(target as u32);
+        self.mults.push_row(mults);
+    }
+}
+
+/// CSR-style flat sparse-row storage: one contiguous `u32` index arena + one `f64` value arena,
+/// rows addressed by per-row `(offset, len)` descriptors. Replaces `Vec<Vec<(usize, f64)>>` on the
+/// solve hot paths (#83): half-width indices and no per-row heap allocation or pointer chase — the
+/// four dense triangular solves and the Gilbert–Peierls walks stream the arenas sequentially.
+///
+/// Index and value entries of a row sit at `idx[off..off+len]` / `val[off..off+len]`, in the same
+/// entry order the nested-`Vec` layout kept, so every float op runs in the same order on the same
+/// values — bit-identical to the layout it replaces.
+struct FlatRows {
+    idx: Vec<u32>,
+    val: Vec<f64>,
+    off: Vec<u32>,
+    len: Vec<u32>,
+    /// Slot capacity per row (`cap[k] ≥ len[k]`): the arena space reserved at `off[k]`. A fresh
+    /// build has `cap == len`; an FT update may shrink a row in place (capacity stays) or grow it —
+    /// within `cap` in place, past it by relocating the row to the arena tail (the old slot becomes
+    /// garbage until the next `clear`). Descriptors move freely; payloads never overlap.
+    cap: Vec<u32>,
+}
+
+impl FlatRows {
+    fn new() -> Self {
+        Self {
+            idx: Vec::new(),
+            val: Vec::new(),
+            off: Vec::new(),
+            len: Vec::new(),
+            cap: Vec::new(),
+        }
+    }
+
+    /// Drop all rows and entries; arenas keep their capacity for the next build.
+    fn clear(&mut self) {
+        self.idx.clear();
+        self.val.clear();
+        self.off.clear();
+        self.len.clear();
+        self.cap.clear();
+    }
+
+    /// Append a row at the arena tail from `(index, value)` pairs, preserving entry order.
+    fn push_row(&mut self, entries: &[(usize, f64)]) {
+        self.off.push(self.idx.len() as u32);
+        self.len.push(entries.len() as u32);
+        self.cap.push(entries.len() as u32);
+        for &(i, v) in entries {
+            self.idx.push(i as u32);
+            self.val.push(v);
+        }
+    }
+
+    /// Append one `(index, value)` entry to row `k`, preserving the row's entry order. Grows in
+    /// place when the slot has spare capacity; otherwise relocates the row's payload to the arena
+    /// tail (with one extra slot of headroom so a re-grown row doesn't relocate every time).
+    fn append_entry(&mut self, k: usize, i: usize, v: f64) {
+        let (off, len, cap) = (
+            self.off[k] as usize,
+            self.len[k] as usize,
+            self.cap[k] as usize,
+        );
+        if len < cap {
+            self.idx[off + len] = i as u32;
+            self.val[off + len] = v;
+        } else {
+            // Relocate to the tail: copy the payload, then push the new entry.
+            let new_off = self.idx.len();
+            self.idx.extend_from_within(off..off + len);
+            self.val.extend_from_within(off..off + len);
+            self.idx.push(i as u32);
+            self.val.push(v);
+            self.off[k] = new_off as u32;
+            self.cap[k] = (len + 1) as u32;
+        }
+        self.len[k] = (len + 1) as u32;
+    }
+
+    /// Replace row `k`'s contents from `(index, value)` pairs. Reuses the slot when the new row
+    /// fits its capacity; otherwise the row moves to the arena tail.
+    fn replace_row(&mut self, k: usize, entries: &[(usize, f64)]) {
+        let n = entries.len();
+        if n > self.cap[k] as usize {
+            self.off[k] = self.idx.len() as u32;
+            self.cap[k] = n as u32;
+            self.idx.resize(self.idx.len() + n, 0);
+            self.val.resize(self.val.len() + n, 0.0);
+        }
+        let off = self.off[k] as usize;
+        for (e, &(i, v)) in entries.iter().enumerate() {
+            self.idx[off + e] = i as u32;
+            self.val[off + e] = v;
+        }
+        self.len[k] = n as u32;
+    }
+
+    /// The row's index and value slices, zipped by the caller.
+    #[inline]
+    fn row(&self, k: usize) -> (&[u32], &[f64]) {
+        let off = self.off[k] as usize;
+        let end = off + self.len[k] as usize;
+        (&self.idx[off..end], &self.val[off..end])
+    }
+
+    /// The row's index slice only (structure walks: reachability, adjacency builds).
+    #[inline]
+    fn row_idx(&self, k: usize) -> &[u32] {
+        let off = self.off[k] as usize;
+        &self.idx[off..off + self.len[k] as usize]
+    }
+
+    /// Mutable index slice + shared value slice (the post-factorization step remap).
+    #[inline]
+    fn row_idx_mut(&mut self, k: usize) -> &mut [u32] {
+        let off = self.off[k] as usize;
+        let end = off + self.len[k] as usize;
+        &mut self.idx[off..end]
+    }
+
+    /// Mutable index and value slices (in-place compaction / relabel of one row).
+    #[inline]
+    fn row_mut(&mut self, k: usize) -> (&mut [u32], &mut [f64]) {
+        let off = self.off[k] as usize;
+        let end = off + self.len[k] as usize;
+        (&mut self.idx[off..end], &mut self.val[off..end])
+    }
+
+    /// Shrink row `k` to `new_len` entries (the prefix; capacity is retained).
+    #[inline]
+    fn truncate_row(&mut self, k: usize, new_len: usize) {
+        debug_assert!(new_len <= self.len[k] as usize);
+        self.len[k] = new_len as u32;
+    }
+
+    /// Point descriptor `dest` at row `src`'s payload (the FT cyclic rotation moves descriptors,
+    /// never payloads). `src`'s descriptor is left as-is; the caller overwrites or abandons it.
+    #[inline]
+    fn move_descriptor(&mut self, dest: usize, src: usize) {
+        self.off[dest] = self.off[src];
+        self.len[dest] = self.len[src];
+        self.cap[dest] = self.cap[src];
+    }
+}
 
 /// Sparse LU factorization of the basis with a product-form update file.
 ///
@@ -217,11 +378,13 @@ pub struct SparseLu {
     /// `col_step[orig_col] = k` — the elimination step at which `orig_col` was the pivot col.
     col_step: Vec<usize>,
     /// L multipliers below the pivot at step `k`: `(elimination step of the eliminated row,
-    /// multiplier)`. Unit diagonal is implicit.
-    l_cols: Vec<Vec<(usize, f64)>>,
+    /// multiplier)`. Unit diagonal is implicit. Flat CSR (#83) — static between refactorizes
+    /// (FT updates never touch `L`).
+    l_cols: FlatRows,
     /// U pivot row at step `k`: `(elimination step of the column, value)`. Includes the diagonal
-    /// pivot at its own step `k`.
-    u_rows: Vec<Vec<(usize, f64)>>,
+    /// pivot at its own step `k`. Flat CSR (#83); FT updates mutate rows in place over the bump
+    /// range, rotate descriptors, and append relocated/bump rows at the arena tail.
+    u_rows: FlatRows,
     /// Diagonal pivot value at step `k` (`u_rows[k]`'s entry at column-step `k`).
     diag: Vec<f64>,
 
@@ -243,13 +406,10 @@ pub struct SparseLu {
     /// or after one failed (a singular basis), so the solves never index a partial factorization.
     factorized: bool,
 
-    // --- product-form update file (since last refactorize) ---
-    /// Product-form (PFI) etas. The milestone-3 fallback update; empty once Forrest–Tomlin updates
-    /// are in use (the two never mix within one chain).
-    etas: Vec<Eta>,
+    // --- Forrest–Tomlin update file (since last refactorize) ---
     /// Forrest–Tomlin row etas (the "R matrix"), in application order. `B = Pᵀ L R U` with `R` the
     /// product of these. Applied inside the step-space LU solves (FTRAN before `U`, BTRAN after `Uᵀ`).
-    ft_etas: Vec<FtRowEta>,
+    ft_etas: FtEtaFile,
     /// **U-position → L-step** gather, reconciling the FT column permutation with the fixed base `L`.
     /// An FT update permutes only the U/column side (`piv_col`, `u_rows`, `diag`); `L` (`l_cols`,
     /// `piv_row`) stays the base order so its triangularity is preserved. `u_perm[k]` is the base
@@ -269,21 +429,10 @@ pub struct SparseLu {
     // --- scratch buffers, reused across solves to avoid hot-path allocation ---
     /// Dense work vector for the triangular solves, length `m`.
     work: std::cell::RefCell<Vec<f64>>,
-    /// Dense scratch for BTRAN's eta pre-pass, length `m`; reused so BTRAN never allocates.
-    btran_tmp: std::cell::RefCell<Vec<f64>>,
     /// Dense scratch for the hyper-sparse solves' scatter step, length `m`. Separate from `work`
     /// (which the inner `lu_ftran`/`lu_btran` own) so the sparse entry can scatter without colliding
     /// with the dense solve's own `RefCell` borrow.
     sparse_work: std::cell::RefCell<Vec<f64>>,
-    /// Reusable dual-form scratch for the sparse BTRAN's eta pre-pass, sized `m` once. Reused (not
-    /// reallocated per call) so the hyper-sparse BTRAN's only `O(m)` cost — the dense seed buffer —
-    /// is paid once, not every solve.
-    btran_sparse_tmp: std::cell::RefCell<super::SparseVec>,
-    /// Per-position membership epoch for the sparse eta application, sized `m` once. Marks which
-    /// positions are already in the working vector's support so eta fill is pushed exactly once (a
-    /// position that cancels to zero then refills must not be double-listed). An epoch counter
-    /// avoids an `O(m)` reset between solves.
-    support_mark: std::cell::RefCell<SupportMark>,
     /// Reachability scratch for the hyper-sparse (Gilbert–Peierls) solves, sized `m` once. Holds the
     /// per-step marker, the DFS stack, and the topological-order output — see [`Reach`]. Behind a
     /// `RefCell` so the `&self` sparse solves can borrow it mutably without an allocation per call.
@@ -308,40 +457,6 @@ struct Reach {
     /// a forward solve, descending for a back solve) — see [`SparseLu::lu_ftran_sparse`] /
     /// [`SparseLu::lu_btran_sparse`].
     topo: Vec<usize>,
-}
-
-/// An `O(1)`-membership set over `0..m` with epoch invalidation — used by the sparse eta application
-/// to push each fill position into the support exactly once (no `O(m)` reset between solves).
-struct SupportMark {
-    mark: Vec<u32>,
-    epoch: u32,
-}
-
-impl SupportMark {
-    fn new(m: usize) -> Self {
-        Self {
-            mark: vec![0; m],
-            epoch: 0,
-        }
-    }
-    /// Start a fresh membership epoch (invalidates all prior marks; re-zeroes once on wraparound).
-    fn begin(&mut self) {
-        if self.epoch == u32::MAX {
-            self.mark.iter_mut().for_each(|x| *x = 0);
-            self.epoch = 0;
-        }
-        self.epoch += 1;
-    }
-    /// Insert `i`; returns `true` if it was newly inserted (not already present this epoch).
-    #[inline]
-    fn insert(&mut self, i: usize) -> bool {
-        if self.mark[i] == self.epoch {
-            false
-        } else {
-            self.mark[i] = self.epoch;
-            true
-        }
-    }
 }
 
 impl Reach {
@@ -404,22 +519,18 @@ impl SparseLu {
             piv_col: Vec::new(),
             row_step: vec![0; m],
             col_step: vec![0; m],
-            l_cols: Vec::new(),
-            u_rows: Vec::new(),
+            l_cols: FlatRows::new(),
+            u_rows: FlatRows::new(),
             diag: Vec::new(),
             u_col_adj: Vec::new(),
             l_col_adj: Vec::new(),
             factorized: false,
-            etas: Vec::new(),
-            ft_etas: Vec::new(),
+            ft_etas: FtEtaFile::new(),
             u_perm: (0..m).collect(),
             ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
             work: std::cell::RefCell::new(vec![0.0; m]),
-            btran_tmp: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
-            btran_sparse_tmp: std::cell::RefCell::new(super::SparseVec::zeros(m)),
-            support_mark: std::cell::RefCell::new(SupportMark::new(m)),
             reach: std::cell::RefCell::new(Reach::new(m)),
         }
     }
@@ -441,8 +552,9 @@ impl SparseLu {
         for k in 0..m {
             let yk = out[k];
             if yk != 0.0 {
-                for &(step, mult) in &self.l_cols[k] {
-                    out[step] -= mult * yk;
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    out[step as usize] -= mult * yk;
                 }
             }
         }
@@ -458,19 +570,22 @@ impl SparseLu {
         // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
         // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
         // (ft-update-design). No-op when there are no FT updates.
-        for eta in &self.ft_etas {
-            let mut acc = out[eta.target];
-            for &(src, f) in &eta.mults {
-                acc -= f * out[src];
+        for e in 0..self.ft_etas.len() {
+            let target = self.ft_etas.target[e] as usize;
+            let mut acc = out[target];
+            let (ix, vx) = self.ft_etas.mults.row(e);
+            for (&src, &f) in ix.iter().zip(vx) {
+                acc -= f * out[src as usize];
             }
-            out[eta.target] = acc;
+            out[target] = acc;
         }
         // Back solve U (Qᵀ x) = y, in elimination order; result still indexed by step in `out`.
         for k in (0..m).rev() {
             let mut acc = out[k];
-            for &(step, val) in &self.u_rows[k] {
-                if step != k {
-                    acc -= val * out[step];
+            let (ix, vx) = self.u_rows.row(k);
+            for (&step, &val) in ix.iter().zip(vx) {
+                if step as usize != k {
+                    acc -= val * out[step as usize];
                 }
             }
             out[k] = acc / self.diag[k];
@@ -507,9 +622,10 @@ impl SparseLu {
             if sk != 0.0 {
                 // u_rows[k] holds entries (step, val) in U's row k → in Uᵀ these are column k's
                 // entries, contributing to s at later steps `step > k`.
-                for &(step, val) in &self.u_rows[k] {
-                    if step != k {
-                        out[step] -= val * sk;
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    if step as usize != k {
+                        out[step as usize] -= val * sk;
                     }
                 }
             }
@@ -517,11 +633,12 @@ impl SparseLu {
         // Apply the Forrest–Tomlin row etas transposed (R⁻ᵀ), between the Uᵀ and Lᵀ solves, in
         // **reverse** order: `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ`, and `R⁻ᵀ` of one row eta scatters its single
         // `target` row back over its `src` columns — `s[src] -= f·s[target]` (ft-update-design).
-        for eta in self.ft_etas.iter().rev() {
-            let yt = out[eta.target];
+        for e in (0..self.ft_etas.len()).rev() {
+            let yt = out[self.ft_etas.target[e] as usize];
             if yt != 0.0 {
-                for &(src, f) in &eta.mults {
-                    out[src] -= f * yt;
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    out[src as usize] -= f * yt;
                 }
             }
         }
@@ -538,8 +655,9 @@ impl SparseLu {
         // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
         for k in (0..m).rev() {
             let mut acc = out[k];
-            for &(step, mult) in &self.l_cols[k] {
-                acc -= mult * out[step];
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * out[step as usize];
             }
             out[k] = acc;
         }
@@ -550,88 +668,6 @@ impl SparseLu {
         }
         for k in 0..m {
             out[self.piv_row[k]] = work[k];
-        }
-    }
-
-    /// Apply one eta forward (FTRAN direction): `x ← E⁻¹ x`. With `r = eta.row`, `d = eta.col`:
-    /// `x[r] ← x[r] / d[r]`, then `x[i] ← x[i] − d[i]·x[r]` for `i ≠ r`.
-    fn apply_eta_ftran(eta: &Eta, x: &mut [f64]) {
-        let xr = x[eta.row] * eta.inv_pivot;
-        x[eta.row] = xr;
-        if xr != 0.0 {
-            for &(i, di) in &eta.col {
-                if i != eta.row {
-                    x[i] -= di * xr;
-                }
-            }
-        }
-    }
-
-    /// Apply one eta transposed (BTRAN direction): `y ← (E⁻¹)ᵀ y`. `(E⁻¹)ᵀ` acts on row `r`:
-    /// `y[r] ← (y[r] − Σ_{i≠r} d[i]·y[i]) / d[r]`; other entries unchanged.
-    fn apply_eta_btran(eta: &Eta, y: &mut [f64]) {
-        let mut acc = y[eta.row];
-        for &(i, di) in &eta.col {
-            if i != eta.row {
-                acc -= di * y[i];
-            }
-        }
-        y[eta.row] = acc * eta.inv_pivot;
-    }
-
-    /// Apply the whole eta file forward to a dual-form `out` (FTRAN's post-LU pass), maintaining the
-    /// support: every position an eta fills from zero is pushed into `out.index` exactly once (the
-    /// `support_mark` set guards against double-listing a position that cancels to zero then refills).
-    /// The numeric per-entry arithmetic is identical to [`apply_eta_ftran`](Self::apply_eta_ftran).
-    fn apply_etas_ftran_sparse(&self, out: &mut super::SparseVec) {
-        if self.etas.is_empty() {
-            return;
-        }
-        let mut mark = self.support_mark.borrow_mut();
-        mark.begin();
-        for &i in &out.index {
-            mark.insert(i as usize);
-        }
-        for eta in &self.etas {
-            let r = eta.row;
-            let xr = out.values[r] * eta.inv_pivot;
-            out.values[r] = xr;
-            // `x[r]` is now (re)written; if it became nonzero and wasn't tracked, list it.
-            if xr != 0.0 && mark.insert(r) {
-                out.index.push(r as u32);
-            }
-            if xr != 0.0 {
-                for &(i, di) in &eta.col {
-                    if i != r {
-                        let was_zero = out.values[i] == 0.0;
-                        out.values[i] -= di * xr;
-                        // Push i only on a genuine zero→nonzero fill it isn't already tracking.
-                        if was_zero && out.values[i] != 0.0 && mark.insert(i) {
-                            out.index.push(i as u32);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Apply one eta transposed to a dual-form `tmp` (BTRAN's pre-LU pass), maintaining the support.
-    /// `(E⁻¹)ᵀ` reads `tmp` over `eta.col` and writes only `tmp[r]`; the single write is the only
-    /// position whose support membership can change, so the bookkeeping is one `insert`. Mirrors
-    /// [`apply_eta_btran`](Self::apply_eta_btran) numerically. `mark` must already track `tmp`'s
-    /// current support (the caller seeds it once before the reversed eta loop).
-    fn apply_eta_btran_sparse(eta: &Eta, tmp: &mut super::SparseVec, mark: &mut SupportMark) {
-        let r = eta.row;
-        let mut acc = tmp.values[r];
-        for &(i, di) in &eta.col {
-            if i != r {
-                acc -= di * tmp.values[i];
-            }
-        }
-        let yr = acc * eta.inv_pivot;
-        tmp.values[r] = yr;
-        if yr != 0.0 && mark.insert(r) {
-            tmp.index.push(r as u32);
         }
     }
 
@@ -655,13 +691,13 @@ impl SparseLu {
         self.u_col_adj = vec![Vec::new(); m];
         self.l_col_adj = vec![Vec::new(); m];
         for k in 0..m {
-            for &(s, _) in &self.u_rows[k] {
-                if s != k {
-                    self.u_col_adj[s].push(k);
+            for &s in self.u_rows.row_idx(k) {
+                if s as usize != k {
+                    self.u_col_adj[s as usize].push(k);
                 }
             }
-            for &(s, _) in &self.l_cols[k] {
-                self.l_col_adj[s].push(k);
+            for &s in self.l_cols.row_idx(k) {
+                self.l_col_adj[s as usize].push(k);
             }
         }
     }
@@ -669,7 +705,7 @@ impl SparseLu {
     /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
     /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
-    /// one [`FtRowEta`] to `R`, and patches the step↔original maps and the hyper-sparse transpose
+    /// one row eta to `R` ([`FtEtaFile`]), and patches the step↔original maps and the hyper-sparse transpose
     /// adjacency. Returns `false` (and leaves the factorization untouched) when the spike's pivot is
     /// numerically unsafe — the driver then refactorizes. See `ft-update-design.md`.
     ///
@@ -689,8 +725,9 @@ impl SparseLu {
         for k in 0..m {
             let yk = spike[k];
             if yk != 0.0 {
-                for &(step, mult) in &self.l_cols[k] {
-                    spike[step] -= mult * yk;
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    spike[step as usize] -= mult * yk;
                 }
             }
         }
@@ -702,12 +739,14 @@ impl SparseLu {
         }
         // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
         //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
-        for eta in &self.ft_etas {
-            let mut acc = spike[eta.target];
-            for &(src, f) in &eta.mults {
-                acc -= f * spike[src];
+        for e in 0..self.ft_etas.len() {
+            let target = self.ft_etas.target[e] as usize;
+            let mut acc = spike[target];
+            let (ix, vx) = self.ft_etas.mults.row(e);
+            for (&src, &f) in ix.iter().zip(vx) {
+                acc -= f * spike[src as usize];
             }
-            spike[eta.target] = acc;
+            spike[target] = acc;
         }
 
         // The leaving column is owned by elimination step `s`; the spike replaces U's column `s`.
@@ -743,46 +782,16 @@ impl SparseLu {
                 old
             }
         };
-        // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
-        // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
-        for (k, row) in self.u_rows[..s].iter_mut().enumerate() {
-            row.retain(|&(col, _)| col != s);
-            for (col, _) in row.iter_mut() {
-                *col = new_step(*col);
-            }
-            let v = spike[k];
-            if v != 0.0 {
-                row.push((t, v));
-            }
-        }
-
         // --- Sparse bump. The bump range `[s, t]` can span most of the factor (greenbea: ~810 of
         //     2392), so the bump must be processed **sparsely** — a dense `span × m` block would be
         //     quadratic. Only the single bump pivot row (old step `s`, moving to `t`) needs a dense
         //     accumulator for elimination; the other rows are a sparse relabel (ft-update-design). ---
         //
-        // Shifted rows: old steps `s+1..=t` (already upper) move to positions `s..t-1`. Each gets its
-        // columns π-relabeled and the spike's sub-diagonal entry (`spike[k]` at new column `t`). They
-        // are the pivot rows the bump row eliminates against. Each is `(dest, diag, π-relabeled row)`.
-        let mut shifted: Vec<ShiftedRow> = Vec::with_capacity(t - s);
-        for (off, src_row) in self.u_rows[(s + 1)..=t].iter().enumerate() {
-            let k = s + 1 + off;
-            let dest = new_step(k); // = k - 1
-            let mut diag_k = 0.0;
-            let mut row: Vec<(usize, f64)> = Vec::with_capacity(src_row.len() + 1);
-            for &(step, val) in src_row {
-                if step == k {
-                    diag_k = val;
-                }
-                row.push((new_step(step), val));
-            }
-            let sv = spike[k];
-            if sv != 0.0 {
-                row.push((t, sv)); // spike sub-diagonal → above-diagonal at column `t`
-            }
-            shifted.push((dest, diag_k, row));
-        }
-
+        // The elimination below **reads** the shifted rows (old steps `s+1..=t`, moving to
+        // `s..t-1`) in place, π-relabeling each index on the fly — no row is copied and nothing is
+        // mutated until the retriangularized-pivot check passes, so a `false` return leaves the
+        // factorization untouched. Only the `(dest, diag)` metadata is collected, for the commit.
+        //
         // Bump pivot row (old step `s` → position `t`): seed a dense accumulator with old row `s`'s
         // off-diagonals (π-relabeled) plus the spike's own entry `spike[s]` at column `t`. Track the
         // touched support so the accumulator is `O(nnz)` to read and clear, never `O(m)`.
@@ -796,30 +805,52 @@ impl SparseLu {
                 acc[col] += v;
             }
         };
-        for &(step, val) in &self.u_rows[s] {
-            if step != s {
-                seed(&mut acc, &mut acc_support, new_step(step), val);
+        {
+            let (ix, vx) = self.u_rows.row(s);
+            for (&step, &val) in ix.iter().zip(vx) {
+                if step as usize != s {
+                    seed(&mut acc, &mut acc_support, new_step(step as usize), val);
+                }
             }
         }
         seed(&mut acc, &mut acc_support, t, spike[s]);
 
         // Forward-eliminate the bump row against the shifted rows (ascending `dest`): each clears the
         // sub-diagonal entry `acc[dest]` using that row's diagonal as pivot, recording one row-eta
-        // multiplier. Fill lands in `acc` and is tracked in `acc_support`.
+        // multiplier. Fill lands in `acc` and is tracked in `acc_support`. Each shifted row is its
+        // π-relabeled stored entries followed by the spike's sub-diagonal entry (`spike[k]` at new
+        // column `t`) — the same entry order the copying version materialized.
+        let mut shifted_meta: Vec<(usize, f64)> = Vec::with_capacity(t - s);
         let mut mults: Vec<(usize, f64)> = Vec::new();
-        for (dest, diag_k, row) in &shifted {
-            let dest = *dest;
-            if acc[dest] != 0.0 && *diag_k != 0.0 {
+        for (k, &sv) in spike.iter().enumerate().take(t + 1).skip(s + 1) {
+            let dest = new_step(k); // = k - 1
+            let (ix, vx) = self.u_rows.row(k);
+            let mut diag_k = 0.0;
+            for (&step, &val) in ix.iter().zip(vx) {
+                if step as usize == k {
+                    diag_k = val;
+                }
+            }
+            shifted_meta.push((dest, diag_k));
+            if acc[dest] != 0.0 && diag_k != 0.0 {
                 let f = acc[dest] / diag_k;
                 if f != 0.0 {
                     mults.push((dest, f));
-                    for &(c, v) in row {
+                    for (&step, &val) in ix.iter().zip(vx) {
+                        let c = new_step(step as usize);
                         if c != dest {
                             if acc[c] == 0.0 {
                                 acc_support.push(c);
                             }
-                            acc[c] -= f * v;
+                            acc[c] -= f * val;
                         }
+                    }
+                    // The spike sub-diagonal — the last entry of the shifted row.
+                    if sv != 0.0 && t != dest {
+                        if acc[t] == 0.0 {
+                            acc_support.push(t);
+                        }
+                        acc[t] -= f * sv;
                     }
                     acc[dest] = 0.0; // eliminated
                 }
@@ -833,8 +864,56 @@ impl SparseLu {
             return false; // the retriangularized pivot collapsed — refactorize instead
         }
 
-        // --- Commit. Relabel `piv_col` / `u_perm` over `[s, t]` by π, refresh `col_step`, write the
-        //     shifted rows + the new bump row, and relabel the prior FT etas' step indices by π. ---
+        // --- Commit (all mutation of the factorization happens from here on — the bail above
+        //     left it untouched). Rewrite the `U` rows in place, rotate the `[s, t]` descriptors,
+        //     relabel `piv_col` / `u_perm`, refresh `col_step`, and π-relabel the prior FT etas. ---
+        //
+        // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
+        // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
+        // In place on the flat slot: one compaction+relabel pass (entry order preserved — exactly
+        // the old retain-then-relabel result), then the append, which only relocates the row to the
+        // arena tail when its slot has no spare capacity.
+        for (k, &v) in spike.iter().enumerate().take(s) {
+            let (ix, vx) = self.u_rows.row_mut(k);
+            let mut w = 0;
+            for r in 0..ix.len() {
+                let col = ix[r] as usize;
+                if col == s {
+                    continue; // the old column-s entry is replaced by the spike
+                }
+                ix[w] = new_step(col) as u32;
+                vx[w] = vx[r];
+                w += 1;
+            }
+            self.u_rows.truncate_row(k, w);
+            if v != 0.0 {
+                self.u_rows.append_entry(k, t, v);
+            }
+        }
+        // Shifted rows (old steps `s+1..=t` → positions `s..t-1`): π-relabel each in place and
+        // append its spike sub-diagonal entry (→ above-diagonal at column `t`), then rotate the
+        // descriptors — payloads never move (the rotation is the whole point of the cyclic π).
+        for (k, &sv) in spike.iter().enumerate().take(t + 1).skip(s + 1) {
+            let ix = self.u_rows.row_idx_mut(k);
+            for step in ix.iter_mut() {
+                *step = new_step(*step as usize) as u32;
+            }
+            if sv != 0.0 {
+                self.u_rows.append_entry(k, t, sv);
+            }
+        }
+        for k in (s + 1)..=t {
+            self.u_rows.move_descriptor(k - 1, k);
+        }
+        // Slot `t`'s stale descriptor now aliases slot `t-1`'s payload (the rotation moved it
+        // there) — void it before the bump-row write so the slot-reuse path can't clobber `t-1`.
+        self.u_rows.truncate_row(t, 0);
+        self.u_rows.cap[t] = 0;
+        // Shifted diagonals.
+        for &(dest, diag_k) in &shifted_meta {
+            self.diag[dest] = diag_k;
+        }
+        // Relabel `piv_col` / `u_perm` over `[s, t]` by π and refresh `col_step`.
         let old_piv_col: Vec<usize> = (s..=t).map(|k| self.piv_col[k]).collect();
         for (a, &col) in old_piv_col.iter().enumerate() {
             self.piv_col[new_step(s + a)] = col;
@@ -851,11 +930,6 @@ impl SparseLu {
         for (a, &base) in old_u_perm.iter().enumerate() {
             self.u_perm[new_step(s + a)] = base;
         }
-        // Write the shifted rows (positions `s..t-1`) and their diagonals.
-        for (dest, diag_k, row) in shifted {
-            self.diag[dest] = diag_k;
-            self.u_rows[dest] = row;
-        }
         // Write the new bump pivot row (position `t`) from `acc`, in ascending column order, and
         // clear the scratch back to all-zero as we read it.
         self.diag[t] = acc[t];
@@ -868,18 +942,18 @@ impl SparseLu {
                 bump_row.push((c, v));
             }
         }
-        self.u_rows[t] = bump_row;
+        self.u_rows.replace_row(t, &bump_row);
         self.ft_acc = acc; // return the (now all-zero) scratch
         // Relabel the prior FT etas' step indices by π (only steps in `[s, t]` move; `new_step` is
         // the identity outside the range).
-        for eta in &mut self.ft_etas {
-            eta.target = new_step(eta.target);
-            for (src, _) in &mut eta.mults {
-                *src = new_step(*src);
-            }
+        for target in &mut self.ft_etas.target {
+            *target = new_step(*target as usize) as u32;
+        }
+        for src in &mut self.ft_etas.mults.idx {
+            *src = new_step(*src as usize) as u32;
         }
         // Append the new row eta (target = the bump pivot step `t`).
-        self.ft_etas.push(FtRowEta { target: t, mults });
+        self.ft_etas.push(t, &mults);
 
         // `u_col_adj` (the hyper-sparse transpose adjacency) is intentionally **not** rebuilt here:
         // while an FT chain is active the sparse FTRAN/BTRAN take the dense path (which doesn't read
@@ -941,8 +1015,8 @@ impl SparseLu {
         // --- L forward solve: y[step] -= mult·y[k] for (step,mult) in l_cols[k]. Reachable set over
         // edges k→step. ---
         Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
-            for &(step, _) in &self.l_cols[k] {
-                push(step);
+            for &step in self.l_cols.row_idx(k) {
+                push(step as usize);
             }
         });
         // Process in ascending step order (a valid topological order for the forward solve — every
@@ -953,8 +1027,9 @@ impl SparseLu {
             let k = reach.topo[idx];
             let yk = out[k];
             if yk != 0.0 {
-                for &(step, mult) in &self.l_cols[k] {
-                    out[step] -= mult * yk;
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    out[step as usize] -= mult * yk;
                 }
             }
         }
@@ -975,9 +1050,10 @@ impl SparseLu {
         for idx in (0..reach.topo.len()).rev() {
             let k = reach.topo[idx];
             let mut acc = out[k];
-            for &(step, val) in &self.u_rows[k] {
-                if step != k {
-                    acc -= val * out[step];
+            let (ix, vx) = self.u_rows.row(k);
+            for (&step, &val) in ix.iter().zip(vx) {
+                if step as usize != k {
+                    acc -= val * out[step as usize];
                 }
             }
             out[k] = acc / self.diag[k];
@@ -997,9 +1073,9 @@ impl SparseLu {
         // column-step k (i.e. (step in rows whose u_rows contains k)). The dense loop is
         // out[step] -= val·sk for (step,val) in u_rows[k]; reachable set over edges k→step. ---
         Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
-            for &(step, _) in &self.u_rows[k] {
-                if step != k {
-                    push(step);
+            for &step in self.u_rows.row_idx(k) {
+                if step as usize != k {
+                    push(step as usize);
                 }
             }
         });
@@ -1009,9 +1085,10 @@ impl SparseLu {
             let sk = out[k] / self.diag[k];
             out[k] = sk;
             if sk != 0.0 {
-                for &(step, val) in &self.u_rows[k] {
-                    if step != k {
-                        out[step] -= val * sk;
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    if step as usize != k {
+                        out[step as usize] -= val * sk;
                     }
                 }
             }
@@ -1030,8 +1107,9 @@ impl SparseLu {
         for idx in (0..reach.topo.len()).rev() {
             let k = reach.topo[idx];
             let mut acc = out[k];
-            for &(step, mult) in &self.l_cols[k] {
-                acc -= mult * out[step];
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * out[step as usize];
             }
             out[k] = acc;
         }
@@ -1045,7 +1123,6 @@ impl Basis for SparseLu {
         let m = self.m;
         debug_assert_eq!(cols.len(), m);
         self.factorized = false;
-        self.etas.clear();
         self.ft_etas.clear();
         // Reset the U-position → L-step gather to identity: a fresh factor has U-step == L-step.
         for (k, p) in self.u_perm.iter_mut().enumerate() {
@@ -1267,17 +1344,21 @@ impl Basis for SparseLu {
             self.col_step[pc] = step;
             self.diag.push(pval);
             // Stash the raw U row + L col; remap original indices to elimination steps afterward.
-            self.u_rows.push(u_row);
-            self.l_cols.push(l_col);
+            self.u_rows.push_row(&u_row);
+            self.l_cols.push_row(&l_col);
+            // Park the taken pivot-row buffer back in its (dead) slot so its allocation is
+            // reclaimed wholesale when `rows` drops, instead of one free per elimination step.
+            // `row_live[pr]` is false: nothing reads `rows[pr]` again.
+            rows[pr] = u_row;
         }
 
         // Remap stored original row/col indices to elimination steps for the solve loops.
         for k in 0..m {
-            for entry in &mut self.u_rows[k] {
-                entry.0 = self.col_step[entry.0];
+            for step in self.u_rows.row_idx_mut(k) {
+                *step = self.col_step[*step as usize] as u32;
             }
-            for entry in &mut self.l_cols[k] {
-                entry.0 = self.row_step[entry.0];
+            for step in self.l_cols.row_idx_mut(k) {
+                *step = self.row_step[*step as usize] as u32;
             }
         }
         // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
@@ -1290,24 +1371,15 @@ impl Basis for SparseLu {
 
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is
+        // the whole of FTRAN.
         self.lu_ftran(rhs, out);
-        // Apply the eta file in order: B⁻¹ = E_k⁻¹ … E_1⁻¹ (LU)⁻¹.
-        for eta in &self.etas {
-            Self::apply_eta_ftran(eta, out);
-        }
     }
 
     fn btran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "BTRAN against an unfactorized basis");
-        // (B⁻¹)ᵀ = (LU)⁻ᵀ (E_1⁻¹)ᵀ … (E_k⁻¹)ᵀ. Apply etas in reverse, then LU-transpose solve.
-        // We need a temporary because lu_btran reads a fresh rhs; apply etas into a reused scratch
-        // first (no per-call allocation on the hot path — `btran_tmp` is sized `m` once).
-        let mut tmp = self.btran_tmp.borrow_mut();
-        tmp.copy_from_slice(rhs);
-        for eta in self.etas.iter().rev() {
-            Self::apply_eta_btran(eta, &mut tmp);
-        }
-        self.lu_btran(&tmp, out);
+        // `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ` — the FT row etas are applied inside the transposed LU solve.
+        self.lu_btran(rhs, out);
     }
 
     fn ftran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -1362,9 +1434,6 @@ impl Basis for SparseLu {
             work[col] = 0.0;
         }
         drop(work);
-
-        // Apply the eta file in order, maintaining the support as new fill appears.
-        self.apply_etas_ftran_sparse(out);
     }
 
     fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -1383,35 +1452,16 @@ impl Basis for SparseLu {
             return;
         }
 
-        // --- sparse path: apply the eta file (reversed, transposed) sparsely, then the LU-transpose
-        // solve by reachability. (B⁻¹)ᵀ = (LU)⁻ᵀ (E_1⁻¹)ᵀ … (E_k⁻¹)ᵀ. ---
-        // Apply the transposed etas in reverse onto the reusable dual-form `tmp`, seeded from rhs.
-        let mut tmp = self.btran_sparse_tmp.borrow_mut();
-        tmp.clear();
-        for &r in &rhs.index {
-            tmp.push(r as usize, rhs.values[r as usize]);
-        }
-        {
-            let mut mark = self.support_mark.borrow_mut();
-            mark.begin();
-            for &i in &tmp.index {
-                mark.insert(i as usize);
-            }
-            for eta in self.etas.iter().rev() {
-                Self::apply_eta_btran_sparse(eta, &mut tmp, &mut mark);
-            }
-        }
-
-        // Seed the LU-transpose solve in step space (using `out.values`): s[col_step[c]] = tmp[c].
-        let mut step_seeds: Vec<usize> = Vec::with_capacity(tmp.index.len());
-        for &c in &tmp.index {
+        // --- sparse path: the LU-transpose solve by reachability (no FT chain is active here, so
+        // the LU part is the whole of BTRAN). Seed it in step space (using `out.values`):
+        // s[col_step[c]] = rhs[c]. ---
+        let mut step_seeds: Vec<usize> = Vec::with_capacity(rhs.index.len());
+        for &c in &rhs.index {
             let c = c as usize;
             let step = self.col_step[c];
-            out.values[step] = tmp.values[c];
+            out.values[step] = rhs.values[c];
             step_seeds.push(step);
         }
-        // Done reading `tmp` — release the borrow before the LU solve (which borrows other scratch).
-        drop(tmp);
         let mut step_support: Vec<usize> = Vec::new();
         self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
 
@@ -1437,12 +1487,10 @@ impl Basis for SparseLu {
     }
 
     fn needs_refactorize(&self) -> bool {
-        // The chain length is the total of both update files; FT and PFI never mix, so exactly one
-        // is non-empty at a time, but summing is correct either way.
-        self.etas.len() + self.ft_etas.len() >= self.eta_budget
+        self.ft_etas.len() >= self.eta_budget
     }
 
     fn eta_count(&self) -> usize {
-        self.etas.len() + self.ft_etas.len()
+        self.ft_etas.len()
     }
 }
