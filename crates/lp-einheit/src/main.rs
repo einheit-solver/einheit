@@ -15,8 +15,9 @@
 //! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
-//! - `--stats`: after the solve, print a `stats.*=value` block to **stderr** (one key per line).
-//!   Emitting to stderr keeps the existing stdout format intact for benchmark harness parsing.
+//! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
+//!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
+//!   separator, so they don't collide with the existing `Key: value` report lines.
 //!   Keys emitted:
 //!
 //! ```text
@@ -122,15 +123,17 @@ fn main() -> ExitCode {
     }
     println!("Simplex iterations: {}", sol.iters);
 
-    // --stats: machine-readable counters on stderr, one key=value per line.
-    // Emitting to stderr keeps the stdout format intact for the benchmark harness.
+    // --stats: machine-readable counters on stdout, one key=value per line, appended after the
+    // standard report.  The benchmark harness only reads proc.stdout (proc.stderr is captured and
+    // dropped), so stats must be on stdout to be parseable.  The stats.* prefix and = separator
+    // are distinct from the existing `Key: value` lines so harness regexes don't collide.
     // eta_budget_refactorizes is the FT before/after headline — the frequency FT cuts.
     if stats {
-        eprintln!("stats.iters={}", sol.iters);
-        eprintln!("stats.wall_secs={wall_secs:.6}");
-        eprintln!("stats.refactorizes={}", sol.refactorizes);
-        eprintln!("stats.residual_refactorizes={}", sol.residual_refactorizes);
-        eprintln!(
+        println!("stats.iters={}", sol.iters);
+        println!("stats.wall_secs={wall_secs:.6}");
+        println!("stats.refactorizes={}", sol.refactorizes);
+        println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
+        println!(
             "stats.eta_budget_refactorizes={}",
             sol.eta_budget_refactorizes
         );
