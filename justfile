@@ -133,6 +133,23 @@ docs: docs-deps docs-api
 docs-serve: docs-deps
     cd docs && npm run dev
 
+# Open the built docs in the default browser (no server — static open of docs/dist/).
+# Builds first if docs/dist/index.html is missing. Use `just docs` to force a rebuild.
+# Note: the site is built with base="/einheit" for GitHub Pages; assets resolve fully when
+# served via a real HTTP server. For local previewing with full navigation use `just docs-serve`.
+# macOS: open(1); Linux: xdg-open; Windows: start.
+docs-open:
+    #!/usr/bin/env sh
+    if [ ! -f docs/dist/index.html ]; then
+        just docs
+    fi
+    case "$(uname -s)" in
+        Darwin) open docs/dist/index.html ;;
+        Linux)  xdg-open docs/dist/index.html ;;
+        CYGWIN*|MINGW*|MSYS*) start docs/dist/index.html ;;
+        *) echo "Unsupported platform — open docs/dist/index.html manually." ;;
+    esac
+
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 
 # Install + pin the reference solvers (macOS) and fetch the quick + medium instances.
