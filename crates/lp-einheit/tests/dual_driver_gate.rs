@@ -32,7 +32,10 @@
 //!
 //! Still staged `#[ignore]`d on its **own** remaining dependency (NOT the now-landed selector or
 //! phase 1) — the `#[ignore]` reason names its real blocker:
-//!   * Gate 4 (DSE weights) — DSE weight exposure (#139).
+//!   * Gate 4 (DSE weights) — the full clamped-weight contract needs #139's DSE + a public weight
+//!     read/perturb hook (HOOK 2). Its exact `‖B⁻ᵀeₚ‖²` oracle + `B = I` unit-init are already LIVE
+//!     (`gate4_dse_oracle_unit_on_identity`, `gate4_dse_oracle_matches_hand_computed_norms`); only the
+//!     stored-weight ≥-lower-bound / selection / mutation asserts wait on the hook.
 //!
 //! ## COVERAGE BOUNDARY — what a green Gate 1 dual-feasible run does and does NOT prove
 //!
@@ -51,6 +54,7 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
+use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
@@ -510,21 +514,160 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
 }
 
 // =================================================================================================
-// Gate 4 — DSE-weight sanity vs exact recompute through a chain. #[ignore] until DSE (#139).
+// Gate 4 — DSE-weight oracle (the clamped-weight contract). Staged for #139 (DSE).
+//
+// **What this gate will assert (once #139's DSE + a public weight hook are on main).** The dual
+// steepest-edge `weight[p]` (= ‖B⁻ᵀeₚ‖², the squared pivotal-row norm of B⁻¹) is *updated* by a
+// rank-1 recurrence each pivot, with a clamp that pushes it UP to a proven lower bound to stop drift.
+// The gate, mirroring the FT B⁻¹-oracle gate (`sparse_equivalence.rs`), pins this down OBSERVABLY:
+//   1. **Free init** — on the logical basis `B = I` the exact DSE weights are unit. (No DSE driver
+//      needed: a `DenseInverse` of `I` has every pivotal-row norm `‖eₚ‖² = 1`. This part is LIVE
+//      below — `gate4_dse_oracle_unit_on_identity` — because it exercises only the oracle helper.)
+//   2. **Stored weight ≥ the proven lower bound** through a ≥2-pivot chain — NOT `≈` exact: the clamp
+//      makes the stored weight a valid *over-estimate* (`wₚ ≥ (αᵢ/αₚ)²·w` from the orthogonal
+//      decomposition), so a bit/tol-EQUALITY check would falsely trip on the clamp. The oracle
+//      `dse_weight_oracle` (validated below) supplies the exact `‖B⁻ᵀeₚ‖²` lower bound.
+//   3. **Selection validity** (the load-bearing observable) — the leaving row the dual picks maximizes
+//      `infeas²/weight` under the STORED (clamped) weights; mechanism-agnostic, survives the clamp.
+//   4. **Resync watchdog fires** on a long chain (mirrors `ill_conditioned_canary.rs`).
+//   5. **MUTATION** — perturb the SOLVER's stored `wₚ` so it violates the lower bound or flips the
+//      selection, assert the gate FAILS. Perturb the solver value, never the oracle (FT-gate rule).
+//
+// **Blocker (named in the `#[ignore]`):** asserts 2–5 need to READ and PERTURB the dual driver's
+// stored `weight[p]` from this INTEGRATION test (separate crate ⇒ public API only). #139 exposes
+// `EdgeWeightMode` (the force-DSE knob, already public) but NOT yet a public weight read/perturb hook
+// — that HOOK 2 is the real dependency (coordinated with math). The chain must NOT refactorize
+// mid-stream (a from-scratch refactorize re-anchors weights to exact, masking pure-update drift).
 // =================================================================================================
 
-/// **Gate 4 (placeholder for the DSE-weight oracle).** When dual steepest-edge lands, drive ≥2 dual
-/// pivots and assert the dual's UPDATED weight `wₚ` matches the EXACT `‖B⁻ᵀeₚ‖²` (computed via the
-/// `DenseInverse` oracle's `btran` — verified available on main) to a scale-relative tolerance, NOT
-/// bit-for-bit; assert the resync trigger fires on a long chain; mutation-test by perturbing the
-/// DUAL DRIVER's stored weight (must FAIL vs the recompute), mirroring the FT gate. Inert until the
-/// DSE sub-issue exposes the weights.
+/// Dense `m×m` basis as a [`BasisColumns`] column view (column-major store), the same shape
+/// `sparse_equivalence.rs` uses to feed an exact [`DenseInverse`] oracle. Gate 4's exact DSE-weight
+/// oracle needs an explicit basis to invert; this builds one from its columns.
+struct DenseBasis {
+    m: usize,
+    a: Vec<f64>, // a[j*m + i] = B[i][j]
+}
+
+impl DenseBasis {
+    /// Build from `m` columns, each a length-`m` dense vector (`cols[j][i]` = `B[i][j]`).
+    fn from_cols(m: usize, cols: &[&[f64]]) -> Self {
+        let mut a = vec![0.0; m * m];
+        for (j, col) in cols.iter().enumerate() {
+            for (i, &v) in col.iter().enumerate() {
+                a[j * m + i] = v;
+            }
+        }
+        Self { m, a }
+    }
+}
+
+impl BasisColumns for DenseBasis {
+    fn len(&self) -> usize {
+        self.m
+    }
+    fn column(&self, j: usize, f: &mut dyn FnMut(usize, f64)) {
+        for i in 0..self.m {
+            let v = self.a[j * self.m + i];
+            if v != 0.0 {
+                f(i, v);
+            }
+        }
+    }
+}
+
+/// **The exact DSE-weight oracle.** Returns `‖B⁻ᵀeₚ‖² = ρᵀρ` for the basis row `p`, where
+/// `ρ = B⁻ᵀeₚ` is the *pivotal row* of `B⁻¹` — exactly the squared edge norm the dual steepest-edge
+/// weight `weight[p]` approximates. Computed independently via the dense [`DenseInverse`] reference's
+/// `btran` (the same exact oracle `sparse_equivalence.rs` cross-checks the sparse LU against), so it
+/// is a from-scratch ground truth the *updated* solver weight is measured against — never the solver's
+/// own representation. Validated against hand-computed bases in [`gate4_dse_oracle_unit_on_identity`]
+/// and [`gate4_dse_oracle_matches_hand_computed_norms`].
+fn dse_weight_oracle(b: &DenseBasis, p: usize) -> f64 {
+    let m = b.len();
+    let mut oracle = DenseInverse::neg_identity(m);
+    assert!(
+        oracle.refactorize(b),
+        "Gate-4 oracle basis must be nonsingular"
+    );
+    let mut e_p = vec![0.0; m];
+    e_p[p] = 1.0;
+    let mut rho = vec![0.0; m]; // ρ = B⁻ᵀeₚ, the pivotal row of B⁻¹
+    oracle.btran(&e_p, &mut rho);
+    rho.iter().map(|&x| x * x).sum()
+}
+
+/// **Gate 4, assert 1 (free init) — LIVE.** On the logical basis `B = I` every exact DSE weight is
+/// `1` (`‖eₚ‖² = 1`). This needs only the oracle helper (no DSE driver), so it runs today and proves
+/// the oracle's `B = I` baseline — the value the freshly set-up DSE weights must equal once #139 lands.
 #[test]
-#[ignore = "#137 selector live, but needs DSE weight exposure (#139); observable-oracle pattern from the FT gate"]
-fn gate4_dse_weights_match_exact_recompute_through_a_chain() {
-    // TODO(#131 DSE): build the through-a-chain weight oracle (DenseInverse btran(e_p) → ‖·‖²),
-    // scale-relative tol, resync-trigger assertion, and the perturb-the-stored-weight mutation test.
-    // Placeholder kept ignored + non-empty so the gate's intent is recorded and lint-clean.
+fn gate4_dse_oracle_unit_on_identity() {
+    let m = 4;
+    let cols: Vec<Vec<f64>> = (0..m)
+        .map(|j| (0..m).map(|i| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    let col_refs: Vec<&[f64]> = cols.iter().map(Vec::as_slice).collect();
+    let b = DenseBasis::from_cols(m, &col_refs);
+    for p in 0..m {
+        assert_close(
+            dse_weight_oracle(&b, p),
+            1.0,
+            OPT_TOL,
+            "exact DSE weight on B = I must be unit (the free init)",
+        );
+    }
+}
+
+/// **Gate 4, oracle self-validation — LIVE.** The exact `‖B⁻ᵀeₚ‖²` oracle on hand-computed bases:
+/// `diag(2,4,5)` ⇒ `(1/Bₚₚ)²` = `0.25, 0.0625, 0.04`; an upper-bidiagonal `B` whose `B⁻¹` rows are
+/// `[1,−1,1], [0,1,−1], [0,0,1]` ⇒ norms `3, 2, 1`. This is the FT-gate discipline applied to the
+/// oracle itself: prove the ground truth is correct *before* the staged gate measures the solver
+/// against it, so a Gate-4 failure later indicts the driver, not the oracle.
+#[test]
+fn gate4_dse_oracle_matches_hand_computed_norms() {
+    // Diagonal basis: weight[p] = (1/B[p][p])².
+    let diag = DenseBasis::from_cols(3, &[&[2.0, 0.0, 0.0], &[0.0, 4.0, 0.0], &[0.0, 0.0, 5.0]]);
+    for (p, &expect) in [0.25, 0.0625, 0.04].iter().enumerate() {
+        assert_close(
+            dse_weight_oracle(&diag, p),
+            expect,
+            OPT_TOL,
+            "diagonal-basis exact DSE weight",
+        );
+    }
+
+    // Upper-bidiagonal B = [[1,1,0],[0,1,1],[0,0,1]]; B⁻¹ rows [1,−1,1],[0,1,−1],[0,0,1] ⇒ 3,2,1.
+    let tri = DenseBasis::from_cols(3, &[&[1.0, 0.0, 0.0], &[1.0, 1.0, 0.0], &[0.0, 1.0, 1.0]]);
+    for (p, &expect) in [3.0, 2.0, 1.0].iter().enumerate() {
+        assert_close(
+            dse_weight_oracle(&tri, p),
+            expect,
+            OPT_TOL,
+            "bidiagonal-basis exact DSE weight",
+        );
+    }
+}
+
+/// **Gate 4 (the full DSE-weight contract) — staged `#[ignore]`d on the #139 weight hook.** Asserts
+/// 2–5 from the section header: drive a ≥2-pivot dual chain under [`EdgeWeightMode::DualSteepestEdge`]
+/// (no mid-stream refactorize), then for the pivotal row assert the STORED weight `≥` the
+/// [`dse_weight_oracle`] lower bound, that the leaving-row selection maximizes `infeas²/weight` under
+/// the stored weights, that the resync watchdog fires on a long chain, and a MUTATION of the solver's
+/// stored `wₚ` makes the comparison FAIL. All four need a public read/perturb hook for the driver's
+/// `weight[p]` (HOOK 2), which #139 does not yet expose — that is the real blocker named here (the
+/// `EdgeWeightMode` force-DSE knob is already public; the oracle + scaffold above are validated and
+/// live). One-edit drop once the hook lands.
+#[test]
+#[ignore = "needs #139's DSE + a PUBLIC weight read/perturb hook (HOOK 2); oracle + scaffold are LIVE above"]
+fn gate4_dse_stored_weight_respects_lower_bound_through_a_chain() {
+    // TODO(#196, after #139): with `EdgeWeightMode::DualSteepestEdge`, drive a ≥2-pivot dual chain
+    // (no refactorize mid-stream — it re-anchors weights to exact and masks update drift), then via
+    // the #139 weight hook assert per the section header:
+    //   (2) stored weight[p] ≥ dse_weight_oracle(&B_p, p) − tol           (clamp ⇒ over-estimate, ≥ not ≈)
+    //   (3) the leaving row maximizes infeas²/weight under the STORED weights (selection validity)
+    //   (4) the resync watchdog fires on a long chain (real, not decorative)
+    //   (5) MUTATION: perturb the solver's stored weight[p] ⇒ assert (2)/(3) FAIL (oracle bites)
+    // Kept ignored + minimal so the intent is recorded and lint-clean; the oracle it depends on is
+    // exercised live by the two tests above, so this is scaffold-ready, not hollow.
     let (lp, _opt) = dual_feasible_min();
     let _ = dual_solve(&lp, &Options::default());
 }
