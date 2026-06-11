@@ -45,6 +45,7 @@ fn main() -> ExitCode {
     let mut path = None;
     let mut pricer = "devex";
     let mut driver = simplex::Driver::Primal;
+    let mut presolve = true;
     let mut stats = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -77,6 +78,20 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--presolve" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --presolve needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!("lp-einheit: unknown presolve '{other}' (want on|off)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--stats" => stats = true,
             _ if path.is_none() => path = Some(arg),
             other => {
@@ -87,7 +102,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--presolve on|off] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -126,10 +141,16 @@ fn main() -> ExitCode {
     // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.
     // `opts.driver` (primal/dual) composes with either pricer through the shared `solve_with*` path.
     let t0 = Instant::now();
-    let sol = match pricer {
-        "dantzig" => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Dantzig),
-        _ => simplex::solve_with_pricing(&lp, &opts, SparseLu::new(lp.num_rows()), Devex::new()),
-    };
+    // Presolve (default on, #27) wraps whichever pricer runs: the reduced model is solved and its
+    // primal is lifted back to original coordinates. `--presolve off` solves the raw model.
+    let sol = simplex::solve_with_presolve(&lp, presolve, |model| match pricer {
+        "dantzig" => {
+            simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Dantzig)
+        }
+        _ => {
+            simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Devex::new())
+        }
+    });
     let wall_secs = t0.elapsed().as_secs_f64();
 
     let status = match sol.status {

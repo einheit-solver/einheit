@@ -61,11 +61,17 @@ fn build(
 }
 
 /// Solve `lp` with the dual driver via the canonical selector.
+///
+/// Presolve is pinned **off** (#27): these gates exercise the dual *driver* (phase-2 pivots and the
+/// infeasibility rebuild-before-declare gate) on the **raw** model. Default-on presolve would prove
+/// the contradictory fixtures `Infeasible` by bound-tightening before the driver runs, shadowing the
+/// path under test.
 fn dual(lp: &Lp) -> lp_einheit::Solution {
     solve(
         lp,
         &Options {
             driver: Driver::Dual,
+            presolve: false,
             ..Options::default()
         },
     )

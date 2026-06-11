@@ -72,11 +72,17 @@ use lp_einheit::solution::{Solution, Status};
 /// Solve `lp` with the **dual** driver (#137): the caller's `Options` with `driver` forced to
 /// [`Driver::Dual`]. Preserving the rest of `opts` keeps the iteration cap meaningful for the
 /// degeneracy gate (a dual stall surfaces as `IterationLimit`, not a silent wrong answer).
+///
+/// Presolve is pinned **off** (#27): these gates test the dual *driver* — its Farkas-ray
+/// infeasibility proof, refactorize counts, and Bland anti-cycling — on the **raw** model. With
+/// default-on presolve, the contradictory fixtures (`x ≥ 2 ∧ x ≤ 1`) would be proven `Infeasible`
+/// by bound-tightening before the driver ever runs, shadowing exactly the path under test.
 fn dual_solve(lp: &Lp, opts: &Options) -> Solution {
     solve(
         lp,
         &Options {
             driver: Driver::Dual,
+            presolve: false,
             ..opts.clone()
         },
     )

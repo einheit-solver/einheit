@@ -15,11 +15,16 @@ use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
 use lp_einheit::solution::Status;
 
 /// Solve `lp` with the dual driver (cold root ⇒ dual phase 1 runs).
+///
+/// Presolve is pinned **off** (#27): these gates exercise the dual driver's cold phase-1
+/// cost-shifting on the **raw** model. Default-on presolve would reduce the model first, changing
+/// which path the cold dual runs (and shadowing it entirely on the structurally-infeasible cases).
 fn dual(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
     solve(
         lp,
         &Options {
             driver: Driver::Dual,
+            presolve: false,
             ..Options::default()
         },
     )

@@ -29,6 +29,7 @@
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::model::{Lp, Sense};
+use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
 use crate::scaling::Scaler;
@@ -116,6 +117,13 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
+    /// Run [`DefaultPresolve`] before the solve and postsolve the result (#27). **Default `true`** —
+    /// presolve is a good opinionated default (HiGHS presolves by default; the toggle halves
+    /// `greenbea`'s pivots in HiGHS, 5156→2530). The reduced model is solved and its primal point is
+    /// lifted back to the original space, so the returned [`Solution`] is always in original
+    /// coordinates. Set `false` to solve the raw model (A/B benchmarking, or an escape hatch). Only
+    /// the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
+    pub presolve: bool,
 }
 
 impl Default for Options {
@@ -127,6 +135,7 @@ impl Default for Options {
             max_iters: 1_000_000,
             driver: Driver::Primal,
             dual_bland_iters: None,
+            presolve: true,
         }
     }
 }
@@ -142,8 +151,56 @@ impl Default for Options {
 /// badly-scaled instances and is not unconditionally a win; see [`crate::scaling`].
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
-    let basis = SparseLu::new(lp.num_rows());
-    solve_with(lp, opts, basis)
+    solve_with_presolve(lp, opts.presolve, |model| {
+        solve_with(model, opts, SparseLu::new(model.num_rows()))
+    })
+}
+
+/// Wrap a `solve_fn` with explicit presolve (#27). When `enabled`, run [`DefaultPresolve`], solve the
+/// reduced model, and lift the reduced primal back to the original space via the reduction log so the
+/// returned [`Solution`] is always in original coordinates and its objective is re-reported on the
+/// original model. When presolve *proves* infeasibility it returns [`Status::Infeasible`] with no
+/// solve. When disabled, the original model is solved untouched.
+///
+/// `solve_fn` MUST size its own basis from the [`Lp`] it is handed (the reduced model has fewer rows
+/// than the original) — e.g. `|m| solve_with(m, opts, SparseLu::new(m.num_rows()))`. This is the
+/// choke point that keeps the solver presolve-agnostic; it only ever sees the model it is given.
+#[must_use]
+pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
+    lp: &Lp,
+    enabled: bool,
+    solve_fn: F,
+) -> Solution {
+    if !enabled {
+        return solve_fn(lp);
+    }
+    let result = DefaultPresolve.presolve(lp);
+    match result.status {
+        // Presolve proved infeasibility structurally — no solve needed.
+        PresolveStatus::Infeasible => Solution {
+            status: Status::Infeasible,
+            objective: f64::NAN,
+            x: Vec::new(),
+            iters: 0,
+            residual_refactorizes: 0,
+            eta_budget_refactorizes: 0,
+            refactorizes: 0,
+            xb_resyncs: 0,
+            farkas_ray: None,
+        },
+        PresolveStatus::Reduced => {
+            let mut sol = solve_fn(&result.model);
+            // Lift the reduced primal to original coordinates and re-report the objective on the
+            // ORIGINAL model (the reduced model dropped columns and carries an objective offset).
+            if sol.status == Status::Optimal {
+                let x = result.reductions.postsolve(&sol.x);
+                let dot: f64 = lp.obj.iter().zip(&x).map(|(&c, &xj)| c * xj).sum();
+                sol.objective = dot + lp.obj_offset;
+                sol.x = x;
+            }
+            sol
+        }
+    }
 }
 
 /// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
