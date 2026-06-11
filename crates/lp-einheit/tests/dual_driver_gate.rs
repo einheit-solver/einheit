@@ -514,6 +514,73 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
 }
 
 // =================================================================================================
+// Gate 3d — the #14 rebuild path actually EXECUTES before a declaration. ACTIVE now, DSE-independent.
+// The mechanism is math's (the safeguard forces a refactorize-before-declare); the observable is the
+// refactorize count. This is the on-main bite that proves the refactorize-then-recheck path runs —
+// the part gate3c can only exercise end-to-end once DSE lands.
+// =================================================================================================
+
+/// **Gate 3d (#14) — an Infeasible dual declaration must follow a forced rebuild.** The #14 safeguard's
+/// core is "never declare on drifted data": before concluding `Infeasible`, the dual must
+/// `refactorize_basis()` and re-validate on the fresh basis (mirrors HiGHS's
+/// `assessPossiblyDualUnbounded` guarded by `has_fresh_rebuild`). The observable, deterministic proof
+/// that path executes is the **refactorize count**: a dual `Infeasible` solve does **two**
+/// refactorizes (the startup factorization **plus** the safeguard's forced rebuild-before-declare),
+/// whereas a clean **feasible** dual solve does **one** (startup only — the safeguard never fires).
+///
+/// We assert exactly that 1→2 step on tiny, deterministic LPs (`residual`/`eta_budget` refactorizes
+/// are both 0 here, so `refactorizes` isolates the startup + safeguard rebuilds). **Exact** `== 2` /
+/// `== 1`, not `>=`: exactness is the point — it proves *one* safeguard rebuild fired before the
+/// declaration, no more and no fewer, and the feasible `== 1` control proves the rebuild does not fire
+/// when it must not. Pre-#14 (declare-immediately) this would be `== 1` on the Infeasible solve (no
+/// rebuild) — so the gate bites the exact regression the safeguard fixes, with **no DSE dependency**
+/// (it runs in the default lane, unlike the slow greenbea `gate3c`). Mechanism math's; test researcher's.
+#[test]
+fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
+    // Infeasible: x ≥ 2 and x ≤ 1 (x ≥ 0) — gate3's contradictory construction. The dual declares
+    // Infeasible, and must do so only AFTER a forced refactorize: startup (1) + safeguard rebuild (1).
+    let contradictory = build(
+        Sense::Minimize,
+        &[1.0],
+        &[(0.0, f64::INFINITY)],
+        &[
+            (vec![1.0], 2.0, f64::INFINITY),     // x ≥ 2
+            (vec![1.0], f64::NEG_INFINITY, 1.0), // x ≤ 1
+        ],
+    );
+    let infeasible = dual_solve(&contradictory, &Options::default());
+    assert_eq!(
+        infeasible.status,
+        Status::Infeasible,
+        "the contradictory LP must be declared Infeasible by the dual"
+    );
+    assert_eq!(
+        infeasible.refactorizes,
+        2,
+        "an Infeasible dual must rebuild before declaring: startup (1) + the #14 \
+         safeguard's forced rebuild-before-declare (1) = 2 (got {}; residual {}, eta_budget {})",
+        infeasible.refactorizes,
+        infeasible.residual_refactorizes,
+        infeasible.eta_budget_refactorizes,
+    );
+
+    // Feasible control: the dual reaches Optimal with the safeguard never firing — startup only.
+    let (feasible, _opt) = dual_feasible_min();
+    let optimal = dual_solve(&feasible, &Options::default());
+    assert_eq!(
+        optimal.status,
+        Status::Optimal,
+        "the dual-feasible LP must reach Optimal"
+    );
+    assert_eq!(
+        optimal.refactorizes, 1,
+        "a clean feasible dual must do ONLY the startup refactorize (the #14 safeguard must not \
+         fire when there is no infeasibility to declare) (got {})",
+        optimal.refactorizes,
+    );
+}
+
+// =================================================================================================
 // Gate 4 — DSE-weight oracle (the clamped-weight contract). Staged for #139 (DSE).
 //
 // **What this gate will assert (once #139's DSE + a public weight hook are on main).** The dual
