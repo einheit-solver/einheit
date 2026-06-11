@@ -243,6 +243,11 @@ const EQ_TOL: f64 = 1e-10;
 const PIVOT_TOL: f64 = 1e-10;
 /// Coefficients smaller than this after fill-in are dropped as cancellation.
 const FILL_TOL: f64 = 1e-14;
+/// Maximum *net* new nonzeros a doubleton substitution may add before it is skipped. A substitution
+/// that densifies the reduced matrix can make the smaller LP slower to factorize and solve, so we
+/// only substitute when it is fill-neutral-ish (`0` admits the eliminated equality row's reclaim
+/// plus one new entry — the common case where `dep_j` is fresh in exactly one of `elim_j`'s rows).
+const DOUBLETON_FILL_CAP: isize = 0;
 
 /// Working scratch form. Presolve edits this in place, then emits a clean CSC [`Lp`].
 struct Working {
@@ -547,6 +552,32 @@ fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, 
         };
         if elim_a.abs() < PIVOT_TOL {
             continue;
+        }
+
+        // Fill guard. Substituting `elim_j` out via this row folds it into every *other* row it
+        // touches, adding `dep_j` there if absent — a new nonzero (fill). A correct substitution
+        // that densifies the matrix can make the *smaller* reduced LP *slower* to factorize and
+        // solve (measured: ganges −40 % rows but +20 % nnz/row, net wall regression). HiGHS guards
+        // substitution by bounded fill; mirror that: count the rows where `elim_j` lives but `dep_j`
+        // does not (each is +1 fill; the dropped equality row reclaims one), and skip the
+        // substitution when the *net* fill exceeds a small cap. Tie-broken doubletons that don't
+        // pass the guard are simply left for the solver — correctness is unaffected, only model size.
+        {
+            let elim_rows = w.cols[elim_j].as_ref().expect("elim_j is live");
+            let net_fill = elim_rows
+                .iter()
+                .filter(|&&(row_i, _)| {
+                    row_i != i
+                        && w.row_alive[row_i]
+                        && !w.cols[dep_j]
+                            .as_ref()
+                            .is_some_and(|ce| ce.iter().any(|&(r, _)| r == row_i))
+                })
+                .count() as isize
+                - 1; // the eliminated equality row is dropped, reclaiming one nonzero pair
+            if net_fill > DOUBLETON_FILL_CAP {
+                continue;
+            }
         }
 
         let intercept = rhs / elim_a;
