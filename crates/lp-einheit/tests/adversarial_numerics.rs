@@ -11,7 +11,7 @@ use common::{
     OPT_TOL, assert_close, assert_feasible_and_consistent, assert_feasible_and_consistent_rel,
 };
 use lp_einheit::model::{Lp, Sense};
-use lp_einheit::simplex::{Options, solve};
+use lp_einheit::simplex::{Driver, Options, solve};
 use lp_einheit::solution::Status;
 
 const INF: f64 = f64::INFINITY;
@@ -348,4 +348,242 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
         "x0 = 5 is required on a magnitude-1e6 row but capped at 2 — the relative feasibility \
          bar must NOT mask this large-magnitude infeasibility (#103 masking guard)"
     );
+}
+
+// =================================================================================================
+// Cross-driver adversarial guard — the SAME hard cases must hold under the DUAL driver too.
+//
+// The cases above run through the default **primal** driver. The **dual** driver's leaving/entering
+// choice is a *different* path (the row-wise dual ratio test + its own Bland anti-cycling, not the
+// primal Harris/EXPAND — see the dual-driver-validation-gate spec), so primal-green does NOT imply
+// dual-green. As the dual becomes the factor-2 lever and heads toward default (#10/#94), DSE (#139)
+// and BFRT (#140) will touch exactly this choose/ratio path — any of them could silently break a
+// degenerate or ill-conditioned case. This guard runs each adversarial fixture through BOTH drivers
+// and asserts they AGREE on the observable outcome (status, objective, feasibility) — never the
+// vertex or the pivot count (REQ-CORRECT-05: LPs have optimal ties; the dual may land on a different
+// optimal corner). It is GREEN today (measured), so it LOCKS IN the current robustness: a future
+// dual-path change that regresses a hard case fails here as a *correctness* failure, not a slow run.
+//
+// Fixtures mirror the primal tests above (Beale cycling, the highly-degenerate assignment, the #33
+// Vandermonde, the unique/chained equality systems, free variables, and the infeasible/unbounded
+// cases). They are rebuilt here rather than shared so this guard is self-contained and the primal
+// tests keep their path-specific deep checks (e.g. the free variable settling negative).
+// =================================================================================================
+
+/// The observable outcome a fixture must reach — checked identically under each driver.
+enum Outcome {
+    /// Optimal at this objective; feasibility asserted with the **absolute** band (well-scaled rows).
+    Optimal(f64),
+    /// Optimal at this objective; feasibility asserted with the **relative** band (large-magnitude
+    /// rows, e.g. the #33 Vandermonde — an absolute bar would falsely reject a feasible point).
+    OptimalRel(f64),
+    /// Provably infeasible — status only (no primal point to check).
+    Infeasible,
+    /// Provably unbounded — status only.
+    Unbounded,
+}
+
+/// The highly-degenerate 3×3 assignment fixture (diagonal optimum 3) — built in a helper so
+/// [`adversarial_fixtures`] stays a flat literal. Each source ships 1, each sink receives 1.
+fn assignment_fixture() -> Lp {
+    let n = 9;
+    let cost = vec![1.0, 9.0, 9.0, 9.0, 1.0, 9.0, 9.0, 9.0, 1.0];
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
+    for i in 0..3 {
+        let mut r = vec![0.0; n];
+        for j in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0));
+    }
+    for j in 0..3 {
+        let mut r = vec![0.0; n];
+        for i in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0));
+    }
+    build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows)
+}
+
+/// The #33 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10, optimum `Σx = 12`) — built
+/// in a helper so [`adversarial_fixtures`] stays a flat literal.
+fn vandermonde_fixture() -> Lp {
+    let m = 12usize;
+    let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
+    for &node in &nodes {
+        let mut coeffs = vec![0.0; m];
+        let mut b = 0.0;
+        for (j, c) in coeffs.iter_mut().enumerate() {
+            let a = node.powi(j as i32);
+            *c = a;
+            b += a;
+        }
+        rows.push((coeffs, b, b));
+    }
+    build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows)
+}
+
+/// Every adversarial fixture as `(name, Lp, expected Outcome)`, mirroring the primal tests above.
+fn adversarial_fixtures() -> Vec<(&'static str, Lp, Outcome)> {
+    vec![
+        // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free) → 3.
+        (
+            "free_var_finite",
+            build(
+                Sense::Minimize,
+                &[0.0, 1.0],
+                &[(NEG_INF, 1.0), (NEG_INF, INF)],
+                &[(vec![1.0, 1.0], 4.0, 4.0)],
+            ),
+            Outcome::Optimal(3.0),
+        ),
+        // Free variable settling negative (min x+y s.t. x−y=2, 0≤x≤5, y free) → −2.
+        (
+            "free_var_negative",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, 5.0), (NEG_INF, INF)],
+                &[(vec![1.0, -1.0], 2.0, 2.0)],
+            ),
+            Outcome::Optimal(-2.0),
+        ),
+        // Free unbounded direction (min −y s.t. x−y=0, both free) → Unbounded.
+        (
+            "free_unbounded",
+            build(
+                Sense::Minimize,
+                &[0.0, -1.0],
+                &[(NEG_INF, INF), (NEG_INF, INF)],
+                &[(vec![1.0, -1.0], 0.0, 0.0)],
+            ),
+            Outcome::Unbounded,
+        ),
+        // Unique equality system (x+y=3, x−y=1) → x=2,y=1, objective 3.
+        (
+            "unique_equality",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(NEG_INF, INF), (NEG_INF, INF)],
+                &[(vec![1.0, 1.0], 3.0, 3.0), (vec![1.0, -1.0], 1.0, 1.0)],
+            ),
+            Outcome::Optimal(3.0),
+        ),
+        // Chained equality system (Leontief-style) → Σx = 8.
+        (
+            "chained_equality",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0, 1.0, 1.0],
+                &[(NEG_INF, INF); 4],
+                &[
+                    (vec![1.0, 0.0, 0.0, 0.0], 1.0, 1.0),
+                    (vec![1.0, 1.0, 0.0, 0.0], 3.0, 3.0),
+                    (vec![0.0, 1.0, 1.0, 0.0], 4.0, 4.0),
+                    (vec![0.0, 0.0, 1.0, 1.0], 5.0, 5.0),
+                ],
+            ),
+            Outcome::Optimal(8.0),
+        ),
+        // Inconsistent equalities (x+y=1, x+y=2) → Infeasible.
+        (
+            "inconsistent_equalities",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, INF), (0.0, INF)],
+                &[(vec![1.0, 1.0], 1.0, 1.0), (vec![1.0, 1.0], 2.0, 2.0)],
+            ),
+            Outcome::Infeasible,
+        ),
+        // Beale's cycling example → −0.05 (the dual exercises its OWN anti-cycling here).
+        (
+            "beale_cycling",
+            build(
+                Sense::Minimize,
+                &[-0.75, 150.0, -0.02, 6.0],
+                &[(0.0, INF), (0.0, INF), (0.0, 1.0), (0.0, INF)],
+                &[
+                    (vec![0.25, -60.0, -0.04, 9.0], NEG_INF, 0.0),
+                    (vec![0.5, -90.0, -0.02, 3.0], NEG_INF, 0.0),
+                ],
+            ),
+            Outcome::Optimal(-0.05),
+        ),
+        // Highly-degenerate 3×3 assignment → 3 (diagonal).
+        (
+            "degenerate_assignment",
+            assignment_fixture(),
+            Outcome::Optimal(3.0),
+        ),
+        // #33 Vandermonde: feasible but ill-conditioned (κ ≈ 1e10) → Σx = 12 at x = ones.
+        (
+            "vandermonde_ill_conditioned",
+            vandermonde_fixture(),
+            Outcome::OptimalRel(12.0),
+        ),
+        // Large-magnitude infeasibility on a 1e6 row → Infeasible (the relative bar must not mask it).
+        (
+            "large_magnitude_infeasible",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, 2.0), (0.0, 2.0)],
+                &[(vec![1e6, 0.0], 5e6, 5e6), (vec![0.0, 1.0], 1.0, 1.0)],
+            ),
+            Outcome::Infeasible,
+        ),
+    ]
+}
+
+/// **Cross-driver adversarial guard.** Every adversarial fixture above must reach the SAME observable
+/// outcome under the **dual** driver as under the primal — status, objective, and feasibility, never
+/// the vertex or pivot count (REQ-CORRECT-05). Green today (measured); it locks in the dual's current
+/// robustness on the simplex's hard cases (degeneracy, cycling, ill-conditioning, free columns,
+/// infeasibility/unboundedness) so DSE (#139), BFRT (#140), and dual-default (#10) cannot silently
+/// regress one. A divergence (dual stalls / lands a wrong objective / wrongly certifies) fails here.
+#[test]
+fn adversarial_cases_hold_under_both_drivers() {
+    for (name, lp, outcome) in adversarial_fixtures() {
+        for driver in [Driver::Primal, Driver::Dual] {
+            let opts = Options {
+                driver,
+                ..Options::default()
+            };
+            let sol = solve(&lp, &opts);
+            match outcome {
+                Outcome::Optimal(opt) => {
+                    assert_eq!(
+                        sol.status,
+                        Status::Optimal,
+                        "{name} [{driver:?}]: expected Optimal"
+                    );
+                    assert_close(sol.objective, opt, OPT_TOL, name);
+                    assert_feasible_and_consistent(&lp, &sol);
+                }
+                Outcome::OptimalRel(opt) => {
+                    assert_eq!(
+                        sol.status,
+                        Status::Optimal,
+                        "{name} [{driver:?}]: expected Optimal (ill-conditioned)"
+                    );
+                    assert_close(sol.objective, opt, OPT_TOL, name);
+                    assert_feasible_and_consistent_rel(&lp, &sol);
+                }
+                Outcome::Infeasible => assert_eq!(
+                    sol.status,
+                    Status::Infeasible,
+                    "{name} [{driver:?}]: expected Infeasible (no bogus optimum)"
+                ),
+                Outcome::Unbounded => assert_eq!(
+                    sol.status,
+                    Status::Unbounded,
+                    "{name} [{driver:?}]: expected Unbounded (not parked at a finite point)"
+                ),
+            }
+        }
+    }
 }
