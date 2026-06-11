@@ -177,6 +177,23 @@ bench-lp-hard:
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
 
+# Broad-set dual / dual+DSE factor-2 validation (#197) — THE honest scoreboard.
+# ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / HiGHS over the broad 9 Netlib LPs,
+# reporting BOTH wall and iteration SGM per tier, with a false-Infeasible counted as a FAIL
+# (never a win). Builds release, runs under the bench lock. The dual+DSE arm needs the #139
+# `--edge-weight steepest` flag; the 2x2 presolve mode (`--presolve-matrix`) needs #15's einheit
+# `--presolve` flag — both degrade gracefully until they land. Pass --presolve-matrix or --only via
+# REPEATS-style args by editing the recipe, or call the script directly. The cache is
+# main-checkout-only, so we resolve its absolute path from the shared git dir.
+bench-broad-dual-dse REPEATS="3":
+    cargo build --release -p lp-einheit
+    ./scripts/with-bench-lock.sh 'uv run --project benchmarks python \
+        benchmarks/broad_dual_dse_sgm.py \
+        --bin {{justfile_directory()}}/target/release/lp-einheit \
+        --highs "$(command -v highs)" \
+        --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
+        --repeats {{REPEATS}}'
+
 # Full benchmark suite.
 bench-full:
     uv run --project benchmarks bench --root benchmarks setup-instances --suite full
