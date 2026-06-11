@@ -3,8 +3,9 @@
 //!
 //! Presolve shrinks and tightens the model — remove empty/redundant rows, fix
 //! variables, fold singleton rows into column bounds, tighten bounds by
-//! constraint propagation — so every downstream solve works a smaller, better
-//! conditioned problem (`wiki/concepts/presolve.md`,
+//! constraint propagation, substitute variables via doubleton equalities, and
+//! drop dominated constraints — so every downstream solve works a smaller,
+//! better conditioned problem (`wiki/concepts/presolve.md`,
 //! `wiki/architecture/lp-einheit/milestone-4-scope.md` §3). It is **off the
 //! simplex hot path**: it runs once, transforms the model, and the driver is
 //! unchanged.
@@ -43,6 +44,18 @@ enum Reduction {
     /// Covers a fixed column (`lower == upper`) and a singleton-row / bound-driven
     /// fix. `orig_col` is the column's index in the original space.
     FixedColumn { orig_col: usize, value: f64 },
+    /// A variable was eliminated via a doubleton equality row. The column
+    /// `orig_col` was removed by substituting
+    ///   `x[orig_col] = intercept - sub_coeff * x[dep_orig_col]`
+    /// derived from an equality `a·x_j + b·x_k = rhs` with
+    /// `intercept = rhs/a`, `sub_coeff = b/a`. Postsolve replays in reverse, so
+    /// `x[dep_orig_col]` is already filled when this step is replayed.
+    SubstitutedColumn {
+        orig_col: usize,
+        dep_orig_col: usize,
+        intercept: f64,
+        sub_coeff: f64,
+    },
 }
 
 /// The ordered, replayable log of reductions an explicit presolve produced.
@@ -85,8 +98,8 @@ impl Reductions {
     /// `reduced_x` must have one entry per surviving column (the reduced model's
     /// `n`, i.e. [`Self`]'s `kept_cols` length). Returns a vector of length
     /// [`Self::orig_num_cols`]: surviving columns get their solved value, removed
-    /// columns get the value the reduction pinned them to. This is exact — every
-    /// removed variable's value is determined, not re-optimized.
+    /// columns get the value the reduction pinned or computed for them. This is
+    /// exact — every removed variable's value is determined, not re-optimized.
     ///
     /// # Panics
     ///
@@ -110,15 +123,27 @@ impl Reductions {
             x[orig_j] = reduced_x[reduced_j];
         }
 
-        // Removed columns take their pinned values. Replaying in reverse keeps the
-        // door open for future reductions whose recovered value depends on a
-        // later-removed variable (e.g. substitution); fixed columns are
-        // order-independent, but reverse replay is the invariant the contract
-        // promises.
+        // Removed columns take their pinned/computed values. Replaying in reverse
+        // ensures that when a SubstitutedColumn step is replayed, its dep_orig_col
+        // is already filled (it either survived or was removed *later* in forward
+        // order, hence *earlier* in this reversed pass).
         for step in self.steps.iter().rev() {
             match *step {
                 Reduction::FixedColumn { orig_col, value } => {
                     x[orig_col] = value;
+                }
+                Reduction::SubstitutedColumn {
+                    orig_col,
+                    dep_orig_col,
+                    intercept,
+                    sub_coeff,
+                } => {
+                    // x[orig_col] = intercept - sub_coeff * x[dep_orig_col].
+                    debug_assert!(
+                        x[dep_orig_col].is_finite(),
+                        "postsolve: dep column {dep_orig_col} not filled when recovering {orig_col}",
+                    );
+                    x[orig_col] = intercept - sub_coeff * x[dep_orig_col];
                 }
             }
         }
@@ -184,21 +209,23 @@ impl Presolver for IdentityPresolve {
     }
 }
 
-/// The baseline reduction set (`wiki/concepts/presolve.md`, milestone-4 §3):
+/// The baseline reduction set (`wiki/concepts/presolve.md`, milestone-4 §3),
+/// extended with doubleton-equation substitution and dominated-constraint removal:
 ///
-/// 1. **Bound tightening** by constraint propagation — for each row, use the
-///    other variables' bounds to bound, then tighten, each variable's box. A
-///    forced variable (box collapses to a point) becomes a fixed column.
-/// 2. **Fixed columns** (`lower == upper`, incl. those forced in step 1) are
-///    removed: the column's constant activity is folded into its rows' bounds and
-///    its value is recorded for postsolve.
-/// 3. **Empty rows** (no nonzeros after column removal) are dropped — redundant
-///    if `0 ∈ [lower, upper]`, infeasible otherwise.
-/// 4. **Singleton rows** (one nonzero) are folded into the variable's column box
-///    and dropped, turning a row constraint into a bound.
+/// 1. **Bound tightening** by constraint propagation.
+/// 2. **Fixed columns** (`lower == upper`) removed with value logged.
+/// 3. **Empty rows** dropped (redundant or infeasible).
+/// 4. **Singleton rows** folded into column bounds and dropped.
+/// 5. **Doubleton equality substitution** — an equality with exactly two live
+///    nonzeros `a·xⱼ + b·xₖ = rhs` eliminates the variable with the larger
+///    |coefficient|: `xⱼ = (rhs − b·xₖ)/a`. Every row touching xⱼ has its
+///    coefficient folded into xₖ and the constant subtracted from row bounds.
+///    The objective is adjusted (`obj_offset += c_j · rhs/a`,
+///    `col_obj[k] −= c_j · b/a`). The step is logged for postsolve.
+/// 6. **Dominated constraints** — rows whose full activity interval lies inside
+///    `[row_lo, row_hi]` are always satisfied and dropped.
 ///
-/// Every removal is recorded reversibly; bound tightening keeps the variable, so
-/// the tighter box is simply a valid (stronger) box for postsolve to respect.
+/// All removals are logged reversibly; bound tightening needs no log entry.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultPresolve;
 
@@ -208,50 +235,56 @@ impl Presolver for DefaultPresolve {
     }
 }
 
-/// Numerical guard for treating two bounds as a single fixed point and for
-/// snapping a propagated bound. Matches the solver's feasibility scale (1e-7,
-/// `wiki/architecture/lp-einheit/lp-numerics.md`); a column whose box is narrower
-/// than this is effectively fixed.
+/// Column whose box is narrower than this is treated as fixed.
 const FIX_TOL: f64 = 1e-9;
+/// Row with |hi − lo| <= this is treated as an equality.
+const EQ_TOL: f64 = 1e-10;
+/// Minimum |coeff| to use as a substitution pivot.
+const PIVOT_TOL: f64 = 1e-10;
+/// Coefficients smaller than this after fill-in are dropped as cancellation.
+const FILL_TOL: f64 = 1e-14;
 
-/// A working, row-major-friendly mutable copy of the model that presolve edits in
-/// place, then re-emits as a clean CSC [`Lp`]. Keeping a scratch form off to the
-/// side keeps the reductions readable and never touches the hot-path CSC layout
-/// the simplex driver depends on.
+/// Working scratch form. Presolve edits this in place, then emits a clean CSC [`Lp`].
 struct Working {
-    /// Per-column nonzeros as `(row, value)`, original-column-indexed. `None`
-    /// marks a removed column.
+    /// `cols[j]` = `Some(vec[(row, coeff)])` when column j is alive; `None` when removed.
     cols: Vec<Option<Vec<(usize, f64)>>>,
     col_lower: Vec<f64>,
     col_upper: Vec<f64>,
-    /// Per-row `[lower, upper]`; `None` marks a removed row.
+    /// Per-column objective coefficient — adjusted during substitution.
+    col_obj: Vec<f64>,
     row_lower: Vec<f64>,
     row_upper: Vec<f64>,
     row_alive: Vec<bool>,
-    /// Count of live nonzeros per row, maintained as columns are removed so we can
-    /// re-detect empty/singleton rows cheaply.
+    /// Live nonzero count per row.
     row_nnz: Vec<usize>,
-    /// The single live `(col, value)` of a row, valid when `row_nnz == 1`.
+    /// Cached singleton `(col, coeff)` for rows where `row_nnz == 1`.
     row_singleton: Vec<Option<(usize, f64)>>,
+    /// CSR-style row adjacency: `row_entries[i]` = live `(col, coeff)` for row i.
+    /// Maintained in sync with `cols` to avoid O(n*m) column scans.
+    row_entries: Vec<Vec<(usize, f64)>>,
+    /// Accumulated objective offset from fixed and substituted columns.
+    obj_offset: f64,
 }
 
 fn run_default(lp: &Lp) -> PresolveResult {
     let n = lp.num_cols();
     let m = lp.num_rows();
 
-    // --- build the scratch working form from CSC ---
+    // Build the scratch working form from the input CSC.
     let mut cols: Vec<Option<Vec<(usize, f64)>>> = vec![Some(Vec::new()); n];
     let mut row_nnz = vec![0usize; m];
+    let mut row_entries: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
     for (j, col) in cols.iter_mut().enumerate() {
         let entries = col.as_mut().expect("column just initialized");
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
             let i = lp.row_idx[k];
             let v = lp.val[k];
             if v == 0.0 {
-                continue; // explicit zero carries no constraint
+                continue;
             }
             entries.push((i, v));
             row_nnz[i] += 1;
+            row_entries[i].push((j, v));
         }
     }
 
@@ -259,32 +292,28 @@ fn run_default(lp: &Lp) -> PresolveResult {
         cols,
         col_lower: lp.col_lower.clone(),
         col_upper: lp.col_upper.clone(),
+        col_obj: lp.obj.clone(),
         row_lower: lp.row_lower.clone(),
         row_upper: lp.row_upper.clone(),
         row_alive: vec![true; m],
         row_nnz,
         row_singleton: vec![None; m],
+        row_entries,
+        obj_offset: lp.obj_offset,
     };
     w.refresh_singletons();
 
     let mut steps: Vec<Reduction> = Vec::new();
-    // Folded into each row's bounds as columns are fixed/removed: the constant
-    // `Σ a_ij · fixed_j` already accounted for. We adjust row_lower/row_upper
-    // directly instead, so no separate accumulator is needed.
 
-    // Iterate the reductions to a fixpoint: tightening can force a variable, which
-    // when removed can leave a row singleton, which tightens another variable, …
-    // Bounded by the model size — each pass that changes nothing terminates.
     loop {
         let mut changed = false;
 
-        // (a) Fold singleton rows into column bounds, then drop them.
+        // (a) Fold singleton rows into column bounds.
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 1 {
                 continue;
             }
             let (j, a) = w.row_singleton[i].expect("singleton row has its entry");
-            // row_lower ≤ a·x_j ≤ row_upper  ⇒  bound on x_j (flip if a < 0).
             let (lo, hi) = bound_from_singleton(w.row_lower[i], w.row_upper[i], a);
             if tighten_col(&mut w, j, lo, hi) == BoundChange::Infeasible {
                 return infeasible(n);
@@ -293,12 +322,11 @@ fn run_default(lp: &Lp) -> PresolveResult {
             changed = true;
         }
 
-        // (b) Drop empty rows (redundant or infeasible).
+        // (b) Drop empty rows.
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 0 {
                 continue;
             }
-            // 0 must lie in [lower, upper] for an all-zero activity to be feasible.
             if w.row_lower[i] > FIX_TOL || w.row_upper[i] < -FIX_TOL {
                 return infeasible(n);
             }
@@ -306,26 +334,47 @@ fn run_default(lp: &Lp) -> PresolveResult {
             changed = true;
         }
 
-        // (c) Tighten bounds by constraint propagation over the live rows.
+        // (c) Tighten bounds by constraint propagation.
         if propagate_bounds(&mut w) == BoundChange::Infeasible {
             return infeasible(n);
         }
 
-        // (d) Remove fixed columns (lower == upper within tol), folding their
-        //     constant activity into the rows they touch.
+        // (d) Remove fixed columns.
         for j in 0..n {
             if w.cols[j].is_none() {
                 continue;
             }
             if w.col_upper[j] < w.col_lower[j] - FIX_TOL {
-                return infeasible(n); // emptied box
+                return infeasible(n);
             }
             if (w.col_upper[j] - w.col_lower[j]).abs() <= FIX_TOL {
                 let value = w.col_lower[j];
+                w.obj_offset += w.col_obj[j] * value;
                 remove_fixed_column(&mut w, j, value);
                 steps.push(Reduction::FixedColumn { orig_col: j, value });
                 changed = true;
             }
+        }
+
+        // (e) Substitute one doubleton equality per outer pass (re-enter for fixpoint).
+        match reduce_one_doubleton(&mut w, m) {
+            Err(()) => return infeasible(n),
+            Ok(Some(step)) => {
+                steps.push(step);
+                changed = true;
+            }
+            Ok(None) => {}
+        }
+
+        // (f) Drop dominated constraints.
+        changed |= drop_dominated_constraints(&mut w);
+
+        // (g) Dependent-equation removal — drop equality rows that are scalar
+        //     multiples of another live equality row (the redundant row adds no
+        //     constraint; dropping it shrinks the basis the solver must maintain).
+        match remove_dependent_equations(&mut w) {
+            Err(()) => return infeasible(n),
+            Ok(dropped) => changed |= dropped,
         }
 
         if !changed {
@@ -333,7 +382,6 @@ fn run_default(lp: &Lp) -> PresolveResult {
         }
     }
 
-    // --- re-emit the surviving model as a clean CSC Lp ---
     let (model, kept_cols) = emit(lp, &w);
     PresolveResult {
         status: PresolveStatus::Reduced,
@@ -346,7 +394,6 @@ fn run_default(lp: &Lp) -> PresolveResult {
     }
 }
 
-/// Result of attempting to tighten a bound: did it change, stay, or empty the box?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BoundChange {
     Unchanged,
@@ -354,18 +401,14 @@ enum BoundChange {
     Infeasible,
 }
 
-/// Derive `[lo, hi]` on `x_j` from a singleton row `row_lo ≤ a·x_j ≤ row_hi`.
 fn bound_from_singleton(row_lo: f64, row_hi: f64, a: f64) -> (f64, f64) {
     if a > 0.0 {
         (row_lo / a, row_hi / a)
     } else {
-        // a < 0 flips the inequality direction.
         (row_hi / a, row_lo / a)
     }
 }
 
-/// Intersect column `j`'s box with `[lo, hi]`, tightening it. Returns whether the
-/// box changed and whether it became empty (infeasible).
 fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
     let mut changed = false;
     if lo > w.col_lower[j] + FIX_TOL {
@@ -386,22 +429,23 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
     }
 }
 
-/// Tighten every column bound by constraint propagation: for a live row
-/// `lo ≤ Σ a_ij x_j ≤ hi`, the activity of all *other* variables is bracketed by
-/// their bounds, leaving an implied bound on each `x_j` in the row. Standard
-/// bound propagation (`wiki/concepts/presolve.md`). One sweep per call; the outer
-/// fixpoint loop repeats until quiescent.
 fn propagate_bounds(w: &mut Working) -> BoundChange {
     let m = w.row_lower.len();
     let mut any = BoundChange::Unchanged;
     for i in 0..m {
         if !w.row_alive[i] || w.row_nnz[i] < 2 {
-            continue; // singletons handled separately; empties carry no bound
+            continue;
         }
-        // Collect the row's live entries (col, coeff).
-        let entries = row_entries(w, i);
+        // Use the maintained row index; filter stale entries from removed columns.
+        let entries: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if entries.len() < 2 {
+            continue;
+        }
 
-        // Min/max of the full row activity from current column boxes.
         let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
         for &(j, a) in &entries {
             let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
@@ -416,14 +460,11 @@ fn propagate_bounds(w: &mut Working) -> BoundChange {
 
         for &(j, a) in &entries {
             let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
-            // Activity of the *rest* of the row, removing x_j's own contribution.
             let (rest_min, rest_max) = if a > 0.0 {
                 (act_min - a * cl, act_max - a * cu)
             } else {
                 (act_min - a * cu, act_max - a * cl)
             };
-            // lo ≤ a·x_j + rest ≤ hi  ⇒  (lo - rest_max)/a … bounds on x_j.
-            // Only finite implied bounds tighten anything.
             let mut imp_lo = f64::NEG_INFINITY;
             let mut imp_hi = f64::INFINITY;
             if a > 0.0 {
@@ -445,8 +486,6 @@ fn propagate_bounds(w: &mut Working) -> BoundChange {
             match tighten_col(w, j, imp_lo, imp_hi) {
                 BoundChange::Infeasible => return BoundChange::Infeasible,
                 BoundChange::Tightened => {
-                    // Keep the row's activity bracket consistent for the rest of
-                    // this sweep so later columns see the tightened box.
                     let (nl, nu) = (w.col_lower[j], w.col_upper[j]);
                     if a > 0.0 {
                         act_min += a * (nl - before.0);
@@ -464,60 +503,338 @@ fn propagate_bounds(w: &mut Working) -> BoundChange {
     any
 }
 
-/// Gather a live row's `(col, coeff)` entries from the column store.
-fn row_entries(w: &Working, i: usize) -> Vec<(usize, f64)> {
-    let mut out = Vec::with_capacity(w.row_nnz[i]);
-    for (j, col) in w.cols.iter().enumerate() {
-        if let Some(entries) = col {
-            for &(ri, a) in entries {
-                if ri == i {
-                    out.push((j, a));
+/// Find the first live equality row with exactly 2 live nonzeros and perform one
+/// doubleton substitution. Returns:
+/// - `Ok(Some(step))` — substituted one variable; log entry returned.
+/// - `Ok(None)` — no qualifying row; no-op.
+/// - `Err(())` — substitution proved infeasibility.
+///
+/// For equality `a*x_j + b*x_k = rhs` with |a| >= |b|, eliminates x_j:
+///   `x_j = rhs/a - (b/a)*x_k  =  intercept - sub_coeff*x_k`
+///
+/// Every row containing x_j with coefficient c:
+/// - row bounds shifted by -c*intercept (constant folded out),
+/// - x_k's coefficient updated by -c*sub_coeff (fill-in).
+///
+/// Objective: `obj_offset += c_j*intercept`, `col_obj[k] -= c_j*sub_coeff`.
+fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, ()> {
+    for i in 0..m {
+        if !w.row_alive[i] || w.row_nnz[i] != 2 {
+            continue;
+        }
+        if (w.row_upper[i] - w.row_lower[i]).abs() > EQ_TOL {
+            continue;
+        }
+        let rhs = w.row_lower[i];
+
+        // Read live entries from the CSR row index.
+        let entries: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if entries.len() != 2 {
+            continue; // stale nnz count; will be corrected by the next pass
+        }
+        let (j0, a0) = entries[0];
+        let (j1, a1) = entries[1];
+
+        // Larger |coefficient| is the pivot.
+        let (elim_j, elim_a, dep_j, dep_a) = if a0.abs() >= a1.abs() {
+            (j0, a0, j1, a1)
+        } else {
+            (j1, a1, j0, a0)
+        };
+        if elim_a.abs() < PIVOT_TOL {
+            continue;
+        }
+
+        let intercept = rhs / elim_a;
+        let sub_coeff = dep_a / elim_a;
+
+        // Propagate elim_j's bounds onto dep_j.
+        if sub_coeff.abs() > FILL_TOL {
+            let (lo_e, hi_e) = (w.col_lower[elim_j], w.col_upper[elim_j]);
+            let (imp_lo, imp_hi) = if sub_coeff > 0.0 {
+                (
+                    (intercept - hi_e) / sub_coeff,
+                    (intercept - lo_e) / sub_coeff,
+                )
+            } else {
+                (
+                    (intercept - lo_e) / sub_coeff,
+                    (intercept - hi_e) / sub_coeff,
+                )
+            };
+            if tighten_col(w, dep_j, imp_lo, imp_hi) == BoundChange::Infeasible {
+                return Err(());
+            }
+        }
+
+        // Adjust objective: c_j * x_j -> c_j * intercept + (-c_j * sub_coeff) * x_k.
+        let c_elim = w.col_obj[elim_j];
+        w.obj_offset += c_elim * intercept;
+        w.col_obj[dep_j] -= c_elim * sub_coeff;
+
+        // Fold elim_j out of all other live rows. Clone to avoid borrow conflict.
+        let elim_col_rows: Vec<(usize, f64)> =
+            w.cols[elim_j].as_ref().expect("elim_j is live").to_vec();
+
+        for (row_i, c) in elim_col_rows {
+            if !w.row_alive[row_i] || row_i == i {
+                continue;
+            }
+
+            // Shift row bounds by the constant c*intercept.
+            let constant = c * intercept;
+            if w.row_lower[row_i].is_finite() {
+                w.row_lower[row_i] -= constant;
+            }
+            if w.row_upper[row_i].is_finite() {
+                w.row_upper[row_i] -= constant;
+            }
+
+            // Remove elim_j from row_i's CSR entry and decrement nnz.
+            w.row_entries[row_i].retain(|&(col, _)| col != elim_j);
+            w.row_nnz[row_i] -= 1;
+
+            // Update dep_j's coefficient in row_i by delta = -c*sub_coeff.
+            let delta = -(c * sub_coeff);
+            if delta.abs() >= FILL_TOL {
+                let pos = w.row_entries[row_i]
+                    .iter()
+                    .position(|&(col, _)| col == dep_j);
+                if let Some(p) = pos {
+                    let new_coeff = w.row_entries[row_i][p].1 + delta;
+                    if new_coeff.abs() < FILL_TOL {
+                        // Cancellation: dep_j drops out of this row.
+                        w.row_entries[row_i].remove(p);
+                        w.row_nnz[row_i] -= 1;
+                        if let Some(ce) = w.cols[dep_j].as_mut() {
+                            ce.retain(|&(r, _)| r != row_i);
+                        }
+                    } else {
+                        w.row_entries[row_i][p].1 = new_coeff;
+                        if let Some(ce) = w.cols[dep_j].as_mut() {
+                            for (r, v) in ce.iter_mut() {
+                                if *r == row_i {
+                                    *v = new_coeff;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // dep_j is new in row_i -- add it.
+                    w.row_entries[row_i].push((dep_j, delta));
+                    w.row_nnz[row_i] += 1;
+                    if let Some(ce) = w.cols[dep_j].as_mut() {
+                        ce.push((row_i, delta));
+                    }
                 }
             }
         }
+
+        // Remove dep_j's entry for the equality row from its column store.
+        if let Some(ce) = w.cols[dep_j].as_mut() {
+            ce.retain(|&(r, _)| r != i);
+        }
+
+        // Drop the equality row and the eliminated column.
+        drop_row(w, i);
+        w.cols[elim_j] = None;
+
+        w.refresh_singletons();
+
+        return Ok(Some(Reduction::SubstitutedColumn {
+            orig_col: elim_j,
+            dep_orig_col: dep_j,
+            intercept,
+            sub_coeff,
+        }));
     }
-    out
+    Ok(None)
 }
 
-/// Mark a row removed and zero its nonzero count. Callers have already folded any
-/// constraint the row carried into column bounds (singleton) or proven it
-/// redundant (empty).
+/// Drop rows whose activity `[act_min, act_max]` (from current column bounds)
+/// lies inside `[row_lo, row_hi]`. Returns `true` if any rows were dropped.
+fn drop_dominated_constraints(w: &mut Working) -> bool {
+    let m = w.row_lower.len();
+    let mut any = false;
+
+    for i in 0..m {
+        if !w.row_alive[i] || w.row_nnz[i] == 0 {
+            continue;
+        }
+        let entries: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+
+        let mut act_min = 0.0f64;
+        let mut act_max = 0.0f64;
+        let mut min_bounded = true;
+        let mut max_bounded = true;
+
+        for &(j, a) in &entries {
+            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            if a > 0.0 {
+                if cl.is_finite() {
+                    act_min += a * cl;
+                } else {
+                    min_bounded = false;
+                }
+                if cu.is_finite() {
+                    act_max += a * cu;
+                } else {
+                    max_bounded = false;
+                }
+            } else {
+                if cu.is_finite() {
+                    act_min += a * cu;
+                } else {
+                    min_bounded = false;
+                }
+                if cl.is_finite() {
+                    act_max += a * cl;
+                } else {
+                    max_bounded = false;
+                }
+            }
+        }
+
+        // Lower bound dominated: act_min >= row_lo (or row_lo is -inf).
+        let lo_ok =
+            !w.row_lower[i].is_finite() || (min_bounded && act_min >= w.row_lower[i] - FIX_TOL);
+        // Upper bound dominated: act_max <= row_hi (or row_hi is +inf).
+        let hi_ok =
+            !w.row_upper[i].is_finite() || (max_bounded && act_max <= w.row_upper[i] + FIX_TOL);
+
+        if lo_ok && hi_ok {
+            drop_row(w, i);
+            any = true;
+        }
+    }
+    any
+}
+
+/// Tolerance for dependent-equation comparisons — coefficient proportionality and
+/// RHS consistency. Slightly looser than `FIX_TOL` to tolerate minor round-off in
+/// the original data.
+const DEP_TOL: f64 = 1e-8;
+
+/// Drop equality rows that are scalar multiples of another live equality row.
+///
+/// Two live equality rows `i` and `k` (where `row_lower == row_upper`) are
+/// **dependent** when every entry of row `i` is `λ` times the corresponding entry
+/// of row `k` for some `λ ≠ 0`, AND the right-hand sides satisfy `rhs_i = λ·rhs_k`
+/// (so the constraint is truly redundant). When both hold, row `i` is dropped.
+///
+/// If the patterns are proportional but the RHS is inconsistent, the system has no
+/// feasible point — returns `Err(())`. Returns `Ok(true)` if any rows were dropped,
+/// `Ok(false)` if no change.
+///
+/// Restricted to equality rows (`lower == upper`) because the range-inequality
+/// implication requires a fuller analysis that is beyond this pass's scope.
+fn remove_dependent_equations(w: &mut Working) -> Result<bool, ()> {
+    let m = w.row_lower.len();
+    // Collect live equality-row indices with their sorted entry snapshots.
+    let mut eq_rows: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+    for i in 0..m {
+        if !w.row_alive[i] {
+            continue;
+        }
+        if (w.row_lower[i] - w.row_upper[i]).abs() > DEP_TOL {
+            continue; // not an equality row
+        }
+        // Use the maintained row_entries for O(row_nnz) access.
+        let mut ents: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if ents.is_empty() {
+            continue; // empty equality rows handled by the empty-row pass
+        }
+        ents.sort_unstable_by_key(|&(j, _)| j);
+        eq_rows.push((i, ents));
+    }
+
+    let mut dropped = false;
+    for ki in 0..eq_rows.len() {
+        for kj in (ki + 1)..eq_rows.len() {
+            let (ri, ref ents_i) = eq_rows[ki];
+            let (rj, ref ents_j) = eq_rows[kj];
+            if !w.row_alive[ri] || !w.row_alive[rj] {
+                continue; // one was already dropped in this scan
+            }
+            if ents_i.len() != ents_j.len() {
+                continue; // different sparsity — not proportional
+            }
+            // Derive proportionality scalar from the first entry pair.
+            let lambda = match (ents_i.first(), ents_j.first()) {
+                (Some(&(_, ai0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ai0 / aj0,
+                _ => continue, // zero pivot — skip
+            };
+            // Check that every column index and coefficient satisfies the same ratio.
+            let proportional = ents_i
+                .iter()
+                .zip(ents_j.iter())
+                .all(|(&(ci, ai), &(cj, aj))| {
+                    ci == cj && (ai - lambda * aj).abs() <= DEP_TOL * (1.0 + ai.abs())
+                });
+            if !proportional {
+                continue;
+            }
+            // Same pattern and scale — check RHS consistency.
+            let rhs_i = w.row_lower[ri]; // equality: lower == upper
+            let rhs_j = w.row_lower[rj];
+            if (rhs_i - lambda * rhs_j).abs() > DEP_TOL * (1.0 + rhs_i.abs()) {
+                // Proportional coefficients but inconsistent RHS → infeasible.
+                return Err(());
+            }
+            // Row `ri` is redundant — drop it (rj carries the same constraint).
+            drop_row(w, ri);
+            dropped = true;
+        }
+    }
+    Ok(dropped)
+}
+
 fn drop_row(w: &mut Working, i: usize) {
     w.row_alive[i] = false;
     w.row_nnz[i] = 0;
     w.row_singleton[i] = None;
 }
 
-/// Remove a fixed column `j` pinned to `value`: subtract its constant activity
-/// `a_ij · value` from every row it touches (so the remaining rows constrain only
-/// the still-free variables), drop the column, and update the rows' live-nonzero
-/// bookkeeping.
 fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
     let entries = w.cols[j].take().expect("removing a live column");
     for (i, a) in entries {
-        if w.row_alive[i] {
-            // Move the constant a·value to the RHS: lo - a·v ≤ rest ≤ hi - a·v.
-            if w.row_lower[i].is_finite() {
-                w.row_lower[i] -= a * value;
-            }
-            if w.row_upper[i].is_finite() {
-                w.row_upper[i] -= a * value;
-            }
-            w.row_nnz[i] -= 1;
+        if !w.row_alive[i] {
+            continue;
         }
+        if w.row_lower[i].is_finite() {
+            w.row_lower[i] -= a * value;
+        }
+        if w.row_upper[i].is_finite() {
+            w.row_upper[i] -= a * value;
+        }
+        w.row_nnz[i] -= 1;
+        w.row_entries[i].retain(|&(col, _)| col != j);
     }
     w.refresh_singletons();
 }
 
 impl Working {
-    /// Recompute the cached singleton entry for every live row. Cheap relative to
-    /// the solve and keeps singleton detection a simple `row_nnz == 1` check.
     fn refresh_singletons(&mut self) {
         for s in &mut self.row_singleton {
             *s = None;
         }
-        for col in self.cols.iter().enumerate() {
-            let (j, col) = col;
+        for (j, col) in self.cols.iter().enumerate() {
             if let Some(entries) = col {
                 for &(i, a) in entries {
                     if self.row_alive[i] && self.row_nnz[i] == 1 {
@@ -529,30 +846,17 @@ impl Working {
     }
 }
 
-/// Build a fresh CSC [`Lp`] from the surviving rows and columns of `w`, plus the
-/// original-column index of each surviving column (reduced-model order). The
-/// objective constant absorbs the fixed columns' contribution so the reduced
-/// objective reports the same value.
+/// Build a fresh CSC [`Lp`] from the surviving rows and columns of `w`. Uses
+/// `w.col_obj` (adjusted during substitution) and `w.obj_offset` for the objective.
 fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     let n = orig.num_cols();
     let m = orig.num_rows();
 
-    // Surviving columns, in original order.
     let kept_cols: Vec<usize> = (0..n).filter(|&j| w.cols[j].is_some()).collect();
-    // Surviving rows, in original order, with a remap to compact indices.
     let kept_rows: Vec<usize> = (0..m).filter(|&i| w.row_alive[i]).collect();
     let mut row_remap = vec![usize::MAX; m];
     for (new_i, &old_i) in kept_rows.iter().enumerate() {
         row_remap[old_i] = new_i;
-    }
-
-    // Objective constant: c₀ plus Σ c_j · value_j over removed columns.
-    let mut obj_offset = orig.obj_offset;
-    for j in 0..n {
-        if w.cols[j].is_none() {
-            // Fixed at its (equal) bounds; col_lower holds the pinned value.
-            obj_offset += orig.obj[j] * w.col_lower[j];
-        }
     }
 
     let new_n = kept_cols.len();
@@ -566,12 +870,11 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     let mut col_names = Vec::with_capacity(new_n);
 
     for (new_j, &old_j) in kept_cols.iter().enumerate() {
-        obj.push(orig.obj[old_j]);
+        obj.push(w.col_obj[old_j]); // use adjusted objective coefficient
         col_lower.push(w.col_lower[old_j]);
         col_upper.push(w.col_upper[old_j]);
         col_names.push(orig.col_names[old_j].clone());
         let entries = w.cols[old_j].as_ref().expect("kept column is live");
-        // Emit in ascending compacted-row order for a tidy CSC column.
         let mut compact: Vec<(usize, f64)> = entries
             .iter()
             .filter(|&&(i, _)| w.row_alive[i])
@@ -598,7 +901,7 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
         name: orig.name.clone(),
         sense: orig.sense,
         obj,
-        obj_offset,
+        obj_offset: w.obj_offset,
         col_ptr,
         row_idx,
         val,
@@ -612,9 +915,6 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     (model, kept_cols)
 }
 
-/// Build the infeasible result: presolve proved no feasible point exists, so the
-/// reduced model is empty and the log is whatever was recorded (unused — callers
-/// must check `status` before postsolving).
 fn infeasible(orig_num_cols: usize) -> PresolveResult {
     PresolveResult {
         status: PresolveStatus::Infeasible,

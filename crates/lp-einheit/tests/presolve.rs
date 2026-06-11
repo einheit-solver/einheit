@@ -438,3 +438,246 @@ fn all_fixed_postsolves_from_log_only() {
     // The fixed-column contribution must ride in the reduced objective offset.
     assert_close(res.model.obj_offset, 11.0, OPT_TOL, "1·4 + 1·7 folded in");
 }
+
+// --- Dependent-equation removal tests. ---
+
+/// A model with two identical equality rows (redundant duplicate): the second
+/// row is a dependent equation and is dropped. The optimum is unchanged.
+///
+///   min x + y  s.t.  x + y = 3  (row 0)
+///                    x + y = 3  (row 1, identical — redundant)
+///                    x, y >= 0
+///
+/// The reduced model has one row; the optimum is x=0, y=3 (or x=3, y=0) with
+/// objective 3.
+#[test]
+fn identical_equality_rows_redundant_one_dropped() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .row(&[1.0, 1.0], 3.0, 3.0) // x + y = 3
+        .row(&[1.0, 1.0], 3.0, 3.0) // identical — dependent
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "the dependent row must be dropped: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 3.0, OPT_TOL, "min x+y s.t. x+y=3");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A model with two proportional (but not identical) equality rows; one is
+/// redundant. The optimum is unchanged.
+///
+///   min x + y  s.t.  2x + 4y = 6  (row 0)
+///                     x + 2y = 3  (row 1, = row 0 / 2 — dependent)
+///                    x, y >= 0
+#[test]
+fn proportional_equality_rows_redundant_one_dropped() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .row(&[2.0, 4.0], 6.0, 6.0) // 2x + 4y = 6
+        .row(&[1.0, 2.0], 3.0, 3.0) // x + 2y = 3, = row 0 / 2
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "the proportional dependent row must be dropped: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    // Optimal: minimize x+y s.t. x+2y=3, x,y>=0.
+    // x = 3-2y, obj = x+y = 3-y.  Minimize = maximize y.  y_max=1.5 (x=0).
+    // Minimum objective = 3 - 1.5 = 1.5.
+    assert_close(sol.objective, 1.5, OPT_TOL, "min x+y s.t. x+2y=3");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Two equality rows that are proportional in coefficients but have inconsistent
+/// RHS: the system is infeasible (presolve should detect it).
+///
+///   2x + 4y = 6  and  x + 2y = 4  (same pattern, λ=2, but 6 ≠ 2*4).
+#[test]
+fn inconsistent_proportional_equality_rows_are_infeasible() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .row(&[2.0, 4.0], 6.0, 6.0)
+        .row(&[1.0, 2.0], 4.0, 4.0) // inconsistent: 6 ≠ 2*4
+        .build();
+    assert_eq!(
+        presolve_status(&lp),
+        PresolveStatus::Infeasible,
+        "proportional coefficients with inconsistent RHS must be detected as infeasible",
+    );
+}
+
+/// Dependent-equation removal with mixed constraints: equality rows are eligible
+/// for deduplication; inequality rows are left untouched.
+///
+///   min x + y + z  s.t.
+///     x + y + z >= 5   (inequality — NOT eligible)
+///     2x + 2z  = 8     (equality row 0)
+///      x +  z  = 4     (equality row 1 = row 0 / 2 — redundant)
+///     x, y, z >= 0
+#[test]
+fn dependent_equality_dropped_inequality_untouched() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
+        .row(&[1.0, 1.0, 1.0], 5.0, INF) // x+y+z >= 5 (ineq)
+        .row(&[2.0, 0.0, 2.0], 8.0, 8.0) // 2x+2z = 8
+        .row(&[1.0, 0.0, 1.0], 4.0, 4.0) // x+z = 4 (= row 1 / 2)
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    // x+z=4 and x+y+z>=5 → y>=1. Minimize x+y+z = (x+z)+y = 4+y, y>=1 → min=5.
+    assert_close(
+        sol.objective,
+        5.0,
+        OPT_TOL,
+        "min x+y+z s.t. x+y+z>=5, x+z=4",
+    );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+// --- Doubleton equality substitution: the new reduction added in #224. ---
+
+/// A doubleton equality substitutes one variable out.
+/// min x + y  s.t.  x + 2y = 4,  x >= 0, y >= 0.
+/// Substitute x = 4 - 2y; reduced to min (4 - 2y) + y = 4 - y over y in [0, 2].
+/// Optimum at y = 2, x = 0: value 2.
+#[test]
+fn doubleton_equality_substitutes_variable() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .row(&[1.0, 2.0], 4.0, 4.0) // x + 2y = 4
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_cols() < lp.num_cols(),
+        "doubleton substitution must remove one column: {} -> {}",
+        lp.num_cols(),
+        res.model.num_cols(),
+    );
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "doubleton substitution must drop the equality row: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 2.0, OPT_TOL, "min x+y s.t. x+2y=4");
+    assert_close(sol.x[0], 0.0, OPT_TOL, "x=0 at optimum");
+    assert_close(sol.x[1], 2.0, OPT_TOL, "y=2 at optimum");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Doubleton substitution with a negative coefficient.
+/// min x + y  s.t.  x - y = 1,  x >= 0, y >= 0.
+/// Substitute x = 1 + y; reduced to min (1+y)+y = 1+2y over y >= 0.
+/// Optimum at y = 0, x = 1: value 1.
+#[test]
+fn doubleton_equality_negative_coefficient() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .row(&[1.0, -1.0], 1.0, 1.0) // x - y = 1
+        .build();
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 1.0, OPT_TOL, "min x+y s.t. x-y=1");
+    assert_close(sol.x[0], 1.0, OPT_TOL, "x=1");
+    assert_close(sol.x[1], 0.0, OPT_TOL, "y=0");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Doubleton substitution preserves the correct objective via the substituted
+/// variable objective adjustment.
+/// min 3x + y  s.t.  x + y = 2,  x >= 0, y >= 0.
+/// Substitute x = 2 - y; reduced: min 3(2-y)+y = 6-2y over y in [0,2].
+/// Minimum at y=2, x=0: value 2.
+#[test]
+fn doubleton_substitution_objective_adjustment() {
+    let lp = Builder::new(Sense::Minimize, &[3.0, 1.0])
+        .row(&[1.0, 1.0], 2.0, 2.0) // x + y = 2
+        .build();
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 2.0, OPT_TOL, "min 3x+y s.t. x+y=2");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Cascading doubleton substitutions.
+/// min x + y + z  s.t.  x + y = 1,  y + z = 1,  x,y,z >= 0.
+/// Substitute x = 1-y; substitute z = 1-y; reduced: obj = (1-y)+y+(1-y) = 2-y.
+/// Minimum at y=1 (x=0, z=0): value 1.
+#[test]
+fn cascading_doubleton_substitutions() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
+        .row(&[1.0, 1.0, 0.0], 1.0, 1.0) // x + y = 1
+        .row(&[0.0, 1.0, 1.0], 1.0, 1.0) // y + z = 1
+        .build();
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 1.0, OPT_TOL, "cascading doubleton min 1");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+// --- Dominated constraint removal: the second new reduction added in #224. ---
+
+/// A row whose full activity is always inside [lo, hi] is dropped.
+/// max x  s.t.  0 <= x <= 3,   x <= 5  (dominated: act_max=3 <= 5).
+/// Dominated row must be dropped; optimum 3.
+#[test]
+fn dominated_constraint_dropped() {
+    let lp = Builder::new(Sense::Maximize, &[1.0])
+        .col_bounds(0, 0.0, 3.0)
+        .row(&[1.0], f64::NEG_INFINITY, 5.0) // x <= 5, dominated (x <= 3)
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "dominated rows must be dropped: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 3.0, OPT_TOL, "max x, x in [0,3]");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A row with activity that can exceed its bound is NOT dropped.
+/// max x  s.t.  0 <= x <= 10,  x <= 5 (NOT dominated: act_max=10 > 5).
+#[test]
+fn non_dominated_constraint_kept() {
+    let lp = Builder::new(Sense::Maximize, &[1.0])
+        .col_bounds(0, 0.0, 10.0)
+        .row(&[1.0], f64::NEG_INFINITY, 5.0) // x <= 5, binding
+        .build();
+
+    let res = DefaultPresolve.presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 5.0, OPT_TOL, "max x s.t. x<=5, x in [0,10]");
+    assert_feasible_and_consistent(&lp, &sol);
+}
