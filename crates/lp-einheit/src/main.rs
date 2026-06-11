@@ -12,11 +12,13 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
 //!   The dual driver (#131) is opt-in until proven on the hard tier.
+//! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
+//!   driver; defaults to `dantzig`. `steepest` selects dual steepest-edge (DSE) pricing.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines.
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
     let mut path = None;
     let mut pricer = "devex";
     let mut driver = simplex::Driver::Primal;
+    let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut presolve = true;
     let mut stats = false;
     let mut args = std::env::args().skip(1);
@@ -78,6 +81,22 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--edge-weight" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --edge-weight needs a value (dantzig|steepest)");
+                    return ExitCode::FAILURE;
+                };
+                edge_weight = match value.as_str() {
+                    "dantzig" => simplex::EdgeWeightMode::DualDantzig,
+                    "steepest" | "dse" => simplex::EdgeWeightMode::DualSteepestEdge,
+                    other => {
+                        eprintln!(
+                            "lp-einheit: unknown edge-weight '{other}' (want dantzig|steepest)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("lp-einheit: --presolve needs a value (on|off)");
@@ -102,7 +121,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--presolve on|off] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -136,6 +155,7 @@ fn main() -> ExitCode {
     println!("Running lp-einheit {VERSION}");
     let opts = simplex::Options {
         driver,
+        edge_weight,
         ..simplex::Options::default()
     };
     // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.

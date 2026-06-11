@@ -57,6 +57,33 @@ const RESIDUAL_CHECK_EVERY: u64 = 1;
 /// keeps the common case (short chains right after a refactorize) free.
 const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 
+/// **Dual steepest-edge** weight floor (`kMinDualSteepestEdgeWeight`): the rank-1 update can drive a
+/// reference weight `wᵢ` arbitrarily small, and dividing the infeasibility by a near-zero norm would
+/// over-prefer a numerically fragile leaving row. Clamp every updated weight to this tiny positive
+/// floor — HiGHS's `kMinDualSteepestEdgeWeight`. (`dual-driver-design`, the DSE recurrence.)
+const DSE_MIN_WEIGHT: f64 = 1e-4;
+
+/// **Dual steepest-edge** weight-acceptance ratio for the CHUZR **write-back-on-select** drift control
+/// (HiGHS `kAcceptDseWeightThreshold`). When a candidate leaving row `p` is chosen, its cheap weight is
+/// validated against the **exact** `‖B⁻ᵀeₚ‖² = ρᵀρ` formed from the selection BTRAN (already computed —
+/// free): accept iff `cheap ≥ DSE_ACCEPT_RATIO · exact`; otherwise the cheap weight had rotted
+/// *too small* (so the row looked over-attractive), so write back the exact weight and **re-choose**.
+/// This is HiGHS's *entire* DSE drift control — there is **no** weight recompute anywhere (the
+/// `assessDSEWeightError` stat is diagnostic-only, never read in the solve path; the two reinvert
+/// triggers are non-DSE). Rotted non-pivotal weights self-correct because a collapsed weight wins
+/// selection, gets validated, and is overwritten. (`dual-driver-design`, the DSE drift-control.)
+const DSE_ACCEPT_RATIO: f64 = 0.25;
+
+/// Safety cap on CHUZR write-back **re-choices** per dual iteration, as a multiple of `m`. Each
+/// write-back strictly *raises* the rejected row's weight to its exact `ρᵀρ` (reject ⇒ cheap `<`
+/// exact), so a given row is rejected at most once before its weight is exact — the loop provably
+/// terminates in `≤ m` re-choices. The cap must therefore be `≥ m`, or it truncates the correction and
+/// accepts a still-rotted row (measured: a cap of `10` made `25fv47` 61 570 iters vs `4 625` uncapped —
+/// our solves drift far more than HiGHS's, so MANY rows can be rotted at once and the write-back must
+/// run to completion). Set to `2·m` as a pure paranoia backstop against a round-off corner; it should
+/// never bind. (`dual-driver-design`, the DSE drift-control.)
+const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
+
 /// How far from the end of the eta budget to start the per-pivot x_B resync (#186).
 /// The x_B resync threshold is computed per-solve as `budget.saturating_sub(XB_RESYNC_MARGIN)`
 /// (i.e. the last `XB_RESYNC_MARGIN` pivots before any forced rebuild), so the guard is budget-
@@ -99,6 +126,30 @@ pub enum Driver {
     Dual,
 }
 
+/// Which **dual** leaving-variable (pricing) rule the [`Driver::Dual`] loop uses (ADR 0002 pluggable
+/// strategy, selected on [`Options`]). This is the *dual-side* analogue of the primal
+/// [`Pricing`] trait — but DSE is **row-indexed** (a weight per basic
+/// variable / per leaving row, `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`), not column-indexed like primal Devex, so it lives on
+/// its own seam here rather than through `Pricing` (see `dual-driver-design`, the DSE section). It has
+/// **no effect on the primal driver** — the primal never reads it.
+///
+/// [`DualDantzig`](EdgeWeightMode::DualDantzig) is the **default**: the [`Driver::Dual`] phase-2 spine
+/// (#137) behaves identically to before this knob existed. [`DualSteepestEdge`](EdgeWeightMode::DualSteepestEdge)
+/// is the #139 lever — choose the leaving row by infeasibility ÷ edge norm — opt-in until proven on the
+/// hard tier (greenbea the headline, the ~1.47× pricing half of the iteration gap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EdgeWeightMode {
+    /// **Dantzig** leaving rule: pick the most primal-infeasible basic variable (raw `|Δ|`). Cheap per
+    /// step, the #137 spine's behavior and the DSE oracle. No per-pivot weight state.
+    #[default]
+    DualDantzig,
+    /// **Dual steepest-edge** (#139): pick the leaving row by `Δ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the
+    /// reference edge weight, updated each pivot (Forrest–Goldfarb) and kept honest against an exact
+    /// recompute. Fewer dual pivots; one extra FTRAN (`τ = B⁻¹ρ`) per iteration is its whole marginal
+    /// cost over Dantzig (`dual-driver-design`).
+    DualSteepestEdge,
+}
+
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
 /// (`wiki/requirements/correctness.md`) and are documented where chosen.
 #[derive(Debug, Clone)]
@@ -112,6 +163,10 @@ pub struct Options {
     /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Primal`]; the dual
     /// is opt-in behind this selector (ADR 0002) until proven on the hard tier (#131).
     pub driver: Driver,
+    /// Which dual leaving-row (edge-weight) rule the [`Driver::Dual`] loop uses. Defaults to
+    /// [`EdgeWeightMode::DualDantzig`] (the #137 spine behavior); [`EdgeWeightMode::DualSteepestEdge`]
+    /// is the #139 lever. **Ignored by the primal driver** (ADR 0002, behind the dual's own seam).
+    pub edge_weight: EdgeWeightMode,
     /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
     /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
@@ -134,6 +189,7 @@ impl Default for Options {
             optimality_tol: 1e-7,
             max_iters: 1_000_000,
             driver: Driver::Primal,
+            edge_weight: EdgeWeightMode::DualDantzig,
             dual_bland_iters: None,
             presolve: true,
         }
@@ -567,6 +623,17 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
     /// one BTRAN in [`finish`](Self::finish), so the optimal path pays nothing (`dual-phase-1`).
     farkas_seed: Option<(usize, f64)>,
+
+    /// **Dual steepest-edge** reference weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, one per basis **row** `i` (length
+    /// `m`) — the #139 edge norms the [`EdgeWeightMode::DualSteepestEdge`] leaving rule divides by.
+    /// Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig pays nothing. Reset to
+    /// unit at every from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a
+    /// fresh factor has no eta chain for the cheap update to ride — `dual-driver-design`).
+    dse_weight: Vec<f64>,
+    /// Scratch for the DSE column `τ = B⁻¹ρ` (one extra FTRAN per dual pivot), in dual form so the
+    /// FTRAN can take the hyper-sparse path (its `.values` are dense-readable — `0` off the support —
+    /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
+    dse_tau: SparseVec,
     /// True when a mid-solve `refactorize_basis` call returned `false` (the current basis columns
     /// are linearly dependent — the factorization cannot be rebuilt). Set in `refactorize_basis`,
     /// checked at the top of each simplex loop: a singular mid-solve refactorize is an unrecoverable
@@ -599,6 +666,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let m = lp.num_rows();
         let ntot = n + m;
         pricer.reset(ntot);
+
+        // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
+        // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)
+        // carries no DSE state and pays neither the storage nor the extra per-pivot FTRAN.
+        let dse_enabled =
+            opts.driver == Driver::Dual && opts.edge_weight == EdgeWeightMode::DualSteepestEdge;
 
         // Internal cost: minimize. Flip sign for a maximization model.
         let sign = match lp.sense {
@@ -679,6 +752,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             refactorizes: 0,
             xb_resyncs: 0,
             farkas_seed: None,
+            // DSE weights are dual-only and row-indexed; allocate (to unit) only when the dual driver
+            // runs steepest-edge, so Dantzig — primal or dual — pays neither the storage nor the FTRAN.
+            dse_weight: if dse_enabled {
+                vec![1.0; m]
+            } else {
+                Vec::new()
+            },
+            dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
             singular_basis: false,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
@@ -870,6 +951,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
         // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
         self.ratio.reset();
+        // DSE weights are **not** touched here. A refactorize rebuilds the factorization of the *same*
+        // basis `B`, so the absolute norms `wᵢ = ‖B⁻ᵀeᵢ‖²` are unchanged; and DSE's entire drift control
+        // is the per-iteration CHUZR write-back-on-select (validate the chosen row's weight against the
+        // exact `ρᵀρ`, re-choose if it rotted) — HiGHS does **no** weight recompute, ever. So no
+        // recompute at refactorize, no drift-triggered recompute: the lazy write-back is exact and free.
         // #14 safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
         // dual no-entering branch may assess infeasibility against them. Cleared again by the first
         // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
@@ -1198,8 +1284,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Status::IterationLimit;
             }
 
-            // 1. Choose the leaving row: the most primal-infeasible basic variable (taboo rows skipped).
-            let Some((p, leave_at, infeas)) = self.dual_choose_leaving() else {
+            // 1. Choose the leaving row, with the DSE **write-back-on-select** drift control (HiGHS's
+            //    entire DSE drift control — no weight recompute anywhere). Pick the candidate by the
+            //    cheap weight, BTRAN its `e_p` to get the exact `ρᵀρ = ‖B⁻ᵀe_p‖²` (free — it is the
+            //    pivot-row BTRAN), and if the cheap weight had rotted *too small* (so the row looked
+            //    over-attractive), write back the exact weight and re-choose. A collapsed non-pivotal
+            //    weight thus self-corrects exactly when it would wrongly win selection. Under Dantzig the
+            //    validate loop is a single pass (no DSE state). On accept, `ρ` is live in `rho_buf`.
+            //    Taboo rows (#14) are skipped inside `dual_choose_leaving`.
+            let Some((p, leave_at, infeas)) = self.dual_choose_leaving_validated() else {
                 // No leaving candidate. On exact (fresh) data with no taboo masking, that means primal
                 // feasible ⇒ optimal (HiGHS's `row_out == kNoRowChosen ⇒ cleanup ⇒ OPTIMAL`). But if a
                 // taboo masked the only infeasible row(s), or the data may be drifted, we must NOT
@@ -1210,9 +1303,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 }
             };
 
-            // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j (reuse the Devex projection).
+            // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j — projected from the `ρ` the
+            //    accepting BTRAN already left in `rho_buf` (no repeat BTRAN).
             let mut alpha = std::mem::take(&mut self.alpha_buf);
-            self.compute_pivot_row(p, &mut alpha);
+            self.project_pivot_row(&mut alpha);
+
+            // DSE: form the DSE column `τ = B⁻¹ρ` (one extra FTRAN — DSE's whole marginal cost over
+            // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
+            self.dse_form_tau();
 
             // The reduced costs d̄_j feed the dual ratio test; recompute them against the current
             // duals (cheap BTRAN + a per-variable dot, same as phase-2 pricing).
@@ -1237,7 +1335,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             };
 
             // 4. FTRAN the entering column, guard against eta drift, then pivot. `col[p]` is the
-            // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`.
+            // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`. Snapshot the
+            // refactorize count first: if the FTRAN guard (or the post-pivot eta-budget rebuild) rebuilds
+            // the basis, `τ`/ρ become images under the *old* B and must not feed the cheap DSE update.
+            let refac_before = self.refactorizes;
             let col = self.ftran_col(q);
             let col = self.refactorize_if_drifted(q, col);
             if self.singular_basis {
@@ -1248,6 +1349,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Status::Optimal;
             }
             self.notify_pricer(q, leaving, &col);
+            // 5. DSE weight update (the rank-1 Forrest–Goldfarb sweep). The leaving weight `w[p]` was
+            // already CHUZR-validated against the exact `ρᵀρ` at selection, so the recurrence consumes
+            // it directly. If a refactorize fired between forming `τ` and here, the sweep is skipped
+            // (`τ` may be from a drifted factor) — only `w[p]` is set. No-op under Dantzig.
+            if !self.dse_weight.is_empty() {
+                let refactorized = self.refactorizes != refac_before;
+                self.dse_update(p, &col, refactorized);
+            }
             // A pivot changed the basis and added an eta: the factors are no longer fresh, and any
             // taboo earned on the prior basis no longer applies (#14). Both are reset here, the single
             // post-pivot point, so the no-entering branch always sees an accurate `dual_fresh_factors`.
@@ -1344,12 +1453,22 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         Some(Status::IterationLimit)
     }
 
-    /// Choose the leaving basic variable for a dual pivot: the **most primal-infeasible** one
-    /// (Dantzig leaving rule; DSE — infeasibility ÷ edge norm — is a later sub-issue). Returns the
-    /// basis row `p`, the bound it must snap to ([`NonbasicAt::Lower`] if below its lower bound,
-    /// [`NonbasicAt::Upper`] if above its upper), and the **signed** infeasibility `Δ = bound − x_p`
-    /// (how far and which way the leaving variable must move). `None` when every (non-tabooed) basic
-    /// variable is within `feasibility_tol` of its box — primal feasible, so the dual is done.
+    /// Choose the leaving basic variable for a dual pivot. Returns the basis row `p`, the bound it
+    /// must snap to ([`NonbasicAt::Lower`] if below its lower bound, [`NonbasicAt::Upper`] if above its
+    /// upper), and the **signed** infeasibility `Δ = bound − x_p` (how far and which way the leaving
+    /// variable must move). `None` when every (non-tabooed) basic variable is within `feasibility_tol`
+    /// of its box — primal feasible, so the dual is done.
+    ///
+    /// The selection metric depends on [`Options::edge_weight`]:
+    /// - [`EdgeWeightMode::DualDantzig`] — the **most primal-infeasible** row (raw `|Δ|`). Cheap, the
+    ///   #137 spine's rule.
+    /// - [`EdgeWeightMode::DualSteepestEdge`] (#139) — the row maximizing `Δ² / wᵢ`, where
+    ///   `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the reference edge weight: infeasibility **per unit edge norm**, the dual
+    ///   steepest-edge rule. Fewer pivots on the hard tier (`dual-driver-design`). Picking the score as
+    ///   `Δ²/wᵢ` (not `|Δ|/√wᵢ`) keeps the comparison division-and-multiply-only — no per-row `sqrt`.
+    ///
+    /// Both gate a row on its raw violation exceeding `feasibility_tol`, so the candidate set is
+    /// identical; only the tiebreak/preference among infeasible rows differs.
     ///
     /// **#14 safeguard:** rows in [`dual_taboo_rows`](Self::dual_taboo_rows) are skipped — a row whose
     /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
@@ -1357,14 +1476,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
         let feas = self.opts.feasibility_tol;
 
-        // **Bland anti-cycling override** (mirrors the primal [`price`](Self::price) Bland switch).
+        // **Bland anti-cycling override** (#185, mirrors the primal [`price`](Self::price) Bland switch).
         // After many iterations the dual loop is presumed stuck in a degenerate cycle — zero-length
         // dual steps over a near-degenerate vertex, where which *equally valid* factorization the loop
         // runs over decides termination (issue #185). Bland's rule guarantees termination on the dual
         // exactly as on the primal: pick the **lowest-index** infeasible basic variable to leave (and
         // the ratio test breaks its entering tie by lowest index too). Deterministic, order-independent.
+        // Tabooed rows (#14) are still skipped so a Bland pass can't re-pick a spurious-no-entering row.
         if self.dual_bland_active() {
             for i in 0..self.m {
+                if self.dual_taboo_rows[i] {
+                    continue;
+                }
                 let b = self.basis[i];
                 let x = self.x[b];
                 if self.lo[b] - x > feas {
@@ -1377,8 +1500,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             return None;
         }
 
-        let mut worst_row = None;
-        let mut worst_viol = feas; // only consider violations strictly past the tolerance
+        // Normal (non-Bland) selection: Dantzig raw violation, or DSE `Δ²/wᵢ`.
+        let dse = !self.dse_weight.is_empty();
+        let mut best_row = None;
+        let mut best_score = 0.0_f64; // Dantzig: worst raw violation; DSE: worst Δ²/wᵢ
         for i in 0..self.m {
             if self.dual_taboo_rows[i] {
                 continue; // spurious-no-entering row, tabooed this pass (#14)
@@ -1387,16 +1512,138 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             let x = self.x[b];
             let below = self.lo[b] - x; // > 0 ⇒ below lower bound
             let above = x - self.hi[b]; // > 0 ⇒ above upper bound
-            if below > worst_viol {
-                worst_viol = below;
-                worst_row = Some((i, NonbasicAt::Lower, self.lo[b] - x));
-            }
-            if above > worst_viol {
-                worst_viol = above;
-                worst_row = Some((i, NonbasicAt::Upper, self.hi[b] - x));
+            // The (signed) violation past tolerance, and the bound the leaving var snaps to.
+            let (viol, at, delta) = if below > feas {
+                (below, NonbasicAt::Lower, self.lo[b] - x)
+            } else if above > feas {
+                (above, NonbasicAt::Upper, self.hi[b] - x)
+            } else {
+                continue; // within its box past tolerance — not a candidate
+            };
+            // Dantzig scores the raw violation; DSE scores it per unit edge norm (Δ²/wᵢ). The DSE
+            // weight is floored at `DSE_MIN_WEIGHT` on update, so the divide is always well-posed.
+            let score = if dse {
+                viol * viol / self.dse_weight[i]
+            } else {
+                viol
+            };
+            if score > best_score {
+                best_score = score;
+                best_row = Some((i, at, delta));
             }
         }
-        worst_row
+        best_row
+    }
+
+    /// Choose the leaving row **and BTRAN it** (`ρ = B⁻ᵀe_p` left in `rho_buf` for the caller's
+    /// pivot-row projection), applying the DSE **write-back-on-select** drift control. Returns the same
+    /// `(p, at, Δ)` as [`dual_choose_leaving`](Self::dual_choose_leaving); `None` at optimality.
+    ///
+    /// Under [`EdgeWeightMode::DualSteepestEdge`] this is HiGHS's *entire* DSE drift control: pick the
+    /// candidate by the cheap weight, form the exact `‖B⁻ᵀe_p‖² = ρᵀρ` from its BTRAN (free — that BTRAN
+    /// is the pivot row the dual loop needs anyway), and if the cheap weight had rotted to below
+    /// [`DSE_ACCEPT_RATIO`] of the exact (so the row looked over-attractive), **write back** the exact
+    /// weight and **re-choose**. Each write-back strictly raises that row's weight to its exact value,
+    /// so a row is rejected at most once and the loop terminates in `≤ m` re-choices ([`DSE_MAX_RECHOOSE`]
+    /// caps it as a paranoia backstop). The accepted row's `ρ` is the one left in `rho_buf`.
+    ///
+    /// Under [`EdgeWeightMode::DualDantzig`] (no DSE weights) there is nothing to validate, so it is a
+    /// single `dual_choose_leaving` + the one BTRAN the pivot row needs — identical to before.
+    fn dual_choose_leaving_validated(&mut self) -> Option<(usize, NonbasicAt, f64)> {
+        let dse = !self.dse_weight.is_empty();
+        let max_rechoose = DSE_MAX_RECHOOSE_PER_M * self.m as u32;
+        let mut rechoices = 0u32;
+        loop {
+            let (p, at, delta) = self.dual_choose_leaving()?;
+            // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
+            let exact = self.btran_leaving_row(p);
+            if !dse || rechoices >= max_rechoose {
+                return Some((p, at, delta)); // Dantzig, or the backstop — accept this candidate.
+            }
+            // Reject iff the cheap weight rotted *too small* (one-sided: only an under-estimate makes a
+            // row spuriously win Δ²/w). Write back the exact weight and re-choose.
+            if self.dse_weight[p] < DSE_ACCEPT_RATIO * exact {
+                self.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
+                rechoices += 1;
+                continue;
+            }
+            return Some((p, at, delta));
+        }
+    }
+
+    /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
+    /// in `rho_buf` by the accepting [`btran_leaving_row`](Self::btran_leaving_row) — one extra FTRAN,
+    /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight
+    /// `ρᵀρ` is **not** formed here — it was already returned by `btran_leaving_row` for the CHUZR
+    /// validation. No-op under Dantzig (`dse_weight` empty). `dual-driver-design`, the DSE recurrence.
+    fn dse_form_tau(&mut self) {
+        if self.dse_weight.is_empty() {
+            return;
+        }
+        self.basis_fact
+            .ftran_sparse(&self.rho_buf, &mut self.dse_tau);
+    }
+
+    /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
+    /// with leaving row `p`, entering-column FTRAN image `col = â_q = B⁻¹a_q` (so `α_p = col[p]` is the
+    /// pivot), and whether a refactorize fired since `τ` was formed. The leaving weight `w[p]` going in
+    /// is already CHUZR-validated against the exact `ρᵀρ` (see [`dse_update`](Self::dse_update)).
+    ///
+    /// The rank-1 Forrest–Goldfarb sweep over the rows where `â_q` is nonzero:
+    /// ```text
+    /// γ_new  = w[p] / α_p²;   Kai = −2 / α_p
+    /// for i ≠ p with α_i ≠ 0:  w[i] += α_i·(γ_new·α_i + Kai·τ[i]);  w[i] = max(DSE_MIN_WEIGHT, w[i])
+    /// w[p] = max(γ_new, DSE_MIN_WEIGHT)       # the NEW row-p weight (new-basis ‖B̄⁻ᵀe_p‖²)
+    /// ```
+    /// `τ = B⁻¹ρ` was cached in `dse_tau` by the capture.
+    ///
+    /// **Input weight is already validated by CHUZR.** With the write-back-on-select drift control, the
+    /// leaving row's `w[p]` was validated against the exact `ρᵀρ` *before* this pivot was accepted (and
+    /// written back to the exact value if it had rotted). So the recurrence consumes `w[p]` directly —
+    /// no post-pivot honest check, no failure counting, no recompute. This is HiGHS's mechanism: the
+    /// only weight validation is at selection time.
+    ///
+    /// **Refactorize guard:** a refactorize rebuilds the *factorization* of the **same** basis `B`, so
+    /// `τ` (formed from `ρ` against the pre-refactorize factor) is the same vector mathematically — but
+    /// it came from a *drifted* factor (drift is why the refactorize fired), so it may be inaccurate.
+    /// Rather than feed a possibly-noisy `τ` into the rank-1 sweep over **all** rows, skip the sweep and
+    /// set only the pivotal row's new weight `w[p] = w[p] / α_p²` (the same `γ_new` the sweep would have
+    /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
+    /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
+    fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
+        let alpha_p = col[p];
+        let w_p_in = self.dse_weight[p]; // already CHUZR-validated against the exact ρᵀρ
+        // A near-zero pivot would have refactorized in `apply_step`; guard anyway so the recurrence is
+        // always well-posed.
+        if refactorized || alpha_p == 0.0 {
+            let gamma_new = if alpha_p == 0.0 {
+                w_p_in
+            } else {
+                w_p_in / (alpha_p * alpha_p)
+            };
+            self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+            return;
+        }
+
+        let gamma_new = w_p_in / (alpha_p * alpha_p);
+        let kai = -2.0 / alpha_p;
+        let tau = &self.dse_tau.values; // dense-readable, 0 off τ's support
+        for (i, &alpha_i) in col.iter().enumerate() {
+            if alpha_i == 0.0 || i == p {
+                continue; // p is set below; skip dead rows (hyper-sparse-friendly)
+            }
+            // The new weight is `β̄ᵢ = wᵢ − 2(αᵢ/αₚ)τᵢ + (αᵢ/αₚ)²·wₚ`, and by the orthogonal
+            // decomposition of `B̄⁻ᵀeᵢ` it is **always** `≥ (αᵢ/αₚ)²·wₚ` (a same-basis bound — no base
+            // mixing). That quadratic term is exactly `gamma_new·αᵢ²` (since `γ_new = wₚ/αₚ²`). When the
+            // `−2(αᵢ/αₚ)τᵢ` cancellation rounds the sum below that floor (the ratchet that rots
+            // non-pivotal weights on our noisier solves), clamp up to it instead of the tiny hard floor —
+            // slows the rot that misprices the leaving choice on ill-conditioned instances (`greenbea`).
+            let quad = gamma_new * alpha_i * alpha_i; // (αᵢ/αₚ)²·wₚ, the rigorous lower bound
+            let w = self.dse_weight[i] + alpha_i * kai * tau[i] + quad;
+            self.dse_weight[i] = w.max(quad).max(DSE_MIN_WEIGHT);
+        }
+        // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
+        self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
     }
 
     /// Whether the dual loop should use **Bland's anti-cycling rule** — the same trigger shape as the
@@ -1554,11 +1801,33 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// pay (the [`DENSITY_DEN`] switch; `25fv47`), the phase-1 guarded column sweep runs instead
     /// — same bits either way. `α` is zeroed in `O(touched)` from the previous scatter's record.
     fn compute_pivot_row(&mut self, row: usize, alpha: &mut [f64]) {
-        // BTRAN solves Bᵀ ρ = e_row — a single-nonzero (hyper-sparse) RHS.
+        // BTRAN solves Bᵀ ρ = e_row — a single-nonzero (hyper-sparse) RHS — leaving ρ in `rho_buf`.
+        self.btran_leaving_row(row);
+        self.project_pivot_row(alpha);
+    }
+
+    /// BTRAN the leaving row's unit RHS `e_row` into `rho_buf` (`ρ = B⁻ᵀe_row`, the pivotal row of
+    /// `B⁻¹`) and return the **exact** DSE weight `ρᵀρ = ‖B⁻ᵀe_row‖²`. This is the cheap half of
+    /// [`compute_pivot_row`](Self::compute_pivot_row) — used on its own by the CHUZR write-back-on-select
+    /// validation, which needs the exact weight of a *candidate* leaving row without the (more
+    /// expensive) full pivot-row projection. The accepted candidate reuses the `ρ` left in `rho_buf`
+    /// for [`project_pivot_row`](Self::project_pivot_row), so no BTRAN is repeated.
+    fn btran_leaving_row(&mut self, row: usize) -> f64 {
         self.e_buf.clear();
         self.e_buf.push(row, 1.0);
         self.basis_fact.btran_sparse(&self.e_buf, &mut self.rho_buf);
+        let rho = &self.rho_buf.values;
+        let mut rho_sq = 0.0;
+        for &i in &self.rho_buf.index {
+            let r = rho[i as usize];
+            rho_sq += r * r;
+        }
+        rho_sq
+    }
 
+    /// Project the pivotal row `α_j = ρᵀ a_j` for the `ρ` currently in `rho_buf` (from a prior
+    /// [`btran_leaving_row`](Self::btran_leaving_row)) into `alpha`. The expensive half of the pivot row.
+    fn project_pivot_row(&mut self, alpha: &mut [f64]) {
         let rho = &self.rho_buf.values;
         let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
         match &self.row_view {
