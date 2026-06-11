@@ -1,0 +1,522 @@
+//! **Presolve round-trip correctness gate** — the safety prerequisite for wiring
+//! presolve DEFAULT-ON (#27/#15).
+//!
+//! The contract ([[presolve]]: "must be reversible … must preserve correctness",
+//! REQ-CORRECT-01/02): for *every* model, `presolve → solve(reduced) → postsolve`
+//! must reach the **same observable outcome** as a plain, no-presolve solve of the
+//! original. Enabling presolve by default must change *speed*, never the *answer*.
+//!
+//! Unlike the hand-known-optimum cases in `presolve.rs` and the random fuzz in
+//! `presolve_property.rs` (which only exercises feasible-bounded LPs ⇒ always
+//! `Optimal`), this gate is a **parametrized roster keyed off the RAW solve as the
+//! oracle** — so it needs no hardcoded optima and systematically spans all three
+//! outcome classes the default flip must preserve:
+//!
+//! * **Optimal** — raw `Optimal` ⇒ via-presolve `Optimal`, **same objective**
+//!   (`OPT_TOL`), and the postsolved `x` is feasible + objective-consistent in the
+//!   **original** variable space (the load-bearing reversibility check).
+//! * **Infeasible** — raw `Infeasible` ⇒ via-presolve proves it: either presolve
+//!   itself returns [`PresolveStatus::Infeasible`] (proved without a solve), **or**
+//!   the reduced model solves `Infeasible`. Never a bogus optimum (REQ-CORRECT-04).
+//! * **Unbounded** — raw `Unbounded` ⇒ via-presolve `Unbounded` (presolve keeps the
+//!   open direction; the reduced model is still unbounded). Never parked at a finite
+//!   point.
+//!
+//! The roster reuses the **#219 adversarial fixtures** (Beale cycling, the
+//! highly-degenerate assignment, the #33 ill-conditioned Vandermonde, free columns,
+//! equality-heavy systems, the infeasible/unbounded cases) plus the known-optima
+//! Netlib instances and the hard tier — the exact places a *reduction* could quietly
+//! corrupt the answer. Asserts only the observable outcome (status / objective /
+//! original-space feasibility), never which reductions fired, in what order, or
+//! which optimal vertex the reduced solve lands on (REQ-CORRECT-05).
+//!
+//! Once #27 wires presolve into `solve()` itself, this gate gains a third leg
+//! (`solve()` default-on == explicit round-trip == no-presolve solve); until then it
+//! drives the public presolve API explicitly, exactly as #27 will internally.
+
+mod common;
+
+use common::{
+    OPT_TOL, assert_close, assert_feasible_and_consistent, assert_feasible_and_consistent_rel,
+    fixture,
+};
+use lp_einheit::model::{Lp, Sense};
+use lp_einheit::mps::parse_mps;
+use lp_einheit::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use lp_einheit::simplex::{Options, solve};
+use lp_einheit::solution::{Solution, Status};
+
+const INF: f64 = f64::INFINITY;
+const NEG_INF: f64 = f64::NEG_INFINITY;
+
+/// How tightly the postsolved point's feasibility is judged in the **original**
+/// variable space: an absolute band for well-scaled rows, a magnitude-relative band
+/// for the large-magnitude / ill-conditioned fixtures (the #33 Vandermonde reaches
+/// row activities `~6700`, where a flat `1e-6` would itself reject a feasible point).
+#[derive(Clone, Copy)]
+enum FeasBand {
+    Absolute,
+    Relative,
+}
+
+/// The result the round trip must reproduce, derived from the **raw** solve so no
+/// optimum is hardcoded. `Optimal` carries the feasibility band to use on the
+/// postsolved point; the proof statuses carry none (no primal point to check).
+#[derive(Clone, Copy)]
+enum Expect {
+    /// Raw solve was `Optimal`; via-presolve must match its objective and land a
+    /// feasible original-space point under the given band.
+    Optimal(FeasBand),
+    /// Raw solve proved `Infeasible`; via-presolve must prove it too (presolve-
+    /// infeasible OR reduced-solve-infeasible).
+    Infeasible,
+    /// Raw solve proved `Unbounded`; via-presolve must stay unbounded.
+    Unbounded,
+}
+
+/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into
+/// CSC — the same shape the other `solve()`-level test binaries use, so the fixtures
+/// read as LP math rather than CSC plumbing.
+fn build(
+    sense: Sense,
+    obj: &[f64],
+    col_bounds: &[(f64, f64)],
+    rows: &[(Vec<f64>, f64, f64)],
+) -> Lp {
+    let n = obj.len();
+    let m = rows.len();
+    let mut col_ptr = vec![0usize; n + 1];
+    let mut row_idx = Vec::new();
+    let mut val = Vec::new();
+    for j in 0..n {
+        for (i, (coeffs, _, _)) in rows.iter().enumerate() {
+            assert_eq!(coeffs.len(), n, "row {i} width mismatch");
+            if coeffs[j] != 0.0 {
+                row_idx.push(i);
+                val.push(coeffs[j]);
+            }
+        }
+        col_ptr[j + 1] = row_idx.len();
+    }
+    Lp {
+        name: "presolve-roundtrip".into(),
+        sense,
+        obj: obj.to_vec(),
+        obj_offset: 0.0,
+        col_ptr,
+        row_idx,
+        val,
+        col_lower: col_bounds.iter().map(|b| b.0).collect(),
+        col_upper: col_bounds.iter().map(|b| b.1).collect(),
+        row_lower: rows.iter().map(|r| r.1).collect(),
+        row_upper: rows.iter().map(|r| r.2).collect(),
+        col_names: (0..n).map(|j| format!("x{j}")).collect(),
+        row_names: (0..m).map(|i| format!("c{i}")).collect(),
+    }
+}
+
+/// Outcome of a presolve+postsolve round trip on `lp`: the presolve verdict and,
+/// when the model was `Reduced`, the **postsolved** solution rebuilt in the original
+/// variable space (`status`/`objective` from the reduced solve, `x` lifted back
+/// through the reduction log).
+struct ViaPresolve {
+    presolve_status: PresolveStatus,
+    /// Present iff `presolve_status == Reduced`.
+    solution: Option<Solution>,
+}
+
+/// Run `presolve → solve(reduced) → postsolve` and return the verdict. When presolve
+/// proves infeasibility it short-circuits with no solve (matching what #27 will do
+/// internally); otherwise the reduced model is solved and the primal point lifted
+/// back to the original space. The reduced objective already carries the original
+/// optimum (fixed columns' contribution is folded into `obj_offset`), so it passes
+/// through unchanged.
+fn via_presolve(lp: &Lp) -> ViaPresolve {
+    let res = DefaultPresolve.presolve(lp);
+    match res.status {
+        PresolveStatus::Infeasible => ViaPresolve {
+            presolve_status: PresolveStatus::Infeasible,
+            solution: None,
+        },
+        PresolveStatus::Reduced => {
+            // n/m/nnz must never grow — a "reduction" that enlarges the model is a bug
+            // regardless of the answer it lands.
+            assert!(res.model.num_cols() <= lp.num_cols(), "presolve grew n");
+            assert!(res.model.num_rows() <= lp.num_rows(), "presolve grew m");
+            assert!(res.model.nnz() <= lp.nnz(), "presolve grew nnz");
+
+            let reduced = solve(&res.model, &Options::default());
+            let x = res.reductions.postsolve(&reduced.x);
+            assert_eq!(
+                x.len(),
+                lp.num_cols(),
+                "postsolve must restore the full original width",
+            );
+            ViaPresolve {
+                presolve_status: PresolveStatus::Reduced,
+                solution: Some(Solution {
+                    status: reduced.status,
+                    objective: reduced.objective,
+                    x,
+                    iters: reduced.iters,
+                    residual_refactorizes: reduced.residual_refactorizes,
+                    eta_budget_refactorizes: reduced.eta_budget_refactorizes,
+                    refactorizes: reduced.refactorizes,
+                    xb_resyncs: reduced.xb_resyncs,
+                    farkas_ray: reduced.farkas_ray,
+                }),
+            }
+        }
+    }
+}
+
+/// The core gate: raw-solve `lp` as the oracle, then assert the presolve round trip
+/// reproduces that observable outcome. `expect` records which class the raw solve is
+/// supposed to fall in — asserted against the raw solve first, so a fixture that is
+/// mislabelled (or a solver that regresses the *oracle*) fails loudly rather than
+/// silently weakening the gate.
+#[track_caller]
+fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
+    let raw = solve(lp, &Options::default());
+    let via = via_presolve(lp);
+
+    match expect {
+        Expect::Optimal(band) => {
+            assert_eq!(
+                raw.status,
+                Status::Optimal,
+                "{name}: oracle (raw solve) must be Optimal for an Optimal-class fixture",
+            );
+            let sol = via
+                .solution
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: Optimal model must not be presolve-infeasible"));
+            assert_eq!(
+                sol.status,
+                Status::Optimal,
+                "{name}: reduced model must also solve Optimal",
+            );
+            // Same optimum — the reduction is invisible to the answer.
+            assert_close(
+                sol.objective,
+                raw.objective,
+                OPT_TOL,
+                &format!("{name}: via-presolve objective vs raw solve"),
+            );
+            // The postsolved point is feasible + objective-consistent in the ORIGINAL
+            // space — the reversibility check that a wrong fold/restore breaks.
+            match band {
+                FeasBand::Absolute => assert_feasible_and_consistent(lp, sol),
+                FeasBand::Relative => assert_feasible_and_consistent_rel(lp, sol),
+            }
+        }
+        Expect::Infeasible => {
+            assert_eq!(
+                raw.status,
+                Status::Infeasible,
+                "{name}: oracle (raw solve) must be Infeasible for an Infeasible-class fixture",
+            );
+            // Either arm is a valid proof: presolve proved it directly, OR the reduced
+            // model solves Infeasible. Never a bogus optimum (REQ-CORRECT-04).
+            let proved_infeasible = match (&via.presolve_status, &via.solution) {
+                (PresolveStatus::Infeasible, _) => true,
+                (PresolveStatus::Reduced, Some(sol)) => sol.status == Status::Infeasible,
+                (PresolveStatus::Reduced, None) => unreachable!("Reduced ⇒ a solution"),
+            };
+            assert!(
+                proved_infeasible,
+                "{name}: raw solve is Infeasible but the presolve round trip did not prove it \
+                 (presolve_status = {:?}, reduced status = {:?}) — presolve must NEVER turn an \
+                 infeasible model into an optimum",
+                via.presolve_status,
+                via.solution.as_ref().map(|s| s.status),
+            );
+        }
+        Expect::Unbounded => {
+            assert_eq!(
+                raw.status,
+                Status::Unbounded,
+                "{name}: oracle (raw solve) must be Unbounded for an Unbounded-class fixture",
+            );
+            // An unbounded model is feasible, so presolve cannot prove it infeasible;
+            // it must reduce and the reduced model must stay unbounded.
+            let sol = via.solution.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "{name}: an unbounded (hence feasible) model must not be presolve-infeasible"
+                )
+            });
+            assert_eq!(
+                sol.status,
+                Status::Unbounded,
+                "{name}: reduced model must stay Unbounded, not be parked at a finite point",
+            );
+        }
+    }
+}
+
+// --- The fast-tier roster: adversarial (#219) + known-optima, all three classes. ---
+
+/// The highly-degenerate 3×3 assignment fixture (diagonal optimum) — many degenerate
+/// pivots, so a reduction that perturbs the basis path surfaces here.
+fn assignment_fixture() -> Lp {
+    let n = 9;
+    let cost = vec![1.0, 9.0, 9.0, 9.0, 1.0, 9.0, 9.0, 9.0, 1.0];
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
+    for i in 0..3 {
+        let mut r = vec![0.0; n];
+        for j in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0));
+    }
+    for j in 0..3 {
+        let mut r = vec![0.0; n];
+        for i in 0..3 {
+            r[i * 3 + j] = 1.0;
+        }
+        rows.push((r, 1.0, 1.0));
+    }
+    build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows)
+}
+
+/// The #33 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10) — postsolve
+/// feasibility must be judged on the **relative** band here.
+fn vandermonde_fixture() -> Lp {
+    let m = 12usize;
+    let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
+    for &node in &nodes {
+        let mut coeffs = vec![0.0; m];
+        let mut b = 0.0;
+        for (j, c) in coeffs.iter_mut().enumerate() {
+            let a = node.powi(j as i32);
+            *c = a;
+            b += a;
+        }
+        rows.push((coeffs, b, b));
+    }
+    build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows)
+}
+
+/// Every fast-tier fixture as `(name, Lp, Expect)`. The `Expect` is the class the raw
+/// solve must fall in (asserted as the oracle inside [`assert_roundtrip_preserves`]),
+/// so the table also documents what each fixture exercises.
+fn fast_roster() -> Vec<(&'static str, Lp, Expect)> {
+    vec![
+        // --- Optimal class (adversarial #219 fixtures) ---
+        // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free).
+        (
+            "free_var_finite",
+            build(
+                Sense::Minimize,
+                &[0.0, 1.0],
+                &[(NEG_INF, 1.0), (NEG_INF, INF)],
+                &[(vec![1.0, 1.0], 4.0, 4.0)],
+            ),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // Free variable settling negative (min x+y s.t. x−y=2, 0≤x≤5, y free).
+        (
+            "free_var_negative",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, 5.0), (NEG_INF, INF)],
+                &[(vec![1.0, -1.0], 2.0, 2.0)],
+            ),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // Unique equality system (x+y=3, x−y=1) → x=2,y=1.
+        (
+            "unique_equality",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(NEG_INF, INF), (NEG_INF, INF)],
+                &[(vec![1.0, 1.0], 3.0, 3.0), (vec![1.0, -1.0], 1.0, 1.0)],
+            ),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // Chained equality system (Leontief-style) — phase-1-heavy.
+        (
+            "chained_equality",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0, 1.0, 1.0],
+                &[(NEG_INF, INF); 4],
+                &[
+                    (vec![1.0, 0.0, 0.0, 0.0], 1.0, 1.0),
+                    (vec![1.0, 1.0, 0.0, 0.0], 3.0, 3.0),
+                    (vec![0.0, 1.0, 1.0, 0.0], 4.0, 4.0),
+                    (vec![0.0, 0.0, 1.0, 1.0], 5.0, 5.0),
+                ],
+            ),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // Beale's cycling example — the reduction must not break anti-cycling.
+        (
+            "beale_cycling",
+            build(
+                Sense::Minimize,
+                &[-0.75, 150.0, -0.02, 6.0],
+                &[(0.0, INF), (0.0, INF), (0.0, 1.0), (0.0, INF)],
+                &[
+                    (vec![0.25, -60.0, -0.04, 9.0], NEG_INF, 0.0),
+                    (vec![0.5, -90.0, -0.02, 3.0], NEG_INF, 0.0),
+                ],
+            ),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // Highly-degenerate 3×3 assignment.
+        (
+            "degenerate_assignment",
+            assignment_fixture(),
+            Expect::Optimal(FeasBand::Absolute),
+        ),
+        // #33 ill-conditioned Vandermonde (κ ≈ 1e10) — relative feasibility band.
+        (
+            "vandermonde_ill_conditioned",
+            vandermonde_fixture(),
+            Expect::Optimal(FeasBand::Relative),
+        ),
+        // --- Infeasible class ---
+        // Inconsistent equalities (x+y=1, x+y=2) — presolve may prove this directly.
+        (
+            "inconsistent_equalities",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, INF), (0.0, INF)],
+                &[(vec![1.0, 1.0], 1.0, 1.0), (vec![1.0, 1.0], 2.0, 2.0)],
+            ),
+            Expect::Infeasible,
+        ),
+        // Large-magnitude infeasibility on a 1e6 row (x0=5 required, capped at 2).
+        (
+            "large_magnitude_infeasible",
+            build(
+                Sense::Minimize,
+                &[1.0, 1.0],
+                &[(0.0, 2.0), (0.0, 2.0)],
+                &[(vec![1e6, 0.0], 5e6, 5e6), (vec![0.0, 1.0], 1.0, 1.0)],
+            ),
+            Expect::Infeasible,
+        ),
+        // A singleton row that contradicts the column box (x≥5, x≤1) — presolve proves
+        // it directly (empties the variable), exercising the PresolveInfeasible arm.
+        (
+            "contradictory_singleton",
+            build(
+                Sense::Minimize,
+                &[1.0],
+                &[(0.0, 1.0)],
+                &[(vec![1.0], 5.0, INF)],
+            ),
+            Expect::Infeasible,
+        ),
+        // --- Unbounded class ---
+        // Free unbounded direction (min −y s.t. x−y=0, both free) → y→+∞.
+        (
+            "free_unbounded",
+            build(
+                Sense::Minimize,
+                &[0.0, -1.0],
+                &[(NEG_INF, INF), (NEG_INF, INF)],
+                &[(vec![1.0, -1.0], 0.0, 0.0)],
+            ),
+            Expect::Unbounded,
+        ),
+        // A bounded-below-only variable with an improving direction → Unbounded.
+        // max x  s.t.  x − y ≤ 1,  x,y ≥ 0  (y absorbs any x, so x → +∞).
+        (
+            "halfline_unbounded",
+            build(
+                Sense::Maximize,
+                &[1.0, 0.0],
+                &[(0.0, INF), (0.0, INF)],
+                &[(vec![1.0, -1.0], NEG_INF, 1.0)],
+            ),
+            Expect::Unbounded,
+        ),
+    ]
+}
+
+/// **The gate, fast tier.** Every adversarial + small fixture: the presolve round
+/// trip reproduces the raw solve's observable outcome across all three classes.
+#[test]
+fn roundtrip_preserves_outcome_fast_tier() {
+    for (name, lp, expect) in fast_roster() {
+        assert_roundtrip_preserves(name, &lp, expect);
+    }
+}
+
+// --- Known-optima Netlib (fast: afiro / adlittle) ---
+
+/// afiro through presolve+postsolve reaches the same optimum as the raw solve and is
+/// feasible in the original space.
+#[test]
+fn roundtrip_preserves_afiro() {
+    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
+    assert_roundtrip_preserves("afiro", &lp, Expect::Optimal(FeasBand::Absolute));
+}
+
+/// adlittle through presolve+postsolve reaches the same optimum as the raw solve.
+#[test]
+fn roundtrip_preserves_adlittle() {
+    let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
+    assert_roundtrip_preserves("adlittle", &lp, Expect::Optimal(FeasBand::Relative));
+}
+
+// --- Robustness: an already-minimal model still round-trips. ---
+
+/// A model presolve cannot reduce (no fixed columns, no singleton/empty rows, no
+/// tightenable bounds) must still presolve without error and round-trip exactly —
+/// the no-op path of the contract. `min x+y s.t. x+y ≥ 1, both free above 0`: a dense
+/// two-sided row over two genuinely-needed variables.
+#[test]
+fn roundtrip_handles_irreducible_model() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, INF), (0.0, INF)],
+        &[(vec![1.0, 1.0], 1.0, INF)],
+    );
+    // The raw solve is the oracle; the round trip must match it even when presolve
+    // changes nothing.
+    assert_roundtrip_preserves(
+        "irreducible_min_sum",
+        &lp,
+        Expect::Optimal(FeasBand::Absolute),
+    );
+}
+
+// --- Hard tier (slow: minutes in a debug build) — behind `#[ignore]` like the other
+//     hard-tier solves. Run with `--run-ignored all` to validate postsolve on the big
+//     ill-conditioned Netlib instances the factor-2 work actually races on. ---
+
+/// 25fv47 (hard tier) round-trips: the reduced solve reaches the same optimum as the
+/// raw solve, feasible in the original space. Large + ill-conditioned, so the
+/// relative band.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate postsolve"]
+fn roundtrip_preserves_fv47() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    assert_roundtrip_preserves("25fv47", &lp, Expect::Optimal(FeasBand::Relative));
+}
+
+/// 80bau3b (hard tier) round-trips against the raw solve.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate postsolve"]
+fn roundtrip_preserves_80bau3b() {
+    let lp = parse_mps(&fixture("80bau3b.mps")).expect("80bau3b.mps must parse");
+    assert_roundtrip_preserves("80bau3b", &lp, Expect::Optimal(FeasBand::Relative));
+}
+
+/// greenbea (hard tier, the worst broad-9 instance) round-trips against the raw
+/// solve — the large-magnitude optimum (≈ −7.26e7) makes the relative band mandatory.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate postsolve"]
+fn roundtrip_preserves_greenbea() {
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+    assert_roundtrip_preserves("greenbea", &lp, Expect::Optimal(FeasBand::Relative));
+}
