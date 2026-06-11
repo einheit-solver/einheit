@@ -2,25 +2,30 @@
 //! presolve DEFAULT-ON (#27/#15).
 //!
 //! The contract ([[presolve]]: "must be reversible … must preserve correctness",
-//! REQ-CORRECT-01/02): for *every* model, `presolve → solve(reduced) → postsolve`
-//! must reach the **same observable outcome** as a plain, no-presolve solve of the
-//! original. Enabling presolve by default must change *speed*, never the *answer*.
+//! REQ-CORRECT-01/02): for *every* model, presolve must reach the **same observable
+//! outcome** as a plain, no-presolve solve of the original. Enabling presolve by
+//! default (#27) must change *speed*, never the *answer*. This gate proves it on
+//! **three independent paths** that must agree:
 //!
-//! Unlike the hand-known-optimum cases in `presolve.rs` and the random fuzz in
-//! `presolve_property.rs` (which only exercises feasible-bounded LPs ⇒ always
-//! `Optimal`), this gate is a **parametrized roster keyed off the RAW solve as the
-//! oracle** — so it needs no hardcoded optima and systematically spans all three
-//! outcome classes the default flip must preserve:
+//! 1. **no-presolve solve** (`presolve: false`) — the baseline oracle.
+//! 2. **explicit round trip** — `presolve → solve(reduced) → postsolve` via the public
+//!    API: the reversible-reduction path.
+//! 3. **default-on `solve()`** (`Options::default()`, presolve ON after #27) — the
+//!    production path, which does (1)+(2) internally and returns an original-space
+//!    answer.
 //!
-//! * **Optimal** — raw `Optimal` ⇒ via-presolve `Optimal`, **same objective**
-//!   (`OPT_TOL`), and the postsolved `x` is feasible + objective-consistent in the
-//!   **original** variable space (the load-bearing reversibility check).
-//! * **Infeasible** — raw `Infeasible` ⇒ via-presolve proves it: either presolve
-//!   itself returns [`PresolveStatus::Infeasible`] (proved without a solve), **or**
-//!   the reduced model solves `Infeasible`. Never a bogus optimum (REQ-CORRECT-04).
-//! * **Unbounded** — raw `Unbounded` ⇒ via-presolve `Unbounded` (presolve keeps the
-//!   open direction; the reduced model is still unbounded). Never parked at a finite
-//!   point.
+//! Keyed off the **no-presolve oracle** so it needs no hardcoded optima, systematically
+//! spanning the three outcome classes the default flip must preserve:
+//!
+//! * **Optimal** — oracle `Optimal` ⇒ both presolve paths `Optimal`, **same objective**
+//!   (`OPT_TOL`), and a feasible + objective-consistent point in the **original**
+//!   variable space (the load-bearing reversibility check).
+//! * **Infeasible** — oracle `Infeasible` ⇒ presolve proves it: either presolve returns
+//!   [`PresolveStatus::Infeasible`] (no solve), **or** the reduced model solves
+//!   `Infeasible`; default-on `solve()` reports `Infeasible`. Never a bogus optimum
+//!   (REQ-CORRECT-04).
+//! * **Unbounded** — oracle `Unbounded` ⇒ both presolve paths stay `Unbounded` (presolve
+//!   keeps the open direction). Never parked at a finite point.
 //!
 //! The roster reuses the **#219 adversarial fixtures** (Beale cycling, the
 //! highly-degenerate assignment, the #33 ill-conditioned Vandermonde, free columns,
@@ -29,10 +34,6 @@
 //! corrupt the answer. Asserts only the observable outcome (status / objective /
 //! original-space feasibility), never which reductions fired, in what order, or
 //! which optimal vertex the reduced solve lands on (REQ-CORRECT-05).
-//!
-//! Once #27 wires presolve into `solve()` itself, this gate gains a third leg
-//! (`solve()` default-on == explicit round-trip == no-presolve solve); until then it
-//! drives the public presolve API explicitly, exactly as #27 will internally.
 
 mod common;
 
@@ -72,6 +73,28 @@ enum Expect {
     Infeasible,
     /// Raw solve proved `Unbounded`; via-presolve must stay unbounded.
     Unbounded,
+}
+
+/// Solve with presolve **off** — the true no-presolve baseline (the oracle). Since
+/// #27 made `Options::default()` presolve by default, the gate must pin it off
+/// explicitly here; otherwise the "raw" oracle would itself presolve and the gate
+/// would compare presolve against presolve, silently losing its baseline.
+fn no_presolve_solve(lp: &Lp) -> Solution {
+    solve(
+        lp,
+        &Options {
+            presolve: false,
+            ..Options::default()
+        },
+    )
+}
+
+/// Solve through the **default** path — presolve **on** (`Options::default()` after
+/// #27). `solve()` runs presolve → solve(reduced) → postsolve internally and returns
+/// a [`Solution`] in the **original** variable space (objective re-reported on the
+/// original model). This is the production path the third leg cross-checks.
+fn default_on_solve(lp: &Lp) -> Solution {
+    solve(lp, &Options::default())
 }
 
 /// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into
@@ -145,7 +168,10 @@ fn via_presolve(lp: &Lp) -> ViaPresolve {
             assert!(res.model.num_rows() <= lp.num_rows(), "presolve grew m");
             assert!(res.model.nnz() <= lp.nnz(), "presolve grew nnz");
 
-            let reduced = solve(&res.model, &Options::default());
+            // Solve the *already-reduced* model with presolve OFF: this leg isolates a
+            // single explicit presolve pass, so a second internal (default-on) presolve
+            // would double-reduce and muddy what is under test.
+            let reduced = no_presolve_solve(&res.model);
             let x = res.reductions.postsolve(&reduced.x);
             assert_eq!(
                 x.len(),
@@ -170,22 +196,32 @@ fn via_presolve(lp: &Lp) -> ViaPresolve {
     }
 }
 
-/// The core gate: raw-solve `lp` as the oracle, then assert the presolve round trip
-/// reproduces that observable outcome. `expect` records which class the raw solve is
-/// supposed to fall in — asserted against the raw solve first, so a fixture that is
-/// mislabelled (or a solver that regresses the *oracle*) fails loudly rather than
-/// silently weakening the gate.
+/// The core gate. Three independent paths must agree on the observable outcome:
+///
+/// 1. **`raw`** — `no_presolve_solve` (presolve OFF): the baseline oracle, the answer
+///    the model has irrespective of any reduction.
+/// 2. **`via`** — explicit `presolve → solve(reduced) → postsolve` through the public
+///    API (`via_presolve`): the reversible-reduction round trip.
+/// 3. **`default_on`** — the production `solve()` with presolve ON (`Options::default()`
+///    after #27), which does (1)+(2) internally and returns an original-space answer.
+///
+/// `expect` records which class `raw` must fall in — asserted first, so a mislabelled
+/// fixture (or a regressed *oracle*) fails loudly instead of silently weakening the
+/// gate. Then `via` and `default_on` are each checked to reproduce that outcome:
+/// status + objective for every class, plus original-space feasibility on the Optimal
+/// point. Objective/status only — never which optimal vertex (REQ-CORRECT-05).
 #[track_caller]
 fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
-    let raw = solve(lp, &Options::default());
+    let raw = no_presolve_solve(lp);
     let via = via_presolve(lp);
+    let default_on = default_on_solve(lp);
 
     match expect {
         Expect::Optimal(band) => {
             assert_eq!(
                 raw.status,
                 Status::Optimal,
-                "{name}: oracle (raw solve) must be Optimal for an Optimal-class fixture",
+                "{name}: oracle (no-presolve solve) must be Optimal for an Optimal-class fixture",
             );
             let sol = via
                 .solution
@@ -201,7 +237,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
                 sol.objective,
                 raw.objective,
                 OPT_TOL,
-                &format!("{name}: via-presolve objective vs raw solve"),
+                &format!("{name}: via-presolve objective vs no-presolve oracle"),
             );
             // The postsolved point is feasible + objective-consistent in the ORIGINAL
             // space — the reversibility check that a wrong fold/restore breaks.
@@ -209,12 +245,30 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
                 FeasBand::Absolute => assert_feasible_and_consistent(lp, sol),
                 FeasBand::Relative => assert_feasible_and_consistent_rel(lp, sol),
             }
+            // Third leg: the production default-on path agrees with both — same status,
+            // same optimum, and a feasible original-space point (it postsolves
+            // internally). This is what wiring presolve default-on (#27) must guarantee.
+            assert_eq!(
+                default_on.status,
+                Status::Optimal,
+                "{name}: default-on solve() must be Optimal too",
+            );
+            assert_close(
+                default_on.objective,
+                raw.objective,
+                OPT_TOL,
+                &format!("{name}: default-on solve() objective vs no-presolve oracle"),
+            );
+            match band {
+                FeasBand::Absolute => assert_feasible_and_consistent(lp, &default_on),
+                FeasBand::Relative => assert_feasible_and_consistent_rel(lp, &default_on),
+            }
         }
         Expect::Infeasible => {
             assert_eq!(
                 raw.status,
                 Status::Infeasible,
-                "{name}: oracle (raw solve) must be Infeasible for an Infeasible-class fixture",
+                "{name}: oracle (no-presolve solve) must be Infeasible for an Infeasible-class fixture",
             );
             // Either arm is a valid proof: presolve proved it directly, OR the reduced
             // model solves Infeasible. Never a bogus optimum (REQ-CORRECT-04).
@@ -231,12 +285,20 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
                 via.presolve_status,
                 via.solution.as_ref().map(|s| s.status),
             );
+            // Third leg: the default-on path must report Infeasible too (whether presolve
+            // proved it structurally or the reduced solve did). A bogus Optimal/Unbounded
+            // here would mean default-on presolve changed the answer (REQ-CORRECT-04).
+            assert_eq!(
+                default_on.status,
+                Status::Infeasible,
+                "{name}: default-on solve() must report Infeasible, not a bogus optimum",
+            );
         }
         Expect::Unbounded => {
             assert_eq!(
                 raw.status,
                 Status::Unbounded,
-                "{name}: oracle (raw solve) must be Unbounded for an Unbounded-class fixture",
+                "{name}: oracle (no-presolve solve) must be Unbounded for an Unbounded-class fixture",
             );
             // An unbounded model is feasible, so presolve cannot prove it infeasible;
             // it must reduce and the reduced model must stay unbounded.
@@ -249,6 +311,12 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
                 sol.status,
                 Status::Unbounded,
                 "{name}: reduced model must stay Unbounded, not be parked at a finite point",
+            );
+            // Third leg: the default-on path must stay Unbounded, never a false optimum.
+            assert_eq!(
+                default_on.status,
+                Status::Unbounded,
+                "{name}: default-on solve() must stay Unbounded, not be parked at a finite point",
             );
         }
     }
