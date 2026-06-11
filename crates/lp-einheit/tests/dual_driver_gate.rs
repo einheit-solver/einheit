@@ -803,3 +803,58 @@ fn dual_25fv47_no_panic_correct_optimum() {
     );
     assert_feasible_and_consistent(&lp, &dual);
 }
+
+// =================================================================================================
+// #210 gate — dual pure-Bland on 25fv47 must not panic.
+//
+// Root cause: forcing `dual_bland_iters = Some(200)` on 25fv47 drives degenerate (zero-length)
+// pivots that corrupt the basis toward singularity. When the eta-budget refactorize fires,
+// `SparseLu::refactorize` returns `false` (the column set is linearly dependent). In the old code,
+// a `debug_assert!(ok)` swallowed the failure in release builds; the unfactorized `u_rows` (empty
+// after `clear()`) was then accessed via `btran_sparse` → `rebuild_u_col_adj` → `u_rows.row_idx`,
+// causing an OOB panic at `sparse_lu.rs:327`.
+//
+// Fix (#210): `refactorize_basis` sets `solver.singular_basis = true` on failure. Every simplex
+// loop checks this flag at its top and exits with `IterationLimit` — no further LU access on a
+// broken factorization. The natural dual path (production Bland trigger `ntot·8+200`) is
+// unaffected — it never reaches the singular-basis state on these instances.
+//
+// This gate is slow (25fv47 runs many Bland pivots before hitting the singular refactorize), so it
+// carries `#[ignore]` for the speed lane.
+// =================================================================================================
+
+/// **#210 — dual pure-Bland on 25fv47 must not panic.**
+///
+/// Forcing `dual_bland_iters = Some(200)` triggers the degenerate-basis path that previously caused
+/// an OOB panic at `sparse_lu.rs:327`. After the fix the solve must complete without panicking and
+/// return `IterationLimit` (convergence is a separate concern — non-convergence under forced
+/// pure-Bland on a large instance is expected and documented in #210).
+#[test]
+#[ignore = "slow (large Bland run on 25fv47 before hitting singular refactorize) — #210 fix gate"]
+fn dual_25fv47_bland_no_panic_no_oob() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    let sol = dual_solve(
+        &lp,
+        &Options {
+            dual_bland_iters: Some(200),
+            max_iters: 50_000,
+            ..Options::default()
+        },
+    );
+    // The fix: must not panic. Non-convergence (IterationLimit) is the expected outcome here;
+    // convergence is NOT required — the pure-Bland regime on a large instance is not a production
+    // path, and the goal is a graceful exit, not an optimal solve.
+    assert_ne!(
+        sol.status,
+        Status::Optimal,
+        "#210 regression: 25fv47 with forced Bland at iter 200 reached Optimal — \
+         expected IterationLimit (non-convergent pure-Bland path). If this changed, \
+         verify the result is correct before accepting it."
+    );
+    // The core guarantee: iters > 0 means the solver ran some pivots and exited cleanly.
+    assert!(
+        sol.iters > 0,
+        "#210: 25fv47 with forced Bland at iter 200 ran 0 iterations — the singular-basis \
+         guard may have fired at startup (a different bug)"
+    );
+}

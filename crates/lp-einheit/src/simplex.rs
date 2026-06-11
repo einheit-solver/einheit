@@ -510,6 +510,16 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
     /// one BTRAN in [`finish`](Self::finish), so the optimal path pays nothing (`dual-phase-1`).
     farkas_seed: Option<(usize, f64)>,
+    /// True when a mid-solve `refactorize_basis` call returned `false` (the current basis columns
+    /// are linearly dependent — the factorization cannot be rebuilt). Set in `refactorize_basis`,
+    /// checked at the top of each simplex loop: a singular mid-solve refactorize is an unrecoverable
+    /// failure for the current basis and causes the solve to exit with `IterationLimit` (#210).
+    ///
+    /// Distinct from the degenerate-pivot `apply_step` `false` (a zero-length step, which the primal
+    /// Bland rule handles) and from the `update()`-returns-`false` singular-pivot path (which
+    /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
+    /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
+    singular_basis: bool,
     /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
@@ -612,6 +622,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             refactorizes: 0,
             xb_resyncs: 0,
             farkas_seed: None,
+            singular_basis: false,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
         }
@@ -624,8 +635,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             return self.solve_no_rows();
         }
 
-        // Factorize the all-logical starting basis (`B = −I`) before the first solve.
+        // Factorize the all-logical starting basis (`B = −I`) before the first solve. The
+        // all-logical `B = −I` is never singular, so `singular_basis` can only be set here by a
+        // code bug (e.g. a column that lacks its own slack entry). Treat that as a hard failure.
         self.refactorize_basis();
+        assert!(
+            !self.singular_basis,
+            "startup refactorize on the all-logical basis (B = −I) returned singular — \
+             this is a code bug: the logical basis is always nonsingular"
+        );
 
         // Park every nonbasic structural/logical variable at a finite bound (or 0 if free), then
         // set the basic logicals to satisfy `A x − I s = 0`.
@@ -780,7 +798,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             basis: &self.basis,
         };
         let ok = self.basis_fact.refactorize(&view);
-        debug_assert!(ok, "starting/periodic refactorize hit a singular basis");
+        if !ok {
+            // Mid-solve singular basis (#210): the current column set is linearly dependent —
+            // numerically degenerate pivots (e.g. the pure-Bland path on a large instance) can
+            // drive the basis to a state where no valid LU exists. Record the failure; the simplex
+            // loops check `singular_basis` at their top and exit with `IterationLimit`. We do NOT
+            // attempt a crash-restart here (that is a later improvement); we simply stop safely.
+            self.singular_basis = true;
+            return;
+        }
         // Single choke point for every from-scratch factorization (startup, residual-drift, and
         // eta-budget / singular-update), so this is the true total regardless of trigger.
         self.refactorizes += 1;
@@ -805,6 +831,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // beyond its own tolerance. Comparing the relative sum to a bare `feas` would re-introduce
             // the absolute bar #33 fixes, so terminate as soon as the (already relatively-screened)
             // sum is zero.
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+            }
             if self.primal_infeasibility() <= 0.0 {
                 return None; // feasible — hand off to phase 2
             }
@@ -836,6 +865,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             let col = self.ftran_col(q);
             let col = self.refactorize_if_drifted(q, col);
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+            }
             if !self.phase1_step(q, dir, &col) {
                 // Could not make progress (no blocking var and infeasibility cannot fall) —
                 // treat as infeasible to avoid spinning.
@@ -954,6 +986,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // Discard any accumulated ratio-test tolerance drift entering phase 2 (no-op except EXPAND).
         self.ratio.reset();
         loop {
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
             if self.iters >= self.opts.max_iters {
                 return Status::IterationLimit;
             }
@@ -971,6 +1006,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // otherwise mislead the ratio test (even into a false unbounded) before the count cap.
             let col = self.ftran_col(q);
             let col = self.refactorize_if_drifted(q, col);
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
             match self.primal_ratio_test(q, dir, &col) {
                 RatioOutcome::Unbounded => return Status::Unbounded,
                 RatioOutcome::Step { t, leave } => {
@@ -1096,6 +1134,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// (`dual-infeasibility-declaration`); an unverified ray taboos the row and the solve continues.
     fn dual_phase2(&mut self) -> Status {
         loop {
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
             if self.iters >= self.opts.max_iters {
                 return Status::IterationLimit;
             }
@@ -1142,6 +1183,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`.
             let col = self.ftran_col(q);
             let col = self.refactorize_if_drifted(q, col);
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
             let leaving = Some((p, self.basis[p]));
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
@@ -1176,6 +1220,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // clears taboos.) No iteration is consumed; the next loop turn re-picks row `p` on fresh data.
         if !self.dual_fresh_factors {
             self.refactorize_basis();
+            if self.singular_basis {
+                // Singular refactorize (#210): cannot reinvert — the loop will see
+                // `singular_basis` at its top and exit with `IterationLimit`.
+                return Some(Status::IterationLimit);
+            }
             self.recompute_basic_values();
             return None; // continue: retry on the fresh basis
         }
@@ -1226,6 +1275,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // masking the only infeasible rows, a fresh refactorize (which clears taboos) lets us re-pick.
         if !self.dual_fresh_factors {
             self.refactorize_basis();
+            if self.singular_basis {
+                // Singular refactorize (#210): cannot reinvert — exit gracefully.
+                return Some(Status::IterationLimit);
+            }
             self.recompute_basic_values();
             return None; // continue: re-pick on the fresh, un-tabooed basis
         }
@@ -1701,6 +1754,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
                     self.eta_budget_refactorizes += 1;
                     self.refactorize_basis();
+                    if self.singular_basis {
+                        // Singular refactorize (#210): `u_rows` is empty — do NOT call
+                        // `recompute_basic_values` (it would FTRAN on a broken factorization).
+                        // Return `true` so the pivot is recorded (the loop checks `singular_basis`
+                        // at its next iteration and exits with `IterationLimit`).
+                        return true;
+                    }
                     self.recompute_basic_values();
                 } else if self.basis_fact.eta_count()
                     >= self
@@ -1782,6 +1842,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // The drift trigger fired: count it (diagnostics only) before rebuilding.
         self.residual_refactorizes += 1;
         self.refactorize_basis();
+        if self.singular_basis {
+            // Singular refactorize (#210): return the old column — the loop will see
+            // `singular_basis = true` at its next iteration check and exit gracefully with
+            // `IterationLimit` before any further LU access on the broken factorization.
+            return col;
+        }
         self.recompute_basic_values();
         self.ftran_col(q)
     }
