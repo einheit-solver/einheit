@@ -25,9 +25,13 @@
 //!     [`dual_25fv47_no_panic_correct_optimum`]) — the cold-start false-`Optimal` and the
 //!     `btran_sparse` panic, both fixed by #166; the second is **slow**, so `#[ignore]`d for speed.
 //!
-//! Still staged `#[ignore]`d on their **own** remaining dependency (NOT the now-landed selector or
-//! phase 1) — each `#[ignore]` reason names its real blocker:
-//!   * Gate 2 (degeneracy/anti-cycling) — the dual's own EXPAND-equivalent (a later sub-issue).
+//! Gate 2 (degeneracy/anti-cycling) — **ACTIVE as of #185.** The dual's own Bland anti-cycling rule
+//! is exercised deterministically via the [`Options::dual_bland_iters`] test seam (forcing the
+//! lowest-index path early on a real degenerate instance), replacing the hollow 0-iteration box that
+//! never reached the dual loop. See the Gate 2 section below.
+//!
+//! Still staged `#[ignore]`d on its **own** remaining dependency (NOT the now-landed selector or
+//! phase 1) — the `#[ignore]` reason names its real blocker:
 //!   * Gate 4 (DSE weights) — DSE weight exposure (#139).
 //!
 //! ## COVERAGE BOUNDARY — what a green Gate 1 dual-feasible run does and does NOT prove
@@ -254,57 +258,108 @@ fn gate1_dual_matches_known_optima_hard_tier() {
 }
 
 // =================================================================================================
-// Gate 2 — degeneracy & anti-cycling (terminate, not stall). #[ignore] until the dual's EXPAND-equiv.
+// Gate 2 — degeneracy & anti-cycling: the dual must TERMINATE under Bland, not stall. #185.
+//
+// The old Gate 2 (a 16-var box) was HOLLOW: the dual solved it in **0 iterations** (the all-slack
+// basis is already primal+dual optimal), so it never entered the dual loop, never exercised the
+// Bland anti-cycling rule, and would pass with or without #185. A regression gate that cannot reach
+// the code it guards is worse than none — it advertises coverage it does not have.
+//
+// The real #185 bug — a dual degeneracy *cycle* that only a specific large-instance floating-point
+// stream reaches (25fv47 under the #49 *exact* Markowitz order) — is **not reproducible on `main`**:
+// measured cold `--driver dual` iteration counts stay BELOW the production Bland trigger
+// (`ntot·8 + 200`) on every Netlib instance (25fv47 14169 < 19336, greenbea 25840 < 62576), and
+// small synthetic degenerate LPs solve in <40 dual pivots (our dual is robust in the small). So the
+// Bland path is unreachable from outside without a seam.
+//
+// This gate forces the Bland path **deterministically** via the [`Options::dual_bland_iters`] test
+// seam (#185): set the trigger low so the dual switches to Bland's lowest-index leaving +
+// entering-tie rule early, on a REAL degenerate Netlib instance the primal already solves. We then
+// assert the dual STILL reaches the published optimum (Bland terminates correctly, no stall/cycle)
+// AND that the Bland branch was genuinely traversed — the forced run takes strictly MORE pivots than
+// the natural run, the observable signature that the slower lowest-index rule actually ran rather
+// than being a no-op. This is the faithful analogue of the late-Bland cycle-escape regime: Bland
+// guarantees termination at the cost of slower pivots, which is exactly what these two assertions
+// pin down. Pre-#185 (no dual Bland branch) the seam toggles nothing, the iteration count does not
+// move, and the gate fails — so it bites.
+//
+// Instances are afiro/adlittle: small, fast (<200 dual pivots even under forced Bland), genuinely
+// degenerate, with published optima. Large instances are deliberately avoided — forcing pure Bland
+// on 25fv47 is non-convergent (the lowest-index rule alone cannot carry a large solve) and is a
+// separate concern from "does the anti-cycling fallback terminate correctly". The dual ratio test is
+// a different `choose` path than the primal Harris/EXPAND, so this exercises the dual's OWN
+// anti-cycling — the staged EXPAND gate does not cover it (spec refinement 5).
 // =================================================================================================
 
-/// A small, highly-degenerate LP (many constraints through one vertex) the primal solves — the
-/// dual must also terminate at the optimum within a bounded iteration budget, NOT hit the cap (a
-/// cap-hit on an instance the primal solves is the cycle/stall signal). Spec Gate 2: cross-run BOTH
-/// drivers on the IDENTICAL Lp. NOTE: the dual ratio test is a different `choose` path than the
-/// primal Harris/EXPAND, so this exercises the dual's OWN anti-cycling — EXPAND's primal gate does
-/// not cover it (spec refinement 5).
-#[test]
-#[ignore = "#137 selector live, but needs the dual's own anti-cycling (EXPAND-equivalent), a later sub-issue"]
-fn gate2_dual_terminates_on_a_degenerate_lp() {
-    // Reuse the degenerate-box construction from the EXPAND gate's anti-cycling case: min −Σx over
-    // [0,1]^n with diagonal x_j ≤ 1 rows plus redundant x_j+x_{j+1} ≤ 2 rows (slack at all-ones).
-    let n = 16usize;
-    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
-    for j in 0..n {
-        let mut c = vec![0.0; n];
-        c[j] = 1.0;
-        rows.push((c, f64::NEG_INFINITY, 1.0));
-    }
-    for j in 0..n {
-        let mut c = vec![0.0; n];
-        c[j] = 1.0;
-        c[(j + 1) % n] = 1.0;
-        rows.push((c, f64::NEG_INFINITY, 2.0));
-    }
-    let lp = build(Sense::Minimize, &vec![-1.0; n], &vec![(0.0, 1.0); n], &rows);
-    let opt = -(n as f64);
-    let opts = Options::default();
+/// Small, real, degenerate Netlib LPs the primal solves, with their published optima. afiro and
+/// adlittle both take a degenerate dual path (afiro 17, adlittle 92 natural dual pivots), so forcing
+/// Bland from pivot ~2 demonstrably re-routes the solve through the lowest-index rule. Same accepted
+/// optima the primal known-optima tests assert (`solve_known_optima.rs`).
+const ANTICYCLING_TIER: &[(&str, f64)] = &[
+    ("afiro.mps", -464.753_142_857_1),
+    ("adlittle.mps", 225_494.963_162_380_36),
+];
 
-    let primal = solve(&lp, &opts);
-    let dual = dual_solve(&lp, &opts);
-    // The failure signal is the dual hitting the cap (cycle/stall) where the primal solves.
-    assert_eq!(
-        primal.status,
-        Status::Optimal,
-        "primal solves the degenerate LP"
-    );
-    assert_ne!(
-        dual.status,
-        Status::IterationLimit,
-        "dual stalled/cycled on a degenerate LP the primal solves — anti-cycling failed"
-    );
-    assert_eq!(
-        dual.status,
-        Status::Optimal,
-        "dual must reach Optimal, not stall"
-    );
-    assert_close(dual.objective, opt, OPT_TOL, "dual degenerate-LP optimum");
-    assert_feasible_and_consistent(&lp, &dual);
+/// **Gate 2 — dual Bland anti-cycling (terminate, not stall), #185.** The load-bearing assertion:
+/// with the Bland trigger forced low (`dual_bland_iters = Some(2)`) the dual switches to its
+/// lowest-index leaving + entering-tie rule early and STILL reaches the known optimum — Bland's
+/// guaranteed termination, observably exercised. We additionally assert the forced run takes strictly
+/// more pivots than the natural run: the Bland branch is *traversed*, not skipped. Without #185 (no
+/// dual Bland branch) the seam is inert, the iteration count does not move, and this gate fails —
+/// proving it guards the real fix and is not hollow like its predecessor.
+#[test]
+fn gate2_dual_bland_anticycling_terminates_at_optimum() {
+    for &(name, opt) in ANTICYCLING_TIER {
+        let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
+
+        // Baseline: the natural dual path (production Bland trigger, effectively never fires here).
+        let natural = dual_solve(&lp, &Options::default());
+        assert_eq!(
+            natural.status,
+            Status::Optimal,
+            "{name}: natural dual must be Optimal (the instance is solvable)"
+        );
+
+        // Forced: switch to Bland after just 2 pivots, on the SAME instance.
+        let forced = dual_solve(
+            &lp,
+            &Options {
+                dual_bland_iters: Some(2),
+                ..Options::default()
+            },
+        );
+
+        // (1) Bland terminates correctly — same status, same published optimum, feasible point.
+        assert_eq!(
+            forced.status,
+            Status::Optimal,
+            "{name}: dual under forced Bland must still reach Optimal (terminate, not stall/cycle)",
+        );
+        assert_close(
+            forced.objective,
+            opt,
+            OPT_TOL,
+            "forced-Bland dual optimum vs known",
+        );
+        assert_close(
+            forced.objective,
+            natural.objective,
+            OPT_TOL,
+            "forced-Bland vs natural dual optimum (cross-check)",
+        );
+        assert_feasible_and_consistent(&lp, &forced);
+
+        // (2) The Bland branch was genuinely entered — the lowest-index rule is slower, so the forced
+        // run takes strictly MORE pivots than the natural run. This is what makes the gate non-hollow:
+        // without the #185 dual Bland branch the seam toggles nothing and forced.iters == natural.iters.
+        assert!(
+            forced.iters > natural.iters,
+            "{name}: forcing Bland must re-route the solve through more (lowest-index) pivots \
+             (natural {} vs forced {}); equal counts mean the Bland branch never ran — a hollow gate",
+            natural.iters,
+            forced.iters,
+        );
+    }
 }
 
 // =================================================================================================

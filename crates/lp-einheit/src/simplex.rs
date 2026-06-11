@@ -91,6 +91,11 @@ pub struct Options {
     /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Primal`]; the dual
     /// is opt-in behind this selector (ADR 0002) until proven on the hard tier (#131).
     pub driver: Driver,
+    /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
+    /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast
+    /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
+    /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
+    pub dual_bland_iters: Option<u64>,
 }
 
 impl Default for Options {
@@ -101,6 +106,7 @@ impl Default for Options {
             optimality_tol: 1e-7,
             max_iters: 1_000_000,
             driver: Driver::Primal,
+            dual_bland_iters: None,
         }
     }
 }
@@ -1211,6 +1217,27 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// (HiGHS's `kFailedInfeasibilityProof` taboo), so the solve continues on a different infeasible row.
     fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
         let feas = self.opts.feasibility_tol;
+
+        // **Bland anti-cycling override** (mirrors the primal [`price`](Self::price) Bland switch).
+        // After many iterations the dual loop is presumed stuck in a degenerate cycle — zero-length
+        // dual steps over a near-degenerate vertex, where which *equally valid* factorization the loop
+        // runs over decides termination (issue #185). Bland's rule guarantees termination on the dual
+        // exactly as on the primal: pick the **lowest-index** infeasible basic variable to leave (and
+        // the ratio test breaks its entering tie by lowest index too). Deterministic, order-independent.
+        if self.dual_bland_active() {
+            for i in 0..self.m {
+                let b = self.basis[i];
+                let x = self.x[b];
+                if self.lo[b] - x > feas {
+                    return Some((i, NonbasicAt::Lower, self.lo[b] - x));
+                }
+                if x - self.hi[b] > feas {
+                    return Some((i, NonbasicAt::Upper, self.hi[b] - x));
+                }
+            }
+            return None;
+        }
+
         let mut worst_row = None;
         let mut worst_viol = feas; // only consider violations strictly past the tolerance
         for i in 0..self.m {
@@ -1231,6 +1258,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             }
         }
         worst_row
+    }
+
+    /// Whether the dual loop should use **Bland's anti-cycling rule** — the same trigger shape as the
+    /// primal ([`price`](Self::price)): only after enough iterations that a non-degenerate solve would
+    /// have finished, so a still-running loop is presumed cycling. Bland then guarantees termination at
+    /// the cost of slower (lowest-index) pivots, so it must stay off the fast path until then. The
+    /// trigger is overridable via [`Options::dual_bland_iters`] (default `None` = `ntot·8 + 200`),
+    /// the seam the anti-cycling gate uses to force the Bland path on a real instance (#185).
+    fn dual_bland_active(&self) -> bool {
+        let trigger = self
+            .opts
+            .dual_bland_iters
+            .unwrap_or((self.ntot as u64) * 8 + 200);
+        self.iters > trigger
     }
 
     /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
@@ -1269,6 +1310,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             NonbasicAt::Zero => unreachable!("a leaving basic snaps to a finite bound, never Zero"),
         };
 
+        // Under Bland anti-cycling, break ratio ties by **lowest column index** (the first `j`
+        // reaching the minimum ratio), not by largest pivot — the entering half of the dual Bland rule
+        // that, with the lowest-index leaving row, guarantees termination (#185).
+        let bland = self.dual_bland_active();
         let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
         for (j, &a) in alpha.iter().enumerate() {
             let VarStatus::Nonbasic(at) = self.status[j] else {
@@ -1296,8 +1341,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             let take = match best {
                 None => true,
                 Some((_, best_ratio, best_pivot)) => {
+                    // Strictly smaller ratio always wins. On a (relative) tie: Bland keeps the
+                    // lower-index candidate (the incumbent, since `j` ascends) for termination;
+                    // otherwise prefer the larger pivot for numerical stability.
                     ratio < best_ratio - feas * (1.0 + best_ratio)
-                        || (ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+                        || (!bland
+                            && ratio <= best_ratio + feas * (1.0 + best_ratio)
+                            && pivot > best_pivot)
                 }
             };
             if take {
