@@ -56,6 +56,26 @@ const RESIDUAL_CHECK_EVERY: u64 = 1;
 /// keeps the common case (short chains right after a refactorize) free.
 const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 
+/// How far from the end of the eta budget to start the per-pivot x_B resync (#186).
+/// The x_B resync threshold is computed per-solve as `budget.saturating_sub(XB_RESYNC_MARGIN)`
+/// (i.e. the last `XB_RESYNC_MARGIN` pivots before any forced rebuild), so the guard is budget-
+/// relative rather than a fixed constant:
+///
+/// | budget | threshold | resyncs/window |
+/// |--------|-----------|---------------|
+/// | 200 (default) | 150 | ~50 |
+/// | 150 (issue #186 case) | 100 | ~50 |
+/// | 50 (tight, diagnostic) | 4 (clamped to `RESIDUAL_CHECK_MIN_ETAS`) | ~46 |
+///
+/// The incremental `x_B` update (`x_B ← x_B − t·dir·col`) accumulates round-off as the chain
+/// grows; near the end of the chain — e.g. an eta-budget-capped solve of an ill-conditioned LP
+/// (`greenbea` at budget 150 under the #49 cap8 Markowitz order) — that drift corrupts the
+/// ratio test into wrong leaving/step choices and a *false* `Infeasible`/`Unbounded` (the
+/// entering-column FTRAN residual is already tiny, so this `x_B` drift is the actual culprit
+/// — issue #186). A budget-relative threshold fires only near the budget boundary where drift is
+/// worst, rather than firing midway through the chain and paying O(m) per pivot unnecessarily.
+const XB_RESYNC_MARGIN: usize = 50;
+
 /// Which simplex driver runs the solve (ADR 0002 pluggable strategy, selected on [`Options`]).
 ///
 /// The driver is the *loop* — primal drives out dual (reduced-cost) infeasibility from a
@@ -479,6 +499,12 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// catches every trigger (startup + residual + eta-budget) at the one choke point. Surfaced on
     /// [`Solution::refactorizes`]. Diagnostics only.
     refactorizes: u64,
+    /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the final
+    /// `XB_RESYNC_MARGIN` steps before the budget and triggered a from-scratch basic-values resync
+    /// (distinct from the periodic-64 path). Surfaced on [`Solution::xb_resyncs`]; lets a gate
+    /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
+    /// Diagnostics only.
+    xb_resyncs: u64,
     /// Farkas-ray **seed** (#141): set to `Some((row, sign))` when the dual loop concludes the primal
     /// is infeasible — the leaving row with no eligible entering variable, and the sign of the
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
@@ -584,6 +610,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            xb_resyncs: 0,
             farkas_seed: None,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
@@ -677,6 +704,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            xb_resyncs: 0,
             farkas_ray: None,
         }
     }
@@ -690,6 +718,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: self.residual_refactorizes,
             eta_budget_refactorizes: self.eta_budget_refactorizes,
             refactorizes: self.refactorizes,
+            xb_resyncs: self.xb_resyncs,
             farkas_ray: None,
         }
     }
@@ -1673,8 +1702,23 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     self.eta_budget_refactorizes += 1;
                     self.refactorize_basis();
                     self.recompute_basic_values();
+                } else if self.basis_fact.eta_count()
+                    >= self
+                        .basis_fact
+                        .eta_budget()
+                        .saturating_sub(XB_RESYNC_MARGIN)
+                        .max(RESIDUAL_CHECK_MIN_ETAS)
+                {
+                    // Long-chain resync: the incremental `x_B` update accumulates enough round-off
+                    // drift in the final `XB_RESYNC_MARGIN` pivots before a forced rebuild to
+                    // corrupt the ratio test into a false `Infeasible`/`Unbounded` on an
+                    // ill-conditioned, budget-capped solve (#186). Resync every pivot in that
+                    // window; count it so a gate can assert the guard demonstrably fired (same
+                    // pattern as `residual_refactorizes` for #42).
+                    self.xb_resyncs += 1;
+                    self.recompute_basic_values();
                 } else if self.iters.is_multiple_of(64) {
-                    // Periodically resync basic values to control round-off drift.
+                    // Periodic resync: cheap common-case path — every 64 pivots on a short chain.
                     self.recompute_basic_values();
                 }
                 true
@@ -1772,6 +1816,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     residual_refactorizes: self.residual_refactorizes,
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
+                    xb_resyncs: self.xb_resyncs,
                     farkas_ray: None,
                 }
             }
@@ -1787,6 +1832,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     residual_refactorizes: self.residual_refactorizes,
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
+                    xb_resyncs: self.xb_resyncs,
                     farkas_ray,
                 }
             }

@@ -60,6 +60,15 @@ pub struct Solution {
     /// `refactorize_basis` choke point, so it is the true total regardless of which trigger fired.
     /// The headline number for refactorize-cost / FT-frequency telemetry. Diagnostics only.
     pub refactorizes: u64,
+    /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the
+    /// final `XB_RESYNC_MARGIN` steps before the budget and the basic values were recomputed
+    /// from scratch instead of updated incrementally. Distinct from the periodic-64 resync
+    /// (which is the cheaper common-case path).
+    /// Diagnostics only; non-zero only on budget-constrained or very ill-conditioned solves where
+    /// the chain runs long (issue #186 — `greenbea` at eta budget 150 under an alternative pivot
+    /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
+    /// fired (same pattern as the `residual_refactorizes` gate for issue #42).
+    pub xb_resyncs: u64,
     /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
     /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the

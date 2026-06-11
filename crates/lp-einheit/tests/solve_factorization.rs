@@ -516,8 +516,16 @@ fn eta_budget_does_not_change_the_optimum() {
 /// trigger as the *sole* drift control. That it stays correct here proves the
 /// residual trigger is load-bearing, not that some safe count cap is masking the
 /// cliff (without the trigger, an unbounded count cap → the wrong answer).
+///
+/// Budget 150 also validates the **x_B long-chain resync** (#186): at that budget
+/// the eta chain runs up to 150 pivots before a forced rebuild; pivots 100–149 each
+/// trigger a per-pivot `x_B` resync (the `XB_RESYNC_ETA_LEN = 100` guard). Without
+/// that resync, a different pivot order (e.g. the #49 cap8 Markowitz order) drives
+/// path/`x_B` drift into a bad vertex from which the solve declares a false
+/// `Infeasible`/`Unbounded`. The gate asserts `xb_resyncs >= 1` at budget 150 to
+/// prove the guard actually fires (not just that the answer happens to be correct).
 #[test]
-#[ignore = "slow: solves greenbea at several eta budgets; run with --run-ignored all to gate #20"]
+#[ignore = "slow: solves greenbea at several eta budgets; run with --run-ignored all to gate #20/#186"]
 fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     let m = lp.num_rows();
@@ -560,6 +568,23 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
                 "greenbea at eta budget {k}: the residual-triggered refactorize never fired \
                  (residual_refactorizes = 0) — with the count cap off it is the only drift \
                  control, so a 0 means the trigger is silent and the gate is hollow"
+            );
+        }
+
+        // At budget 150 the eta chain runs [0, 150) pivots before a forced rebuild;
+        // each pivot past XB_RESYNC_ETA_LEN=100 triggers the per-pivot x_B resync
+        // (#186 guard). That guard is what keeps an alternative pivot order (e.g. the
+        // #49 cap8 Markowitz order) from drifting into a false Infeasible/Unbounded.
+        // Asserting xb_resyncs >= 1 here proves the guard fires (non-hollow gate) —
+        // without it, removing XB_RESYNC_ETA_LEN would still pass this test by luck
+        // on the exact Markowitz order, while silently breaking the cap8 variant.
+        if k == 150 {
+            assert!(
+                sol.xb_resyncs >= 1,
+                "greenbea at eta budget {k}: the x_B long-chain resync never fired \
+                 (xb_resyncs = 0) — at budget 150 the eta chain must reach \
+                 XB_RESYNC_ETA_LEN=100 and trigger per-pivot resyncs; a 0 means the \
+                 #186 guard is silent and the gate is hollow (issue #186)"
             );
         }
 

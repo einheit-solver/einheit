@@ -257,6 +257,17 @@ pub trait Basis {
     fn eta_count(&self) -> usize {
         0
     }
+
+    /// The eta-chain budget: the maximum number of product-form updates before
+    /// `needs_refactorize` forces a rebuild. The driver uses it to set the x_B long-chain
+    /// resync threshold relative to the budget instead of as a fixed constant — so the guard
+    /// fires only in the last few pivots before a forced rebuild (where drift is worst), not
+    /// halfway through the chain. Defaults to `usize::MAX` for factorizations without a count
+    /// cap (e.g. the dense inverse), which keeps their threshold effectively infinite (the guard
+    /// never fires, since `eta_count` always returns 0 for those).
+    fn eta_budget(&self) -> usize {
+        usize::MAX
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

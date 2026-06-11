@@ -83,6 +83,7 @@ fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
                     residual_refactorizes: reduced.residual_refactorizes,
                     eta_budget_refactorizes: reduced.eta_budget_refactorizes,
                     refactorizes: reduced.refactorizes,
+                    xb_resyncs: reduced.xb_resyncs,
                     farkas_ray: reduced.farkas_ray,
                 }),
                 shrank,

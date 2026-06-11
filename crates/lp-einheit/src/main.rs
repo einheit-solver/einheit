@@ -158,6 +158,7 @@ fn main() -> ExitCode {
             "stats.eta_budget_refactorizes={}",
             sol.eta_budget_refactorizes
         );
+        println!("stats.xb_resyncs={}", sol.xb_resyncs);
     }
 
     ExitCode::SUCCESS

@@ -1707,4 +1707,8 @@ impl Basis for SparseLu {
     fn eta_count(&self) -> usize {
         self.ft_etas.len()
     }
+
+    fn eta_budget(&self) -> usize {
+        self.eta_budget
+    }
 }
