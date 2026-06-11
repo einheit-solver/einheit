@@ -478,6 +478,20 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
     /// one BTRAN in [`finish`](Self::finish), so the optimal path pays nothing (`dual-phase-1`).
     farkas_seed: Option<(usize, f64)>,
+    /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
+    /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
+    /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
+    /// to *conclude* anything (declare Infeasible, or taboo and continue) on this fresh data; on
+    /// drifted data it first forces a fresh refactorize and retries (`dual-infeasibility-declaration`).
+    /// Cleared by any successful pivot (an `apply_step` adds an eta, so the basis is no longer fresh).
+    dual_fresh_factors: bool,
+    /// **#14 safeguard.** Leaving rows whose reconstructed Farkas ray **failed** the
+    /// [`farkas_ray_is_valid`] infeasibility proof on the current fresh basis (HiGHS's
+    /// `kFailedInfeasibilityProof` taboo). The dual leaving-row chooser skips these so a spurious
+    /// no-entering can't be re-picked, and the solve continues on a different infeasible row. Length
+    /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
+    /// prior pass's proof no longer applies).
+    dual_taboo_rows: Vec<bool>,
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
@@ -565,6 +579,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             farkas_seed: None,
+            dual_fresh_factors: false,
+            dual_taboo_rows: vec![false; m],
         }
     }
 
@@ -736,6 +752,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
         // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
         self.ratio.reset();
+        // #14 safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
+        // dual no-entering branch may assess infeasibility against them. Cleared again by the first
+        // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
+        self.dual_fresh_factors = true;
+        self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
     }
 
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
@@ -1034,17 +1055,26 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     ///    update the reduced costs from the dual step.
     ///
     /// Termination: no primal-infeasible basic var → **optimal**; the dual ratio test finds no bounding
-    /// entering var → **primal infeasible** (the dual is unbounded — a Farkas certificate, a later
-    /// sub-issue; here we return [`Status::Infeasible`]).
+    /// entering var → *possibly* primal infeasible, gated through the **#14 safeguard**
+    /// ([`dual_handle_no_entering`](Self::dual_handle_no_entering)) — never declared from the inner
+    /// pivot signal alone, only after a fresh refactorize and a **verified** Farkas ray
+    /// (`dual-infeasibility-declaration`); an unverified ray taboos the row and the solve continues.
     fn dual_phase2(&mut self) -> Status {
         loop {
             if self.iters >= self.opts.max_iters {
                 return Status::IterationLimit;
             }
 
-            // 1. Choose the leaving row: the most primal-infeasible basic variable.
+            // 1. Choose the leaving row: the most primal-infeasible basic variable (taboo rows skipped).
             let Some((p, leave_at, infeas)) = self.dual_choose_leaving() else {
-                return Status::Optimal; // primal feasible + dual feasible ⇒ optimal
+                // No leaving candidate. On exact (fresh) data with no taboo masking, that means primal
+                // feasible ⇒ optimal (HiGHS's `row_out == kNoRowChosen ⇒ cleanup ⇒ OPTIMAL`). But if a
+                // taboo masked the only infeasible row(s), or the data may be drifted, we must NOT
+                // conclude Optimal on a still-infeasible point (#14). Resolve against exact data.
+                match self.dual_recheck_feasibility() {
+                    Some(status) => return status,
+                    None => continue, // refactorized + un-tabooed on stale data; re-pick on fresh data
+                }
             };
 
             // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j (reuse the Devex projection).
@@ -1062,17 +1092,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             self.alpha_buf = alpha;
 
             let Some((q, dir, t)) = entering else {
-                // No eligible entering variable ⇒ the dual is unbounded ⇒ the primal is infeasible.
-                // Record the Farkas-ray seed: the leaving row `p` and the sign of the unbounded dual
-                // direction (`+1` when `p` was below its lower bound, `−1` when above its upper — the
-                // same `s` the dual ratio test uses). `finish` reconstructs `y = sign·B⁻ᵀe_p`.
-                let sign = match leave_at {
-                    NonbasicAt::Lower => 1.0,
-                    NonbasicAt::Upper => -1.0,
-                    NonbasicAt::Zero => 1.0,
-                };
-                self.farkas_seed = Some((p, sign));
-                return Status::Infeasible;
+                // No eligible entering variable — *suspected* dual-unbounded ⇒ *possibly* primal
+                // infeasible. The #14 safeguard refuses to declare on this signal alone: on drifted
+                // data it refactorizes and retries; only on fresh data, and only with a verified
+                // Farkas ray, does it conclude Infeasible — otherwise it taboos row `p` and continues
+                // (`dual-infeasibility-declaration`).
+                match self.dual_handle_no_entering(p, leave_at) {
+                    Some(status) => return status,
+                    None => continue,
+                }
             };
 
             // 4. FTRAN the entering column, guard against eta drift, then pivot. `col[p]` is the
@@ -1084,21 +1112,111 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Status::Optimal;
             }
             self.notify_pricer(q, leaving, &col);
+            // A pivot changed the basis and added an eta: the factors are no longer fresh, and any
+            // taboo earned on the prior basis no longer applies (#14). Both are reset here, the single
+            // post-pivot point, so the no-entering branch always sees an accurate `dual_fresh_factors`.
+            self.dual_fresh_factors = false;
+            self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
             self.iters += 1;
         }
+    }
+
+    /// **#14 safeguard — the dual no-entering branch.** The dual ratio test found no eligible entering
+    /// variable for leaving row `p`: the dual step is *suspected* unbounded, so the primal is
+    /// *possibly* infeasible. HiGHS never declares from this signal alone; neither do we
+    /// (`dual-infeasibility-declaration`). Returns:
+    /// - `None` ⇒ the loop should `continue` (the suspicion was resolved without a conclusion — either
+    ///   a fresh refactorize to retry on exact data, or row `p` tabooed as spurious);
+    /// - `Some(Status::Infeasible)` ⇒ a **verified** Farkas ray (`farkas_ray_is_valid`) certifies the
+    ///   primal is infeasible — declare it, with the validated ray seeded for [`finish`].
+    ///
+    /// Never returns `Unbounded`: a dual no-entering is a *primal-infeasibility* signal, never a
+    /// primal-unboundedness one (primal unboundedness is a dual-*infeasibility* condition, caught
+    /// earlier in phase 1). The two are not interchangeable.
+    fn dual_handle_no_entering(&mut self, p: usize, leave_at: NonbasicAt) -> Option<Status> {
+        // Step 1: if the data may be drifted (we have pivoted since the last from-scratch factor),
+        // a fresh refactorize can make the spurious no-entering disappear — the basis is fine, the
+        // eta chain merely misled the ratio test. Reinvert, resync the basic values, and retry the
+        // whole leaving/ratio step on exact data. (`refactorize_basis` sets `dual_fresh_factors` and
+        // clears taboos.) No iteration is consumed; the next loop turn re-picks row `p` on fresh data.
+        if !self.dual_fresh_factors {
+            self.refactorize_basis();
+            self.recompute_basic_values();
+            return None; // continue: retry on the fresh basis
+        }
+
+        // Step 2: still no entering on freshly-factorized, exact data. Reconstruct the Farkas ray
+        // `y = sign·B⁻ᵀe_p` and verify it actually certifies primal infeasibility (the box-interval
+        // proof — our analog of HiGHS `proofOfPrimalInfeasibility`).
+        let sign = match leave_at {
+            NonbasicAt::Lower => 1.0,
+            NonbasicAt::Upper => -1.0,
+            NonbasicAt::Zero => 1.0,
+        };
+        let mut e = vec![0.0; self.m];
+        e[p] = 1.0;
+        let mut ray = vec![0.0; self.m];
+        self.basis_fact.btran(&e, &mut ray);
+        for yi in &mut ray {
+            *yi *= sign;
+        }
+
+        let valid = farkas_ray_is_valid(self.lp, &ray, self.opts.feasibility_tol);
+        if valid {
+            // Verified: the primal genuinely has no feasible point. Declare, seeding the ray for
+            // `finish` (which reconstructs it identically — one BTRAN, the lazy #141 path).
+            self.farkas_seed = Some((p, sign));
+            Some(Status::Infeasible)
+        } else {
+            // Spurious: the "proof" does not prove out (the bogus-ray case — DSE `greenbea`). Taboo
+            // row `p` so it is not re-picked, and continue solving on a different infeasible row.
+            self.dual_taboo_rows[p] = true;
+            None // continue
+        }
+    }
+
+    /// **#14 safeguard — no leaving candidate.** [`dual_choose_leaving`] found no (non-tabooed)
+    /// infeasible row. Decide what that means without ever declaring Optimal on an infeasible point:
+    /// - genuinely primal feasible ⇒ `Some(Status::Optimal)` (the common, benign case);
+    /// - infeasible but masked by taboos, on possibly-drifted data ⇒ refactorize + clear taboos, then
+    ///   `None` (re-pick on fresh data — a transient taboo/drift dissolves here);
+    /// - infeasible and still masked **after** a fresh refactorize ⇒ every infeasible row's ray failed
+    ///   the proof on exact data and none had an entering: the dual cannot make honest progress ⇒
+    ///   `Some(Status::IterationLimit)` (never a false Optimal, never a false Infeasible).
+    fn dual_recheck_feasibility(&mut self) -> Option<Status> {
+        if self.primal_infeasibility() <= 0.0 {
+            return Some(Status::Optimal); // feasible + dual-feasible ⇒ optimal
+        }
+        // Still infeasible, but no non-tabooed leaving row. If the data may be drifted or taboos are
+        // masking the only infeasible rows, a fresh refactorize (which clears taboos) lets us re-pick.
+        if !self.dual_fresh_factors {
+            self.refactorize_basis();
+            self.recompute_basic_values();
+            return None; // continue: re-pick on the fresh, un-tabooed basis
+        }
+        // Fresh data, infeasible, yet every infeasible row is tabooed (each gave a bogus ray AND had no
+        // entering): no honest dual move remains. Stop without a false conclusion.
+        Some(Status::IterationLimit)
     }
 
     /// Choose the leaving basic variable for a dual pivot: the **most primal-infeasible** one
     /// (Dantzig leaving rule; DSE — infeasibility ÷ edge norm — is a later sub-issue). Returns the
     /// basis row `p`, the bound it must snap to ([`NonbasicAt::Lower`] if below its lower bound,
     /// [`NonbasicAt::Upper`] if above its upper), and the **signed** infeasibility `Δ = bound − x_p`
-    /// (how far and which way the leaving variable must move). `None` when every basic variable is
-    /// within `feasibility_tol` of its box — primal feasible, so the dual is done.
+    /// (how far and which way the leaving variable must move). `None` when every (non-tabooed) basic
+    /// variable is within `feasibility_tol` of its box — primal feasible, so the dual is done.
+    ///
+    /// **#14 safeguard:** rows in [`dual_taboo_rows`](Self::dual_taboo_rows) are skipped — a row whose
+    /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
+    /// (HiGHS's `kFailedInfeasibilityProof` taboo), so the solve continues on a different infeasible row.
     fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
         let feas = self.opts.feasibility_tol;
         let mut worst_row = None;
         let mut worst_viol = feas; // only consider violations strictly past the tolerance
         for i in 0..self.m {
+            if self.dual_taboo_rows[i] {
+                continue; // spurious-no-entering row, tabooed this pass (#14)
+            }
             let b = self.basis[i];
             let x = self.x[b];
             let below = self.lo[b] - x; // > 0 ⇒ below lower bound
