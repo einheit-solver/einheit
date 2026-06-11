@@ -406,6 +406,110 @@ fn gate3_dual_reports_infeasible_as_a_proof() {
 }
 
 // =================================================================================================
+// Gate 3b — the #14 oracle-soundness direction: a non-certifying ray on a FEASIBLE LP must be
+// REJECTED. Gate 3 proves the oracle ACCEPTS a real certificate; this proves it does NOT
+// rubber-stamp a bogus one — the property the #14 safeguard relies on to taboo-and-continue instead
+// of false-declaring. ACTIVE now (host-independent, no DSE dependency).
+// =================================================================================================
+
+/// **Gate 3b (#14) — the oracle must REJECT a bogus ray on a feasible LP.** The #14 safeguard's whole
+/// premise is that a transient "no eligible entering" can emit a ray that does **not** prove
+/// infeasibility, and the solver must validate it (taboo-and-continue) rather than declare. That is
+/// only safe if [`farkas_ray_is_valid`] is *sound* in the negative direction: on a **feasible** system
+/// — where, by LP duality, **no** ray can certify infeasibility — every candidate ray must be rejected.
+///
+/// We assert exactly that on a small **feasible, bounded** LP: across a spread of candidate directions
+/// (axis-aligned, mixed-sign, and a huge-magnitude ray), `farkas_ray_is_valid` returns **false** every
+/// time. The positive control (Gate 3's truly-infeasible LP, where a specific ray *is* valid) proves
+/// the oracle is not trivially always-false — together they show it **discriminates**.
+///
+/// This is the committed, host-independent analog of the proven-bogus greenbea ray
+/// (`farkas_ray_is_valid` = false at the dual+steepest Infeasible @ 8311 —
+/// `experiments/2026-06-11-greenbea-bogus-ray.md`): the live greenbea reproduction needs the #139
+/// `--edge-weight steepest` build (see `gate3c` below), but the oracle *property* it depends on is
+/// gated right here, today.
+#[test]
+fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
+    // Feasible bounded LP: x0,x1 ∈ [0,5]; rows x0+x1 ∈ [0,8], x0−x1 ∈ [−5,5]. (e.g. x = (1,1) is
+    // feasible.) Bounded boxes keep every reachable interval finite, so a *false* result is a
+    // genuine "intervals overlap", not an "∞ can't be disjoint" artifact.
+    let feasible = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, 5.0), (0.0, 5.0)],
+        &[(vec![1.0, 1.0], 0.0, 8.0), (vec![1.0, -1.0], -5.0, 5.0)],
+    );
+    // A spread of candidate rays — none can certify infeasibility of a feasible system.
+    let candidates = [
+        vec![1.0, 0.0],
+        vec![0.0, 1.0],
+        vec![1.0, 1.0],
+        vec![-1.0, 2.0],
+        vec![3.0, -4.0],
+        vec![1e6, 1e6], // a huge-magnitude ray must not spuriously "prove out"
+    ];
+    for y in &candidates {
+        assert!(
+            !farkas_ray_is_valid(&feasible, y, OPT_TOL),
+            "feasible LP: ray {y:?} must NOT certify infeasibility (the oracle would rubber-stamp a \
+             bogus ray — exactly the #14 false-Infeasible failure mode)"
+        );
+    }
+}
+
+// =================================================================================================
+// Gate 3c — the live #14 regression gate on greenbea. The DSE-specific false-Infeasible
+// (dual+steepest Infeasible @ 8311 with a bogus ray) is the headline #14 bug. Until #139 lands
+// `--edge-weight steepest` on `main`, this gate guards the case we CAN exercise today — plain
+// dual+Dantzig greenbea, which already solves Optimal — and carries the TODO to widen to dual+steepest
+// the moment the DSE knob is public. `#[ignore]`d for SPEED (large Netlib LP), not a missing dep.
+// =================================================================================================
+
+/// **Gate 3c (#14) — greenbea under the dual must reach Optimal, never a false Infeasible.** The proven
+/// #14 red is greenbea `--driver dual --edge-weight steepest` → `Infeasible` @ 8311 on a *bogus* ray
+/// (`farkas_ray_is_valid` = false; greenbea is feasible — `experiments/2026-06-11-greenbea-bogus-ray.md`).
+/// The #14 fix must make that solve refactorize-validate-taboo instead of declaring, so it reaches the
+/// published optimum. We verify **status + objective**, never the iteration count — the #14 fix changes
+/// the pivot path, so an iter assertion would be a false failure.
+///
+/// **Staged.** The dual+steepest arm needs the #139 `EdgeWeightMode::DualSteepestEdge` knob (task #3),
+/// not yet on `main`. Today this gate exercises plain **dual+Dantzig** greenbea, which *already* reaches
+/// Optimal (25177 iters) — a regression guard that the dual spine keeps solving greenbea. When #3 lands,
+/// add the `edge_weight: DualSteepestEdge` arm (the TODO below): pre-#14 it is the false-Infeasible @
+/// 8311 (the gate bites), post-#14 it must reach the same Optimal. `greenbea`'s published optimum is
+/// `−72 555 248.13`; the band is scale-relative (|opt| ≈ 7e7, an absolute few-e-6 band is meaningless).
+#[test]
+#[ignore = "slow large Netlib LP (~15s release); run with --run-ignored. Widen to dual+steepest once #139 lands the edge-weight knob (#14)."]
+fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
+    const GREENBEA_OPT: f64 = -72_555_248.130;
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+
+    // Plain dual+Dantzig: already Optimal today — the regression guard the dual spine must keep.
+    let dual = dual_solve(&lp, &Options::default());
+    assert_eq!(
+        dual.status,
+        Status::Optimal,
+        "greenbea --driver dual must reach Optimal, never a false Infeasible (#14)",
+    );
+    let band = 1e-6 * (1.0 + GREENBEA_OPT.abs());
+    assert!(
+        (dual.objective - GREENBEA_OPT).abs() <= band,
+        "greenbea dual optimum {} vs published {GREENBEA_OPT} (scale-relative band {band:e})",
+        dual.objective,
+    );
+    assert_feasible_and_consistent(&lp, &dual);
+
+    // TODO(#14/#139): once `EdgeWeightMode::DualSteepestEdge` is public on `main`, add the
+    // dual+steepest arm here — the proven pre-#14 red (Infeasible @ 8311, bogus ray):
+    //   let dse = solve(&lp, &Options { driver: Driver::Dual,
+    //                                   edge_weight: EdgeWeightMode::DualSteepestEdge,
+    //                                   ..Options::default() });
+    //   assert_eq!(dse.status, Status::Optimal, "greenbea dual+steepest must NOT false-declare (#14)");
+    //   assert!((dse.objective - GREENBEA_OPT).abs() <= band, "...");
+    //   assert!(dse.farkas_ray.is_none(), "an Optimal solve must carry no Farkas ray");
+}
+
+// =================================================================================================
 // Gate 4 — DSE-weight sanity vs exact recompute through a chain. #[ignore] until DSE (#139).
 // =================================================================================================
 
