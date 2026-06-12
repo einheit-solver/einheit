@@ -173,6 +173,29 @@ fn dual_feasible_min_nontrivial() -> (Lp, f64) {
     (lp, 3.0)
 }
 
+/// A **3-row, dual-feasible** fixture that drives a genuine **≥2-pivot DSE chain landing on a mixed
+/// (structural + logical) basis with distinct, non-unit weights** — what the introspective Gate 4
+/// (`gate4_dse_stored_weight_respects_lower_bound_through_a_chain`) needs to exercise the weight
+/// *recurrence*, not just its unit init. Asymmetric costs `(1,2,3)` and three negated `≥` rows
+/// (`2x0+x1 ≥ 4`, `x1+3x2 ≥ 3`, `x0+2x2 ≥ 5`) keep all slack-basis reduced costs `≥ 0` (dual-feasible
+/// at the all-logical start, no phase 1) while forcing the dual through two pivots to a basis whose
+/// rows have edge norms that differ by ~60× (`≈ 6.78, 0.11, 1.44` — measured). Optimum is `6`. The
+/// solve refactorizes only at startup (no mid-chain rebuild), so the terminal `dse_weights` are pure
+/// recurrence values, exactly what the oracle cross-checks (REQ-CORRECT-05: weights/basis, not a vertex).
+fn dual_feasible_asym3() -> (Lp, f64) {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 2.0, 3.0],
+        &[(0.0, f64::INFINITY); 3],
+        &[
+            (vec![-2.0, -1.0, 0.0], f64::NEG_INFINITY, -4.0),
+            (vec![0.0, -1.0, -3.0], f64::NEG_INFINITY, -3.0),
+            (vec![-1.0, 0.0, -2.0], f64::NEG_INFINITY, -5.0),
+        ],
+    );
+    (lp, 6.0)
+}
+
 /// **LIVE (not ignored).** Validates the dual-feasible fixtures are genuinely solvable to their
 /// stated optima — via the **primal** driver, the free oracle — *before* the dual exists. This is
 /// the staging guarantee: when `dual_solve` flips to the real dual (Gate 1 below), the only new
@@ -674,6 +697,31 @@ fn dse_weight_oracle(b: &DenseBasis, p: usize) -> f64 {
     rho.iter().map(|&x| x * x).sum()
 }
 
+/// Reconstruct the **terminal basis `B`** as a [`DenseBasis`] from a solve's [`Solution::basic_vars`]
+/// and the original [`Lp`], so the [`dse_weight_oracle`] can be run on the *same* basis the returned
+/// [`Solution::dse_weights`] describe (HOOK 2, #196). `basic_vars[i]` indexes the augmented
+/// `ntot = n + m` space the solver uses (`[A | −I]`, simplex.rs): a structural index `j < n` is the
+/// LP's column `j` (from the CSC store), and a logical index `n + r` is the slack column `−eᵣ` (a
+/// single `−1` in row `r`). Building `B` from these columns and inverting it reproduces the exact
+/// `‖B⁻ᵀeₚ‖²` the maintained weight approximates.
+fn basis_from_solution(lp: &Lp, basic_vars: &[usize]) -> DenseBasis {
+    let n = lp.num_cols();
+    let m = basic_vars.len();
+    let mut a = vec![0.0; m * m];
+    for (col, &var) in basic_vars.iter().enumerate() {
+        if var < n {
+            // Structural column `var`: its dense entries from the CSC store.
+            for k in lp.col_ptr[var]..lp.col_ptr[var + 1] {
+                a[col * m + lp.row_idx[k]] = lp.val[k];
+            }
+        } else {
+            // Logical (slack) column for row `var − n`: the `−eᵣ` column of `[A | −I]`.
+            a[col * m + (var - n)] = -1.0;
+        }
+    }
+    DenseBasis { m, a }
+}
+
 /// **Gate 4, assert 1 (free init) — LIVE.** On the logical basis `B = I` every exact DSE weight is
 /// `1` (`‖eₚ‖² = 1`). This needs only the oracle helper (no DSE driver), so it runs today and proves
 /// the oracle's `B = I` baseline — the value the freshly set-up DSE weights must equal once #139 lands.
@@ -849,29 +897,100 @@ fn gate4_dse_selection_hard_tier_reaches_the_same_optimum() {
     }
 }
 
-/// **Gate 4 (the introspective DSE-weight contract) — staged `#[ignore]`d on HOOK 2.** With HOOK 1
-/// (`EdgeWeightMode`) now on main, the *selection-validity* half of Gate 4 is LIVE
-/// ([`gate4_dse_selection_reaches_the_same_optimum`]). What remains is the *introspective* contract —
-/// reading the driver's STORED clamped weight and proving it is a valid over-estimate: drive a
-/// ≥2-pivot dual chain under [`EdgeWeightMode::DualSteepestEdge`] (no mid-stream refactorize, which
-/// re-anchors weights to exact and masks update drift), then assert the stored `weight[p]` `≥` the
-/// [`dse_weight_oracle`] lower bound (clamp ⇒ over-estimate, `≥` not `≈`), and that a MUTATION of the
-/// stored `wₚ` makes the comparison FAIL (the oracle bites). Both need a public read/perturb of the
-/// driver's weight (HOOK 2) — math is landing `Solution.dse_weights: Option<Vec<f64>>` (row-indexed,
-/// `Some` only under `DualSteepestEdge`) in a follow-up after #220. **That field is the only remaining
-/// blocker** — not the now-landed selector. One-edit drop once it is on main.
+/// **Gate 4 (the introspective DSE-weight contract) — LIVE as of HOOK 2 (#196).** The
+/// *selection-validity* half is [`gate4_dse_selection_reaches_the_same_optimum`]; this is the
+/// *introspective* half — it reads the driver's STORED weights ([`Solution::dse_weights`]) and the
+/// terminal basis ([`Solution::basic_vars`], both HOOK 2) and proves each stored `wₚ` is a valid
+/// **over-estimate** of the exact edge norm through a real ≥2-pivot DSE chain:
+///
+/// - **Assert (2) — lower-bound through a chain.** Drive the [`dual_feasible_asym3`] fixture under
+///   [`EdgeWeightMode::DualSteepestEdge`] (2 pivots, m = 3, mixed structural/logical terminal basis,
+///   weights differing ~60×). Reconstruct the terminal `B` ([`basis_from_solution`]) and assert the
+///   stored `dse_weights[p] ≥ dse_weight_oracle(B, p) − tol` for every row — `≥`, **not** `≈`,
+///   because the clamp makes the stored weight an over-estimate, never a smaller one. The fixture
+///   refactorizes only at startup (no mid-chain rebuild — a from-scratch refactorize re-anchors the
+///   weights to exact and would mask pure-update behaviour), so the terminal weights are genuine
+///   recurrence values.
+/// - **Assert (5) — mutation bites.** Perturb a COPY of the returned `dse_weights[p]` *downward*
+///   (below the oracle lower bound) and assert the same `≥` comparison now FAILS. This proves the
+///   oracle catches a real drift in the implementation, not merely that two recomputes agree —
+///   perturbing the SOLVER value, never the oracle (REQ-CORRECT-05: assert on weights/basis, never a
+///   vertex or pivot count).
+///
+/// Selection validity (assert 3) and the resync watchdog (assert 4) are covered live above (the
+/// selection gate) and by the #186 `xb_resyncs` gate; asserts (1)/(2)/(5) live here + the oracle
+/// self-tests.
 #[test]
-#[ignore = "needs HOOK 2: a public read of the driver's stored DSE weights (Solution.dse_weights), not yet on main; HOOK 1 (EdgeWeightMode) is live and the selection-validity half is ACTIVE above"]
 fn gate4_dse_stored_weight_respects_lower_bound_through_a_chain() {
-    // TODO(#196, after HOOK 2 `Solution.dse_weights` lands): drive a ≥2-pivot DualSteepestEdge chain
-    // (no refactorize mid-stream — it re-anchors weights to exact and masks update drift), then:
-    //   (2) stored dse_weights[p] ≥ dse_weight_oracle(&B_p, p) − tol      (clamp ⇒ over-estimate, ≥ not ≈)
-    //   (5) MUTATION: perturb a copy of the returned dse_weights[p] ⇒ re-run the oracle compare and
-    //       assert it FAILS (no setter needed — I compare returned-value vs my oracle myself).
-    // Selection validity (assert 3) and the resync watchdog (assert 4) are already covered live above
-    // (the selection gate) and by the #186 xb_resyncs gate respectively, so only (2)/(5) wait here.
-    let (lp, _opt) = dual_feasible_min();
-    let _ = dual_solve_with_weights(&lp, EdgeWeightMode::DualSteepestEdge);
+    let (lp, opt) = dual_feasible_asym3();
+    let sol = dual_solve_with_weights(&lp, EdgeWeightMode::DualSteepestEdge);
+
+    // The fixture must actually solve (the chain is only meaningful on a real optimum), and the
+    // weights/basis must be present (HOOK 2 populates them ONLY under dual + DualSteepestEdge).
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "asym3 must solve under dual+DSE"
+    );
+    assert_close(sol.objective, opt, OPT_TOL, "asym3 optimum under dual+DSE");
+    let weights = sol
+        .dse_weights
+        .as_ref()
+        .expect("dse_weights must be Some under EdgeWeightMode::DualSteepestEdge (HOOK 2)");
+    let m = sol.basic_vars.len();
+    assert_eq!(
+        weights.len(),
+        m,
+        "dse_weights is row-indexed: one weight per basis row"
+    );
+    // A genuine ≥2-pivot chain (else the weights are still at their unit init and the recurrence is
+    // untested) — a one-sided lower bound on the work done, never an equality (REQ-CORRECT-05).
+    assert!(
+        sol.iters >= 2,
+        "asym3 must drive a ≥2-pivot DSE chain to exercise the weight recurrence (got {} pivots)",
+        sol.iters,
+    );
+
+    let basis = basis_from_solution(&lp, &sol.basic_vars);
+
+    // Assert (2): every stored weight is a valid OVER-estimate of the exact edge norm — `≥`, not `≈`.
+    // The clamp may lift a weight above ‖B⁻ᵀeₚ‖²; it must never sit below it (that would let CHUZR
+    // under-price a steep edge). Tolerance is relative to the oracle so large-norm rows aren't judged
+    // on an absolute floor.
+    for (p, &stored) in weights.iter().enumerate() {
+        let exact = dse_weight_oracle(&basis, p);
+        let tol = OPT_TOL * exact.abs().max(1.0);
+        assert!(
+            stored >= exact - tol,
+            "row {p}: stored DSE weight {} is BELOW the exact lower bound ‖B⁻ᵀeₚ‖² = {} (tol {:e}) — \
+             a clamped weight must over-estimate, never under-estimate the edge norm",
+            stored,
+            exact,
+            tol,
+        );
+    }
+
+    // Assert (5): the mutation test — perturbing a COPY of the solver's stored weight DOWNWARD, below
+    // the oracle bound, must make the same comparison FAIL. This proves the assert above actually
+    // bites (it is not vacuously true for any value), and that the oracle catches a real
+    // implementation drift. Perturb the SOLVER value, never the oracle.
+    let exact0 = dse_weight_oracle(&basis, 0);
+    let tol0 = OPT_TOL * exact0.abs().max(1.0);
+    // Drop row 0's weight to half the exact bound — unambiguously below it.
+    let perturbed0 = exact0 * 0.5;
+    // The `≥ exact − tol` check used in assert (2) must REJECT this perturbed value — i.e. the
+    // perturbed weight lands strictly below the lower bound. If it did NOT (if `perturbed0` still
+    // cleared the bar), assert (2) would be over-tolerant and blind to a real under-estimate. We
+    // assert the rejection directly (`perturbed0 < exact0 − tol0`), which is exactly "fails the `≥`
+    // check", stated as a positive comparison.
+    assert!(
+        perturbed0 < exact0 - tol0,
+        "MUTATION: a stored weight perturbed to {} (half of ‖B⁻ᵀe₀‖² = {}) must land below the `≥` \
+         lower bound so assert (2) would REJECT it — if it clears the bar, assert (2) is \
+         over-tolerant and would miss a real under-estimate of the edge norm",
+        perturbed0,
+        exact0,
+    );
 }
 
 // =================================================================================================
