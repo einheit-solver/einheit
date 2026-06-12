@@ -658,6 +658,20 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
     /// prior pass's proof no longer applies).
     dual_taboo_rows: Vec<bool>,
+    /// **#50: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
+    /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
+    /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),
+    /// the dual loop updates `d̄` per pivot from the pivotal row it already computed for the ratio
+    /// test: `delta = d̄_q/α_pq`, `d̄_j ← d̄_j − delta·α_pj`, `d̄_q = 0`, `d̄_leaving = −delta`
+    /// (exact for basic `j`: their `α_pj` is 0 by `B⁻¹a_j = e_i`). Maintained values accumulate
+    /// round-off across an eta chain, so they are recomputed **fresh at every from-scratch
+    /// refactorize** ([`dual_d_valid`](Self::dual_d_valid)) — the same drift policy as `x_B`, and
+    /// what keeps the #14 fresh-data contract intact (a post-refactorize retry re-prices on exact
+    /// reduced costs).
+    dual_d: Vec<f64>,
+    /// False whenever [`dual_d`](Self::dual_d) may be stale (startup, or any from-scratch
+    /// refactorize since the last recompute); the dual loop recomputes-and-sets at its top.
+    dual_d_valid: bool,
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
@@ -763,6 +777,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_basis: false,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
+            // #50: the maintained reduced costs exist only for the dual loop; the primal pays
+            // neither the memory nor the per-refactorize recompute.
+            dual_d: if opts.driver == Driver::Dual {
+                vec![0.0; ntot]
+            } else {
+                Vec::new()
+            },
+            dual_d_valid: false,
         }
     }
 
@@ -961,6 +983,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
         self.dual_fresh_factors = true;
         self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
+        // #50: maintained reduced costs were accumulated through the now-discarded eta chain;
+        // recompute them fresh against the new factors (done lazily at the dual loop's top, so
+        // primal-driver refactorizes pay nothing here).
+        self.dual_d_valid = false;
     }
 
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
@@ -1162,6 +1188,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     if !self.apply_step(q, dir, t, &col, leave) {
                         return Status::Optimal; // degenerate stall handled by Bland inside price
                     }
+                    if self.singular_basis {
+                        // Mid-step singular refactorize inside `apply_step` (#210): same hole as
+                        // the dual loop — `notify_pricer`'s pivot-row BTRAN would walk the dead
+                        // factorization; exit before it exactly as the loop top would.
+                        return Status::IterationLimit;
+                    }
                     // Update the pricing rule's per-pivot state (no-op for Dantzig).
                     self.notify_pricer(q, leaving, &col);
                     // Advance the ratio rule's per-iteration state (no-op except EXPAND, whose
@@ -1284,6 +1316,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Status::IterationLimit;
             }
 
+            // #50: ensure the maintained reduced costs are valid — recomputed fresh after any
+            // from-scratch refactorize (one dense cost-BTRAN per refactorize instead of per
+            // iteration; between refactorizes the per-pivot update below keeps them current).
+            if !self.dual_d_valid {
+                self.recompute_dual_reduced_costs();
+            }
+
             // 1. Choose the leaving row, with the DSE **write-back-on-select** drift control (HiGHS's
             //    entire DSE drift control — no weight recompute anywhere). Pick the candidate by the
             //    cheap weight, BTRAN its `e_p` to get the exact `ρᵀρ = ‖B⁻ᵀe_p‖²` (free — it is the
@@ -1312,14 +1351,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
             self.dse_form_tau();
 
-            // The reduced costs d̄_j feed the dual ratio test; recompute them against the current
-            // duals (cheap BTRAN + a per-variable dot, same as phase-2 pricing).
-            let cost = std::mem::take(&mut self.cost);
-            let y = self.btran(&cost);
-
-            // 3. Dual ratio test: the entering q that bounds the dual step.
-            let entering = self.dual_ratio_test(leave_at, infeas, &alpha, &cost, &y);
-            self.cost = cost;
+            // 3. Dual ratio test: the entering q that bounds the dual step. The reduced costs d̄_j
+            // it reads are the **maintained** vector (#50) — no per-iteration cost-BTRAN.
+            let entering = self.dual_ratio_test(leave_at, infeas, &alpha, &self.dual_d);
             self.alpha_buf = alpha;
 
             let Some((q, dir, t)) = entering else {
@@ -1345,8 +1379,22 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
             let leaving = Some((p, self.basis[p]));
+            let leaving_var = self.basis[p];
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
+            }
+            if self.singular_basis {
+                // Mid-step singular refactorize inside `apply_step` (#210): the factorization is a
+                // partially-built carcass, so the post-pivot work below (`notify_pricer`'s pivot-row
+                // BTRAN) would walk garbage structure and panic out-of-bounds. Exit here exactly as
+                // the loop top would — the loop-top guard alone is too late for this path.
+                return Status::IterationLimit;
+            }
+            // #50: fold the pivot into the maintained reduced costs from the pivotal row still in
+            // `alpha_buf` (notify_pricer overwrites it below). Skipped if a mid-step refactorize
+            // (drift guard / eta budget) already invalidated them — the loop top recomputes.
+            if self.dual_d_valid {
+                self.dual_update_reduced_costs(q, leaving_var);
             }
             self.notify_pricer(q, leaving, &col);
             // 5. DSE weight update (the rank-1 Forrest–Goldfarb sweep). The leaving weight `w[p]` was
@@ -1660,6 +1708,64 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         self.iters > trigger
     }
 
+    /// **#50: full recompute of the maintained reduced costs** — one dense cost-BTRAN
+    /// (`y = B⁻ᵀ c_B`) plus a per-column dot, exactly the work the dual loop used to do every
+    /// iteration, now paid only on a stale vector (startup and after each from-scratch
+    /// refactorize). Basic columns are pinned to an exact `0.0` (their `d̄` is zero by definition;
+    /// the recompute would only produce round-off noise the ratio test never reads).
+    fn recompute_dual_reduced_costs(&mut self) {
+        // `self.cost` is immutable for this computation; take it out so the `&self` calls don't
+        // alias the `&mut self.dual_d` writes, then restore (a Vec move each way, zero-copy).
+        let cost = std::mem::take(&mut self.cost);
+        let y = self.btran(&cost);
+        let mut d = std::mem::take(&mut self.dual_d);
+        for (k, dk) in d.iter_mut().enumerate() {
+            *dk = match self.status[k] {
+                VarStatus::Basic => 0.0,
+                VarStatus::Nonbasic(_) => self.reduced_cost(k, &cost, &y),
+            };
+        }
+        self.dual_d = d;
+        self.cost = cost;
+        self.dual_d_valid = true;
+    }
+
+    /// **#50: per-pivot update of the maintained reduced costs**, from the pivotal row the dual
+    /// iteration already computed for its ratio test (still in `alpha_buf` — the caller runs this
+    /// *before* `notify_pricer` overwrites it). The duals move by `y ← y + delta·ρ_p` with
+    /// `delta = d̄_q/α_pq` (the value that zeroes the entering `d̄_q`), so every column moves by
+    /// `d̄_j ← d̄_j − delta·α_pj`:
+    ///
+    /// - basic `j` (≠ leaving) stay 0 — their `α_pj = (B⁻¹a_j)_p = (e_i)_p = 0` exactly, so the
+    ///   touched-support walk merely adds round-off noise there, which the ratio test never reads
+    ///   (it skips basic columns) and the next refactorize-recompute re-pins to `0.0`;
+    /// - the **leaving** variable (basic in row `p`, `α = 1`) gets exactly `−delta`;
+    /// - the **entering** `q` gets exactly `0` (that is how `delta` was chosen).
+    ///
+    /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
+    /// after a dense sweep — either way no BTRAN and no per-column dots.
+    fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize) {
+        let alpha = std::mem::take(&mut self.alpha_buf);
+        let delta = self.dual_d[q] / alpha[q];
+        if delta != 0.0 {
+            if self.alpha_dense {
+                for (dj, &aj) in self.dual_d.iter_mut().zip(&alpha) {
+                    if aj != 0.0 {
+                        *dj -= delta * aj;
+                    }
+                }
+            } else {
+                for &j in &self.alpha_touched {
+                    self.dual_d[j as usize] -= delta * alpha[j as usize];
+                }
+            }
+        }
+        // Exact pivotal values, independent of the loop above (which may have touched both).
+        self.dual_d[q] = 0.0;
+        self.dual_d[leaving_var] = -delta;
+        self.alpha_buf = alpha;
+    }
+
     /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
     /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,
     /// and the reduced costs `d̄_j`, choose the entering variable `q` that bounds the dual step while
@@ -1685,8 +1791,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         leave_at: NonbasicAt,
         delta_p: f64,
         alpha: &[f64],
-        cost: &[f64],
-        y: &[f64],
+        d: &[f64],
     ) -> Option<(usize, f64, f64)> {
         let feas = self.opts.feasibility_tol;
         // s: the sign the dual step applies through the pivotal row (see the doc above).
@@ -1719,7 +1824,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if !eligible {
                 continue;
             }
-            let dj = self.reduced_cost(j, cost, y);
+            let dj = d[j];
             // Ratio: how far the dual step can grow before d̄_j hits 0. Clamp tiny negative reduced
             // costs (round-off past the valid sign) to 0 so the ratio stays ≥ 0.
             let ratio = (dj / sa).abs().max(0.0);
