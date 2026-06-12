@@ -193,18 +193,8 @@ fn via_presolve(lp: &Lp) -> ViaPresolve {
             );
             ViaPresolve {
                 presolve_status: PresolveStatus::Reduced,
-                solution: Some(Solution {
-                    status: reduced.status,
-                    objective: reduced.objective,
-                    x,
-                    iters: reduced.iters,
-                    residual_refactorizes: reduced.residual_refactorizes,
-                    eta_budget_refactorizes: reduced.eta_budget_refactorizes,
-                    refactorizes: reduced.refactorizes,
-                    xb_resyncs: reduced.xb_resyncs,
-                    farkas_ray: reduced.farkas_ray,
-                    phases: reduced.phases,
-                }),
+                // Only `x` is lifted; struct-update carries the rest (robust to new fields).
+                solution: Some(Solution { x, ..reduced }),
             }
         }
     }

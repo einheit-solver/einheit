@@ -239,6 +239,9 @@ fn main() -> ExitCode {
                 xb_resyncs: 0,
                 farkas_ray: None,
                 phases: PhaseBreakdown::default(),
+                // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
+                dse_weights: None,
+                basic_vars: Vec::new(),
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);

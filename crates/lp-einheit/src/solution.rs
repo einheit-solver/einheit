@@ -112,4 +112,17 @@ pub struct Solution {
     pub farkas_ray: Option<Vec<f64>>,
     /// Per-phase iteration/wall/refactorize breakdown (#274). Diagnostics only.
     pub phases: PhaseBreakdown,
+    /// **Final dual steepest-edge reference weights** at termination (#196 Gate-4 HOOK 2).
+    /// Row-indexed, length `m`: `dse_weights[i] ≈ ‖B⁻ᵀeᵢ‖²` — the squared norm of row `i` of `B⁻¹`,
+    /// the leaving-row steepest-edge weight the dual CHUZR prices against. `Some` **only** when the
+    /// solve ran the dual driver with [`EdgeWeightMode::DualSteepestEdge`](crate::simplex::EdgeWeightMode);
+    /// `None` under Dantzig (the solver keeps no weights) and under the primal driver. These are the
+    /// maintained recurrence's values *at termination* (post-CHUZR write-back). Diagnostics /
+    /// test-introspection only — never read on the solve path.
+    pub dse_weights: Option<Vec<f64>>,
+    /// **The final basis** at termination (#196 Gate-4 HOOK 2). Length `m`: `basic_vars[i]` is the
+    /// index (into the `ntot = n + m` structural-then-logical variable space) of the variable basic
+    /// in row `i`. Lets a test reconstruct `B` (and an oracle `B⁻¹`) to cross-check the maintained
+    /// `dse_weights` against a dense `‖B⁻ᵀeᵢ‖²`. Diagnostics / test-introspection only.
+    pub basic_vars: Vec<usize>,
 }

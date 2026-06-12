@@ -249,6 +249,9 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             xb_resyncs: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
+            // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
+            dse_weights: None,
+            basic_vars: Vec::new(),
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -921,6 +924,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
+            // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
+            dse_weights: None,
+            basic_vars: Vec::new(),
         }
     }
 
@@ -936,6 +942,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: self.xb_resyncs,
             farkas_ray: None,
             phases: self.phases,
+            // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
+            dse_weights: None,
+            basic_vars: self.basis.clone(),
         }
     }
 
@@ -2399,6 +2408,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
     /// Package the structural solution and objective in the model's original sense.
     fn finish(mut self, status: Status) -> Solution {
+        // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
+        // dual + steepest (`dse_weight` is empty otherwise), and the final basis. Diagnostics only.
+        let dse_weights = if self.dse_weight.is_empty() {
+            None
+        } else {
+            Some(self.dse_weight.clone())
+        };
+        let basic_vars = self.basis.clone();
         match status {
             Status::Optimal => {
                 // One clean resync to remove accumulated round-off before reporting.
@@ -2416,6 +2433,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     farkas_ray: None,
                     phases: self.phases,
+                    dse_weights,
+                    basic_vars,
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
@@ -2433,6 +2452,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     farkas_ray,
                     phases: self.phases,
+                    dse_weights,
+                    basic_vars,
                 }
             }
         }

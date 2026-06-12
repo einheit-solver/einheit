@@ -126,18 +126,9 @@ fn solve_via<P: Presolver>(lp: &Lp, presolver: P) -> Solution {
     );
     let reduced = solve(&res.model, &Options::default());
     let x = res.reductions.postsolve(&reduced.x);
-    Solution {
-        status: reduced.status,
-        objective: reduced.objective,
-        x,
-        iters: reduced.iters,
-        residual_refactorizes: reduced.residual_refactorizes,
-        eta_budget_refactorizes: reduced.eta_budget_refactorizes,
-        refactorizes: reduced.refactorizes,
-        xb_resyncs: reduced.xb_resyncs,
-        farkas_ray: reduced.farkas_ray,
-        phases: reduced.phases,
-    }
+    // Only `x` is lifted to original coordinates; carry every other field through (struct-update
+    // keeps this robust to new diagnostic fields like #196's dse_weights / basic_vars).
+    Solution { x, ..reduced }
 }
 
 /// Just the presolve verdict, for the infeasibility-detection cases.
