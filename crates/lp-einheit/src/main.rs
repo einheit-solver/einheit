@@ -71,6 +71,7 @@ fn main() -> ExitCode {
     let mut pricer = "devex";
     let mut driver = simplex::Driver::Primal;
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
+    let mut dual_phase1 = simplex::DualPhase1::CostShift;
     let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
     // Measurement seam for #283: select the longer aggregator / free-column equality substitution
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
@@ -126,6 +127,22 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--dual-phase1" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --dual-phase1 needs a value (costshift|boundflip)");
+                    return ExitCode::FAILURE;
+                };
+                dual_phase1 = match value.as_str() {
+                    "costshift" | "cost-shift" => simplex::DualPhase1::CostShift,
+                    "boundflip" | "bound-flip" => simplex::DualPhase1::BoundFlip,
+                    other => {
+                        eprintln!(
+                            "lp-einheit: unknown dual-phase1 '{other}' (want costshift|boundflip)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("lp-einheit: --presolve needs a value (on|off)");
@@ -174,7 +191,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -209,6 +226,7 @@ fn main() -> ExitCode {
     let opts = simplex::Options {
         driver,
         edge_weight,
+        dual_phase1,
         ..simplex::Options::default()
     };
 

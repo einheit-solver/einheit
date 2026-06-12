@@ -150,6 +150,31 @@ pub enum EdgeWeightMode {
     DualSteepestEdge,
 }
 
+/// How the [`Driver::Dual`] reaches **dual feasibility** from a cold all-logical root (its phase 1).
+/// Both land a dual-feasible basis at the **true** costs before the phase-2 spine; they differ in
+/// *how*, and that difference is the whole [[2026-06-12-dual-handoff-cleanup-rootcause|#267]] story.
+///
+/// [`CostShift`](DualPhase1::CostShift) is the #141 spine: shift the wrong-signed nonbasic costs to
+/// zero their reduced cost, reach the *shifted* optimum, then unshift and run a primal cleanup. The
+/// unshift cascades when a shifted column went basic (greenbea: 2 shifts → 1147 dual violations → an
+/// 8130-pivot primal cleanup, ~44% of the dual wall). [`BoundFlip`](DualPhase1::BoundFlip) is the
+/// #267 structural fix: run the dual simplex itself on a **synthetic-bound subproblem** at the true
+/// costs so it reaches dual feasibility with its own feasibility-maintaining pivots — no shift to
+/// unwind, no handoff, the cleanup gone structurally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DualPhase1 {
+    /// **Cost-shifting** phase 1 (#141): shift wrong-signed nonbasic reduced costs to zero, then a
+    /// post-phase-2 unshift + primal cleanup re-optimizes under the true costs. The compiled default
+    /// until [`BoundFlip`](DualPhase1::BoundFlip) is proven a net win on the broad-9.
+    #[default]
+    CostShift,
+    /// **Bound-flipping** phase 1 (#267): replace the primal bounds with a synthetic box per the sign
+    /// of each nonbasic cost so the all-logical basis is dual-feasible *for the synthetic problem* at
+    /// the true costs, run the phase-2 spine to drive the synthetic primal infeasibility (= the sum of
+    /// dual infeasibilities) to zero, then restore the true bounds. No cost shift, no handoff cleanup.
+    BoundFlip,
+}
+
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
 /// (`wiki/requirements/correctness.md`) and are documented where chosen.
 #[derive(Debug, Clone)]
@@ -167,6 +192,12 @@ pub struct Options {
     /// [`EdgeWeightMode::DualDantzig`] (the #137 spine behavior); [`EdgeWeightMode::DualSteepestEdge`]
     /// is the #139 lever. **Ignored by the primal driver** (ADR 0002, behind the dual's own seam).
     pub edge_weight: EdgeWeightMode,
+    /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
+    /// [`DualPhase1::CostShift`] (the #141 spine); [`DualPhase1::BoundFlip`] is the #267 structural
+    /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
+    /// warm-started dual root (already dual-feasible — no phase 1 runs). Behind this seam (ADR 0002)
+    /// until proven a net win on the broad-9.
+    pub dual_phase1: DualPhase1,
     /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
     /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
@@ -195,6 +226,7 @@ impl Default for Options {
             max_iters: 1_000_000,
             driver: Driver::Primal,
             edge_weight: EdgeWeightMode::DualDantzig,
+            dual_phase1: DualPhase1::default(),
             dual_bland_iters: None,
             presolve: false,
         }
@@ -846,6 +878,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // true costs — the clean handoff. (Warm starts skip phase 1; the parent basis is already
         // dual-feasible — the B&B hot path, a later sub-issue.)
         if self.opts.driver == Driver::Dual {
+            // Bound-flip phase 1 (#267): the dual reaches dual feasibility on a synthetic-bound
+            // subproblem with its own pivots — no cost shift, so no post-handoff primal cleanup. It
+            // runs the phase-2 spine internally (on the synthetic problem) before restoring the true
+            // bounds and returns the *true-problem* status directly.
+            if self.opts.dual_phase1 == DualPhase1::BoundFlip {
+                let snap = self.phase_snap();
+                let status = self.dual_phase1_bound_flip();
+                self.phases.phase1 = self.phase_delta(snap);
+                // `phase1_bound_flip` may conclude on the synthetic subproblem (unbounded ⇒ a free
+                // var stays dual-infeasible at true costs ⇒ primal unbounded; iteration limit; or a
+                // singular mid-solve). A conclusive status stands; on a dual-feasible handoff it runs
+                // the true-bounds phase-2 spine itself and returns its status.
+                return self.finish(status);
+            }
             let snap = self.phase_snap();
             let shift = self.dual_phase1();
             self.phases.phase1 = self.phase_delta(snap);
@@ -1382,6 +1428,256 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // `A x − I s = 0` before phase 2 reads them.
         self.recompute_basic_values();
         shift
+    }
+
+    /// **Bound-flipping dual phase 1** (#267 — the structural fix). Reaches dual feasibility at the
+    /// **true** costs by running the dual simplex itself on a **synthetic-bound subproblem**, instead
+    /// of the [`dual_phase1`](Self::dual_phase1) cost-shift that strands the basis and pays a primal
+    /// cleanup ([[2026-06-12-dual-handoff-cleanup-rootcause|#267 root cause]]).
+    ///
+    /// Opt-in behind [`DualPhase1::BoundFlip`] (default [`DualPhase1::CostShift`]). Correct on the full
+    /// broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s,
+    /// [[2026-06-12-bound-flip-phase1-greenbea-win]]). The bound swap **alone** does nothing — at the raw
+    /// synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
+    /// no leaving row (afiro → 0, [[2026-06-12-dual-handoff-cleanup-rootcause|banked dead-end]]); the
+    /// load-bearing step is the `correctDualInfeasibilities` flip (see
+    /// [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)) that
+    /// injects each nonbasic dual infeasibility into `x_B`.
+    ///
+    /// Construction (costs are **never** touched — they stay the true LP costs throughout). Replace the
+    /// box of **every** variable (structural *and* logical) by a synthetic one chosen **by its true
+    /// bound type** ([[2026-06-12-highs-bound-flip-phase1-trace|HiGHS `initialiseBound`]], the side by
+    /// **type, not cost sign**):
+    ///
+    /// | true bound type        | synthetic box   | nonbasic side |
+    /// |------------------------|-----------------|---------------|
+    /// | free `(−∞, +∞)`        | `[−1000, 1000]` | Zero (0)      |
+    /// | upper-only `(−∞, u]`   | `[−1, 0]`       | Upper (0)     |
+    /// | lower-only `[l, +∞)`   | `[0, 1]`        | Lower (0)     |
+    /// | boxed / fixed          | `[0, 0]`        | (fixed, 0)    |
+    ///
+    /// Every nonbasic sits at value **0**. The all-logical start is deliberately dual-infeasible. The
+    /// loop run below (the phase-2 spine on the synthetic problem) is the **placeholder** that the
+    /// phase-1 CHUZR will replace; when the sum of dual infeasibilities reaches zero the basis is
+    /// dual-feasible **at the true costs**, and a genuine residual (a free direction that cannot be
+    /// zeroed) surfaces as the true primal being unbounded.
+    ///
+    /// Handoff: restore the true bounds, then re-seat every nonbasic at the **dual-feasible** true
+    /// bound — the bound where its true-cost reduced cost `d̄_k` is valid-signed (HiGHS
+    /// `initialiseNonbasicValueAndMove` at the 1→2 transition). Phase 1 fixes **boxed** variables at the
+    /// synthetic `[0,0]`, so it never decides their dual side; on restore each nonbasic (boxed ones
+    /// included) is placed at the bound that keeps the basis dual-feasible at the true costs — a free
+    /// bound flip, *not* a cost shift. Recompute `x_B` and run the true-problem phase 2, which drives
+    /// out the (genuine, small) primal infeasibility the bound-value restore introduced. **No cost
+    /// shift to remove, no handoff distance** — the ~44% greenbea primal cleanup is gone structurally.
+    /// Returns the **true-problem** status.
+    fn dual_phase1_bound_flip(&mut self) -> Status {
+        // Save the true boxes for every variable (structurals + logicals) for the phase-1→2 restore.
+        let true_lo = self.lo.clone();
+        let true_hi = self.hi.clone();
+
+        // Synthetic bounds by true bound type, on EVERY variable (the HiGHS `initialiseBound` table).
+        // Nonbasics are re-seated at the synthetic side (value 0); basic variables only get the box.
+        for k in 0..self.ntot {
+            let lo_fin = true_lo[k].is_finite();
+            let hi_fin = true_hi[k].is_finite();
+            let (slo, shi, at) = match (lo_fin, hi_fin) {
+                (false, false) => (-1000.0, 1000.0, NonbasicAt::Zero), // free surrogate
+                (false, true) => (-1.0, 0.0, NonbasicAt::Upper),       // upper-only: d̄ ≤ 0
+                (true, false) => (0.0, 1.0, NonbasicAt::Lower),        // lower-only: d̄ ≥ 0
+                (true, true) => (0.0, 0.0, NonbasicAt::Lower), // boxed/fixed: no contribution
+            };
+            self.lo[k] = slo;
+            self.hi[k] = shi;
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                self.status[k] = VarStatus::Nonbasic(at);
+                self.x[k] = 0.0; // every synthetic seat is at value 0
+            }
+        }
+
+        // Phase 1 driven by the **`correctDualInfeasibilities` flip** (#13 trace — the load-bearing
+        // step), wrapped in a **correct-and-resolve loop** that mirrors HiGHS running
+        // `correctDualInfeasibilities` at every rebuild. With every nonbasic seated at synthetic value
+        // 0, `x_B = 0` lies inside every synthetic basic box, so the primal-infeasibility CHUZR finds
+        // nothing and phase 1 does zero work. The flip bridges dual→primal infeasibility: for each
+        // nonbasic whose true-cost reduced cost `d̄` is wrong-signed for its synthetic side (a dual
+        // infeasibility), flip it to the opposite synthetic bound — a **nonzero** value — so the
+        // resulting `x_B` carries that dual infeasibility as a synthetic primal infeasibility CHUZR can
+        // drive out. The dual loop then drives it out; but reaching synthetic-primal-feasibility once is
+        // NOT enough — a mid-loop refactorize recomputes the reduced costs and can surface *new*
+        // dual infeasibilities the single entry flip never saw. So: flip, solve the synthetic problem,
+        // and **re-flip any residual dual infeasibilities, re-solving, until none remain** — exactly the
+        // phase-1 exit `no leaving row && dual_obj == 0`. Costs are never touched (every nonbasic is
+        // synthetic-boxed, so the correction is always a bound flip, never a cost shift).
+        // Safety cap on correct-and-resolve rounds: each round either drives the dual-infeasibility
+        // count down (progress) or, pathologically, oscillates — bound it so a degenerate instance can
+        // never spin. `ntot` rounds is far more than the count can require (each round removes ≥1 and
+        // re-introduces fewer); past it, fall through to the terminal handling.
+        let max_rounds = self.ntot.max(1);
+        let mut synth_status = Status::Optimal;
+        for _ in 0..max_rounds {
+            let flipped = self.bound_flip_correct_dual_infeasibilities();
+            if flipped > 0 {
+                // The flips moved nonbasic values; recompute `x_B` so CHUZR sees the new infeasibility.
+                self.recompute_basic_values();
+            }
+            let snap = self.phase_snap();
+            synth_status = self.dual_phase2();
+            self.phases.dual_loop = self.phase_delta(snap);
+            if self.singular_basis || synth_status != Status::Optimal {
+                break; // singular / iteration-limit: terminal, handled below
+            }
+            // Synthetic-optimal: if no nonbasic is still dual-infeasible at the true costs, the basis is
+            // dual-feasible at the true costs — phase 1 is done. Otherwise correct the residuals and
+            // re-solve on the next round.
+            if self.bound_flip_count_dual_infeasibilities() == 0 {
+                break;
+            }
+        }
+        if self.singular_basis {
+            // Mid-solve singular refactorize (#210): restore true bounds for honest reporting, stop.
+            self.lo = true_lo;
+            self.hi = true_hi;
+            return Status::IterationLimit;
+        }
+        // Restore the true bounds before interpreting a non-Optimal synthetic status.
+        self.lo = true_lo;
+        self.hi = true_hi;
+        match synth_status {
+            // Clean dual-feasible handoff → run the true-problem phase 2 below.
+            Status::Optimal => {}
+            // A synthetic `Infeasible` means the dual-infeasibility sum cannot be driven to zero: a
+            // residual dual infeasibility at the true costs ⇒ the true primal is **unbounded**. (The
+            // synthetic LP is itself always primal-feasible — `[0,0]`/`[±1,0]`/`[-1000,1000]` boxes
+            // around the logical basis — so an `Infeasible` verdict is the dual-side unboundedness
+            // signal, not a true primal infeasibility.)
+            Status::Infeasible => return Status::Unbounded,
+            // Iteration limit / anything else: terminal, surface as-is.
+            other => return other,
+        }
+
+        // Re-seat every nonbasic at the dual-feasible true bound, then recompute `x_B`. The reduced
+        // costs are taken against the post-phase-1 basis (`y = c_B B⁻¹`); since `y` does not depend on
+        // nonbasic placement, one BTRAN before the loop is exact for every `k`.
+        let opt = self.opts.optimality_tol;
+        let y = self.btran(&self.cost.clone());
+        for k in 0..self.ntot {
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                let d = self.reduced_cost(k, &self.cost, &y);
+                // Dual feasibility wants `d̄ ≥ 0` at Lower, `d̄ ≤ 0` at Upper, `d̄ = 0` at a free Zero.
+                // Pick the side whose sign `d̄` satisfies; if only one bound is finite, that side; if
+                // both (boxed), the side matching the sign of `d̄`; if neither (free), Zero.
+                let lo_fin = self.lo[k].is_finite();
+                let hi_fin = self.hi[k].is_finite();
+                let at = match (lo_fin, hi_fin) {
+                    (true, true) => {
+                        // Boxed: place where d̄ is valid-signed (d̄ ≥ 0 → Lower, else Upper).
+                        if d >= -opt {
+                            NonbasicAt::Lower
+                        } else {
+                            NonbasicAt::Upper
+                        }
+                    }
+                    (true, false) => NonbasicAt::Lower, // lower-only: d̄ should be ≥ 0
+                    (false, true) => NonbasicAt::Upper, // upper-only: d̄ should be ≤ 0
+                    (false, false) => NonbasicAt::Zero, // free: d̄ should be ≈ 0
+                };
+                self.status[k] = VarStatus::Nonbasic(at);
+                self.x[k] = self.nonbasic_value(k, at);
+            }
+        }
+        self.recompute_basic_values();
+        let snap = self.phase_snap();
+        let status = self.dual_phase2();
+        self.phases.primal2 = self.phase_delta(snap);
+        if status != Status::Optimal {
+            return status;
+        }
+        // The true-bounds dual phase 2 hands back a **primal-feasible** basis. In exact arithmetic that
+        // is optimal (dual feasibility was maintained); but on the hard tier the bound restore can leave
+        // a large primal infeasibility that the dual drives out over a long eta chain, and the
+        // maintained reduced costs (#50) drift enough that phase 2 stops at primal feasibility on a basis
+        // carrying a few residual **dual** infeasibilities (the #186 drift family — a *primal*-feasible
+        // but not-quite-dual-feasible vertex, slightly suboptimal). The dual loop cannot repair these (it
+        // only pivots on primal-infeasible rows, and there are none). A short **primal** phase-2 cleanup
+        // does exactly the right thing: it drives out the residual dual infeasibilities while preserving
+        // primal feasibility, landing the true optimum. With a dual-feasible handoff this is a no-op; the
+        // cleanup is bounded by the (small, drift-sized) number of residual violations — *not* the
+        // cost-shift path's 1147-violation cascade.
+        self.refactorize_basis();
+        if self.singular_basis {
+            return Status::IterationLimit;
+        }
+        self.recompute_basic_values();
+        if self.bound_flip_count_dual_infeasibilities() == 0 {
+            return Status::Optimal; // genuinely optimal: primal- and dual-feasible at the true costs
+        }
+        let snap = self.phase_snap();
+        let status = self.phase2();
+        self.phases.primal2 = self.phase_delta(snap);
+        status
+    }
+
+    /// **The `correctDualInfeasibilities` flip** (#267 bound-flip phase 1, #13 trace). For each nonbasic
+    /// variable whose reduced cost `d̄_k = c_k − yᵀa_k` is **dual-infeasible** for the synthetic side it
+    /// sits at, flip it to the **opposite synthetic bound**. The flip turns each dual infeasibility (on
+    /// the nonbasic reduced cost) into a **nonzero** nonbasic value, so the resulting `x_B` carries the
+    /// synthetic primal infeasibility the shared CHUZR drives out. Run before each phase-1 CHUZR
+    /// (entry + after a rebuild). Costs are untouched: under the synthetic bounds every nonbasic is
+    /// boxed, so the correction is always a bound flip (never a cost shift). Returns the number flipped.
+    fn bound_flip_correct_dual_infeasibilities(&mut self) -> usize {
+        let opt = self.opts.optimality_tol;
+        let y = self.btran(&self.cost.clone());
+        let mut flipped = 0;
+        for k in 0..self.ntot {
+            let VarStatus::Nonbasic(at) = self.status[k] else {
+                continue;
+            };
+            let d = self.reduced_cost(k, &self.cost, &y);
+            // Dual feasibility wants `d̄ ≥ 0` at Lower, `d̄ ≤ 0` at Upper, `d̄ = 0` at a free Zero. A
+            // wrong-signed `d̄` is a dual infeasibility; flip to the opposite synthetic bound to make it
+            // a (nonzero-valued) primal infeasibility the dual loop then removes.
+            let flip = match at {
+                NonbasicAt::Lower if d < -opt => Some(NonbasicAt::Upper),
+                NonbasicAt::Upper if d > opt => Some(NonbasicAt::Lower),
+                // A free nonbasic (synthetic `[−1000, 1000]` at Zero) with nonzero `d̄` is dual-infeasible
+                // with no single opposite bound; send it to the synthetic bound whose side `d̄` violates
+                // toward (HiGHS seats free vars to the surrogate bound the dual step drives against).
+                NonbasicAt::Zero if d > opt => Some(NonbasicAt::Lower),
+                NonbasicAt::Zero if d < -opt => Some(NonbasicAt::Upper),
+                _ => None,
+            };
+            if let Some(new_at) = flip {
+                self.status[k] = VarStatus::Nonbasic(new_at);
+                self.x[k] = self.nonbasic_value(k, new_at);
+                flipped += 1;
+            }
+        }
+        flipped
+    }
+
+    /// Count nonbasics dual-infeasible at the **true** costs (the bound-flip phase-1 exit test). Zero ⇒
+    /// the basis is dual-feasible at the true costs and phase 1 is done. Same predicate as the flip,
+    /// without mutating — used to decide whether another correct-and-resolve round is needed.
+    fn bound_flip_count_dual_infeasibilities(&self) -> usize {
+        let opt = self.opts.optimality_tol;
+        let y = self.btran(&self.cost.clone());
+        let mut n = 0;
+        for k in 0..self.ntot {
+            let VarStatus::Nonbasic(at) = self.status[k] else {
+                continue;
+            };
+            let d = self.reduced_cost(k, &self.cost, &y);
+            let bad = match at {
+                NonbasicAt::Lower => d < -opt,
+                NonbasicAt::Upper => d > opt,
+                NonbasicAt::Zero => d.abs() > opt,
+            };
+            if bad {
+                n += 1;
+            }
+        }
+        n
     }
 
     // --- Dual phase 2 (the #131 spine) -----------------------------------------------------

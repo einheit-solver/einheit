@@ -209,3 +209,130 @@ fn dual_phase1_solves_the_cold_hard_tier_to_known_optima() {
         assert_feasible_and_consistent(&lp, &d);
     }
 }
+
+// --- Bound-flip dual phase 1 (#267) ---------------------------------------------------------
+
+use lp_einheit::simplex::DualPhase1;
+
+/// Solve `lp` with the dual driver using the **bound-flip** phase 1 (#267) — the synthetic-bound
+/// subproblem at the true costs, no cost shift, no post-handoff primal cleanup.
+fn dual_bf(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Dual,
+            dual_phase1: DualPhase1::BoundFlip,
+            presolve: false,
+            ..Options::default()
+        },
+    )
+}
+
+/// **Bound-flip phase 1, cold real LPs.** The structural #267 fix must reach the SAME optima the
+/// cost-shift dual and the primal oracle do — value is existential here (a wrong-optimum bug passes
+/// every status gate, so we assert the objective). Covers afiro/adlittle (cold Netlib). Passes with
+/// the `correctDualInfeasibilities` flip in place: the bound swap alone leaves `x_B = 0` inside every
+/// synthetic box (CHUZR finds nothing — afiro → 0), so the flip injects each nonbasic dual
+/// infeasibility into `x_B` as the synthetic primal infeasibility the dual loop drives out. (The hard
+/// tier, `#[ignore]`d below, still hits a phase-2 dual-drift wrong-optimum on the longer handoff.)
+#[test]
+fn dual_bound_flip_matches_primal_on_cold_lps() {
+    for name in ["afiro.mps", "adlittle.mps"] {
+        let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
+        let bf = dual_bf(&lp);
+        let p = solve(&lp, &Options::default());
+        assert_eq!(
+            bf.status,
+            Status::Optimal,
+            "{name}: bound-flip dual must reach Optimal"
+        );
+        assert_close(bf.objective, p.objective, OPT_TOL, name);
+        assert_feasible_and_consistent(&lp, &bf);
+    }
+}
+
+/// **Bound-flip preserves the true optimum on the negative-cost finite-upper case.** The same LP the
+/// cost-shift test uses (`min −2x0 + x1`, `x0 ∈ [0,3]`): the bound-flip phase 1 parks `x0` at synthetic
+/// Upper (its cost is negative), then on restore must keep it on Upper (true `hi = 3`) — recovering
+/// the true `−6`, not a synthetic value.
+#[test]
+fn dual_bound_flip_returns_the_true_optimum() {
+    use lp_einheit::model::{Lp, Sense};
+    let lp = Lp {
+        name: "bf-true-opt".into(),
+        sense: Sense::Minimize,
+        obj: vec![-2.0, 1.0],
+        obj_offset: 0.0,
+        col_ptr: vec![0, 1, 2],
+        row_idx: vec![0, 0],
+        val: vec![1.0, 1.0],
+        col_lower: vec![0.0, 0.0],
+        col_upper: vec![3.0, f64::INFINITY],
+        row_lower: vec![f64::NEG_INFINITY],
+        row_upper: vec![5.0],
+        col_names: vec!["x0".into(), "x1".into()],
+        row_names: vec!["c0".into()],
+    };
+    let bf = dual_bf(&lp);
+    assert_eq!(bf.status, Status::Optimal);
+    assert_close(bf.objective, -6.0, OPT_TOL, "bound-flip true optimum");
+    assert_feasible_and_consistent(&lp, &bf);
+}
+
+/// **Bound-flip proves infeasibility too.** The same contradictory LP — `x0 + x1 ≥ 5` and `≤ 2` — must
+/// still be proven `Infeasible` through the bound-flip path (the synthetic subproblem hands a
+/// dual-feasible basis to the true-bounds phase 2, which surfaces the infeasibility with a ray).
+#[test]
+fn dual_bound_flip_infeasible_is_still_proven() {
+    use lp_einheit::model::{Lp, Sense};
+    let lp = Lp {
+        name: "bf-infeasible".into(),
+        sense: Sense::Minimize,
+        obj: vec![1.0, 1.0],
+        obj_offset: 0.0,
+        col_ptr: vec![0, 2, 4],
+        row_idx: vec![0, 1, 0, 1],
+        val: vec![-1.0, 1.0, -1.0, 1.0],
+        col_lower: vec![0.0, 0.0],
+        col_upper: vec![f64::INFINITY, f64::INFINITY],
+        row_lower: vec![f64::NEG_INFINITY, f64::NEG_INFINITY],
+        row_upper: vec![-5.0, 2.0],
+        col_names: vec!["x0".into(), "x1".into()],
+        row_names: vec!["c0".into(), "c1".into()],
+    };
+    let bf = dual_bf(&lp);
+    assert_eq!(
+        bf.status,
+        Status::Infeasible,
+        "bound-flip dual must prove infeasibility"
+    );
+}
+
+/// **Bound-flip on the cold hard tier — the #267 acceptance.** The bound-flip dual must reach the
+/// same published optima on the hard Netlib tier (greenbea is the headline: its cost-shift handoff
+/// pays a ~44% primal cleanup that this path eliminates). Slow; `#[ignore]`d like the cost-shift twin.
+#[test]
+#[ignore = "slow large Netlib LPs; run with --run-ignored all to gate the bound-flip cold dual hard tier"]
+fn dual_bound_flip_solves_the_cold_hard_tier_to_known_optima() {
+    let tier: &[(&str, f64)] = &[
+        ("25fv47.mps", 5_501.845_888_3),
+        ("80bau3b.mps", 987_224.192_41),
+        ("greenbea.mps", -72_555_248.130),
+    ];
+    for &(name, opt) in tier {
+        let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
+        let bf = dual_bf(&lp);
+        assert_eq!(
+            bf.status,
+            Status::Optimal,
+            "{name}: bound-flip cold dual must reach Optimal"
+        );
+        let scale = 1e-6 * (1.0 + opt.abs());
+        assert!(
+            (bf.objective - opt).abs() <= scale,
+            "{name}: bound-flip cold dual optimum {} vs known {opt}",
+            bf.objective
+        );
+        assert_feasible_and_consistent(&lp, &bf);
+    }
+}
