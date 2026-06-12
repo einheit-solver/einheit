@@ -1378,25 +1378,34 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
-            let leaving = Some((p, self.basis[p]));
             let leaving_var = self.basis[p];
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
             }
             if self.singular_basis {
                 // Mid-step singular refactorize inside `apply_step` (#210): the factorization is a
-                // partially-built carcass, so the post-pivot work below (`notify_pricer`'s pivot-row
-                // BTRAN) would walk garbage structure and panic out-of-bounds. Exit here exactly as
-                // the loop top would — the loop-top guard alone is too late for this path.
+                // partially-built carcass, so any post-pivot work touching it would walk garbage
+                // structure. Exit here exactly as the loop top would — the loop-top guard alone is
+                // too late for this path.
                 return Status::IterationLimit;
             }
             // #50: fold the pivot into the maintained reduced costs from the pivotal row still in
-            // `alpha_buf` (notify_pricer overwrites it below). Skipped if a mid-step refactorize
-            // (drift guard / eta budget) already invalidated them — the loop top recomputes.
+            // `alpha_buf`. Skipped if a mid-step refactorize (drift guard / eta budget) already
+            // invalidated them — the loop top recomputes.
             if self.dual_d_valid {
                 self.dual_update_reduced_costs(q, leaving_var);
             }
-            self.notify_pricer(q, leaving, &col);
+            // No pricer notify (#202): the dual loop never reads the primal pricer
+            // (`dual_choose_leaving` is Dantzig-by-infeasibility, the ratio test consults nothing,
+            // and DSE (#139) lives on `EdgeWeightMode` with its own recurrence below — not the
+            // `Pricing` trait), and the only later consumer — the phase-1-shift cleanup
+            // [`phase2`](Self::phase2) — resets the Devex reference frame on entry, discarding any
+            // weights maintained here. The notify cost one extra BTRAN + pivot-row projection per
+            // dual pivot (~14.6 % of the dual greenbea wall,
+            // `2026-06-11-greenbea-profile-post-ft`) feeding state with no reader. NOT bit-for-bit:
+            // the removed BTRAN also fed the #164 result-density EWMA, so the sparse/dense kernel
+            // gate can flip at different pivots and hyper-sparse instances may take a slightly
+            // different — equally valid — pivot path; dense-ρ instances are bit-identical.
             // 5. DSE weight update (the rank-1 Forrest–Goldfarb sweep). The leaving weight `w[p]` was
             // already CHUZR-validated against the exact `ρᵀρ` at selection, so the recurrence consumes
             // it directly. If a refactorize fired between forming `τ` and here, the sweep is skipped
