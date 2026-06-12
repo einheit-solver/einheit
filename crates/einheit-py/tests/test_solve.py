@@ -280,3 +280,66 @@ def test_builder_objective_offset() -> None:
     sol = einheit.solve(lp)
     assert sol.is_optimal
     assert sol.objective == pytest.approx(10.0, abs=1e-6)
+
+
+# ── solve() Options kwargs tests ──────────────────────────────────────────────
+
+# Same max-3x+2y model used throughout — known optimum 12 at (4,0).
+
+
+def test_solve_dual_driver_reaches_optimum() -> None:
+    # The dual driver must reach the same known optimum as the primal driver.
+    # This guards the binding, not the solver.
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol = einheit.solve(lp, driver="dual")
+    assert sol.is_optimal
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+
+
+def test_solve_presolve_true_reaches_optimum() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol = einheit.solve(lp, presolve=True)
+    assert sol.is_optimal
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+
+
+def test_solve_presolve_false_reaches_optimum() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol = einheit.solve(lp, presolve=False)
+    assert sol.is_optimal
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+
+
+def test_solve_edge_weight_dantzig_reaches_optimum() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol = einheit.solve(lp, driver="dual", edge_weight="dantzig")
+    assert sol.is_optimal
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+
+
+def test_solve_edge_weight_steepest_reaches_optimum() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol = einheit.solve(lp, driver="dual", edge_weight="steepest")
+    assert sol.is_optimal
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+
+
+def test_solve_none_kwargs_match_default() -> None:
+    # None for every kwarg must produce identical results to bare solve().
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    sol_default = einheit.solve(lp)
+    sol_none = einheit.solve(lp, max_iters=None, driver=None, presolve=None, edge_weight=None)
+    assert sol_default.status == sol_none.status
+    assert sol_default.objective == pytest.approx(sol_none.objective, abs=1e-12)
+
+
+def test_solve_invalid_driver_raises_value_error() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    with pytest.raises(ValueError):
+        einheit.solve(lp, driver="bogus")
+
+
+def test_solve_invalid_edge_weight_raises_value_error() -> None:
+    lp = einheit.parse_mps(MAXIMIZE_MPS)
+    with pytest.raises(ValueError):
+        einheit.solve(lp, edge_weight="bogus")

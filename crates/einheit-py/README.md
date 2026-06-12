@@ -53,8 +53,11 @@ lp = b.build()                                   # raises ValueError on bad boun
   - `.build() -> Lp` — validate and pack; raises `ValueError` on bad bounds or foreign refs.
 - `VarRef` — opaque column handle; `.index` gives the column number.
 - `Lp` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names` (all read-only).
-- `solve(lp, *, max_iters=None) -> Solution` — solve to optimum / infeasible / unbounded.
-  Releases the GIL while the simplex runs.
+- `solve(lp, *, max_iters=None, driver=None, presolve=None, edge_weight=None) -> Solution`
+  — solve to optimum / infeasible / unbounded. Releases the GIL while the simplex runs.
+  All keyword args default to `None` (Rust `Options::default()`); pass explicit values to
+  override: `driver` (`"primal"` / `"dual"`), `presolve` (`True` / `False`), `edge_weight`
+  (`"dantzig"` / `"steepest"`). Raises `ValueError` on unknown strings.
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
   `is_optimal`, `objective`, `x`, `iterations`.
 

@@ -16,7 +16,7 @@ use einheit::lp::builder::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef
 use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
-use einheit::lp::simplex::{Options, solve as rust_solve};
+use einheit::lp::simplex::{Driver, EdgeWeightMode, Options, solve as rust_solve};
 use einheit::lp::solution::Status;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -313,24 +313,65 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 
 /// Solve `lp` and return its [`PySolution`] (Python `einheit.Solution`).
 ///
-/// `max_iters` caps simplex iterations before returning a `"iteration_limit"` status
-/// (defaults to the Rust solver's default). The solve releases the GIL so other Python
-/// threads make progress while the (single-threaded, CPU-bound) simplex runs.
+/// All keyword arguments default to `None`, which passes through to
+/// [`Options::default()`](einheit::lp::simplex::Options) — the Python surface always
+/// tracks the Rust default without hardcoding any value here. Pass an explicit value
+/// to override:
+///
+/// - `max_iters` — cap simplex iterations; returns `"iteration_limit"` when hit.
+/// - `driver` — `"primal"` (the Rust default) or `"dual"`.
+/// - `presolve` — `True` / `False`; the Rust default is whatever `Options::default` sets.
+/// - `edge_weight` — `"dantzig"` (the Rust default) or `"steepest"`.
+///
+/// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
+/// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None))]
-fn solve(py: Python<'_>, lp: &PyLp, max_iters: Option<u64>) -> PySolution {
+#[pyo3(signature = (lp, *, max_iters=None, driver=None, presolve=None, edge_weight=None))]
+fn solve(
+    py: Python<'_>,
+    lp: &PyLp,
+    max_iters: Option<u64>,
+    driver: Option<&str>,
+    presolve: Option<bool>,
+    edge_weight: Option<&str>,
+) -> PyResult<PySolution> {
     let mut opts = Options::default();
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
+    if let Some(d) = driver {
+        opts.driver = match d {
+            "primal" => Driver::Primal,
+            "dual" => Driver::Dual,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "driver must be \"primal\" or \"dual\", got {other:?}"
+                )));
+            }
+        };
+    }
+    if let Some(p) = presolve {
+        opts.presolve = p;
+    }
+    if let Some(ew) = edge_weight {
+        opts.edge_weight = match ew {
+            "dantzig" => EdgeWeightMode::DualDantzig,
+            "steepest" => EdgeWeightMode::DualSteepestEdge,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "edge_weight must be \"dantzig\" or \"steepest\", got {other:?}"
+                )));
+            }
+        };
+    }
     // The simplex is pure CPU with no Python callbacks — drop the GIL for the solve.
     let sol = py.detach(|| rust_solve(&lp.inner, &opts));
-    PySolution {
+    Ok(PySolution {
         status: sol.status.as_str().to_owned(),
         objective: sol.objective,
         x: sol.x,
         iterations: sol.iters,
-    }
+    })
 }
 
 /// The compiled extension module `einheit._einheit`. The hand-written package

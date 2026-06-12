@@ -177,9 +177,27 @@ def parse_lp(text: str) -> Lp:
     :func:`parse_mps` — the two readers are interchangeable.
     """
 
-def solve(lp: Lp, *, max_iters: int | None = None) -> Solution:
+def solve(
+    lp: Lp,
+    *,
+    max_iters: int | None = None,
+    driver: str | None = None,
+    presolve: bool | None = None,
+    edge_weight: str | None = None,
+) -> Solution:
     """Solve ``lp`` and return its :class:`Solution`.
 
-    ``max_iters`` caps simplex iterations (defaults to the Rust solver's default). The
-    solve releases the GIL while the CPU-bound simplex runs.
+    All keyword arguments default to ``None``, which defers to the Rust
+    ``Options::default()`` — no Python-side values are hardcoded, so the Python
+    surface tracks any future Rust default change automatically.
+
+    Parameters:
+        max_iters: Cap simplex iterations; ``"iteration_limit"`` status when hit.
+        driver: ``"primal"`` or ``"dual"``. ``None`` uses the Rust default.
+        presolve: ``True`` / ``False``. ``None`` uses the Rust default.
+        edge_weight: ``"dantzig"`` or ``"steepest"`` (dual steepest-edge pricing).
+            ``None`` uses the Rust default.
+
+    Raises ``ValueError`` on an unrecognised ``driver`` or ``edge_weight`` string.
+    Releases the GIL while the CPU-bound simplex runs.
     """
