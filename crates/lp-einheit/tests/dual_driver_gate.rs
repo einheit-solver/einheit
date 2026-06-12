@@ -1016,47 +1016,56 @@ fn dual_25fv47_bland_no_panic_no_oob() {
 }
 
 // =================================================================================================
-// #267 acceptance gate — the dual→primal handoff cleanup on greenbea must shrink, without
-// changing the answer.
+// #267 acceptance gate — greenbea plain-dual must reach the correct optimum (correctness FLOOR),
+// and the dual→primal handoff cleanup must shrink without changing the answer (the deferred win).
 //
 // Under the dual driver, after dual phase 2 reaches a dual-optimal basis the solver hands off to a
 // PRIMAL phase-2 pass that re-optimizes under the true (un-shifted) costs (`primal2`, #274). On
-// greenbea this cleanup was measured to dominate the solve — on current main (b1ab121, plain dual,
-// presolve off) the breakdown is dual_loop 13253 iters / 3.54s and **primal2 10812 iters / 2.88s**
-// (~45% of both iters and wall) to the optimum −72555248.13. #267 shrinks that cleanup.
+// greenbea this cleanup dominates the solve. #267 (shrinking it) is **DEFERRED** to a milestone-scale
+// bound-flipping-phase-1 rework: math proved the quick in-loop patch is a correctness dead end — it
+// shrinks the cleanup by landing on a WRONG optimum (caught, not shipped). That makes the FLOOR the
+// load-bearing half of this gate **right now**: it guards the exact invariant the broken patch
+// violated (a #267-class change that secretly corrupts greenbea's objective trips here). The
+// shrink-half stays staged until the milestone fix lands.
 //
-// This gate is the acceptance oracle for #267. It is **two assertions on one solve**:
-//   1. CORRECTNESS FLOOR (always valid, active now) — greenbea plain-dual reaches the known
-//      optimum, feasible and consistent. A #267 change that shrinks the cleanup by landing on a
-//      WRONG vertex fails here. This is the load-bearing half (REQ-CORRECT-01/02).
-//   2. CLEANUP-SHRINK (the #267 win) — `phases.primal2.iters` falls materially below the
-//      pre-#267 baseline. STAGED: the exact target is math's #267 before/after number, not invented
-//      here (see the TODO). One-sided `<` against a measured bar, never an equality — the count is
-//      path-dependent (REQ-CORRECT-05).
+// Two assertions on one solve:
+//   1. CORRECTNESS FLOOR (active now, the live value) — greenbea plain-dual reaches the known
+//      optimum −72555248.129846, feasible and consistent. REQ-CORRECT-01/02. This is what would have
+//      caught the naive #267 patch's wrong optimum.
+//   2. CLEANUP-SHRINK (the deferred #267 win) — `phases.primal2.iters` falls materially below the
+//      pre-#267 baseline. STAGED as a non-regression guard until math's milestone fix publishes the
+//      target; one-sided `<` against a measured bar, never an equality (REQ-CORRECT-05).
 //
-// `#[ignore]`d: greenbea is a large Netlib LP (~6s release for the full dual+cleanup solve), a
-// speed gate, run in the `--run-ignored` lane.
+// Gate on PLAIN dual (default `EdgeWeightMode`), NOT steepest — greenbea dual+steepest still stalls
+// (known, separate issue). `#[ignore]`d: greenbea is a large Netlib LP (~6s release), a speed gate,
+// run in the `--run-ignored` lane.
 // =================================================================================================
 
 /// greenbea's optimum — the value the dual reaches today (verified on current main, plain dual:
-/// `−72555248.129846`). The correctness floor of the #267 gate. At magnitude ~7e7 the objective is
-/// checked with a **relative** tolerance ([`assert_close_rel`]) — an absolute `OPT_TOL` (`1e-6`)
-/// would reject a correct optimum on the order of its own last representable digits.
+/// `−72555248.129846`). The correctness floor of the #267 gate, and the exact value the unshipped
+/// naive #267 patch corrupted. At magnitude ~7e7 the objective is checked with a **relative**
+/// tolerance ([`assert_close_rel`]) — an absolute `OPT_TOL` (`1e-6`) would reject a correct optimum
+/// on the order of its own last representable digit (caught live: `|Δ| = 4.6e-5`).
 const GREENBEA_OPTIMUM: f64 = -72_555_248.129_846;
 
-/// Pre-#267 baseline for greenbea's post-handoff primal cleanup (`phases.primal2.iters`), measured
-/// on main @ b1ab121 (plain dual, presolve off): **10812** cleanup pivots. The #267 win is to bring
-/// this down materially; the activated threshold is math's measured #267 target (see the TODO).
+/// Pre-#267 baseline for greenbea's post-handoff primal cleanup (`phases.primal2.iters`), under the
+/// gate's config — **plain dual, presolve OFF** (the gate pins presolve off to test the *driver* on
+/// the raw model): **10812** cleanup pivots (main @ b1ab121). NOTE the config dependence: with
+/// **presolve ON** the same solve runs **~8159** cleanup pivots (math's #267 measurement reports
+/// ~8130 presolve-on) — so when the shrink-half activates, use the target measured **in this gate's
+/// presolve-off config**, not the presolve-on number, or the bar won't line up. The #267 milestone
+/// fix brings this down; the activated threshold is math's measured presolve-off target (see TODO).
 const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
 
-/// **#267 acceptance gate — greenbea dual→primal handoff cleanup must shrink, answer unchanged.**
+/// **#267 acceptance gate — greenbea correctness floor (live) + handoff-cleanup shrink (staged).**
 ///
-/// The correctness floor (greenbea dual reaches `GREENBEA_OPTIMUM`, feasible) is **active now**: it
-/// holds independent of #267 and catches a cleanup-shrink that corrupts the answer. The
-/// cleanup-shrink assertion (`phases.primal2.iters` materially below the `GREENBEA_PRIMAL2_BASELINE`
-/// of 10812) is the #267 *win* — left as a `TODO` until math's #267 before/after fixes the exact
-/// target, so the bar is a measured number, not an invented one. Activating #267 is then a one-line
-/// edit: replace the documented placeholder bound with the measured target and drop the `// TODO`.
+/// The correctness floor (greenbea plain-dual reaches `GREENBEA_OPTIMUM`, feasible) is **active now
+/// and is the primary deliverable**: #267's shrink is deferred to a milestone rework, but the floor
+/// independently guards the invariant the naive #267 patch violated (it shrank the cleanup onto a
+/// *wrong* optimum — math caught it). The cleanup-shrink assertion (`phases.primal2.iters` materially
+/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO` until the
+/// milestone fix publishes the target. Activating it is a one-line edit: replace the
+/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO`.
 ///
 /// `#[ignore]`d for speed (greenbea is a large Netlib LP); run with `--run-ignored`.
 #[test]
