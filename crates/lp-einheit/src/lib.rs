@@ -10,9 +10,36 @@
 //!
 //! ## Shape of the API
 //!
-//! - [`model::Lp`] — the linear program in sparse column-major (CSC) form: the **problem model**.
-//! - [`mps::parse_mps`] — parse an MPS file into an [`model::Lp`].
-//! - [`simplex::solve`] — solve an [`model::Lp`], returning a [`solution::Solution`].
+//! **Model construction** — three interchangeable paths, all producing the same [`Lp`]:
+//!
+//! - [`mps::parse_mps`] — parse an MPS file (MIPLIB / Netlib format) into an [`Lp`].
+//! - [`lp_format::parse_lp`] — parse a CPLEX / Gurobi LP-format file into an [`Lp`].
+//! - [`LpBuilder`] — build an [`Lp`] in code with `add_var` / `add_constraint` / `build`.
+//!
+//! **Solve**:
+//!
+//! - [`simplex::solve`] — solve an [`Lp`] with the default strategy, returning a [`Solution`].
+//! - [`simplex::Options`] — tolerances, iteration cap, driver (primal / dual), presolve toggle.
+//!
+//! ### Quick start (builder)
+//!
+//! ```
+//! use lp_einheit::{LpBuilder, Sense, simplex, Status};
+//!
+//! // maximize  3x + 2y   s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
+//! let mut b = LpBuilder::new();
+//! b.sense(Sense::Maximize);
+//! let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
+//! let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
+//! b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
+//! b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
+//! let lp  = b.build().unwrap();
+//! let sol = simplex::solve(&lp, &Default::default());
+//! assert_eq!(sol.status, Status::Optimal);
+//! assert!((sol.objective - 12.0).abs() < 1e-6);
+//! ```
+//!
+//! ### Quick start (MPS)
 //!
 //! ```no_run
 //! use lp_einheit::{mps, simplex};

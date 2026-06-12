@@ -4,15 +4,101 @@
 //! under `crates/` and are re-exported here so they share one public root. Today that means
 //! [`einheit::lp`](lp) — Einheit's sparse LP solver, *lp einheit*.
 //!
+//! See the project wiki (`wiki/`) for the design; start at `wiki/soul.md`.
+//!
+//! ## Building a model
+//!
+//! There are three ways to get an LP into the solver. All produce the same canonical [`lp::Lp`]
+//! that [`lp::solve`] consumes.
+//!
+//! ### Parse from MPS
+//!
+//! The classic path for research instances (MIPLIB, Netlib):
+//!
 //! ```no_run
 //! use einheit::lp::{mps, simplex};
 //!
-//! let lp = mps::parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
-//! let sol = simplex::solve(&lp, &Default::default());
-//! println!("{:?} {}", sol.status, sol.objective);
+//! let text = std::fs::read_to_string("afiro.mps").unwrap();
+//! let lp   = mps::parse_mps(&text).unwrap();
+//! let sol  = simplex::solve(&lp, &Default::default());
+//! println!("{:?}  obj = {}", sol.status, sol.objective);
 //! ```
 //!
-//! See the project wiki (`wiki/`) for the design; start at `wiki/soul.md`.
+//! ### Parse from LP format
+//!
+//! The human-readable algebraic alternative to MPS (CPLEX / Gurobi LP format):
+//!
+//! ```no_run
+//! use einheit::lp::{lp_format, simplex};
+//!
+//! let text = std::fs::read_to_string("model.lp").unwrap();
+//! let lp   = lp_format::parse_lp(&text).unwrap();
+//! let sol  = simplex::solve(&lp, &Default::default());
+//! println!("{:?}  obj = {}", sol.status, sol.objective);
+//! ```
+//!
+//! ### Build in code with [`lp::LpBuilder`]
+//!
+//! Construct an LP programmatically — no file needed. Each call to
+//! [`add_var`](lp::LpBuilder::add_var) returns a [`lp::VarRef`] you pass into
+//! [`add_constraint`](lp::LpBuilder::add_constraint). Constraints take `(lower, upper)` bounds so
+//! every constraint kind is uniform: `(NEG_INFINITY, rhs)` for `≤`, `(rhs, INFINITY)` for `≥`,
+//! `(rhs, rhs)` for `=`, and `(lo, hi)` for a ranged row.
+//!
+//! ```
+//! use einheit::lp::{LpBuilder, Sense, simplex, Status};
+//!
+//! // maximize  3x + 2y   s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
+//! let mut b = LpBuilder::new().named("demo");
+//! b.sense(Sense::Maximize);
+//! let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
+//! let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
+//! b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
+//! b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
+//!
+//! let lp  = b.build().unwrap();
+//! let sol = simplex::solve(&lp, &Default::default());
+//! assert_eq!(sol.status, Status::Optimal);
+//! assert!((sol.objective - 12.0).abs() < 1e-6);
+//! ```
+//!
+//! ## Checking the result
+//!
+//! [`lp::Solution`] carries a [`lp::Status`], the optimal objective, and the primal vector `x`.
+//! Always match on `status` before reading `objective` or `x` — they are `NaN` / empty on
+//! non-optimal outcomes:
+//!
+//! ```
+//! use einheit::lp::{LpBuilder, simplex, Status};
+//!
+//! let mut b = LpBuilder::new();
+//! let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
+//! b.add_constraint("c1", &[(x, 1.0)], 3.0, f64::INFINITY);
+//! let lp  = b.build().unwrap();
+//! let sol = simplex::solve(&lp, &Default::default());
+//!
+//! match sol.status {
+//!     Status::Optimal        => println!("obj = {}", sol.objective),
+//!     Status::Infeasible     => println!("no feasible point"),
+//!     Status::Unbounded      => println!("objective is unbounded"),
+//!     Status::IterationLimit => println!("hit iteration cap"),
+//! }
+//! ```
+//!
+//! ## Options
+//!
+//! [`lp::simplex::Options`] controls tolerances, the iteration cap, driver choice (primal / dual),
+//! and presolve. The defaults match HiGHS/SCIP tolerances (`1e-7`) and enable presolve:
+//!
+//! ```
+//! use einheit::lp::simplex::{Driver, Options};
+//!
+//! let opts = Options {
+//!     driver:   Driver::Dual, // use the dual simplex
+//!     presolve: false,        // solve the raw model (A/B benchmarking, escape hatch)
+//!     ..Default::default()
+//! };
+//! ```
 
 /// Einheit's LP solver — the [`lp-einheit`](lp_einheit) crate, re-exported as `einheit::lp` so it
 /// is reachable through the umbrella. Solves the LP relaxation at every node of the racing search.
