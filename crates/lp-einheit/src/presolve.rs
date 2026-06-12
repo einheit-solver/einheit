@@ -1073,42 +1073,62 @@ fn remove_dependent_equations(w: &mut Working) -> Result<bool, ()> {
         eq_rows.push((i, ents));
     }
 
+    // Group rows by their column support before the pairwise scan: proportionality requires the
+    // *identical* sparsity pattern (`ci == cj` for every entry), so a cross-support pair can never
+    // drop a row or prove infeasibility — the old all-pairs sweep paid O(E²) length checks per
+    // pass (and the fixpoint runs ~100–200 passes; measured 56–84% of the whole presolve on
+    // ganges/czprob/greenbea) only to fail them. A row's aliveness is only ever mutated from
+    // within its own group, so visiting same-support pairs in the same relative order yields the
+    // identical drop set and the identical infeasibility verdict. Groups are visited in
+    // first-appearance order to keep the scan fully deterministic.
+    let mut group_of: std::collections::HashMap<Vec<usize>, usize> =
+        std::collections::HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (k, (_, ents)) in eq_rows.iter().enumerate() {
+        let key: Vec<usize> = ents.iter().map(|&(j, _)| j).collect();
+        let g = *group_of.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(k);
+    }
+
     let mut dropped = false;
-    for ki in 0..eq_rows.len() {
-        for kj in (ki + 1)..eq_rows.len() {
-            let (ri, ref ents_i) = eq_rows[ki];
-            let (rj, ref ents_j) = eq_rows[kj];
-            if !w.row_alive[ri] || !w.row_alive[rj] {
-                continue; // one was already dropped in this scan
+    for group in &groups {
+        for (a, &ki) in group.iter().enumerate() {
+            for &kj in &group[a + 1..] {
+                let (ri, ref ents_i) = eq_rows[ki];
+                let (rj, ref ents_j) = eq_rows[kj];
+                if !w.row_alive[ri] || !w.row_alive[rj] {
+                    continue; // one was already dropped in this scan
+                }
+                // Derive proportionality scalar from the first entry pair.
+                let lambda = match (ents_i.first(), ents_j.first()) {
+                    (Some(&(_, ai0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ai0 / aj0,
+                    _ => continue, // zero pivot — skip
+                };
+                // Check that every column index and coefficient satisfies the same ratio.
+                let proportional =
+                    ents_i
+                        .iter()
+                        .zip(ents_j.iter())
+                        .all(|(&(ci, ai), &(cj, aj))| {
+                            ci == cj && (ai - lambda * aj).abs() <= DEP_TOL * (1.0 + ai.abs())
+                        });
+                if !proportional {
+                    continue;
+                }
+                // Same pattern and scale — check RHS consistency.
+                let rhs_i = w.row_lower[ri]; // equality: lower == upper
+                let rhs_j = w.row_lower[rj];
+                if (rhs_i - lambda * rhs_j).abs() > DEP_TOL * (1.0 + rhs_i.abs()) {
+                    // Proportional coefficients but inconsistent RHS → infeasible.
+                    return Err(());
+                }
+                // Row `ri` is redundant — drop it (rj carries the same constraint).
+                drop_row(w, ri);
+                dropped = true;
             }
-            if ents_i.len() != ents_j.len() {
-                continue; // different sparsity — not proportional
-            }
-            // Derive proportionality scalar from the first entry pair.
-            let lambda = match (ents_i.first(), ents_j.first()) {
-                (Some(&(_, ai0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ai0 / aj0,
-                _ => continue, // zero pivot — skip
-            };
-            // Check that every column index and coefficient satisfies the same ratio.
-            let proportional = ents_i
-                .iter()
-                .zip(ents_j.iter())
-                .all(|(&(ci, ai), &(cj, aj))| {
-                    ci == cj && (ai - lambda * aj).abs() <= DEP_TOL * (1.0 + ai.abs())
-                });
-            if !proportional {
-                continue;
-            }
-            // Same pattern and scale — check RHS consistency.
-            let rhs_i = w.row_lower[ri]; // equality: lower == upper
-            let rhs_j = w.row_lower[rj];
-            if (rhs_i - lambda * rhs_j).abs() > DEP_TOL * (1.0 + rhs_i.abs()) {
-                // Proportional coefficients but inconsistent RHS → infeasible.
-                return Err(());
-            }
-            // Row `ri` is redundant — drop it (rj carries the same constraint).
-            drop_row(w, ri);
-            dropped = true;
         }
     }
     Ok(dropped)
