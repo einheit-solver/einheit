@@ -172,12 +172,17 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
-    /// Run [`DefaultPresolve`] before the solve and postsolve the result (#27). **Default `true`** —
-    /// presolve is a good opinionated default (HiGHS presolves by default; the toggle halves
-    /// `greenbea`'s pivots in HiGHS, 5156→2530). The reduced model is solved and its primal point is
-    /// lifted back to the original space, so the returned [`Solution`] is always in original
-    /// coordinates. Set `false` to solve the raw model (A/B benchmarking, or an escape hatch). Only
-    /// the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
+    /// Run [`DefaultPresolve`] before the solve and postsolve the result (#27). **Default `false`**
+    /// (#17, #260) — measured net-negative on the broad-9: `DefaultPresolve` is a *stable per-instance
+    /// loss* on `ganges` (0.60×/0.67× wall) and `degen3` (0.88×), and its broad-9 SGM advantage
+    /// (off/on 1.13×) is **greenbea-carried** (0.976× without it), failing the no-regression rule.
+    /// Our reduction set is a subset of HiGHS's — the missing lever is the aggregator / free-column
+    /// substitution cluster (rules 12/8), and even with it the per-pivot LU fill (not pivot count)
+    /// keeps presolve net-negative until the factorization is faster (#258). A good default must be
+    /// net-positive ([[opinionated-good-defaults]]); this one is not yet, so it is opt-in.
+    /// Set `true` to presolve (the reduced model is solved and its primal point lifted back to the
+    /// original space, so the returned [`Solution`] is always in original coordinates). Only the
+    /// default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: bool,
 }
 
@@ -191,7 +196,7 @@ impl Default for Options {
             driver: Driver::Primal,
             edge_weight: EdgeWeightMode::DualDantzig,
             dual_bland_iters: None,
-            presolve: true,
+            presolve: false,
         }
     }
 }

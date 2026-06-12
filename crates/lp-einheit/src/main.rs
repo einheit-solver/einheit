@@ -49,8 +49,8 @@
 //! stats.presolve.fixed_columns=79
 //! ```
 //!
-//! The `stats.presolve.*` keys are only emitted when `--presolve on` (the default); they are
-//! absent when `--presolve off`. The `stats.eta_budget_refactorizes` value is the refactorize
+//! The `stats.presolve.*` keys are only emitted under `--presolve on` (off is the default, #17);
+//! they are absent otherwise. The `stats.eta_budget_refactorizes` value is the refactorize
 //! frequency that Forrest–Tomlin reduces (it measures full from-scratch rebuilds forced by
 //! eta-budget exhaustion or a singular update). Use it as the FT before/after headline in
 //! benchmark studies.
@@ -68,7 +68,7 @@ fn main() -> ExitCode {
     let mut pricer = "devex";
     let mut driver = simplex::Driver::Primal;
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
-    let mut presolve = true;
+    let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
     let mut stats = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
