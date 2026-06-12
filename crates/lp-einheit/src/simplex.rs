@@ -2085,15 +2085,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if alpha_i == 0.0 || i == p {
                 continue; // p is set below; skip dead rows (hyper-sparse-friendly)
             }
-            // The new weight is `β̄ᵢ = wᵢ − 2(αᵢ/αₚ)τᵢ + (αᵢ/αₚ)²·wₚ`, and by the orthogonal
-            // decomposition of `B̄⁻ᵀeᵢ` it is **always** `≥ (αᵢ/αₚ)²·wₚ` (a same-basis bound — no base
-            // mixing). That quadratic term is exactly `gamma_new·αᵢ²` (since `γ_new = wₚ/αₚ²`). When the
-            // `−2(αᵢ/αₚ)τᵢ` cancellation rounds the sum below that floor (the ratchet that rots
-            // non-pivotal weights on our noisier solves), clamp up to it instead of the tiny hard floor —
-            // slows the rot that misprices the leaving choice on ill-conditioned instances (`greenbea`).
-            let quad = gamma_new * alpha_i * alpha_i; // (αᵢ/αₚ)²·wₚ, the rigorous lower bound
-            let w = self.dse_weight[i] + alpha_i * kai * tau[i] + quad;
-            self.dse_weight[i] = w.max(quad).max(DSE_MIN_WEIGHT);
+            // The Forrest–Goldfarb additive update `β̄ᵢ = wᵢ − 2(αᵢ/αₚ)τᵢ + (αᵢ/αₚ)²·wₚ`, floored at the
+            // hard minimum — exactly HiGHS's `updateDualSteepestEdgeWeights` (floor-only, no max-cap and
+            // no `(αᵢ/αₚ)²·wₚ` lower-bound clamp). The quadratic term `gamma_new·αᵢ²` IS a valid
+            // same-basis lower bound in exact arithmetic, but clamping *up to* it (#221, the
+            // [[2026-06-10-dse-greenbea-ceiling]] "beyond HiGHS" clamp) is **actively harmful**: when the
+            // pivot `αₚ` is tiny, `γ_new = wₚ/αₚ²` is enormous, so the clamp forces *every* touched row up
+            // to an enormous value → the weight vector overflows to `+inf` within a few iterations, those
+            // rows score `viol²/∞ = 0`, go invisible to CHUZR, and the dual stalls (greenbea). The
+            // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already present),
+            // which recomputes the leaving-row weight exactly and re-chooses — not a per-row clamp.
+            let w = self.dse_weight[i] + alpha_i * kai * tau[i] + gamma_new * alpha_i * alpha_i;
+            self.dse_weight[i] = w.max(DSE_MIN_WEIGHT);
         }
         // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
         self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
