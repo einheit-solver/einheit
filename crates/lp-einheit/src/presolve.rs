@@ -93,6 +93,16 @@ impl Reductions {
         self.orig_num_cols
     }
 
+    /// Number of columns that were **fixed and removed** — contributes to
+    /// [`PresolveStats::fixed_columns`].
+    #[must_use]
+    pub fn fixed_columns(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| matches!(s, Reduction::FixedColumn { .. }))
+            .count()
+    }
+
     /// Map a reduced-model primal point back to the original variable space.
     ///
     /// `reduced_x` must have one entry per surviving column (the reduced model's
@@ -174,6 +184,53 @@ pub struct PresolveResult {
     pub model: Lp,
     /// The reversible reduction log mapping the reduced model back to the input.
     pub reductions: Reductions,
+}
+
+impl PresolveResult {
+    /// Compute the reduction footprint relative to the original model `orig`.
+    ///
+    /// `orig` is the model that was passed into [`Presolver::presolve`]; `self`
+    /// carries the reduced model and the log. The returned [`PresolveStats`]
+    /// describes what changed: rows/cols/nnz before→after and per-reduction-type
+    /// counts. Useful for `--stats` reporting and debugging.
+    ///
+    /// When `status` is [`PresolveStatus::Infeasible`], the "after" fields reflect
+    /// the (empty/stub) model stored in `self.model` and per-count fields may be
+    /// zero — the only meaningful fact in that case is that the model is infeasible.
+    #[must_use]
+    pub fn stats(&self, orig: &Lp) -> PresolveStats {
+        PresolveStats {
+            rows_before: orig.num_rows(),
+            rows_after: self.model.num_rows(),
+            cols_before: orig.num_cols(),
+            cols_after: self.model.num_cols(),
+            nnz_before: orig.nnz(),
+            nnz_after: self.model.nnz(),
+            fixed_columns: self.reductions.fixed_columns(),
+        }
+    }
+}
+
+/// Snapshot of what a presolve pass removed from the model. All counts are in
+/// terms of the **original** model; "before" is the raw input, "after" is the
+/// reduced model handed to the solver. Emitted by [`PresolveResult::stats`].
+#[derive(Debug, Clone, Copy)]
+pub struct PresolveStats {
+    /// Row count before and after the pass.
+    pub rows_before: usize,
+    /// Row count in the reduced model.
+    pub rows_after: usize,
+    /// Column count before and after the pass.
+    pub cols_before: usize,
+    /// Column count in the reduced model.
+    pub cols_after: usize,
+    /// Non-zero count before and after the pass.
+    pub nnz_before: usize,
+    /// Non-zero count in the reduced model.
+    pub nnz_after: usize,
+    /// Number of columns removed by fixing them to a bound value (covers fixed
+    /// columns `lb == ub`, singleton-row fixes, and bound-tightening fixes).
+    pub fixed_columns: usize,
 }
 
 /// What a presolve pass concluded about the model.

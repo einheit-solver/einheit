@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -30,17 +30,28 @@
 //! stats.refactorizes=3
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
+//! stats.xb_resyncs=0
+//! stats.presolve.rows_before=1761
+//! stats.presolve.rows_after=937
+//! stats.presolve.cols_before=1500
+//! stats.presolve.cols_after=1421
+//! stats.presolve.nnz_before=5765
+//! stats.presolve.nnz_after=4210
+//! stats.presolve.fixed_columns=79
 //! ```
 //!
-//! The `stats.eta_budget_refactorizes` value is the refactorize frequency that Forrest–Tomlin
-//! reduces (it measures full from-scratch rebuilds forced by eta-budget exhaustion or a singular
-//! update). Use it as the FT before/after headline in benchmark studies.
+//! The `stats.presolve.*` keys are only emitted when `--presolve on` (the default); they are
+//! absent when `--presolve off`. The `stats.eta_budget_refactorizes` value is the refactorize
+//! frequency that Forrest–Tomlin reduces (it measures full from-scratch rebuilds forced by
+//! eta-budget exhaustion or a singular update). Use it as the FT before/after headline in
+//! benchmark studies.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
 use lp_einheit::model::Lp;
-use lp_einheit::solution::Status;
+use lp_einheit::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
+use lp_einheit::solution::{Solution, Status};
 use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 
 fn main() -> ExitCode {
@@ -158,19 +169,60 @@ fn main() -> ExitCode {
         edge_weight,
         ..simplex::Options::default()
     };
-    // Both pricers run on the default sparse-LU basis (ADR 0002); only the entering rule varies.
-    // `opts.driver` (primal/dual) composes with either pricer through the shared `solve_with*` path.
+
+    // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
+    // sparse-LU basis (ADR 0002); only the entering rule varies. `opts.driver` (primal/dual)
+    // composes with either pricer through the shared `solve_with*` path.
+    let solve_fn = |model: &Lp| -> Solution {
+        match pricer {
+            "dantzig" => {
+                simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Dantzig)
+            }
+            _ => simplex::solve_with_pricing(
+                model,
+                &opts,
+                SparseLu::new(model.num_rows()),
+                Devex::new(),
+            ),
+        }
+    };
+
+    // When --stats is on and presolve is enabled, run presolve explicitly so we can capture the
+    // reduction footprint before solving. When stats are not needed (the common case), defer to
+    // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
-    // Presolve (default on, #27) wraps whichever pricer runs: the reduced model is solved and its
-    // primal is lifted back to original coordinates. `--presolve off` solves the raw model.
-    let sol = simplex::solve_with_presolve(&lp, presolve, |model| match pricer {
-        "dantzig" => {
-            simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Dantzig)
-        }
-        _ => {
-            simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Devex::new())
-        }
-    });
+    let (sol, presolve_stats) = if presolve && stats {
+        let result = DefaultPresolve.presolve(&lp);
+        let ps = result.stats(&lp);
+        let sol = match result.status {
+            PresolveStatus::Infeasible => Solution {
+                status: Status::Infeasible,
+                objective: f64::NAN,
+                x: Vec::new(),
+                iters: 0,
+                residual_refactorizes: 0,
+                eta_budget_refactorizes: 0,
+                refactorizes: 0,
+                xb_resyncs: 0,
+                farkas_ray: None,
+            },
+            PresolveStatus::Reduced => {
+                let mut s = solve_fn(&result.model);
+                if s.status == Status::Optimal {
+                    let x = result.reductions.postsolve(&s.x);
+                    let dot: f64 = lp.obj.iter().zip(&x).map(|(&c, &xj)| c * xj).sum();
+                    s.objective = dot + lp.obj_offset;
+                    s.x = x;
+                }
+                s
+            }
+        };
+        (sol, Some(ps))
+    } else {
+        // Presolve off, or stats not requested — the convenience wrapper handles both.
+        let sol = simplex::solve_with_presolve(&lp, presolve, solve_fn);
+        (sol, None)
+    };
     let wall_secs = t0.elapsed().as_secs_f64();
 
     let status = match sol.status {
@@ -200,6 +252,25 @@ fn main() -> ExitCode {
             sol.eta_budget_refactorizes
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        // Presolve footprint — only when presolve was on (absent when --presolve off).
+        if let Some(PresolveStats {
+            rows_before,
+            rows_after,
+            cols_before,
+            cols_after,
+            nnz_before,
+            nnz_after,
+            fixed_columns,
+        }) = presolve_stats
+        {
+            println!("stats.presolve.rows_before={rows_before}");
+            println!("stats.presolve.rows_after={rows_after}");
+            println!("stats.presolve.cols_before={cols_before}");
+            println!("stats.presolve.cols_after={cols_after}");
+            println!("stats.presolve.nnz_before={nnz_before}");
+            println!("stats.presolve.nnz_after={nnz_after}");
+            println!("stats.presolve.fixed_columns={fixed_columns}");
+        }
     }
 
     ExitCode::SUCCESS

@@ -39,7 +39,8 @@ pub use builder::{BuildError, LpBuilder, VarRef};
 pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense};
 pub use presolve::{
-    DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStatus, Presolver, Reductions,
+    DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStats, PresolveStatus, Presolver,
+    Reductions,
 };
 pub use pricing::{Dantzig, Devex, Pricing};
 pub use ratio_test::{Expand, Harris, RatioTest, Standard};
