@@ -29,7 +29,10 @@
 
 mod common;
 
-use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
+use common::{
+    OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
+    assert_feasible_and_consistent_rel,
+};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::simplex::{Driver, Options, solve};
 use lp_einheit::solution::{Solution, Status};
@@ -358,5 +361,84 @@ fn dual_certifies_infeasible_under_a_box() {
         d.status,
         Status::Infeasible,
         "dual must certify Infeasible under the box, not return Optimal or hit the cap",
+    );
+}
+
+// --- Wide dynamic range: near-singular-basis pivot-selection + LU robustness (#278).
+
+/// **Wide-dynamic-range equality system, through the dual (#278).** A 3×3 equality
+/// system whose constraint matrix spans ~`1e12` in coefficient magnitude (`1e6`
+/// alongside `1e-6` in the *same* basis), with a **unique** solution so the optimum is
+/// forced regardless of objective ties:
+///
+/// ```text
+///   1e6·x0 +      x1            = 1e6 + 2
+///             x1 + 1e-6·x2      = 3
+///                       x2      = 1e6
+/// ```
+///
+/// Back-substituting: `x2 = 1e6` ⇒ `x1 = 3 − 1e-6·1e6 = 2` ⇒ `x0 = (1e6 + 2 − 2)/1e6 = 1`,
+/// so the unique point is `x = (1, 2, 1e6)` and `min Σx` has the proven optimum
+/// `1_000_003`. This is the place a near-singular basis bites: the simplex must invert
+/// columns whose entries differ by twelve orders of magnitude, so the ratio test's
+/// largest-pivot tiebreak and the sparse LU's stability ([[lp-einheit-lu-eta-stability]])
+/// are the load-bearing machinery — distinct from the *single* large row in
+/// `large_magnitude_infeasible` (where only one coefficient is extreme and no inversion
+/// mixes the scales). A DSE (#139), BFRT (#140), or cost-perturbation (#223) change could
+/// silently regress the dual here while every other gate stays green.
+///
+/// Solved through BOTH drivers on the identical `Lp`; the dual must reach the same
+/// observable outcome as the primal oracle. Feasibility and objective use the
+/// **relative** band (`assert_feasible_and_consistent_rel`, `assert_close_rel`): a row
+/// activity of `~1e6` makes an absolute `1e-6` bar itself a false-failure — the relative
+/// bar mirrors the solver's own certification (#103), the same discipline the #33
+/// Vandermonde uses. Objective + status + feasibility only, never the vertex or pivot
+/// count (REQ-CORRECT-01/02/05).
+#[test]
+fn dual_solves_wide_dynamic_range_system() {
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0, 1.0],
+        &[(0.0, INF), (0.0, INF), (0.0, INF)],
+        &[
+            (vec![1e6, 1.0, 0.0], 1e6 + 2.0, 1e6 + 2.0),
+            (vec![0.0, 1.0, 1e-6], 3.0, 3.0),
+            (vec![0.0, 0.0, 1.0], 1e6, 1e6),
+        ],
+    );
+    let p = primal(&lp);
+    let d = dual(&lp);
+    assert_eq!(
+        p.status,
+        Status::Optimal,
+        "primal oracle must be Optimal on the wide-dynamic-range system",
+    );
+    assert_eq!(
+        d.status,
+        Status::Optimal,
+        "dual must reach Optimal on the wide-dynamic-range system — a pivot-selection or \
+         LU breakdown shows here as a wrong status or the stall cap (took {} of {STALL_CAP})",
+        d.iters,
+    );
+    // Relative bands: the optimum is ~1e6, so an absolute 1e-6 tolerance is the wrong
+    // bar (it would reject a genuinely correct point at this magnitude).
+    assert_close_rel(
+        d.objective,
+        1_000_003.0,
+        OPT_TOL,
+        "wide-dynamic-range optimum via dual (proven unique solution x = (1, 2, 1e6))",
+    );
+    assert_close_rel(
+        d.objective,
+        p.objective,
+        OPT_TOL,
+        "dual vs primal (wide dynamic range)",
+    );
+    assert_feasible_and_consistent_rel(&lp, &d);
+    assert!(
+        d.iters < STALL_CAP,
+        "dual hit the stall cap ({STALL_CAP}) on the wide-dynamic-range system — a \
+         numerical breakdown, the primal solved it in {} pivots",
+        p.iters,
     );
 }

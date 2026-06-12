@@ -915,6 +915,16 @@ fn dual_cold_start_never_false_optimal() {
 /// pivot-row path, independent of phase 1. The fix must (a) not panic and (b) reach 25fv47's known
 /// optimum under the dual. **Slow** (a large Netlib LP) so `#[ignore]`d for the `--run-ignored` lane —
 /// a speed gate, the BTRAN fix itself is landed.
+///
+/// **Path-sensitive known-optima regression (#278).** Beyond the optimum, this asserts the dual
+/// **traversed the eta-budget refactorize path** (`eta_budget_refactorizes > 0`) — measured 52 on
+/// 25fv47 — so it is the default solver's *only* dual gate that exercises the from-scratch
+/// rebuild mid-solve. That is exactly the singular-refactorize family ([[ft-drift-and-seam-state]],
+/// #186/#210): a drift or off-by-one in `refactorize` / the post-rebuild `u_col_adj` that lands the
+/// dual on a *wrong vertex* would surface here as a wrong objective, where a small fixture (afiro 17
+/// pivots, adlittle 92 — both `eta_budget_refactorizes == 0`, verified) never refactorizes and so
+/// cannot catch it. The refactorize-count assertion is a one-sided `> 0` (it traversed the path),
+/// never an equality — the count is path-dependent, not an invariant (REQ-CORRECT-05).
 #[test]
 #[ignore = "slow large Netlib LP (~seconds release); run with --run-ignored. The #162 BTRAN fix is landed."]
 fn dual_25fv47_no_panic_correct_optimum() {
@@ -934,6 +944,17 @@ fn dual_25fv47_no_panic_correct_optimum() {
         "25fv47 dual optimum vs known",
     );
     assert_feasible_and_consistent(&lp, &dual);
+    // The load-bearing path assertion: the dual reached the published optimum *through* the
+    // eta-budget refactorize (a from-scratch LU rebuild mid-solve). This is what makes the test a
+    // singular-refactorize-family regression rather than just a known-optima check — a drift in the
+    // rebuild path would put the dual on a wrong vertex, failing the objective above. One-sided `> 0`
+    // (it traversed the path), never an equality: the count is path-dependent (REQ-CORRECT-05).
+    assert!(
+        dual.eta_budget_refactorizes > 0,
+        "25fv47 dual must traverse the eta-budget refactorize path (got {} — if 0, the test no \
+         longer exercises the from-scratch rebuild and is not a singular-refactorize regression)",
+        dual.eta_budget_refactorizes,
+    );
 }
 
 // =================================================================================================
