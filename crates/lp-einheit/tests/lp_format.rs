@@ -196,3 +196,23 @@ fn bad_rhs_number_errors() {
         parse_lp("Minimize\n x\nSubject To\n x <= notanumber\nEnd\n").expect_err("must error");
     assert!(err.line.is_some(), "error should be line-tagged: {err}");
 }
+
+/// A duplicate constraint name must fail with a located error that names the offender.
+/// The parser explicitly emits `"duplicate constraint name"` — exercise that path.
+#[test]
+fn duplicate_constraint_name_errors() {
+    let text = "\
+Minimize
+ x
+Subject To
+ c1: x >= 1
+ c1: x <= 5
+End
+";
+    let err = parse_lp(text).expect_err("must error on duplicate name");
+    assert!(
+        err.message.contains("duplicate"),
+        "expected 'duplicate' in error, got: {err}"
+    );
+    assert!(err.line.is_some(), "error should be line-tagged: {err}");
+}

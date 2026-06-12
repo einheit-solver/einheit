@@ -258,4 +258,14 @@ mod tests {
             .solve();
         assert!(result.is_err(), "expected Err for infeasible model, got Ok");
     }
+
+    // Unbounded model: maximise x with x >= 0 and no upper bound.
+    // The objective grows without limit, so the solver must report Unbounded and the
+    // good_lp adaptor must surface it as Err (no finite optimal solution exists).
+    #[test]
+    fn unbounded() {
+        variables! { vars: 0 <= x; }
+        let result = vars.maximise(x).using(einheit).solve();
+        assert!(result.is_err(), "expected Err for unbounded model, got Ok");
+    }
 }
