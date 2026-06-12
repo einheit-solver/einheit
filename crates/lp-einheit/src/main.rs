@@ -201,7 +201,7 @@ fn main() -> ExitCode {
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
     let (sol, presolve_stats) = if presolve && stats {
-        let result = DefaultPresolve.presolve(&lp);
+        let result = DefaultPresolve::default().presolve(&lp);
         let ps = result.stats(&lp);
         let sol = match result.status {
             PresolveStatus::Infeasible => Solution {

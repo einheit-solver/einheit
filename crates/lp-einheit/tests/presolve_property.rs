@@ -61,7 +61,7 @@ struct ViaPresolve {
 /// original variable space. Mirrors `presolve.rs::solve_via_presolve`, and also
 /// reports whether the reduced model is strictly smaller than the input.
 fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
-    let res = DefaultPresolve.presolve(lp);
+    let res = DefaultPresolve::default().presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => ViaPresolve {
             status: PresolveStatus::Infeasible,

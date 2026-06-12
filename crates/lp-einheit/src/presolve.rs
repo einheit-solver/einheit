@@ -3,7 +3,8 @@
 //!
 //! Presolve shrinks and tightens the model — remove empty/redundant rows, fix
 //! variables, fold singleton rows into column bounds, tighten bounds by
-//! constraint propagation, substitute variables via doubleton equalities, and
+//! constraint propagation, substitute variables out through equality rows
+//! (doubleton and longer aggregator / free-column rows, fill-guarded), and
 //! drop dominated constraints — so every downstream solve works a smaller,
 //! better conditioned problem (`wiki/concepts/presolve.md`,
 //! `wiki/architecture/lp-einheit/milestone-4-scope.md` §3). It is **off the
@@ -44,17 +45,20 @@ enum Reduction {
     /// Covers a fixed column (`lower == upper`) and a singleton-row / bound-driven
     /// fix. `orig_col` is the column's index in the original space.
     FixedColumn { orig_col: usize, value: f64 },
-    /// A variable was eliminated via a doubleton equality row. The column
-    /// `orig_col` was removed by substituting
-    ///   `x[orig_col] = intercept - sub_coeff * x[dep_orig_col]`
-    /// derived from an equality `a·x_j + b·x_k = rhs` with
-    /// `intercept = rhs/a`, `sub_coeff = b/a`. Postsolve replays in reverse, so
-    /// `x[dep_orig_col]` is already filled when this step is replayed.
+    /// A variable was eliminated via an equality row. The column `orig_col` was
+    /// removed by substituting
+    ///   `x[orig_col] = intercept - Σ_k sub_coeff_k · x[dep_orig_col_k]`
+    /// derived from an equality `a·x_p + Σ_k b_k·x_k = rhs` with
+    /// `intercept = rhs/a`, `sub_coeff_k = b_k/a`. A **doubleton** is the
+    /// single-dep special case (`deps.len() == 1`); the general
+    /// **aggregator / free-column** substitution carries one entry per other
+    /// nonzero of the equality row. Postsolve replays in reverse, so every
+    /// `dep_orig_col_k` is already filled when this step is replayed.
     SubstitutedColumn {
         orig_col: usize,
-        dep_orig_col: usize,
         intercept: f64,
-        sub_coeff: f64,
+        /// `(dep_orig_col, sub_coeff)` per surviving term of the equality row.
+        deps: Vec<(usize, f64)>,
     },
 }
 
@@ -138,22 +142,26 @@ impl Reductions {
         // is already filled (it either survived or was removed *later* in forward
         // order, hence *earlier* in this reversed pass).
         for step in self.steps.iter().rev() {
-            match *step {
-                Reduction::FixedColumn { orig_col, value } => {
+            match step {
+                &Reduction::FixedColumn { orig_col, value } => {
                     x[orig_col] = value;
                 }
                 Reduction::SubstitutedColumn {
                     orig_col,
-                    dep_orig_col,
                     intercept,
-                    sub_coeff,
+                    deps,
                 } => {
-                    // x[orig_col] = intercept - sub_coeff * x[dep_orig_col].
-                    debug_assert!(
-                        x[dep_orig_col].is_finite(),
-                        "postsolve: dep column {dep_orig_col} not filled when recovering {orig_col}",
-                    );
-                    x[orig_col] = intercept - sub_coeff * x[dep_orig_col];
+                    let (orig_col, intercept) = (*orig_col, *intercept);
+                    // x[orig_col] = intercept - Σ_k sub_coeff_k * x[dep_k].
+                    let mut value = intercept;
+                    for &(dep_orig_col, sub_coeff) in deps {
+                        debug_assert!(
+                            x[dep_orig_col].is_finite(),
+                            "postsolve: dep column {dep_orig_col} not filled when recovering {orig_col}",
+                        );
+                        value -= sub_coeff * x[dep_orig_col];
+                    }
+                    x[orig_col] = value;
                 }
             }
         }
@@ -273,22 +281,50 @@ impl Presolver for IdentityPresolve {
 /// 2. **Fixed columns** (`lower == upper`) removed with value logged.
 /// 3. **Empty rows** dropped (redundant or infeasible).
 /// 4. **Singleton rows** folded into column bounds and dropped.
-/// 5. **Doubleton equality substitution** — an equality with exactly two live
-///    nonzeros `a·xⱼ + b·xₖ = rhs` eliminates the variable with the larger
-///    |coefficient|: `xⱼ = (rhs − b·xₖ)/a`. Every row touching xⱼ has its
-///    coefficient folded into xₖ and the constant subtracted from row bounds.
-///    The objective is adjusted (`obj_offset += c_j · rhs/a`,
-///    `col_obj[k] −= c_j · b/a`). The step is logged for postsolve.
+/// 5. **Equality substitution** — an equality `a·x_p + Σ_k b_k·x_k = rhs`
+///    eliminates one pivot `x_p`: `x_p = (rhs − Σ_k b_k·x_k)/a`. Every row
+///    touching `x_p` folds the deps in and subtracts the constant from its
+///    bounds; the objective is adjusted (`obj_offset += c_p·rhs/a`,
+///    `col_obj[k] −= c_p·b_k/a`). A **doubleton** (two nonzeros) keeps the
+///    pivot's box as a bound on the lone dep; a longer **aggregator / free-column**
+///    row substitutes only a free / implied-free pivot (so no box is lost). Both
+///    are gated by a fill cap — reduction count ≠ wall win, so a densifying
+///    substitution is skipped. The step is logged for postsolve.
 /// 6. **Dominated constraints** — rows whose full activity interval lies inside
 ///    `[row_lo, row_hi]` are always satisfied and dropped.
 ///
 /// All removals are logged reversibly; bound tightening needs no log entry.
+///
+/// ## The aggregator seam (ADR 0002)
+///
+/// Equality substitution defaults to **doubletons only** (two-nonzero rows). The
+/// longer **aggregator / free-column** substitution is *opt-in* via
+/// [`DefaultPresolve::with_aggregator`]: measured (#258), it shrinks the model and
+/// cuts simplex iterations but is **net-negative on wall time** on the current
+/// sparse-LU at every fill-guard setting — the substituted model factorizes more
+/// expensively per pivot (`ganges` 1.77×→2.54× wall, `greenbea` no gain over
+/// doubletons), the "reduction count ≠ wall win" trap. Kept behind the seam so it
+/// is ready to flip on once the per-pivot factorization cost drops (Forrest–Tomlin
+/// / Markowitz ordering) makes the iteration win cashable.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct DefaultPresolve;
+pub struct DefaultPresolve {
+    /// Enable the longer aggregator / free-column equality substitution (default
+    /// off — doubletons only; see the type docs for the measured rationale).
+    aggregator: bool,
+}
+
+impl DefaultPresolve {
+    /// The baseline reduction set with the longer aggregator / free-column
+    /// equality substitution **enabled** (opt-in; default is doubletons only).
+    #[must_use]
+    pub fn with_aggregator() -> Self {
+        Self { aggregator: true }
+    }
+}
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
-        run_default(lp)
+        run_default(lp, self.aggregator)
     }
 }
 
@@ -300,11 +336,31 @@ const EQ_TOL: f64 = 1e-10;
 const PIVOT_TOL: f64 = 1e-10;
 /// Coefficients smaller than this after fill-in are dropped as cancellation.
 const FILL_TOL: f64 = 1e-14;
-/// Maximum *net* new nonzeros a doubleton substitution may add before it is skipped. A substitution
+/// Maximum *net* new nonzeros an equality substitution may add before it is skipped. A substitution
 /// that densifies the reduced matrix can make the smaller LP slower to factorize and solve, so we
-/// only substitute when it is fill-neutral-ish (`0` admits the eliminated equality row's reclaim
-/// plus one new entry — the common case where `dep_j` is fresh in exactly one of `elim_j`'s rows).
-const DOUBLETON_FILL_CAP: isize = 0;
+/// only substitute when it is fill-neutral-ish. `0` admits the eliminated equality row's reclaim
+/// plus one net new entry — the common doubleton case where `dep_j` is fresh in exactly one of the
+/// pivot column's rows. The same cap gates the general **aggregator / free-column** substitution
+/// (the eliminated column appears in more than one row and/or the equality row has more than two
+/// nonzeros): we count the *exact* net new nonzeros the fold would create and skip it past the cap,
+/// because reduction count ≠ wall win — equality substitution fills the LU factors (the dominant
+/// per-pivot cost), which is why presolve regressed `ganges` before this guard.
+const SUBSTITUTION_FILL_CAP: isize = 0;
+/// Threshold-Markowitz stability factor for picking the pivot column of an equality substitution.
+/// A pivot's `|coeff|` must be at least this fraction of the row's largest `|coeff|`, so we never
+/// pivot on a near-cancelling small entry (mirrors the sparse-LU `threshold Markowitz` knob — ties
+/// sparsity against stability). Pivoting on a tiny coefficient amplifies round-off in every folded
+/// coefficient `b_k/a_p`.
+const SUBST_PIVOT_STABILITY: f64 = 0.1;
+/// Maximum number of *new* nonzeros an equality substitution may add to **any single** row. The net
+/// matrix-fill cap ([`SUBSTITUTION_FILL_CAP`]) bounds total nonzeros, but a substitution can be
+/// net-sparsifying while making *one* row dense: a short equality row whose pivot lives in just one
+/// other row dumps all `L−1` deps there. A single dense row/column wrecks sparse-LU fill — the
+/// dominant per-pivot cost — even though the matrix shrank (measured: `ganges` regressed 1.7×→2.6×
+/// wall on row-fill alone, with iterations *and* matrix nnz both down). Capping per-row fill keeps
+/// the factorization sparse; `1` admits the fill-neutral doubleton and short aggregator rows whose
+/// deps mostly already overlap the touched row, and rejects the dense-row pathology.
+const SUBST_MAX_ROW_FILL: usize = 1;
 
 /// Working scratch form. Presolve edits this in place, then emits a clean CSC [`Lp`].
 struct Working {
@@ -328,7 +384,7 @@ struct Working {
     obj_offset: f64,
 }
 
-fn run_default(lp: &Lp) -> PresolveResult {
+fn run_default(lp: &Lp, aggregator: bool) -> PresolveResult {
     let n = lp.num_cols();
     let m = lp.num_rows();
 
@@ -418,8 +474,10 @@ fn run_default(lp: &Lp) -> PresolveResult {
             }
         }
 
-        // (e) Substitute one doubleton equality per outer pass (re-enter for fixpoint).
-        match reduce_one_doubleton(&mut w, m) {
+        // (e) Substitute one variable out via an equality row per outer pass
+        //     (doubleton always; longer aggregator/free-column rows only when
+        //     opted in; re-enter for fixpoint).
+        match reduce_one_substitution(&mut w, m, aggregator) {
             Err(()) => return infeasible(n),
             Ok(Some(step)) => {
                 steps.push(step);
@@ -565,23 +623,53 @@ fn propagate_bounds(w: &mut Working) -> BoundChange {
     any
 }
 
-/// Find the first live equality row with exactly 2 live nonzeros and perform one
-/// doubleton substitution. Returns:
+/// Find the first live equality row admitting a fill-bounded substitution and
+/// eliminate one variable through it. Generalises the doubleton (2-nonzero) case
+/// to the **aggregator / free-column** case (longer equality rows). Returns:
 /// - `Ok(Some(step))` — substituted one variable; log entry returned.
 /// - `Ok(None)` — no qualifying row; no-op.
 /// - `Err(())` — substitution proved infeasibility.
 ///
-/// For equality `a*x_j + b*x_k = rhs` with |a| >= |b|, eliminates x_j:
-///   `x_j = rhs/a - (b/a)*x_k  =  intercept - sub_coeff*x_k`
+/// For an equality `a_p·x_p + Σ_k b_k·x_k = rhs`, eliminating the pivot `x_p`:
+///   `x_p = rhs/a_p − Σ_k (b_k/a_p)·x_k  =  intercept − Σ_k sub_coeff_k·x_k`
 ///
-/// Every row containing x_j with coefficient c:
-/// - row bounds shifted by -c*intercept (constant folded out),
-/// - x_k's coefficient updated by -c*sub_coeff (fill-in).
+/// Every other row containing `x_p` with coefficient `c`:
+/// - row bounds shifted by `−c·intercept` (constant folded out),
+/// - each dep `x_k`'s coefficient updated by `−c·sub_coeff_k` (fill-in).
 ///
-/// Objective: `obj_offset += c_j*intercept`, `col_obj[k] -= c_j*sub_coeff`.
-fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, ()> {
+/// Objective: `obj_offset += c_p·intercept`, `col_obj[k] −= c_p·sub_coeff_k`.
+///
+/// ## Pivot choice and the two correctness regimes
+///
+/// **Doubleton (`L == 2`)** — pick the larger-`|coeff|` column as the pivot. The
+/// pivot's box `[lo_p, hi_p]` becomes a single-variable bound on the lone dep
+/// (`tighten_col`), so a *bounded* pivot is fine: no constraint is lost.
+///
+/// **Aggregator (`L ≥ 3`)** — the pivot's box would become a *coupling* linear
+/// constraint over several deps, which we cannot fold into a column bound. So we
+/// only substitute a pivot that is **free or implied-free** (its explicit box is
+/// already implied by the deps through the equality, hence redundant). Dropping a
+/// redundant box loses nothing; the substitution stays exactly reversible with no
+/// extra row. This mirrors HiGHS's aggregator, which substitutes free / implied-
+/// free columns.
+///
+/// ## Fill guard ([`SUBSTITUTION_FILL_CAP`])
+///
+/// Folding `x_p` out densifies the remaining matrix: each other row gains the
+/// deps it does not already carry. Reduction count ≠ wall win — that fill lands in
+/// the LU factors (the dominant per-pivot cost) and is exactly why presolve
+/// regressed `ganges`. We compute the *exact* net new nonzeros the fold would
+/// create and skip the substitution past the cap. Among stability-admissible
+/// pivots we pick the **minimum-fill** one (threshold-Markowitz on the column).
+fn reduce_one_substitution(
+    w: &mut Working,
+    m: usize,
+    aggregator: bool,
+) -> Result<Option<Reduction>, ()> {
+    // Doubletons always; longer equality rows only when the aggregator is opted in.
+    let max_len = if aggregator { usize::MAX } else { 2 };
     for i in 0..m {
-        if !w.row_alive[i] || w.row_nnz[i] != 2 {
+        if !w.row_alive[i] || w.row_nnz[i] < 2 || w.row_nnz[i] > max_len {
             continue;
         }
         if (w.row_upper[i] - w.row_lower[i]).abs() > EQ_TOL {
@@ -595,74 +683,63 @@ fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, 
             .filter(|&&(j, _)| w.cols[j].is_some())
             .copied()
             .collect();
-        if entries.len() != 2 {
+        if entries.len() < 2 || entries.len() != w.row_nnz[i] {
             continue; // stale nnz count; will be corrected by the next pass
         }
-        let (j0, a0) = entries[0];
-        let (j1, a1) = entries[1];
 
-        // Larger |coefficient| is the pivot.
-        let (elim_j, elim_a, dep_j, dep_a) = if a0.abs() >= a1.abs() {
-            (j0, a0, j1, a1)
-        } else {
-            (j1, a1, j0, a0)
-        };
-        if elim_a.abs() < PIVOT_TOL {
+        // Stability floor: never pivot on a coefficient much smaller than the
+        // row's largest (threshold Markowitz). Amplifies round-off otherwise.
+        let max_abs = entries.iter().fold(0.0f64, |m, &(_, a)| m.max(a.abs()));
+        let stability_floor = (SUBST_PIVOT_STABILITY * max_abs).max(PIVOT_TOL);
+
+        // Pick the pivot column: the stability-admissible candidate whose
+        // substitution adds the fewest net nonzeros (and clears the cap).
+        let Some((elim_j, elim_a, net_fill)) =
+            choose_substitution_pivot(w, i, &entries, stability_floor)
+        else {
             continue;
-        }
-
-        // Fill guard. Substituting `elim_j` out via this row folds it into every *other* row it
-        // touches, adding `dep_j` there if absent — a new nonzero (fill). A correct substitution
-        // that densifies the matrix can make the *smaller* reduced LP *slower* to factorize and
-        // solve (measured: ganges −40 % rows but +20 % nnz/row, net wall regression). HiGHS guards
-        // substitution by bounded fill; mirror that: count the rows where `elim_j` lives but `dep_j`
-        // does not (each is +1 fill; the dropped equality row reclaims one), and skip the
-        // substitution when the *net* fill exceeds a small cap. Tie-broken doubletons that don't
-        // pass the guard are simply left for the solver — correctness is unaffected, only model size.
-        {
-            let elim_rows = w.cols[elim_j].as_ref().expect("elim_j is live");
-            let net_fill = elim_rows
-                .iter()
-                .filter(|&&(row_i, _)| {
-                    row_i != i
-                        && w.row_alive[row_i]
-                        && !w.cols[dep_j]
-                            .as_ref()
-                            .is_some_and(|ce| ce.iter().any(|&(r, _)| r == row_i))
-                })
-                .count() as isize
-                - 1; // the eliminated equality row is dropped, reclaiming one nonzero pair
-            if net_fill > DOUBLETON_FILL_CAP {
-                continue;
-            }
-        }
+        };
+        debug_assert!(net_fill <= SUBSTITUTION_FILL_CAP);
 
         let intercept = rhs / elim_a;
-        let sub_coeff = dep_a / elim_a;
+        // Deps: every other live entry of the equality row, with sub_coeff = b_k/a_p.
+        let deps: Vec<(usize, f64)> = entries
+            .iter()
+            .filter(|&&(j, _)| j != elim_j)
+            .map(|&(j, b)| (j, b / elim_a))
+            .collect();
 
-        // Propagate elim_j's bounds onto dep_j.
-        if sub_coeff.abs() > FILL_TOL {
-            let (lo_e, hi_e) = (w.col_lower[elim_j], w.col_upper[elim_j]);
-            let (imp_lo, imp_hi) = if sub_coeff > 0.0 {
-                (
-                    (intercept - hi_e) / sub_coeff,
-                    (intercept - lo_e) / sub_coeff,
-                )
-            } else {
-                (
-                    (intercept - lo_e) / sub_coeff,
-                    (intercept - hi_e) / sub_coeff,
-                )
-            };
-            if tighten_col(w, dep_j, imp_lo, imp_hi) == BoundChange::Infeasible {
-                return Err(());
+        // Doubleton: the pivot's box `[lo_p, hi_p]` folds into a bound on the lone
+        // dep (`x_p = intercept − sub_coeff·x_dep`). Aggregator pivots are
+        // implied-free, so their box is redundant and needs no fold (the check in
+        // `choose_substitution_pivot` guarantees it). Propagate before mutating.
+        if deps.len() == 1 {
+            let (dep_j, sub_coeff) = deps[0];
+            if sub_coeff.abs() > FILL_TOL {
+                let (lo_e, hi_e) = (w.col_lower[elim_j], w.col_upper[elim_j]);
+                let (imp_lo, imp_hi) = if sub_coeff > 0.0 {
+                    (
+                        (intercept - hi_e) / sub_coeff,
+                        (intercept - lo_e) / sub_coeff,
+                    )
+                } else {
+                    (
+                        (intercept - lo_e) / sub_coeff,
+                        (intercept - hi_e) / sub_coeff,
+                    )
+                };
+                if tighten_col(w, dep_j, imp_lo, imp_hi) == BoundChange::Infeasible {
+                    return Err(());
+                }
             }
         }
 
-        // Adjust objective: c_j * x_j -> c_j * intercept + (-c_j * sub_coeff) * x_k.
+        // Adjust the objective: c_p·x_p → c_p·intercept + Σ_k (−c_p·sub_coeff_k)·x_k.
         let c_elim = w.col_obj[elim_j];
         w.obj_offset += c_elim * intercept;
-        w.col_obj[dep_j] -= c_elim * sub_coeff;
+        for &(dep_j, sub_coeff) in &deps {
+            w.col_obj[dep_j] -= c_elim * sub_coeff;
+        }
 
         // Fold elim_j out of all other live rows. Clone to avoid borrow conflict.
         let elim_col_rows: Vec<(usize, f64)> =
@@ -673,7 +750,7 @@ fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, 
                 continue;
             }
 
-            // Shift row bounds by the constant c*intercept.
+            // Shift row bounds by the constant c·intercept.
             let constant = c * intercept;
             if w.row_lower[row_i].is_finite() {
                 w.row_lower[row_i] -= constant;
@@ -686,46 +763,21 @@ fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, 
             w.row_entries[row_i].retain(|&(col, _)| col != elim_j);
             w.row_nnz[row_i] -= 1;
 
-            // Update dep_j's coefficient in row_i by delta = -c*sub_coeff.
-            let delta = -(c * sub_coeff);
-            if delta.abs() >= FILL_TOL {
-                let pos = w.row_entries[row_i]
-                    .iter()
-                    .position(|&(col, _)| col == dep_j);
-                if let Some(p) = pos {
-                    let new_coeff = w.row_entries[row_i][p].1 + delta;
-                    if new_coeff.abs() < FILL_TOL {
-                        // Cancellation: dep_j drops out of this row.
-                        w.row_entries[row_i].remove(p);
-                        w.row_nnz[row_i] -= 1;
-                        if let Some(ce) = w.cols[dep_j].as_mut() {
-                            ce.retain(|&(r, _)| r != row_i);
-                        }
-                    } else {
-                        w.row_entries[row_i][p].1 = new_coeff;
-                        if let Some(ce) = w.cols[dep_j].as_mut() {
-                            for (r, v) in ce.iter_mut() {
-                                if *r == row_i {
-                                    *v = new_coeff;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // dep_j is new in row_i -- add it.
-                    w.row_entries[row_i].push((dep_j, delta));
-                    w.row_nnz[row_i] += 1;
-                    if let Some(ce) = w.cols[dep_j].as_mut() {
-                        ce.push((row_i, delta));
-                    }
+            // Fold every dep into row_i with delta_k = −c·sub_coeff_k.
+            for &(dep_j, sub_coeff) in &deps {
+                let delta = -(c * sub_coeff);
+                if delta.abs() < FILL_TOL {
+                    continue;
                 }
+                fold_dep_into_row(w, row_i, dep_j, delta);
             }
         }
 
-        // Remove dep_j's entry for the equality row from its column store.
-        if let Some(ce) = w.cols[dep_j].as_mut() {
-            ce.retain(|&(r, _)| r != i);
+        // Remove each dep's entry for the equality row from its column store.
+        for &(dep_j, _) in &deps {
+            if let Some(ce) = w.cols[dep_j].as_mut() {
+                ce.retain(|&(r, _)| r != i);
+            }
         }
 
         // Drop the equality row and the eliminated column.
@@ -736,12 +788,181 @@ fn reduce_one_doubleton(w: &mut Working, m: usize) -> Result<Option<Reduction>, 
 
         return Ok(Some(Reduction::SubstitutedColumn {
             orig_col: elim_j,
-            dep_orig_col: dep_j,
             intercept,
-            sub_coeff,
+            deps,
         }));
     }
     Ok(None)
+}
+
+/// Add `delta` to dep column `dep_j`'s coefficient in row `row_i`, maintaining the
+/// CSR row index, the CSC column store, and `row_nnz`. A coefficient that cancels
+/// to `< FILL_TOL` is removed (the dep drops out of the row); a dep absent from
+/// the row is appended (the fill the guard accounts for).
+fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64) {
+    let pos = w.row_entries[row_i]
+        .iter()
+        .position(|&(col, _)| col == dep_j);
+    if let Some(p) = pos {
+        let new_coeff = w.row_entries[row_i][p].1 + delta;
+        if new_coeff.abs() < FILL_TOL {
+            // Cancellation: dep_j drops out of this row.
+            w.row_entries[row_i].remove(p);
+            w.row_nnz[row_i] -= 1;
+            if let Some(ce) = w.cols[dep_j].as_mut() {
+                ce.retain(|&(r, _)| r != row_i);
+            }
+        } else {
+            w.row_entries[row_i][p].1 = new_coeff;
+            if let Some(ce) = w.cols[dep_j].as_mut() {
+                for (r, v) in ce.iter_mut() {
+                    if *r == row_i {
+                        *v = new_coeff;
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        // dep_j is new in row_i -- add it (fill).
+        w.row_entries[row_i].push((dep_j, delta));
+        w.row_nnz[row_i] += 1;
+        if let Some(ce) = w.cols[dep_j].as_mut() {
+            ce.push((row_i, delta));
+        }
+    }
+}
+
+/// Choose the pivot column to eliminate through equality row `i` (live entries
+/// `entries`, RHS folded by the caller). Returns `(elim_j, elim_a, net_fill)` for
+/// the stability-admissible candidate with the **least** net fill that also clears
+/// [`SUBSTITUTION_FILL_CAP`], or `None` if no candidate qualifies.
+///
+/// `net_fill` is the *exact* count of new nonzeros the fold would create: for each
+/// other row the pivot touches, the deps not already present there, summed, minus
+/// the `entries.len()` nonzeros the dropped equality row reclaims.
+///
+/// For a longer equality row (`entries.len() ≥ 3`) only a **free or implied-free**
+/// pivot is admissible (see [`reduce_one_substitution`] for why): its explicit box
+/// must be redundant given the deps, so dropping it loses no constraint. A
+/// doubleton pivot is always admissible (its box folds into the lone dep's bound).
+fn choose_substitution_pivot(
+    w: &Working,
+    i: usize,
+    entries: &[(usize, f64)],
+    stability_floor: f64,
+) -> Option<(usize, f64, isize)> {
+    let is_doubleton = entries.len() == 2;
+    let reclaimed = entries.len() as isize; // the dropped equality row's nonzeros
+
+    let mut best: Option<(usize, f64, isize)> = None;
+    for &(cand_j, cand_a) in entries {
+        if cand_a.abs() < stability_floor {
+            continue;
+        }
+        // Aggregator pivots must be free / implied-free to avoid dropping a
+        // coupling bound constraint. Doubleton pivots are always admissible.
+        if !is_doubleton && !pivot_is_implied_free(w, i, cand_j, cand_a, entries) {
+            continue;
+        }
+
+        // Exact net fill: deps that would be freshly added to each other row of
+        // the pivot column, minus the equality row's reclaimed nonzeros. Track the
+        // *per-row* fill too — a substitution can be net-sparsifying yet dump many
+        // deps into one row, densifying it (the dense-row LU pathology).
+        let elim_rows = w.cols[cand_j].as_ref().expect("candidate is live");
+        let mut added = 0isize;
+        let mut row_pathology = false;
+        for &(row_i, _) in elim_rows {
+            if row_i == i || !w.row_alive[row_i] {
+                continue;
+            }
+            let mut row_fill = 0usize;
+            for &(dep_j, _) in entries {
+                if dep_j == cand_j {
+                    continue;
+                }
+                let present = w.row_entries[row_i]
+                    .iter()
+                    .any(|&(col, _)| col == dep_j && w.cols[col].is_some());
+                if !present {
+                    row_fill += 1;
+                }
+            }
+            added += row_fill as isize;
+            if row_fill > SUBST_MAX_ROW_FILL {
+                row_pathology = true; // would densify a single row — reject
+                break;
+            }
+        }
+        if row_pathology {
+            continue;
+        }
+        let net_fill = added - reclaimed;
+        if net_fill > SUBSTITUTION_FILL_CAP {
+            continue;
+        }
+        // Prefer least fill; break ties toward the larger pivot (more stable).
+        let better = match best {
+            None => true,
+            Some((_, best_a, best_fill)) => {
+                net_fill < best_fill || (net_fill == best_fill && cand_a.abs() > best_a.abs())
+            }
+        };
+        if better {
+            best = Some((cand_j, cand_a, net_fill));
+        }
+    }
+    best
+}
+
+/// Is `x_p` (column `cand_j`, equality coefficient `cand_a`) free or **implied
+/// free** through equality row `i`? I.e. are its explicit bounds `[lo_p, hi_p]`
+/// already implied by the deps' boxes, so dropping the box loses no constraint?
+///
+/// From `cand_a·x_p + Σ_k b_k·x_k = rhs`, the deps' boxes imply
+/// `x_p ∈ [(rhs − act_max)/cand_a, (rhs − act_min)/cand_a]` (orientation by the
+/// sign of `cand_a`), where `[act_min, act_max]` is the deps' activity interval.
+/// `x_p` is implied-free when that implied interval lies inside `[lo_p, hi_p]`.
+fn pivot_is_implied_free(
+    w: &Working,
+    i: usize,
+    cand_j: usize,
+    cand_a: f64,
+    entries: &[(usize, f64)],
+) -> bool {
+    let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
+    if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
+        return true; // genuinely free
+    }
+
+    // Deps' activity interval [act_min, act_max] from their current boxes.
+    let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
+    for &(dep_j, b) in entries {
+        if dep_j == cand_j {
+            continue;
+        }
+        let (cl, cu) = (w.col_lower[dep_j], w.col_upper[dep_j]);
+        if b > 0.0 {
+            act_min += b * cl;
+            act_max += b * cu;
+        } else {
+            act_min += b * cu;
+            act_max += b * cl;
+        }
+    }
+    if !act_min.is_finite() || !act_max.is_finite() {
+        return false; // unbounded deps can't imply a finite box
+    }
+
+    let rhs = w.row_lower[i];
+    let (imp_lo, imp_hi) = if cand_a > 0.0 {
+        ((rhs - act_max) / cand_a, (rhs - act_min) / cand_a)
+    } else {
+        ((rhs - act_min) / cand_a, (rhs - act_max) / cand_a)
+    };
+    // Implied box must be no looser than the explicit box (allow a tolerance).
+    imp_lo >= lo_p - FIX_TOL && imp_hi <= hi_p + FIX_TOL
 }
 
 /// Drop rows whose activity `[act_min, act_max]` (from current column bounds)

@@ -108,7 +108,17 @@ impl Builder {
 /// through unchanged. Panics if presolve declared infeasibility — callers that
 /// expect that use [`presolve_status`] instead.
 fn solve_via_presolve(lp: &Lp) -> Solution {
-    let res = DefaultPresolve.presolve(lp);
+    solve_via(lp, DefaultPresolve::default())
+}
+
+/// Same as [`solve_via_presolve`] but with the opt-in aggregator / free-column
+/// substitution enabled — used by the longer-equality-row cases (#258).
+fn solve_via_presolve_agg(lp: &Lp) -> Solution {
+    solve_via(lp, DefaultPresolve::with_aggregator())
+}
+
+fn solve_via<P: Presolver>(lp: &Lp, presolver: P) -> Solution {
+    let res = presolver.presolve(lp);
     assert_eq!(
         res.status,
         PresolveStatus::Reduced,
@@ -132,7 +142,12 @@ fn solve_via_presolve(lp: &Lp) -> Solution {
 
 /// Just the presolve verdict, for the infeasibility-detection cases.
 fn presolve_status(lp: &Lp) -> PresolveStatus {
-    DefaultPresolve.presolve(lp).status
+    DefaultPresolve::default().presolve(lp).status
+}
+
+/// Presolve verdict with the aggregator enabled (#258 longer-row cases).
+fn presolve_status_agg(lp: &Lp) -> PresolveStatus {
+    DefaultPresolve::with_aggregator().presolve(lp).status
 }
 
 // --- Identity oracle: presolve must be a no-op-equivalent under IdentityPresolve.
@@ -176,7 +191,7 @@ fn fixed_column_removed_and_restored() {
         .row(&[1.0, 1.0], 5.0, 5.0)
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_cols() < lp.num_cols(),
@@ -203,7 +218,7 @@ fn singleton_row_folds_into_bound() {
         .row(&[0.0, 1.0], 2.0, INF) // singleton: y >= 2
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_rows() < lp.num_rows(),
@@ -228,7 +243,7 @@ fn redundant_empty_row_dropped() {
         .row(&[0.0], -1.0, 1.0) // empty, 0 in [-1,1] -> redundant
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_rows() < lp.num_rows(),
@@ -253,7 +268,7 @@ fn bound_tightening_preserves_optimum() {
         .row(&[1.0, 1.0], -INF, 3.0)
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     // x ≤ 3 and y ≤ 3 are implied by x+y ≤ 3 with the other var ≥ 0.
     for (j, &ub) in res.model.col_upper.iter().enumerate() {
@@ -277,7 +292,7 @@ fn cascading_reductions_reach_fixpoint() {
         .row(&[0.0, 1.0, 1.0], 5.0, 5.0) // y + z = 5
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
 
     let sol = solve_via_presolve(&lp);
@@ -318,7 +333,7 @@ fn contradictory_singleton_is_infeasible() {
 #[test]
 fn afiro_optimum_through_presolve() {
     let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(res.model.num_cols() <= lp.num_cols(), "n must not grow");
     assert!(res.model.num_rows() <= lp.num_rows(), "m must not grow");
@@ -339,7 +354,7 @@ fn afiro_optimum_through_presolve() {
 #[test]
 fn adlittle_optimum_through_presolve() {
     let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(res.model.num_cols() <= lp.num_cols());
     assert!(res.model.num_rows() <= lp.num_rows());
@@ -363,7 +378,7 @@ fn adlittle_optimum_through_presolve() {
 #[test]
 fn fv47_presolve_shrinks_the_model() {
     let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(res.model.num_cols() <= lp.num_cols(), "n must not grow");
     assert!(res.model.num_rows() <= lp.num_rows(), "m must not grow");
@@ -428,7 +443,7 @@ fn all_fixed_postsolves_from_log_only() {
         .col_bounds(0, 4.0, 4.0)
         .col_bounds(1, 7.0, 7.0)
         .build();
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert_eq!(res.model.num_cols(), 0, "every column fixed and removed");
 
@@ -458,7 +473,7 @@ fn identical_equality_rows_redundant_one_dropped() {
         .row(&[1.0, 1.0], 3.0, 3.0) // identical — dependent
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_rows() < lp.num_rows(),
@@ -486,7 +501,7 @@ fn proportional_equality_rows_redundant_one_dropped() {
         .row(&[1.0, 2.0], 3.0, 3.0) // x + 2y = 3, = row 0 / 2
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_rows() < lp.num_rows(),
@@ -537,7 +552,7 @@ fn dependent_equality_dropped_inequality_untouched() {
         .row(&[1.0, 0.0, 1.0], 4.0, 4.0) // x+z = 4 (= row 1 / 2)
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
 
     let sol = solve_via_presolve(&lp);
@@ -564,7 +579,7 @@ fn doubleton_equality_substitutes_variable() {
         .row(&[1.0, 2.0], 4.0, 4.0) // x + 2y = 4
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_cols() < lp.num_cols(),
@@ -639,6 +654,193 @@ fn cascading_doubleton_substitutions() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
+// --- Aggregator / free-column substitution: longer equality rows (#258). ---
+
+/// The aggregator is **opt-in**: the default `DefaultPresolve` substitutes only
+/// doubletons, so a free column in a 3-nonzero equality survives. (Measured
+/// net-negative on wall; kept behind the seam — see the type docs.) Same model as
+/// `aggregator_free_column_substituted`, but the default presolve must NOT remove
+/// the equality pivot, while the answer through default presolve is still correct.
+#[test]
+fn default_presolve_leaves_long_equality_to_solver() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
+        .col_bounds(0, -INF, INF) // x free
+        .row(&[1.0, 1.0, 1.0], 6.0, 6.0) // x + y + z = 6 (3-nonzero equality)
+        .row(&[2.0, 1.0, 0.0], -INF, 10.0)
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.col_names.iter().any(|n| n == "x0"),
+        "default (doubleton-only) presolve must leave the 3-row equality pivot x0 \
+         in place; reduced cols: {:?}",
+        res.model.col_names,
+    );
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 6.0, OPT_TOL, "default path still correct");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A free column is substituted out through a 3-nonzero equality (the aggregator
+/// generalisation of the doubleton). `x` free, appears in two rows; the fold into
+/// the inequality is fill-bounded so the guard admits it.
+/// min x + y + z  s.t.  x + y + z = 6,  2x + y <= 10,  x free, y,z >= 0.
+/// Substitute x = 6 - y - z. Reduced: min 6 over y,z >= 0 with -y-2z <= -2.
+/// Optimum value 6 (x = 6, y = z = 0 satisfies -0 <= -2? no -> y or z > 0,
+/// still objective 6 since obj is constant after substitution).
+#[test]
+fn aggregator_free_column_substituted() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
+        .col_bounds(0, -INF, INF) // x free
+        .row(&[1.0, 1.0, 1.0], 6.0, 6.0) // x + y + z = 6
+        .row(&[2.0, 1.0, 0.0], -INF, 10.0) // 2x + y <= 10
+        .build();
+
+    let res = DefaultPresolve::with_aggregator().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_cols() < lp.num_cols(),
+        "aggregator must remove the free column: {} -> {}",
+        lp.num_cols(),
+        res.model.num_cols(),
+    );
+    assert!(
+        res.model.num_rows() < lp.num_rows(),
+        "aggregator must drop the equality row: {} -> {}",
+        lp.num_rows(),
+        res.model.num_rows(),
+    );
+
+    let sol = solve_via_presolve_agg(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 6.0, OPT_TOL, "min x+y+z s.t. x+y+z=6");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A genuinely-free column with a non-trivial objective: the substitution must
+/// fold the eliminated objective coefficient correctly through a longer row.
+/// min 2x + 3y + z  s.t.  x + y + 2z = 10,  x free, y,z in [0, 4].
+/// Substitute x = 10 - y - 2z; obj = 2(10-y-2z)+3y+z = 20 + y - 3z.
+/// Minimum at y=0, z=4: value 20 + 0 - 12 = 8 (x = 10 - 0 - 8 = 2).
+#[test]
+fn aggregator_free_column_objective_folds() {
+    let lp = Builder::new(Sense::Minimize, &[2.0, 3.0, 1.0])
+        .col_bounds(0, -INF, INF) // x free
+        .col_bounds(1, 0.0, 4.0)
+        .col_bounds(2, 0.0, 4.0)
+        .row(&[1.0, 1.0, 2.0], 10.0, 10.0) // x + y + 2z = 10
+        .build();
+
+    let sol = solve_via_presolve_agg(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 8.0, OPT_TOL, "min 2x+3y+z s.t. x+y+2z=10");
+    assert_close(sol.x[0], 2.0, OPT_TOL, "x=2 recovered by postsolve");
+    assert_close(sol.x[2], 4.0, OPT_TOL, "z=4 at optimum");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Fill guard: a free column whose elimination would *densify* the matrix past the
+/// cap is left in place. `x` free in a 3-nonzero equality, and `x` also appears in
+/// three other rows where *neither* dep (`y`, `z`) is present — folding would add 6
+/// new nonzeros, reclaiming only 3: net +3 > cap, so the substitution is skipped.
+/// The model still solves to the right optimum (just without the reduction).
+#[test]
+fn aggregator_fill_guard_skips_densifying_substitution() {
+    let lp = Builder::new(Sense::Minimize, &[0.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+        // x0 free; x1=y, x2=z; x3,x4,x5 absorb x0 in dep-free rows.
+        .col_bounds(0, -INF, INF)
+        .row(&[1.0, 1.0, 1.0, 0.0, 0.0, 0.0], 6.0, 6.0) // x0 + y + z = 6 (equality)
+        .row(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], -INF, 20.0) // x0 + x3 <= 20 (no dep)
+        .row(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0], -INF, 20.0) // x0 + x4 <= 20 (no dep)
+        .row(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0], -INF, 20.0) // x0 + x5 <= 20 (no dep)
+        .build();
+
+    let res = DefaultPresolve::with_aggregator().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    // The densifying substitution is skipped, so the equality pivot `x0` survives
+    // into the reduced model (col names are carried through `emit`). If the guard
+    // were absent, x0 would be eliminated and the matrix densified.
+    assert!(
+        res.model.col_names.iter().any(|n| n == "x0"),
+        "fill guard must leave the densifying pivot x0 in place; reduced cols: {:?}",
+        res.model.col_names,
+    );
+
+    let sol = solve_via_presolve_agg(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Correctness guard: a *bounded* pivot in a longer equality is **not** implied
+/// free, so it must NOT be substituted — doing so would silently drop its box
+/// constraint. Here `x in [0, 1]` is the binding bound; if presolve wrongly
+/// eliminated it the box would be lost and the optimum would be wrong.
+/// max x + y + z  s.t.  x + y + z = 10,  x in [0,1], y in [0,4], z in [0,4].
+/// All three boxes bind: x=1, y=4, z=4 gives 9 != 10 -> infeasible at the box,
+/// so the true model is INFEASIBLE (no point satisfies the equality in-box).
+/// Presolve must NOT "fix" this by dropping x's box; it must preserve the model.
+#[test]
+fn bounded_pivot_in_long_equality_not_substituted() {
+    let lp = Builder::new(Sense::Maximize, &[1.0, 1.0, 1.0])
+        .col_bounds(0, 0.0, 1.0)
+        .col_bounds(1, 0.0, 4.0)
+        .col_bounds(2, 0.0, 4.0)
+        .row(&[1.0, 1.0, 1.0], 10.0, 10.0) // x + y + z = 10, but max in-box is 9
+        .build();
+
+    // Whatever presolve concludes, the verdict must match a plain solve: the model
+    // is infeasible, and presolve must not turn it feasible by losing x's box.
+    let plain = solve(&lp, &Options::default());
+    let status = presolve_status_agg(&lp);
+    if status == PresolveStatus::Reduced {
+        let sol = solve_via_presolve_agg(&lp);
+        assert_eq!(
+            sol.status, plain.status,
+            "presolve must not change the feasibility verdict by dropping a bounded box",
+        );
+    } else {
+        assert_eq!(
+            plain.status,
+            Status::Infeasible,
+            "presolve declared infeasible; plain solve must agree",
+        );
+    }
+}
+
+/// An *implied-free* bounded pivot IS substitutable: its explicit box is redundant
+/// given the deps, so dropping it loses nothing. `x in [0, 100]` but the equality
+/// `x + y + z = 6` with y,z in [0,2] forces x in [2, 6] subset [0, 100] -> implied
+/// free. Substitution is admitted and lands the optimum.
+/// min 5x + y + z  s.t.  x + y + z = 6,  x in [0,100], y,z in [0,2].
+/// x = 6 - y - z; obj = 5(6-y-z)+y+z = 30 - 4y - 4z; min at y=z=2: 30-16 = 14.
+#[test]
+fn implied_free_bounded_pivot_substituted() {
+    let lp = Builder::new(Sense::Minimize, &[5.0, 1.0, 1.0])
+        .col_bounds(0, 0.0, 100.0) // box [0,100], implied [2,6] -> redundant
+        .col_bounds(1, 0.0, 2.0)
+        .col_bounds(2, 0.0, 2.0)
+        .row(&[1.0, 1.0, 1.0], 6.0, 6.0) // x + y + z = 6
+        .build();
+
+    let res = DefaultPresolve::with_aggregator().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_cols() < lp.num_cols(),
+        "implied-free pivot must be substituted: {} -> {}",
+        lp.num_cols(),
+        res.model.num_cols(),
+    );
+
+    let sol = solve_via_presolve_agg(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 14.0, OPT_TOL, "min 5x+y+z s.t. x+y+z=6");
+    assert_close(sol.x[0], 2.0, OPT_TOL, "x=2 recovered");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
 // --- Dominated constraint removal: the second new reduction added in #224. ---
 
 /// A row whose full activity is always inside [lo, hi] is dropped.
@@ -651,7 +853,7 @@ fn dominated_constraint_dropped() {
         .row(&[1.0], f64::NEG_INFINITY, 5.0) // x <= 5, dominated (x <= 3)
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     assert!(
         res.model.num_rows() < lp.num_rows(),
@@ -675,7 +877,7 @@ fn non_dominated_constraint_kept() {
         .row(&[1.0], f64::NEG_INFINITY, 5.0) // x <= 5, binding
         .build();
 
-    let res = DefaultPresolve.presolve(&lp);
+    let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
     let sol = solve_via_presolve(&lp);
     assert_eq!(sol.status, Status::Optimal);

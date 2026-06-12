@@ -155,7 +155,7 @@ struct ViaPresolve {
 /// optimum (fixed columns' contribution is folded into `obj_offset`), so it passes
 /// through unchanged.
 fn via_presolve(lp: &Lp) -> ViaPresolve {
-    let res = DefaultPresolve.presolve(lp);
+    let res = DefaultPresolve::default().presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => ViaPresolve {
             presolve_status: PresolveStatus::Infeasible,
