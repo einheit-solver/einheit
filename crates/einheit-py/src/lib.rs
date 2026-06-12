@@ -12,6 +12,7 @@
 //! re-exports it as the public `einheit` package (so `import einheit` works and the
 //! type stubs apply). See `crates/einheit-py/python/einheit/`.
 
+use einheit::lp::builder::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
 use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
@@ -20,11 +21,12 @@ use einheit::lp::solution::Status;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// A linear program: what [`parse_mps`] / [`parse_lp`] produce and [`solve`] consumes
-/// (exposed to Python as `einheit.Lp`).
+/// A linear program: what [`parse_mps`] / [`parse_lp`] / [`LpBuilder`] produce and
+/// [`solve`] consumes (exposed to Python as `einheit.Lp`).
 ///
 /// An opaque, read-only handle over the Rust [`einheit::lp::model::Lp`] — construct it
-/// with [`parse_mps`] or [`parse_lp`], inspect its shape, and hand it to [`solve`].
+/// with [`parse_mps`], [`parse_lp`], or an [`LpBuilder`], inspect its shape, and hand it
+/// to [`solve`].
 #[pyclass(name = "Lp", frozen, module = "einheit")]
 struct PyLp {
     inner: RustLp,
@@ -119,6 +121,174 @@ impl PySolution {
     }
 }
 
+/// An opaque handle to a variable inside an [`LpBuilder`] (exposed to Python as
+/// `einheit.VarRef`).
+///
+/// Returned by [`LpBuilder.add_var`](LpBuilder) and passed back into
+/// [`LpBuilder.add_constraint`](LpBuilder) to name the variable's coefficient. The handle
+/// is column-index `j` in the [`Lp`] that [`LpBuilder.build`](LpBuilder) will produce —
+/// inspect it with `.index` if needed, and thread it back into the builder for constraints.
+#[pyclass(name = "VarRef", frozen, module = "einheit")]
+struct PyVarRef {
+    inner: RustVarRef,
+}
+
+#[pymethods]
+impl PyVarRef {
+    /// The variable's column index ``j`` in the built [`Lp`] (``0 … n-1``).
+    ///
+    /// Stable once the variable is added — adding more variables does not shift earlier
+    /// indices.
+    #[getter]
+    fn index(&self) -> usize {
+        self.inner.index()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("VarRef(index={})", self.inner.index())
+    }
+}
+
+/// A fluent builder for constructing an [`Lp`] programmatically (exposed to Python as
+/// `einheit.LpBuilder`).
+///
+/// Add variables (each returns a [`VarRef`]), add constraints that reference those
+/// variables via their [`VarRef`] handles, set the objective sense and any constant
+/// offset, then call [`build`](LpBuilder.build) to get an [`Lp`] ready for [`solve`].
+///
+/// ```python
+/// import einheit, math
+///
+/// b = einheit.LpBuilder("demo")
+/// b.sense("maximize")
+/// x = b.add_var("x", 3.0, 0.0, math.inf)
+/// y = b.add_var("y", 2.0, 0.0, math.inf)
+/// b.add_constraint("c1", [(x, 1.0), (y, 1.0)], -math.inf, 4.0)
+/// b.add_constraint("c2", [(x, 1.0), (y, 3.0)], -math.inf, 6.0)
+/// lp  = b.build()
+/// sol = einheit.solve(lp)
+/// assert sol.is_optimal
+/// assert abs(sol.objective - 12.0) < 1e-6
+/// ```
+///
+/// [`build`](LpBuilder.build) raises `ValueError` if a constraint references a
+/// [`VarRef`] from a *different* builder, or if any variable or constraint has
+/// ``lower > upper`` (an empty interval).
+#[pyclass(name = "LpBuilder", module = "einheit")]
+struct PyLpBuilder {
+    inner: RustLpBuilder,
+}
+
+#[pymethods]
+impl PyLpBuilder {
+    /// Create a new, empty builder.
+    ///
+    /// `name` is the optional instance name (informational; appears as `Lp.name` after
+    /// [`build`](LpBuilder.build)). Default is an empty string.
+    #[new]
+    #[pyo3(signature = (name = ""))]
+    fn new(name: &str) -> Self {
+        PyLpBuilder {
+            inner: RustLpBuilder::new().named(name),
+        }
+    }
+
+    /// Set the objective sense.
+    ///
+    /// `sense` must be ``"minimize"`` (default) or ``"maximize"``. Raises `ValueError`
+    /// on any other string. Returns `None`; mutates the builder in place.
+    fn sense(&mut self, sense: &str) -> PyResult<()> {
+        let s = match sense {
+            "minimize" => Sense::Minimize,
+            "maximize" => Sense::Maximize,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "sense must be \"minimize\" or \"maximize\", got {other:?}"
+                )));
+            }
+        };
+        self.inner.sense(s);
+        Ok(())
+    }
+
+    /// Set the constant objective term ``c₀`` (added to ``cᵀx``; default ``0``).
+    ///
+    /// Returns `None`; mutates the builder in place.
+    fn objective_offset(&mut self, offset: f64) {
+        self.inner.objective_offset(offset);
+    }
+
+    /// Add a variable and return its opaque [`VarRef`].
+    ///
+    /// Parameters:
+    ///   name: Column label (appears in ``Lp.col_names``).
+    ///   obj: Objective coefficient.
+    ///   lower: Lower bound; use ``-math.inf`` for no lower bound.
+    ///   upper: Upper bound; use ``math.inf`` for no upper bound.
+    ///
+    /// Variables are numbered ``0, 1, …`` in the order they are added.
+    fn add_var(&mut self, name: &str, obj: f64, lower: f64, upper: f64) -> PyVarRef {
+        let vref = self.inner.add_var(name, obj, lower, upper);
+        PyVarRef { inner: vref }
+    }
+
+    /// Add a ranged constraint ``lower ≤ Σ coeff·var ≤ upper``.
+    ///
+    /// Parameters:
+    ///   name: Row label (appears in ``Lp.row_names``).
+    ///   coeffs: List of ``(VarRef, float)`` pairs — one per nonzero column in this row.
+    ///   lower: Constraint lower bound; use ``-math.inf`` for a ``≤`` (upper-bounded) row.
+    ///   upper: Constraint upper bound; use ``math.inf`` for a ``≥`` (lower-bounded) row.
+    ///
+    /// Equality constraints set ``lower == upper``. An empty `coeffs` list is valid (a
+    /// constant constraint). Returns `None`; mutates the builder in place.
+    ///
+    /// A [`VarRef`] produced by a *different* builder is accepted silently here but causes
+    /// [`build`](LpBuilder.build) to raise ``ValueError``.
+    fn add_constraint(
+        &mut self,
+        name: &str,
+        coeffs: Vec<(Py<PyVarRef>, f64)>,
+        lower: f64,
+        upper: f64,
+        py: Python<'_>,
+    ) -> PyResult<()> {
+        // Unpack Python (PyVarRef, float) pairs into (RustVarRef, f64).
+        let rust_coeffs: Vec<(RustVarRef, f64)> = coeffs
+            .iter()
+            .map(|(pyref, coeff)| {
+                let vref = pyref.borrow(py);
+                (vref.inner, *coeff)
+            })
+            .collect();
+        self.inner.add_constraint(name, &rust_coeffs, lower, upper);
+        Ok(())
+    }
+
+    /// Validate and pack the accumulated variables and constraints into an [`Lp`].
+    ///
+    /// Raises `ValueError` on:
+    ///   - a constraint that references a [`VarRef`] from a *different* builder, or
+    ///   - any variable or constraint whose ``lower > upper`` (an empty interval).
+    ///
+    /// After a successful call the builder is reset to empty; calling `build` again
+    /// produces an empty model.
+    fn build(&mut self) -> PyResult<PyLp> {
+        // Move `inner` out, leaving an empty builder in its place so the PyO3 object
+        // stays valid. This mirrors Rust's `build(self)` consume-and-reset contract.
+        let builder = std::mem::replace(&mut self.inner, RustLpBuilder::new());
+        builder
+            .build()
+            .map(|inner| PyLp { inner })
+            .map_err(build_error_to_py)
+    }
+}
+
+/// Convert a [`BuildError`] to a Python `ValueError`.
+fn build_error_to_py(e: BuildError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
 /// Parse an MPS-format model into an [`PyLp`] (Python `einheit.Lp`).
 ///
 /// `text` is the full MPS file contents. Raises `ValueError` if the model does not parse.
@@ -170,6 +340,8 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", einheit::VERSION)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
+    m.add_class::<PyVarRef>()?;
+    m.add_class::<PyLpBuilder>()?;
     m.add_function(wrap_pyfunction!(parse_mps, m)?)?;
     m.add_function(wrap_pyfunction!(parse_lp, m)?)?;
     m.add_function(wrap_pyfunction!(solve, m)?)?;

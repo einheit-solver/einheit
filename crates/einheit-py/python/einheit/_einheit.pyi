@@ -10,11 +10,13 @@ __version__: str
 
 @final
 class Lp:
-    """A linear program: produced by :func:`parse_mps` or :func:`parse_lp`.
+    """A linear program: produced by :func:`parse_mps`, :func:`parse_lp`, or
+    :class:`LpBuilder`.
 
     Opaque, read-only handle over the Rust model. Construct with :func:`parse_mps`
-    (MPS format) or :func:`parse_lp` (CPLEX / Gurobi LP format) — both produce the
-    same canonical representation, consumed by :func:`solve`.
+    (MPS format), :func:`parse_lp` (CPLEX / Gurobi LP format), or
+    :meth:`LpBuilder.build` — all three produce the same canonical representation,
+    consumed by :func:`solve`.
     """
 
     @property
@@ -68,6 +70,102 @@ class Solution:
         """``True`` iff the solve reached a proven optimum."""
 
     def __repr__(self) -> str: ...
+
+@final
+class VarRef:
+    """Opaque handle to a variable inside an :class:`LpBuilder`.
+
+    Returned by :meth:`LpBuilder.add_var` and passed back into
+    :meth:`LpBuilder.add_constraint` to name the variable's coefficient. The index is
+    the variable's column position ``j`` in the :class:`Lp` that
+    :meth:`LpBuilder.build` will produce.
+    """
+
+    @property
+    def index(self) -> int:
+        """Column index ``j`` of this variable in the built :class:`Lp` (``0 … n-1``)."""
+
+    def __repr__(self) -> str: ...
+
+class LpBuilder:
+    """Fluent builder for constructing an :class:`Lp` programmatically.
+
+    Add variables (each returns a :class:`VarRef`), add constraints that reference
+    those variables, optionally set the objective sense and a constant offset, then
+    call :meth:`build` to get an :class:`Lp` ready for :func:`solve`.
+
+    Example::
+
+        import einheit, math
+
+        b = einheit.LpBuilder("demo")
+        b.sense("maximize")
+        x = b.add_var("x", 3.0, 0.0, math.inf)
+        y = b.add_var("y", 2.0, 0.0, math.inf)
+        b.add_constraint("c1", [(x, 1.0), (y, 1.0)], -math.inf, 4.0)
+        b.add_constraint("c2", [(x, 1.0), (y, 3.0)], -math.inf, 6.0)
+        lp  = b.build()
+        sol = einheit.solve(lp)
+        assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
+    """
+
+    def __init__(self, name: str = "") -> None:
+        """Create a new, empty builder.
+
+        ``name`` is the optional instance name (informational; appears as
+        :attr:`Lp.name` after :meth:`build`).
+        """
+
+    def sense(self, sense: str) -> None:
+        """Set the objective sense: ``"minimize"`` (default) or ``"maximize"``.
+
+        Raises ``ValueError`` for any other string.
+        """
+
+    def objective_offset(self, offset: float) -> None:
+        """Set the constant objective term ``c₀`` added to ``cᵀx`` (default ``0``)."""
+
+    def add_var(self, name: str, obj: float, lower: float, upper: float) -> VarRef:
+        """Add a variable and return its opaque :class:`VarRef`.
+
+        Parameters:
+            name: Column label (appears in :attr:`Lp.col_names`).
+            obj: Objective coefficient.
+            lower: Lower bound; use ``-math.inf`` for no lower bound.
+            upper: Upper bound; use ``math.inf`` for no upper bound.
+
+        Variables are numbered ``0, 1, …`` in the order they are added.
+        """
+
+    def add_constraint(
+        self,
+        name: str,
+        coeffs: list[tuple[VarRef, float]],
+        lower: float,
+        upper: float,
+    ) -> None:
+        """Add a ranged constraint ``lower ≤ Σ coeff·var ≤ upper``.
+
+        Parameters:
+            name: Row label (appears in :attr:`Lp.row_names`).
+            coeffs: List of ``(VarRef, float)`` pairs — one per nonzero column.
+            lower: Constraint lower bound; use ``-math.inf`` for a ``≤`` row.
+            upper: Constraint upper bound; use ``math.inf`` for a ``≥`` row.
+
+        Equality constraints set ``lower == upper``. A :class:`VarRef` from a
+        *different* builder is accepted silently here but causes :meth:`build` to
+        raise ``ValueError``.
+        """
+
+    def build(self) -> Lp:
+        """Validate and pack the accumulated variables and constraints into an :class:`Lp`.
+
+        Raises ``ValueError`` on:
+          - a constraint that references a :class:`VarRef` from a *different* builder,
+          - any variable or constraint whose ``lower > upper`` (an empty interval).
+
+        After a successful call the builder is reset to empty.
+        """
 
 def parse_mps(text: str) -> Lp:
     """Parse an MPS-format model into an :class:`Lp`. Raises ``ValueError`` on a bad model."""

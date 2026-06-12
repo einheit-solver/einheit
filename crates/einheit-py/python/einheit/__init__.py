@@ -9,6 +9,9 @@ solve it, and read the result::
     lp  = einheit.parse_mps(open("afiro.mps").read())
     # or from a CPLEX / Gurobi LP-format file
     # lp = einheit.parse_lp(open("model.lp").read())
+    # or build programmatically
+    # b = einheit.LpBuilder("demo"); x = b.add_var("x", 1.0, 0.0, 10.0)
+    # b.add_constraint("c1", [(x, 1.0)], 0.0, 5.0); lp = b.build()
 
     sol = einheit.solve(lp)
     if sol.is_optimal:
@@ -20,11 +23,22 @@ names so ``import einheit`` works and the bundled type stubs apply.
 
 from einheit._einheit import (
     Lp,
+    LpBuilder,
     Solution,
+    VarRef,
     __version__,
     parse_lp,
     parse_mps,
     solve,
 )
 
-__all__ = ["Lp", "Solution", "__version__", "parse_lp", "parse_mps", "solve"]
+__all__ = [
+    "Lp",
+    "LpBuilder",
+    "Solution",
+    "VarRef",
+    "__version__",
+    "parse_lp",
+    "parse_mps",
+    "solve",
+]
