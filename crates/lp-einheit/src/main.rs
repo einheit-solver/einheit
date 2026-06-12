@@ -31,6 +31,15 @@
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
 //! stats.xb_resyncs=0
+//! stats.phase1.iters=120
+//! stats.phase1.wall_secs=0.004
+//! stats.phase1.refactorizes=1
+//! stats.dual_loop.iters=0
+//! stats.dual_loop.wall_secs=0.000000
+//! stats.dual_loop.refactorizes=0
+//! stats.primal2.iters=297
+//! stats.primal2.wall_secs=0.038
+//! stats.primal2.refactorizes=2
 //! stats.presolve.rows_before=1761
 //! stats.presolve.rows_after=937
 //! stats.presolve.cols_before=1500
@@ -51,7 +60,7 @@ use std::time::Instant;
 
 use lp_einheit::model::Lp;
 use lp_einheit::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
-use lp_einheit::solution::{Solution, Status};
+use lp_einheit::solution::{PhaseBreakdown, Solution, Status};
 use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 
 fn main() -> ExitCode {
@@ -205,6 +214,7 @@ fn main() -> ExitCode {
                 refactorizes: 0,
                 xb_resyncs: 0,
                 farkas_ray: None,
+                phases: PhaseBreakdown::default(),
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -252,6 +262,18 @@ fn main() -> ExitCode {
             sol.eta_budget_refactorizes
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        // Per-phase breakdown (#274): phase1 = primal phase-1 / dual cost-shift; dual_loop = the
+        // dual phase-2 loop (zeros under the primal driver); primal2 = primal phase 2 (the main
+        // optimization under the primal driver, the post-handoff cleanup under the dual — #267).
+        for (name, ph) in [
+            ("phase1", sol.phases.phase1),
+            ("dual_loop", sol.phases.dual_loop),
+            ("primal2", sol.phases.primal2),
+        ] {
+            println!("stats.{name}.iters={}", ph.iters);
+            println!("stats.{name}.wall_secs={:.6}", ph.wall_secs);
+            println!("stats.{name}.refactorizes={}", ph.refactorizes);
+        }
         // Presolve footprint — only when presolve was on (absent when --presolve off).
         if let Some(PresolveStats {
             rows_before,

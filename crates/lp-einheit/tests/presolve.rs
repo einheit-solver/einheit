@@ -126,6 +126,7 @@ fn solve_via_presolve(lp: &Lp) -> Solution {
         refactorizes: reduced.refactorizes,
         xb_resyncs: reduced.xb_resyncs,
         farkas_ray: reduced.farkas_ray,
+        phases: reduced.phases,
     }
 }
 

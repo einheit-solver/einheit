@@ -85,6 +85,7 @@ fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
                     refactorizes: reduced.refactorizes,
                     xb_resyncs: reduced.xb_resyncs,
                     farkas_ray: reduced.farkas_ray,
+                    phases: reduced.phases,
                 }),
                 shrank,
             }

@@ -31,6 +31,38 @@ impl Status {
     }
 }
 
+/// Telemetry of one solve **phase** (#274): iterations, wall seconds, and from-scratch
+/// refactorizes attributed to that phase. Diagnostics only — the solve is identical whatever
+/// these read; the cost is two counter reads and one `Instant` per phase *boundary* (never
+/// per-iteration).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PhaseStats {
+    /// Simplex iterations spent in this phase.
+    pub iters: u64,
+    /// Wall-clock seconds spent in this phase.
+    pub wall_secs: f64,
+    /// From-scratch factorizations during this phase (same choke point as
+    /// [`Solution::refactorizes`]).
+    pub refactorizes: u64,
+}
+
+/// Per-phase breakdown of a solve (#274), keyed by the driver's phase structure. Phases that a
+/// driver never enters stay zeroed. The motivating measurement: the dual driver's post-handoff
+/// primal cleanup was found to dominate `greenbea` (~68% of wall, issue #267) while plain
+/// `iters`/`wall` conflated it with the dual loop.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PhaseBreakdown {
+    /// Phase 1 — under the **primal** driver the bound-infeasibility minimization
+    /// ([`crate::simplex::Options::driver`]); under the **dual** driver the cost-shifting
+    /// dual-feasibility pass (`dual-phase-1`, pivot-free, so `iters` is 0 there).
+    pub phase1: PhaseStats,
+    /// The **dual phase-2 loop** (#137) — zeroed under the primal driver.
+    pub dual_loop: PhaseStats,
+    /// **Primal phase 2** — under the primal driver the main optimization; under the dual driver
+    /// the post-handoff cleanup that re-optimizes under the true (un-shifted) costs (#267).
+    pub primal2: PhaseStats,
+}
+
 /// The outcome of [`crate::simplex::solve`].
 #[derive(Debug, Clone)]
 pub struct Solution {
@@ -78,4 +110,6 @@ pub struct Solution {
     /// `Infeasible` is already a *proof* status (REQ-CORRECT-04); this is the observable certificate
     /// (validation-gate Gate 3, and the seed for infeasibility-based conflict analysis later).
     pub farkas_ray: Option<Vec<f64>>,
+    /// Per-phase iteration/wall/refactorize breakdown (#274). Diagnostics only.
+    pub phases: PhaseBreakdown,
 }

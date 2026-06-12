@@ -33,7 +33,7 @@ use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
 use crate::scaling::Scaler;
-use crate::solution::{Solution, Status};
+use crate::solution::{PhaseBreakdown, PhaseStats, Solution, Status};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
@@ -243,6 +243,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             refactorizes: 0,
             xb_resyncs: 0,
             farkas_ray: None,
+            phases: PhaseBreakdown::default(),
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -618,6 +619,9 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     xb_resyncs: u64,
+    /// Per-phase iteration/wall/refactorize breakdown (#274), recorded at the phase boundaries in
+    /// [`run`](Self::run) — never touched per-iteration. Surfaced on [`Solution::phases`].
+    phases: PhaseBreakdown,
     /// Farkas-ray **seed** (#141): set to `Some((row, sign))` when the dual loop concludes the primal
     /// is infeasible — the leaving row with no eligible entering variable, and the sign of the
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
@@ -785,6 +789,22 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 Vec::new()
             },
             dual_d_valid: false,
+            phases: PhaseBreakdown::default(),
+        }
+    }
+
+    /// Snapshot the counters a phase boundary needs: `(iters, refactorizes, start)`. Paired with
+    /// [`phase_delta`](Self::phase_delta) around each phase call in [`run`](Self::run) (#274).
+    fn phase_snap(&self) -> (u64, u64, std::time::Instant) {
+        (self.iters, self.refactorizes, std::time::Instant::now())
+    }
+
+    /// The [`PhaseStats`] accumulated since the matching [`phase_snap`](Self::phase_snap).
+    fn phase_delta(&self, snap: (u64, u64, std::time::Instant)) -> PhaseStats {
+        PhaseStats {
+            iters: self.iters - snap.0,
+            wall_secs: snap.2.elapsed().as_secs_f64(),
+            refactorizes: self.refactorizes - snap.1,
         }
     }
 
@@ -818,8 +838,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // true costs — the clean handoff. (Warm starts skip phase 1; the parent basis is already
         // dual-feasible — the B&B hot path, a later sub-issue.)
         if self.opts.driver == Driver::Dual {
+            let snap = self.phase_snap();
             let shift = self.dual_phase1();
+            self.phases.phase1 = self.phase_delta(snap);
+            let snap = self.phase_snap();
             let status = self.dual_phase2();
+            self.phases.dual_loop = self.phase_delta(snap);
             // A conclusive non-optimal status (infeasible / iteration limit) stands as-is.
             if status != Status::Optimal {
                 return self.finish(status);
@@ -831,18 +855,25 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 for (c, s) in self.cost.iter_mut().zip(&shift) {
                     *c -= s;
                 }
+                let snap = self.phase_snap();
                 let status = self.phase2();
+                self.phases.primal2 = self.phase_delta(snap);
                 return self.finish(status);
             }
             return self.finish(status);
         }
 
         // Phase 1: minimize the sum of bound infeasibilities until primal feasible.
-        if let Some(status) = self.phase1() {
+        let snap = self.phase_snap();
+        let early = self.phase1();
+        self.phases.phase1 = self.phase_delta(snap);
+        if let Some(status) = early {
             return self.finish(status);
         }
         // Phase 2: optimize the true objective from a feasible basis.
+        let snap = self.phase_snap();
         let status = self.phase2();
+        self.phases.primal2 = self.phase_delta(snap);
         self.finish(status)
     }
 
@@ -884,6 +915,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             refactorizes: 0,
             xb_resyncs: 0,
             farkas_ray: None,
+            phases: PhaseBreakdown::default(),
         }
     }
 
@@ -898,6 +930,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             refactorizes: self.refactorizes,
             xb_resyncs: self.xb_resyncs,
             farkas_ray: None,
+            phases: self.phases,
         }
     }
 
@@ -2324,6 +2357,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
                     farkas_ray: None,
+                    phases: self.phases,
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
@@ -2340,6 +2374,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
                     farkas_ray,
+                    phases: self.phases,
                 }
             }
         }
