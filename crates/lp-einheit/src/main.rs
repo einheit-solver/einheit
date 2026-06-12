@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--markowitz-limit N|exact] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -72,6 +72,10 @@ fn main() -> ExitCode {
     let mut driver = simplex::Driver::Primal;
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
+    // Measurement seam for #283: select the longer aggregator / free-column equality substitution
+    // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
+    // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
+    let mut presolve_aggregator = false;
     let mut stats = false;
     // `None` = the default capped search; `Some(Some(n))` = explicit cap; `Some(None)` = exact.
     let mut markowitz_limit: Option<Option<usize>> = None;
@@ -136,6 +140,7 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--presolve-aggregator" => presolve_aggregator = true,
             "--stats" => stats = true,
             // Measurement seam for #49 Part 2 (markowitz-candidate-limit): cap the bucketed
             // Markowitz pivot search's candidates (8 = the math-signed HiGHS form, opt-in until
@@ -169,7 +174,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--markowitz-limit N|exact] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -227,9 +232,17 @@ fn main() -> ExitCode {
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
-    let (sol, presolve_stats) = if presolve && stats {
-        let result = DefaultPresolve::default().presolve(&lp);
-        let ps = result.stats(&lp);
+    let presolver = if presolve_aggregator {
+        DefaultPresolve::with_aggregator()
+    } else {
+        DefaultPresolve::default()
+    };
+    let (sol, presolve_stats) = if presolve {
+        // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
+        // captured under --stats and so --presolve-aggregator can select the longer substitution
+        // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
+        let result = presolver.presolve(&lp);
+        let ps = stats.then(|| result.stats(&lp));
         let sol = match result.status {
             PresolveStatus::Infeasible => Solution {
                 status: Status::Infeasible,
@@ -257,10 +270,10 @@ fn main() -> ExitCode {
                 s
             }
         };
-        (sol, Some(ps))
+        (sol, ps)
     } else {
-        // Presolve off, or stats not requested — the convenience wrapper handles both.
-        let sol = simplex::solve_with_presolve(&lp, presolve, solve_fn);
+        // Presolve off — solve the original model directly.
+        let sol = simplex::solve_with_presolve(&lp, false, solve_fn);
         (sol, None)
     };
     let wall_secs = t0.elapsed().as_secs_f64();
