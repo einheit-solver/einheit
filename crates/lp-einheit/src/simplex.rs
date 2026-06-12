@@ -2194,6 +2194,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// the primal [`Standard`] tiebreak). The returned `(q, dir, t)` is the entering variable, its
     /// primal direction, and the primal step `t = |delta_p / α_pq|` that snaps `x_p` exactly onto its
     /// bound. `None` ⇒ no eligible column ⇒ dual unbounded ⇒ primal infeasible.
+    ///
+    /// **#308:** `alpha` must be the pivot row [`project_pivot_row`](Self::project_pivot_row) just
+    /// filled — when the sparse scatter produced it (`alpha_dense == false`) the scan walks only the
+    /// recorded `alpha_touched` support instead of all `ntot` entries, bit-identically (see the
+    /// branch comment in the body; the same gating the #50 reduced-cost update uses).
     fn dual_ratio_test(
         &self,
         leave_at: NonbasicAt,
@@ -2214,43 +2219,30 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // that, with the lowest-index leaving row, guarantees termination (#185).
         let bland = self.dual_bland_active();
         let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
-        for (j, &a) in alpha.iter().enumerate() {
-            let VarStatus::Nonbasic(at) = self.status[j] else {
-                continue; // only nonbasic columns can enter
-            };
-            if a.abs() <= feas {
-                continue; // a sub-feasibility pivot can't bound the step (near-singular guard)
+        // #308: when the sparse scatter filled `alpha`, its live support is exactly
+        // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the #50
+        // reduced-cost update relies on) and the `|a| ≤ feas` guard would skip them anyway, so
+        // the candidate set is unchanged. `alpha_touched` ascends in `j` (the scatter is sorted
+        // by `(j, rank)` key), so the incumbent-keeping tiebreaks — largest-pivot and the Bland
+        // lowest-index rule (#185) — resolve identically to the full ascending sweep:
+        // bit-identical entering choice, O(|support|) instead of O(ntot).
+        //
+        // The dense sweep stays valid for ANY `alpha` (zeros are guard-skipped), so the walk is
+        // gated on the RESULT support actually being sparse: ρ's support can pass the projection's
+        // `DENSITY_DEN` switch while fanning out to a fat `alpha_touched` (degen3: ~half of ntot),
+        // where the walk's indirection loses to the branch-predictable sweep (~+1% measured).
+        // `4` (≤ 25% support) mirrors the projection's density-switch spirit. Pure perf gate —
+        // both sides are bit-identical.
+        let sparse_alpha = !self.alpha_dense && self.alpha_touched.len() * 4 <= self.ntot;
+        if sparse_alpha {
+            for &j in &self.alpha_touched {
+                let j = j as usize;
+                dual_consider_entering(&self.status, d, feas, s, bland, j, alpha[j], &mut best);
             }
-            let sa = s * a;
-            // Eligibility by the side `j` sits at (see the doc): the dual motion must push d̄_j
-            // toward 0, not away. A free nonbasic is always eligible (its d̄ is already 0).
-            let eligible = match at {
-                NonbasicAt::Lower => sa < 0.0,
-                NonbasicAt::Upper => sa > 0.0,
-                NonbasicAt::Zero => true,
-            };
-            if !eligible {
-                continue;
-            }
-            let dj = d[j];
-            // Ratio: how far the dual step can grow before d̄_j hits 0. Clamp tiny negative reduced
-            // costs (round-off past the valid sign) to 0 so the ratio stays ≥ 0.
-            let ratio = (dj / sa).abs().max(0.0);
-            let pivot = a.abs();
-            let take = match best {
-                None => true,
-                Some((_, best_ratio, best_pivot)) => {
-                    // Strictly smaller ratio always wins. On a (relative) tie: Bland keeps the
-                    // lower-index candidate (the incumbent, since `j` ascends) for termination;
-                    // otherwise prefer the larger pivot for numerical stability.
-                    ratio < best_ratio - feas * (1.0 + best_ratio)
-                        || (!bland
-                            && ratio <= best_ratio + feas * (1.0 + best_ratio)
-                            && pivot > best_pivot)
-                }
-            };
-            if take {
-                best = Some((j, ratio, pivot));
+        } else {
+            // Dense pivot row (or fat scatter support): sweep all ntot.
+            for (j, &a) in alpha.iter().enumerate() {
+                dual_consider_entering(&self.status, d, feas, s, bland, j, a, &mut best);
             }
         }
 
@@ -2779,6 +2771,60 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     fn report_objective(&self, x: &[f64]) -> f64 {
         let dot: f64 = self.lp.obj.iter().zip(x).map(|(&c, &xj)| c * xj).sum();
         dot + self.lp.obj_offset
+    }
+}
+
+/// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the #308
+/// support walk in [`Solver::dual_ratio_test`], so the two paths cannot drift apart. A free
+/// function (not a closure) and `#[inline(always)]`: the dense sweep runs it `ntot` times per
+/// pivot, and a non-inlined call there measurably taxed the dense-ρ instances (degen3/25fv47
+/// ABBA cluster, ~+2%) for zero benefit.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)] // the flattened captures of the former closure
+fn dual_consider_entering(
+    status: &[VarStatus],
+    d: &[f64],
+    feas: f64,
+    s: f64,
+    bland: bool,
+    j: usize,
+    a: f64,
+    best: &mut Option<(usize, f64, f64)>,
+) {
+    let VarStatus::Nonbasic(at) = status[j] else {
+        return; // only nonbasic columns can enter
+    };
+    if a.abs() <= feas {
+        return; // a sub-feasibility pivot can't bound the step (near-singular guard)
+    }
+    let sa = s * a;
+    // Eligibility by the side `j` sits at (see `dual_ratio_test`'s doc): the dual motion must push
+    // d̄_j toward 0, not away. A free nonbasic is always eligible (its d̄ is already 0).
+    let eligible = match at {
+        NonbasicAt::Lower => sa < 0.0,
+        NonbasicAt::Upper => sa > 0.0,
+        NonbasicAt::Zero => true,
+    };
+    if !eligible {
+        return;
+    }
+    let dj = d[j];
+    // Ratio: how far the dual step can grow before d̄_j hits 0. Clamp tiny negative reduced
+    // costs (round-off past the valid sign) to 0 so the ratio stays ≥ 0.
+    let ratio = (dj / sa).abs().max(0.0);
+    let pivot = a.abs();
+    let take = match *best {
+        None => true,
+        Some((_, best_ratio, best_pivot)) => {
+            // Strictly smaller ratio always wins. On a (relative) tie: Bland keeps the
+            // lower-index candidate (the incumbent, since `j` ascends) for termination;
+            // otherwise prefer the larger pivot for numerical stability.
+            ratio < best_ratio - feas * (1.0 + best_ratio)
+                || (!bland && ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+        }
+    };
+    if take {
+        *best = Some((j, ratio, pivot));
     }
 }
 
