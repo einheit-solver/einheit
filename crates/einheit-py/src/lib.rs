@@ -12,6 +12,7 @@
 //! re-exports it as the public `einheit` package (so `import einheit` works and the
 //! type stubs apply). See `crates/einheit-py/python/einheit/`.
 
+use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
 use einheit::lp::simplex::{Options, solve as rust_solve};
@@ -19,13 +20,11 @@ use einheit::lp::solution::Status;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// A linear program: what [`parse_mps`] produces and [`solve`] consumes (exposed to
-/// Python as `einheit.Lp`).
+/// A linear program: what [`parse_mps`] / [`parse_lp`] produce and [`solve`] consumes
+/// (exposed to Python as `einheit.Lp`).
 ///
 /// An opaque, read-only handle over the Rust [`einheit::lp::model::Lp`] — construct it
-/// with [`parse_mps`], inspect its shape, and hand it to [`solve`]. A native model
-/// builder (build an LP in Python without MPS) lands with the Rust model builder
-/// (issue #12); for now MPS is the input path.
+/// with [`parse_mps`] or [`parse_lp`], inspect its shape, and hand it to [`solve`].
 #[pyclass(name = "Lp", frozen, module = "einheit")]
 struct PyLp {
     inner: RustLp,
@@ -130,6 +129,18 @@ fn parse_mps(text: &str) -> PyResult<PyLp> {
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// Parse a CPLEX / Gurobi **LP-format** model into an [`PyLp`] (Python `einheit.Lp`).
+///
+/// `text` is the full LP-format file contents. Raises `ValueError` if the model does not
+/// parse. Produces the same [`PyLp`] as [`parse_mps`] — the two readers are
+/// interchangeable; choose whichever format you have.
+#[pyfunction]
+fn parse_lp(text: &str) -> PyResult<PyLp> {
+    rust_parse_lp(text)
+        .map(|inner| PyLp { inner })
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 /// Solve `lp` and return its [`PySolution`] (Python `einheit.Solution`).
 ///
 /// `max_iters` caps simplex iterations before returning a `"iteration_limit"` status
@@ -160,6 +171,7 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
     m.add_function(wrap_pyfunction!(parse_mps, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_lp, m)?)?;
     m.add_function(wrap_pyfunction!(solve, m)?)?;
     Ok(())
 }

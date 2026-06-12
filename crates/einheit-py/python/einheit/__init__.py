@@ -1,11 +1,15 @@
 """Einheit — a racing LP/MIP solver, exposed to Python over its Rust core.
 
-Thin wrapper over the compiled ``einheit._einheit`` extension (PyO3). Parse an MPS
-model, solve it, and read the result::
+Thin wrapper over the compiled ``einheit._einheit`` extension (PyO3). Parse a model,
+solve it, and read the result::
 
     import einheit
 
-    lp = einheit.parse_mps(open("afiro.mps").read())
+    # from an MPS file
+    lp  = einheit.parse_mps(open("afiro.mps").read())
+    # or from a CPLEX / Gurobi LP-format file
+    # lp = einheit.parse_lp(open("model.lp").read())
+
     sol = einheit.solve(lp)
     if sol.is_optimal:
         print(sol.objective, sol.x)
@@ -18,8 +22,9 @@ from einheit._einheit import (
     Lp,
     Solution,
     __version__,
+    parse_lp,
     parse_mps,
     solve,
 )
 
-__all__ = ["Lp", "Solution", "__version__", "parse_mps", "solve"]
+__all__ = ["Lp", "Solution", "__version__", "parse_lp", "parse_mps", "solve"]

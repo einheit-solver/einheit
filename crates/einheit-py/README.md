@@ -17,8 +17,9 @@ if sol.is_optimal:
 ## API
 
 - `parse_mps(text: str) -> Lp` — parse an MPS model (raises `ValueError` on a bad model).
-- `Lp` — `num_rows`, `num_cols`, `nnz`, `name` (read-only). A native model builder lands
-  with the Rust builder (issue #12).
+- `parse_lp(text: str) -> Lp` — parse a CPLEX / Gurobi LP-format model (raises `ValueError`
+  on a bad model). Produces the same `Lp` as `parse_mps` — the two readers are interchangeable.
+- `Lp` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names` (all read-only).
 - `solve(lp, *, max_iters=None) -> Solution` — solve to optimum / infeasible / unbounded.
   Releases the GIL while the simplex runs.
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),

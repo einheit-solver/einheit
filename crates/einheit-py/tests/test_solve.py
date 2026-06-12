@@ -107,3 +107,56 @@ def test_max_iters_can_force_iteration_limit() -> None:
 def test_parse_error_raises_value_error() -> None:
     with pytest.raises(ValueError):
         einheit.parse_mps("this is not an MPS file")
+
+
+# ── parse_lp tests ────────────────────────────────────────────────────────────
+
+# Same model as MAXIMIZE_MPS, written in LP format.
+# max 3x + 2y  s.t.  x + y <= 4,  x + 3y <= 6,  x,y >= 0.  Optimum: 12 at (4,0).
+MAXIMIZE_LP = """\
+\\Problem name: MAXIMIZE
+Maximize
+ profit: 3 x + 2 y
+Subject To
+ c1: x + y <= 4
+ c2: x + 3 y <= 6
+Bounds
+ 0 <= x
+ 0 <= y
+End
+"""
+
+
+def test_parse_lp_exposes_shape() -> None:
+    lp = einheit.parse_lp(MAXIMIZE_LP)
+    assert lp.num_rows == 2
+    assert lp.num_cols == 2
+    assert lp.nnz == 4
+    assert "Lp(" in repr(lp)
+
+
+def test_parse_lp_col_and_row_names() -> None:
+    lp = einheit.parse_lp(MAXIMIZE_LP)
+    assert lp.col_names == ["x", "y"]
+    assert lp.row_names == ["c1", "c2"]
+    assert len(lp.col_names) == lp.num_cols
+    assert len(lp.row_names) == lp.num_rows
+
+
+def test_parse_lp_solve_reaches_known_optimum() -> None:
+    # The LP-format reader and MPS reader should produce byte-equivalent models; both
+    # should reach the same optimum. This guards the binding, not the solver.
+    lp = einheit.parse_lp(MAXIMIZE_LP)
+    sol = einheit.solve(lp)
+    assert sol.is_optimal
+    assert sol.status == "optimal"
+    assert sol.objective == pytest.approx(12.0, abs=1e-6)
+    assert len(sol.x) == lp.num_cols
+    x, y = sol.x
+    assert x + y <= 4.0 + 1e-6
+    assert x + 3.0 * y <= 6.0 + 1e-6
+
+
+def test_parse_lp_error_raises_value_error() -> None:
+    with pytest.raises(ValueError):
+        einheit.parse_lp("this is not an LP file")

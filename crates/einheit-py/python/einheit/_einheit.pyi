@@ -10,10 +10,11 @@ __version__: str
 
 @final
 class Lp:
-    """A linear program: produced by :func:`parse_mps`, consumed by :func:`solve`.
+    """A linear program: produced by :func:`parse_mps` or :func:`parse_lp`.
 
-    Opaque, read-only handle over the Rust model. A native Python model builder lands
-    with the Rust model builder (issue #12); for now MPS is the input path.
+    Opaque, read-only handle over the Rust model. Construct with :func:`parse_mps`
+    (MPS format) or :func:`parse_lp` (CPLEX / Gurobi LP format) — both produce the
+    same canonical representation, consumed by :func:`solve`.
     """
 
     @property
@@ -70,6 +71,13 @@ class Solution:
 
 def parse_mps(text: str) -> Lp:
     """Parse an MPS-format model into an :class:`Lp`. Raises ``ValueError`` on a bad model."""
+
+def parse_lp(text: str) -> Lp:
+    """Parse a CPLEX / Gurobi LP-format model into an :class:`Lp`.
+
+    Raises ``ValueError`` on a bad model. Produces the same :class:`Lp` as
+    :func:`parse_mps` — the two readers are interchangeable.
+    """
 
 def solve(lp: Lp, *, max_iters: int | None = None) -> Solution:
     """Solve ``lp`` and return its :class:`Solution`.
