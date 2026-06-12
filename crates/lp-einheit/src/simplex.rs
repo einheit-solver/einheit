@@ -104,6 +104,18 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// worst, rather than firing midway through the chain and paying O(m) per pivot unnecessarily.
 const XB_RESYNC_MARGIN: usize = 50;
 
+/// **#223 cost-perturbation** constants (HiGHS `initialiseCost` / the `near_optimal` gate). The
+/// perturbation is applied only when the basis is *not* near-optimal: fewer than
+/// [`PERTURB_NEAR_OPTIMAL_COUNT`] primal infeasibilities **and** the worst below
+/// [`PERTURB_NEAR_OPTIMAL_MAX`] (HEkkDual.cpp). Magnitude `base = PERTURB_MULTIPLIER · PERTURB_SCALE ·
+/// max|c|`; per-column `xpert = (1 + rand)·(|c|+1)·base`, signed toward the variable's dual-feasible
+/// bound. The RNG is seeded by [`PERTURB_SEED`] for reproducibility (ADR 0003).
+const PERTURB_NEAR_OPTIMAL_COUNT: usize = 1000;
+const PERTURB_NEAR_OPTIMAL_MAX: f64 = 1e-3;
+const PERTURB_MULTIPLIER: f64 = 1.0;
+const PERTURB_SCALE: f64 = 5e-7;
+const PERTURB_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+
 /// Which simplex driver runs the solve (ADR 0002 pluggable strategy, selected on [`Options`]).
 ///
 /// The driver is the *loop* — primal drives out dual (reduced-cost) infeasibility from a
@@ -198,6 +210,15 @@ pub struct Options {
     /// warm-started dual root (already dual-feasible — no phase 1 runs). Behind this seam (ADR 0002)
     /// until proven a net win on the broad-9.
     pub dual_phase1: DualPhase1,
+    /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
+    /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
+    /// basis is not already near-optimal** — to break ties/degeneracy that stall the dual on
+    /// ill-conditioned instances (HiGHS `initialiseCost`). The perturbation is removed at the cleanup /
+    /// declaration boundary (strip → recompute → re-enter the dual), so the returned optimum is at the
+    /// **true** costs. **Default `false`** (opt-in, ADR 0002): a removal-cost lever paid only when
+    /// degeneracy is a real risk; ignored by the primal driver and by a warm-started dual root. Uses a
+    /// fixed RNG seed for reproducibility (ADR 0003).
+    pub dual_perturb: bool,
     /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
     /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
@@ -227,6 +248,7 @@ impl Default for Options {
             driver: Driver::Primal,
             edge_weight: EdgeWeightMode::DualDantzig,
             dual_phase1: DualPhase1::default(),
+            dual_perturb: false,
             dual_bland_iters: None,
             presolve: false,
         }
@@ -279,6 +301,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            dse_rechooses: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -659,6 +682,13 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     xb_resyncs: u64,
+    /// **#334** total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
+    /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)): each is one extra
+    /// leaving-row BTRAN. Perf's #338 found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
+    /// the real DSE per-pivot cost, separate from the degen3 *cycling* that #223 perturbation fixes.
+    /// Surfaced so #334 can measure whether perturbation also tames the storm (rate ≤ 2/iter ⇒ DSE
+    /// wall-positive) or only fixes the cycle (storm remains ⇒ DSE correct-but-not-winning). 0 off DSE.
+    dse_rechooses: u64,
     /// Per-phase iteration/wall/refactorize breakdown (#274), recorded at the phase boundaries in
     /// [`run`](Self::run) — never touched per-iteration. Surfaced on [`Solution::phases`].
     phases: PhaseBreakdown,
@@ -667,6 +697,15 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
     /// one BTRAN in [`finish`](Self::finish), so the optimal path pays nothing (`dual-phase-1`).
     farkas_seed: Option<(usize, f64)>,
+
+    /// **#223 anti-degeneracy cost perturbation**, length `ntot`, applied to `self.cost` before the
+    /// dual phase-2 spine and stripped (`cost −= perturb`) at the cleanup boundary so the optimum is at
+    /// the **true** costs. Empty (never allocated) unless [`Options::dual_perturb`] is on and the basis
+    /// was not near-optimal at phase-2 entry. The directed sign (toward each variable's dual-feasible
+    /// bound) keeps the perturbed problem dual-feasible while breaking degenerate ties (HiGHS
+    /// `initialiseCost`); the strip-before-declare is mandatory (declaring on a perturbed basis is a
+    /// false status — `#241`/`#267` cleanup family).
+    perturb: Vec<f64>,
 
     /// **Dual steepest-edge** reference weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, one per basis **row** `i` (length
     /// `m`) — the #139 edge norms the [`EdgeWeightMode::DualSteepestEdge`] leaving rule divides by.
@@ -809,7 +848,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            dse_rechooses: 0,
             farkas_seed: None,
+            perturb: Vec::new(),
             // DSE weights are dual-only and row-indexed; allocate (to unit) only when the dual driver
             // runs steepest-edge, so Dantzig — primal or dual — pays neither the storage nor the FTRAN.
             dse_weight: if dse_enabled {
@@ -895,20 +936,37 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             let snap = self.phase_snap();
             let shift = self.dual_phase1();
             self.phases.phase1 = self.phase_delta(snap);
+            // #223: perturb the (shifted) costs toward dual feasibility to break degeneracy — only when
+            // the basis is not near-optimal. The maintained reduced costs (if any) are recomputed at the
+            // phase-2 loop top, so the perturbed costs are picked up there.
+            let perturbed = self.dual_apply_perturbation();
+            if perturbed {
+                self.dual_d_valid = false;
+            }
             let snap = self.phase_snap();
             let status = self.dual_phase2();
             self.phases.dual_loop = self.phase_delta(snap);
-            // A conclusive non-optimal status (infeasible / iteration limit) stands as-is.
+            // A conclusive non-optimal status (infeasible / iteration limit) stands — but the
+            // perturbation MUST be stripped first (declaring on a perturbed basis is a false status,
+            // #241/#267 strip-before-declare). The shift strip is harmless on a non-Optimal exit; the
+            // perturbation strip is mandatory.
             if status != Status::Optimal {
+                self.dual_strip_perturbation();
                 return self.finish(status);
             }
-            // Remove the phase-1 cost shift and re-optimize under the true costs from the now
-            // primal-feasible basis. With no shift this is a no-op handoff; otherwise the primal
-            // finishes in a few cleanup pivots (the basis is already primal-feasible).
-            if shift.iter().any(|&s| s != 0.0) {
+            // Remove the phase-1 cost shift **and** the #223 perturbation, then re-optimize at the true
+            // costs from the now primal-feasible basis. With neither shift nor perturbation this is a
+            // no-op handoff; otherwise the primal finishes in a few cleanup pivots (the basis is already
+            // primal-feasible — for perturbation the cleanup removes the small directed dual
+            // infeasibilities the strip exposes, mirroring HiGHS `cleanup()`).
+            let had_shift = shift.iter().any(|&s| s != 0.0);
+            if had_shift {
                 for (c, s) in self.cost.iter_mut().zip(&shift) {
                     *c -= s;
                 }
+            }
+            self.dual_strip_perturbation();
+            if had_shift || perturbed {
                 let snap = self.phase_snap();
                 let status = self.phase2();
                 self.phases.primal2 = self.phase_delta(snap);
@@ -968,6 +1026,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            dse_rechooses: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
@@ -986,6 +1045,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: self.eta_budget_refactorizes,
             refactorizes: self.refactorizes,
             xb_resyncs: self.xb_resyncs,
+            dse_rechooses: self.dse_rechooses,
             farkas_ray: None,
             phases: self.phases,
             // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
@@ -1428,6 +1488,136 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // `A x − I s = 0` before phase 2 reads them.
         self.recompute_basic_values();
         shift
+    }
+
+    // --- #223 anti-degeneracy cost perturbation -------------------------------------------------
+
+    /// **#334 — effective dual perturbation decision.** The #223 cost perturbation is the dual's
+    /// anti-degeneracy channel (HiGHS makes it the *primary* one — DSE weights do zero anti-cycling).
+    /// It is **default-on whenever dual steepest-edge is selected** (`edge_weight == DualSteepestEdge`):
+    /// DSE without perturbation cycles on degenerate instances (degen3: 58 s vs 1.7 s with it, the #329
+    /// clamp-removal regression). Under the default Dantzig dual it stays **off** (perturbation is
+    /// iter-neutral-to-negative there and does not help — degen3+Dantzig stalls regardless), unless
+    /// explicitly enabled via [`Options::dual_perturb`]. So: on iff `dual_perturb || DSE`.
+    fn effective_dual_perturb(&self) -> bool {
+        self.opts.dual_perturb || self.opts.edge_weight == EdgeWeightMode::DualSteepestEdge
+    }
+
+    /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.
+    /// Perturbs each non-free/non-fixed variable's cost **toward the dual-feasible direction for its
+    /// nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed problem stays
+    /// dual-feasible while breaking the degenerate ties that stall the dual on ill-conditioned bases.
+    /// The applied vector is stashed in [`perturb`](Self::perturb) for exact removal. No-op (and no
+    /// allocation) when [`dual_perturb`](Options::dual_perturb) is off or the basis is near-optimal
+    /// (nothing to break, nothing to pay to remove). Costs are the only thing touched; reduced costs are
+    /// recomputed by the caller before phase 2 reads them.
+    ///
+    /// The gate (HEkkDual.cpp): near-optimal iff the basis is (nearly) primal-feasible — fewer than
+    /// 1000 primal infeasibilities **and** the worst below `1e-3`. The magnitude follows the trace:
+    /// `base = 5e-7 · max|c|` (damped by `√√` if `max|c| > 100`, capped at 1 when few vars are boxed),
+    /// `xpert = (1 + rand) · (|c| + 1) · base` with a fixed-seed RNG (ADR 0003). Returns `true` if any
+    /// perturbation was applied.
+    fn dual_apply_perturbation(&mut self) -> bool {
+        if !self.effective_dual_perturb() {
+            return false;
+        }
+        // The near-optimal gate: count primal infeasibilities and the worst violation.
+        let mut num_inf = 0usize;
+        let mut max_inf = 0.0f64;
+        for i in 0..self.m {
+            let b = self.basis[i];
+            let v = self.x[b];
+            let tol = self.bound_violation_tol(v, self.lo[b], self.hi[b]);
+            let viol = if v > self.hi[b] + tol {
+                v - self.hi[b]
+            } else if v < self.lo[b] - tol {
+                self.lo[b] - v
+            } else {
+                0.0
+            };
+            if viol > 0.0 {
+                num_inf += 1;
+                max_inf = max_inf.max(viol);
+            }
+        }
+        if num_inf < PERTURB_NEAR_OPTIMAL_COUNT && max_inf < PERTURB_NEAR_OPTIMAL_MAX {
+            return false; // near-optimal: nothing to break, don't pay the removal cost
+        }
+
+        // Magnitude base (HEkk.cpp:2437). `boxed_rate` = fraction of variables with a finite box.
+        let max_abs_cost = self.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
+        let mut base_cost = max_abs_cost;
+        if base_cost > 100.0 {
+            base_cost = base_cost.sqrt().sqrt(); // damp huge costs
+        }
+        let boxed = (0..self.ntot)
+            .filter(|&k| self.lo[k].is_finite() && self.hi[k].is_finite())
+            .count();
+        let boxed_rate = boxed as f64 / self.ntot.max(1) as f64;
+        if boxed_rate < 0.01 {
+            base_cost = base_cost.min(1.0); // few boxed → cap at 1
+        }
+        let base = PERTURB_MULTIPLIER * PERTURB_SCALE * base_cost;
+        if base == 0.0 {
+            return false; // zero-cost problem: nothing to perturb
+        }
+
+        // A fixed-seed xorshift64 RNG (ADR 0003 reproducibility — no `rand` dependency).
+        let mut rng_state: u64 = PERTURB_SEED;
+        let mut next_rand = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            // Map to [0, 1): take the top 53 bits as an f64 mantissa.
+            (rng_state >> 11) as f64 / (1u64 << 53) as f64
+        };
+
+        self.perturb.clear();
+        self.perturb.resize(self.ntot, 0.0);
+        let mut applied = false;
+        #[allow(clippy::needless_range_loop)]
+        // indexes cost/lo/hi/status/perturb together, by variable
+        for k in 0..self.ntot {
+            // Sign toward the dual-feasible direction for the side the variable **currently sits at**
+            // (phase 1 has already placed every nonbasic). Lower wants `d̄ ≥ 0` → `+`; Upper wants
+            // `d̄ ≤ 0` → `−`; a free `Zero` nonbasic and basic variables get none (a basic var's `d̄` is
+            // 0 by definition; perturbing its cost would only inject a spurious reduced cost). Keying off
+            // the *placement* — not the bound type / `sign(c)` — is the correctness crux: it guarantees
+            // the perturbation pushes `d̄` further into the feasible sign, never across zero, so the
+            // perturbed basis stays dual-feasible.
+            let sign = match self.status[k] {
+                VarStatus::Nonbasic(NonbasicAt::Lower) => 1.0,
+                VarStatus::Nonbasic(NonbasicAt::Upper) => -1.0,
+                VarStatus::Nonbasic(NonbasicAt::Zero) | VarStatus::Basic => 0.0,
+            };
+            if sign == 0.0 {
+                continue;
+            }
+            let xpert = (1.0 + next_rand()) * (self.cost[k].abs() + 1.0) * base;
+            let p = sign * xpert;
+            self.perturb[k] = p;
+            self.cost[k] += p;
+            applied = true;
+        }
+        if !applied {
+            self.perturb.clear(); // nothing applied (all basic / free-Zero): free the buffer
+        }
+        applied
+    }
+
+    /// **Strip the #223 perturbation** (`cost −= perturb`) and clear it, so subsequent work is at the
+    /// **true** costs. Idempotent / no-op when no perturbation is live. The caller must recompute the
+    /// reduced costs after this (the maintained `dual_d` is now stale) and re-optimize from the
+    /// primal-feasible basis — declaring any status on a still-perturbed basis is a false status
+    /// (`#241`/`#267` strip-before-declare).
+    fn dual_strip_perturbation(&mut self) {
+        if self.perturb.is_empty() {
+            return;
+        }
+        for (c, p) in self.cost.iter_mut().zip(&self.perturb) {
+            *c -= *p;
+        }
+        self.perturb.clear();
     }
 
     /// **Bound-flipping dual phase 1** (#267 — the structural fix). Reaches dual feasibility at the
@@ -2018,6 +2208,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if self.dse_weight[p] < DSE_ACCEPT_RATIO * exact {
                 self.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
                 rechoices += 1;
+                self.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
                 continue;
             }
             return Some((p, at, delta));
@@ -2722,6 +2913,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
+                    dse_rechooses: self.dse_rechooses,
                     farkas_ray: None,
                     phases: self.phases,
                     dse_weights,
@@ -2741,6 +2933,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
+                    dse_rechooses: self.dse_rechooses,
                     farkas_ray,
                     phases: self.phases,
                     dse_weights,

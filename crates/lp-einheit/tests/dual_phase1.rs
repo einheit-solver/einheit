@@ -336,3 +336,70 @@ fn dual_bound_flip_solves_the_cold_hard_tier_to_known_optima() {
         assert_feasible_and_consistent(&lp, &bf);
     }
 }
+
+// --- #223 anti-degeneracy cost perturbation -------------------------------------------------
+
+/// Solve `lp` with the dual driver and **cost perturbation on** (#223).
+fn dual_perturb(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Dual,
+            dual_perturb: true,
+            presolve: false,
+            ..Options::default()
+        },
+    )
+}
+
+/// **Perturbation is removed (true optimum, not the perturbed one).** With `dual_perturb` on, the dual
+/// perturbs the costs toward dual feasibility to break degeneracy, then strips the perturbation and
+/// re-optimizes at the **true** costs. The recovered optimum must equal the primal oracle's — value is
+/// existential (a wrong directed sign or an unstripped perturbation lands a wrong optimum that passes
+/// every status gate). Covers afiro/adlittle (cold Netlib, where the cold root is primal-infeasible
+/// enough to clear the near-optimal gate, so perturbation actually engages).
+#[test]
+fn dual_perturbation_is_removed_and_returns_the_true_optimum() {
+    for name in ["afiro.mps", "adlittle.mps"] {
+        let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
+        let d = dual_perturb(&lp);
+        let p = solve(&lp, &Options::default());
+        assert_eq!(
+            d.status,
+            Status::Optimal,
+            "{name}: perturbed dual must reach Optimal"
+        );
+        assert_close(d.objective, p.objective, OPT_TOL, name);
+        assert_feasible_and_consistent(&lp, &d);
+    }
+}
+
+/// **Perturbation preserves the infeasibility verdict.** The directed-sign perturbation keeps the
+/// perturbed problem dual-feasible, and the strip-before-declare pillar means a contradictory LP is
+/// still proven `Infeasible` (never a false status on a still-perturbed basis). Same contradictory LP
+/// the phase-1 ray test uses.
+#[test]
+fn dual_perturbation_still_proves_infeasibility() {
+    use lp_einheit::model::{Lp, Sense};
+    let lp = Lp {
+        name: "perturb-infeasible".into(),
+        sense: Sense::Minimize,
+        obj: vec![1.0, 1.0],
+        obj_offset: 0.0,
+        col_ptr: vec![0, 2, 4],
+        row_idx: vec![0, 1, 0, 1],
+        val: vec![-1.0, 1.0, -1.0, 1.0],
+        col_lower: vec![0.0, 0.0],
+        col_upper: vec![f64::INFINITY, f64::INFINITY],
+        row_lower: vec![f64::NEG_INFINITY, f64::NEG_INFINITY],
+        row_upper: vec![-5.0, 2.0],
+        col_names: vec!["x0".into(), "x1".into()],
+        row_names: vec!["c0".into(), "c1".into()],
+    };
+    let d = dual_perturb(&lp);
+    assert_eq!(
+        d.status,
+        Status::Infeasible,
+        "perturbed dual must still prove infeasibility"
+    );
+}

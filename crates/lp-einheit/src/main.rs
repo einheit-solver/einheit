@@ -12,13 +12,17 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
 //!   The dual driver (#131) is opt-in until proven on the hard tier.
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
 //!   driver; defaults to `dantzig`. `steepest` selects dual steepest-edge (DSE) pricing.
+//! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
+//!   (#267); defaults to `costshift`. `boundflip` is the synthetic-bound phase 1.
+//! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
+//!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
 //!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
 //!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.
@@ -72,6 +76,7 @@ fn main() -> ExitCode {
     let mut driver = simplex::Driver::Primal;
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut dual_phase1 = simplex::DualPhase1::CostShift;
+    let mut dual_perturb = false;
     let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
     // Measurement seam for #283: select the longer aggregator / free-column equality substitution
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
@@ -143,6 +148,7 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            "--dual-perturb" => dual_perturb = true,
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("lp-einheit: --presolve needs a value (on|off)");
@@ -191,7 +197,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -227,6 +233,7 @@ fn main() -> ExitCode {
         driver,
         edge_weight,
         dual_phase1,
+        dual_perturb,
         ..simplex::Options::default()
     };
 
@@ -271,6 +278,7 @@ fn main() -> ExitCode {
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
                 xb_resyncs: 0,
+                dse_rechooses: 0,
                 farkas_ray: None,
                 phases: PhaseBreakdown::default(),
                 // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -323,6 +331,7 @@ fn main() -> ExitCode {
             sol.eta_budget_refactorizes
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         // Per-phase breakdown (#274): phase1 = primal phase-1 / dual cost-shift; dual_loop = the
         // dual phase-2 loop (zeros under the primal driver); primal2 = primal phase 2 (the main
         // optimization under the primal driver, the post-handoff cleanup under the dual — #267).

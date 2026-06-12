@@ -101,6 +101,9 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for issue #42).
     pub xb_resyncs: u64,
+    /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
+    /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
+    pub dse_rechooses: u64,
     /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
     /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the
