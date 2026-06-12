@@ -55,7 +55,10 @@
 
 mod common;
 
-use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
+use common::{
+    OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
+    assert_feasible_and_consistent_rel, fixture,
+};
 use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
@@ -1009,5 +1012,95 @@ fn dual_25fv47_bland_no_panic_no_oob() {
         sol.iters > 0,
         "#210: 25fv47 with forced Bland at iter 200 ran 0 iterations — the singular-basis \
          guard may have fired at startup (a different bug)"
+    );
+}
+
+// =================================================================================================
+// #267 acceptance gate — the dual→primal handoff cleanup on greenbea must shrink, without
+// changing the answer.
+//
+// Under the dual driver, after dual phase 2 reaches a dual-optimal basis the solver hands off to a
+// PRIMAL phase-2 pass that re-optimizes under the true (un-shifted) costs (`primal2`, #274). On
+// greenbea this cleanup was measured to dominate the solve — on current main (b1ab121, plain dual,
+// presolve off) the breakdown is dual_loop 13253 iters / 3.54s and **primal2 10812 iters / 2.88s**
+// (~45% of both iters and wall) to the optimum −72555248.13. #267 shrinks that cleanup.
+//
+// This gate is the acceptance oracle for #267. It is **two assertions on one solve**:
+//   1. CORRECTNESS FLOOR (always valid, active now) — greenbea plain-dual reaches the known
+//      optimum, feasible and consistent. A #267 change that shrinks the cleanup by landing on a
+//      WRONG vertex fails here. This is the load-bearing half (REQ-CORRECT-01/02).
+//   2. CLEANUP-SHRINK (the #267 win) — `phases.primal2.iters` falls materially below the
+//      pre-#267 baseline. STAGED: the exact target is math's #267 before/after number, not invented
+//      here (see the TODO). One-sided `<` against a measured bar, never an equality — the count is
+//      path-dependent (REQ-CORRECT-05).
+//
+// `#[ignore]`d: greenbea is a large Netlib LP (~6s release for the full dual+cleanup solve), a
+// speed gate, run in the `--run-ignored` lane.
+// =================================================================================================
+
+/// greenbea's optimum — the value the dual reaches today (verified on current main, plain dual:
+/// `−72555248.129846`). The correctness floor of the #267 gate. At magnitude ~7e7 the objective is
+/// checked with a **relative** tolerance ([`assert_close_rel`]) — an absolute `OPT_TOL` (`1e-6`)
+/// would reject a correct optimum on the order of its own last representable digits.
+const GREENBEA_OPTIMUM: f64 = -72_555_248.129_846;
+
+/// Pre-#267 baseline for greenbea's post-handoff primal cleanup (`phases.primal2.iters`), measured
+/// on main @ b1ab121 (plain dual, presolve off): **10812** cleanup pivots. The #267 win is to bring
+/// this down materially; the activated threshold is math's measured #267 target (see the TODO).
+const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
+
+/// **#267 acceptance gate — greenbea dual→primal handoff cleanup must shrink, answer unchanged.**
+///
+/// The correctness floor (greenbea dual reaches `GREENBEA_OPTIMUM`, feasible) is **active now**: it
+/// holds independent of #267 and catches a cleanup-shrink that corrupts the answer. The
+/// cleanup-shrink assertion (`phases.primal2.iters` materially below the `GREENBEA_PRIMAL2_BASELINE`
+/// of 10812) is the #267 *win* — left as a `TODO` until math's #267 before/after fixes the exact
+/// target, so the bar is a measured number, not an invented one. Activating #267 is then a one-line
+/// edit: replace the documented placeholder bound with the measured target and drop the `// TODO`.
+///
+/// `#[ignore]`d for speed (greenbea is a large Netlib LP); run with `--run-ignored`.
+#[test]
+#[ignore = "slow large Netlib LP (~6s release, full dual+cleanup); run with --run-ignored. \
+            #267 acceptance gate — correctness floor active; cleanup-shrink staged on math's target."]
+fn gate267_greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+    let dual = dual_solve(&lp, &Options::default());
+
+    // --- Correctness floor (active now, always valid). ---
+    assert_eq!(
+        dual.status,
+        Status::Optimal,
+        "greenbea under the dual driver must reach Optimal (no stall/false status) — the #267 \
+         cleanup-shrink must never trade correctness for speed",
+    );
+    assert_close_rel(
+        dual.objective,
+        GREENBEA_OPTIMUM,
+        OPT_TOL,
+        "greenbea dual optimum vs known — a cleanup-shrink that lands on a wrong vertex fails here",
+    );
+    assert_feasible_and_consistent_rel(&lp, &dual);
+
+    // --- Cleanup-shrink (the #267 win) — STAGED on math's measured target. ---
+    // Baseline (pre-#267, main @ b1ab121): phases.primal2.iters == GREENBEA_PRIMAL2_BASELINE (10812).
+    // Sanity: assert the cleanup phase is actually exercised, so the staged assertion is anchored to
+    // a real, non-zero phase (a refactor that zeroed primal2 would otherwise make the gate vacuous).
+    assert!(
+        dual.phases.primal2.iters > 0,
+        "greenbea dual must run a non-empty primal-cleanup phase (primal2.iters > 0) — got 0, the \
+         #267 gate's cleanup phase is not being exercised (telemetry wiring changed?)",
+    );
+    // TODO(#267): once math lands the handoff-cleanup shrink and publishes the before/after, replace
+    // this baseline-anchored placeholder with the MEASURED target, e.g.
+    //   assert!(dual.phases.primal2.iters < <MEASURED_267_TARGET>, ...);
+    // Until then, assert only that the cleanup did not REGRESS past the pre-#267 baseline — a
+    // one-sided guard that is true today and that a #267 improvement strictly satisfies, so the gate
+    // never goes falsely red while staged. The materially-smaller bar activates with the #267 merge.
+    assert!(
+        dual.phases.primal2.iters <= GREENBEA_PRIMAL2_BASELINE,
+        "greenbea post-handoff cleanup regressed: primal2.iters {} exceeds the pre-#267 baseline {} \
+         — #267 must SHRINK this phase, never grow it",
+        dual.phases.primal2.iters,
+        GREENBEA_PRIMAL2_BASELINE,
     );
 }
