@@ -497,3 +497,68 @@ fn sparse_lu_handles_non_diagonally_dominant_fill() {
         );
     }
 }
+
+/// #49 Part 2: every Markowitz search mode must produce a valid, threshold-stable factorization —
+/// different pivot *orders*, but the same `B⁻¹` action. The most aggressive cap (1 = accept the
+/// first stable candidate found in count order), the default cap (8), and the **exact** oracle
+/// mode (`with_exact_search` — which also keeps the debug per-step exhaustive-argmin assert
+/// exercised by the suite now that the capped search is the default) are all driven over the
+/// fill-heavy permuted bases, and must factor (no spurious singular), agree with the dense
+/// oracle, and keep tiny residuals.
+#[test]
+fn candidate_limited_search_factors_correctly() {
+    let mut rng = Rng(0x_49B2_0005_0610_2026);
+    // `None` = exact mode; `Some(n)` = capped at n.
+    for &limit in &[Some(1usize), Some(8), None] {
+        for trial in 0..120u32 {
+            let m = 3 + rng.below(22) as usize; // 3..=24
+            let b = if rng.below(2) == 0 {
+                random_basis(&mut rng, m)
+            } else {
+                random_permuted_basis(&mut rng, m)
+            };
+
+            let mut lu = match limit {
+                Some(n) => SparseLu::with_search_limit(m, n),
+                None => SparseLu::with_exact_search(m),
+            };
+            let mut dense = DenseInverse::neg_identity(m);
+            assert!(
+                lu.refactorize(&b),
+                "trial {trial}: limited search (limit {limit:?}) wrongly reported a \
+                 nonsingular basis as singular (m = {m})"
+            );
+            assert!(
+                dense.refactorize(&b),
+                "trial {trial}: oracle factorize (m = {m})"
+            );
+
+            let rhs: Vec<f64> = (0..m).map(|_| rng.uniform(-5.0, 5.0)).collect();
+
+            let mut x_lu = vec![0.0; m];
+            let mut x_de = vec![0.0; m];
+            lu.ftran(&rhs, &mut x_lu);
+            dense.ftran(&rhs, &mut x_de);
+            let df = max_abs_diff(&x_lu, &x_de);
+            assert!(
+                df <= AGREE_TOL,
+                "trial {trial}: FTRAN disagreement under limit {limit:?} = {df:e} (m = {m})"
+            );
+            let r = max_abs_diff(&b.mul_vec(&x_lu), &rhs);
+            assert!(
+                r <= RESIDUAL_TOL,
+                "trial {trial}: FTRAN residual under limit {limit:?} = {r:e} (m = {m})"
+            );
+
+            let mut y_lu = vec![0.0; m];
+            let mut y_de = vec![0.0; m];
+            lu.btran(&rhs, &mut y_lu);
+            dense.btran(&rhs, &mut y_de);
+            let db = max_abs_diff(&y_lu, &y_de);
+            assert!(
+                db <= AGREE_TOL,
+                "trial {trial}: BTRAN disagreement under limit {limit:?} = {db:e} (m = {m})"
+            );
+        }
+    }
+}

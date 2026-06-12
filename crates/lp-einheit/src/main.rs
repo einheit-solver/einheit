@@ -70,6 +70,8 @@ fn main() -> ExitCode {
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
     let mut stats = false;
+    // `None` = the default capped search; `Some(Some(n))` = explicit cap; `Some(None)` = exact.
+    let mut markowitz_limit: Option<Option<usize>> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -132,6 +134,29 @@ fn main() -> ExitCode {
                 };
             }
             "--stats" => stats = true,
+            // Measurement seam for #49 Part 2 (markowitz-candidate-limit): cap the bucketed
+            // Markowitz pivot search's candidates (8 = the math-signed HiGHS form, opt-in until
+            // the #241-class fix), or pin `exact` — the default exhaustive-equivalent order.
+            "--markowitz-limit" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "lp-einheit: --markowitz-limit needs a value (candidate count, or 'exact')"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                markowitz_limit = match value.as_str() {
+                    "exact" => Some(None),
+                    _ => match value.parse::<usize>() {
+                        Ok(n) if n >= 1 => Some(Some(n)),
+                        _ => {
+                            eprintln!(
+                                "lp-einheit: --markowitz-limit wants a positive integer or 'exact'"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                };
+            }
             _ if path.is_none() => path = Some(arg),
             other => {
                 eprintln!("lp-einheit: unexpected argument '{other}'");
@@ -141,7 +166,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--presolve on|off] [--markowitz-limit N|exact] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -183,16 +208,15 @@ fn main() -> ExitCode {
     // sparse-LU basis (ADR 0002); only the entering rule varies. `opts.driver` (primal/dual)
     // composes with either pricer through the shared `solve_with*` path.
     let solve_fn = |model: &Lp| -> Solution {
+        // #49: the basis honors --markowitz-limit (exact bucketed default, cap opt-in; ADR 0002).
+        let basis = match markowitz_limit {
+            Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
+            Some(None) => SparseLu::with_exact_search(model.num_rows()),
+            None => SparseLu::new(model.num_rows()),
+        };
         match pricer {
-            "dantzig" => {
-                simplex::solve_with_pricing(model, &opts, SparseLu::new(model.num_rows()), Dantzig)
-            }
-            _ => simplex::solve_with_pricing(
-                model,
-                &opts,
-                SparseLu::new(model.num_rows()),
-                Devex::new(),
-            ),
+            "dantzig" => simplex::solve_with_pricing(model, &opts, basis, Dantzig),
+            _ => simplex::solve_with_pricing(model, &opts, basis, Devex::new()),
         }
     };
 
