@@ -1066,8 +1066,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             let y = self.btran(&phase1_cost);
             let Some((q, dir)) = self.price(&phase1_cost, &y) else {
-                // No improving direction but still infeasible → the model is infeasible.
-                return Some(Status::Infeasible);
+                // No improving direction, but the basis may be eta-chain-drifted: the reduced-cost
+                // scan can spuriously find no entering on stale factors (#241, the primal mirror of
+                // the dual #14 safeguard). Never declare Infeasible off a non-fresh basis — refactorize
+                // and retry; only conclude on exact, freshly-factorized data.
+                match self.phase1_handle_no_progress() {
+                    Some(status) => return Some(status),
+                    None => continue, // refactorized → re-price on fresh data (no iteration consumed)
+                }
             };
 
             let col = self.ftran_col(q);
@@ -1076,12 +1082,59 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
             }
             if !self.phase1_step(q, dir, &col) {
-                // Could not make progress (no blocking var and infeasibility cannot fall) —
-                // treat as infeasible to avoid spinning.
-                return Some(Status::Infeasible);
+                // Could not make progress (no blocking var and infeasibility cannot fall). On a drifted
+                // basis this can be a spurious ratio-test failure, so apply the same fresh-factors gate
+                // before concluding infeasible (#241).
+                match self.phase1_handle_no_progress() {
+                    Some(status) => return Some(status),
+                    None => continue, // refactorized → retry on fresh data
+                }
             }
             self.iters += 1;
         }
+    }
+
+    /// **#241 safeguard — primal phase-1 "no progress / no entering".** The primal mirror of the dual
+    /// [`dual_handle_no_entering`](Self::dual_handle_no_entering) (#14): never declare `Infeasible`
+    /// off a drifted basis. The phase-1 "no improving entering" / "ratio test cannot reduce
+    /// infeasibility" signal is only trustworthy on **fresh, from-scratch factors** — an over-long eta
+    /// chain can make the reduced-cost scan or the ratio test spuriously stall on a genuinely feasible
+    /// LP (the false-`Infeasible` lottery, #241). Returns:
+    /// - `None` ⇒ the loop should `continue` — the factors were drifted, so we refactorized, resynced
+    ///   the basic values, and the next loop turn re-prices on exact data (the stall often dissolves).
+    /// - `Some(Status::Infeasible)` ⇒ on **fresh** factors (`eta_count() == 0`) the phase-1 objective
+    ///   is still at a minimum with residual infeasibility — the genuine certificate (the phase-1 LP's
+    ///   optimum is strictly positive ⇒ no feasible point for the original).
+    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize (#210) — exit safely.
+    ///
+    /// HiGHS's pillars 1+2 (read the verdict only off a fresh `rebuild()` with `update_count == 0`)
+    /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
+    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once #223 adds primal
+    /// perturbation, so the strip belongs here (`2026-06-12-highs-primal-phase1-infeasibility-guard-trace`).
+    fn phase1_handle_no_progress(&mut self) -> Option<Status> {
+        // Pillars 1+2: if any eta updates have accumulated since the last from-scratch factor, the
+        // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
+        // conclusion is drawn on non-fresh factors.
+        if self.basis_fact.eta_count() > 0 {
+            self.refactorize_basis();
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // singular refactorize (#210): exit safely
+            }
+            self.recompute_basic_values();
+            return None; // continue: re-price / retry on the fresh basis
+        }
+
+        // Fresh factors. Recompute the basic values to be certain the infeasibility test reads exact
+        // data (cheap — one FTRAN of the RHS), then confirm the model is still infeasible. If a fresh
+        // resync cleared the violation, we are actually feasible: hand off to phase 2 (return `None`,
+        // the loop top sees `primal_infeasibility() <= 0` and exits phase 1).
+        self.recompute_basic_values();
+        if self.primal_infeasibility() <= 0.0 {
+            return None; // feasible after the fresh resync — not infeasible
+        }
+        // Fresh factors, exact values, no entering candidate, still infeasible: the phase-1 objective
+        // is at its minimum with positive residual — the genuine infeasibility certificate.
+        Some(Status::Infeasible)
     }
 
     /// The feasibility tolerance for a single bound violation, made **relative** to the magnitude of
