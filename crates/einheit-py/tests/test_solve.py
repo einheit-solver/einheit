@@ -343,3 +343,54 @@ def test_solve_invalid_edge_weight_raises_value_error() -> None:
     lp = einheit.parse_mps(MAXIMIZE_MPS)
     with pytest.raises(ValueError):
         einheit.solve(lp, edge_weight="bogus")
+
+
+# ── farkas_ray tests ──────────────────────────────────────────────────────────
+
+# Contradictory LP: x >= 2 AND x <= 1.  No feasible point.
+CONTRADICTORY_LP = """\
+\\Problem name: contradictory
+Minimize
+ obj: x
+Subject To
+ lb: x >= 2
+ ub: x <= 1
+Bounds
+ 0 <= x
+End
+"""
+
+
+def test_farkas_ray_is_none_on_optimal() -> None:
+    # A feasible, bounded solve must produce None for farkas_ray regardless of driver.
+    lp = einheit.parse_lp(MAXIMIZE_LP)
+    sol = einheit.solve(lp)
+    assert sol.is_optimal
+    assert sol.farkas_ray is None
+
+
+def test_farkas_ray_is_none_on_primal_driver() -> None:
+    # The primal driver never produces a Farkas ray — None even on infeasible.
+    lp = einheit.parse_lp(CONTRADICTORY_LP)
+    sol = einheit.solve(lp, driver="primal")
+    assert sol.status == "infeasible"
+    assert sol.farkas_ray is None
+
+
+def test_farkas_ray_is_populated_on_dual_infeasible() -> None:
+    # The dual driver must produce a non-empty Farkas ray on an infeasible model
+    # (#141 contract: Infeasible + dual driver => Some(ray)).
+    lp = einheit.parse_lp(CONTRADICTORY_LP)
+    sol = einheit.solve(lp, driver="dual")
+    assert sol.status == "infeasible"
+    assert sol.farkas_ray is not None
+    assert len(sol.farkas_ray) > 0, "ray must be non-empty (length m)"
+
+
+def test_farkas_ray_length_equals_num_rows() -> None:
+    # The Farkas ray y has length m (one entry per constraint row).
+    lp = einheit.parse_lp(CONTRADICTORY_LP)
+    sol = einheit.solve(lp, driver="dual")
+    assert sol.status == "infeasible"
+    assert sol.farkas_ray is not None
+    assert len(sol.farkas_ray) == lp.num_rows

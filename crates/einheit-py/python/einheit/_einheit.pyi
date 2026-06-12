@@ -69,6 +69,15 @@ class Solution:
     def is_optimal(self) -> bool:
         """``True`` iff the solve reached a proven optimum."""
 
+    @property
+    def farkas_ray(self) -> list[float] | None:
+        """Farkas / dual infeasibility certificate (#141).
+
+        Non-``None`` only when the **dual driver** concludes ``status == "infeasible"``.
+        The vector ``y`` (length ``m``) proves the primal is infeasible: ``yᵀA ≤ 0 < yᵀb``.
+        ``None`` under the primal driver and for any non-infeasible status.
+        """
+
     def __repr__(self) -> str: ...
 
 @final

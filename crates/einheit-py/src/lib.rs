@@ -89,7 +89,8 @@ impl PyLp {
 /// Mirrors the Rust [`einheit::lp::solution::Solution`]. `status` is the lower-case wire
 /// string (`"optimal"`, `"infeasible"`, `"unbounded"`, `"iteration_limit"`); `objective`
 /// and `x` are meaningful only when `status == "optimal"` (objective is `NaN` and `x` is
-/// empty otherwise).
+/// empty otherwise). `farkas_ray` is non-`None` only when `status == "infeasible"` and the
+/// dual driver ran.
 #[pyclass(name = "Solution", frozen, module = "einheit")]
 struct PySolution {
     #[pyo3(get)]
@@ -100,6 +101,13 @@ struct PySolution {
     x: Vec<f64>,
     #[pyo3(get)]
     iterations: u64,
+    /// Farkas / dual infeasibility certificate (#141).
+    ///
+    /// Non-`None` only when the **dual driver** concludes `status == "infeasible"`. The
+    /// vector `y` (length `m`) proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb`. `None`
+    /// under the primal driver and for any non-infeasible status.
+    #[pyo3(get)]
+    farkas_ray: Option<Vec<f64>>,
 }
 
 #[pymethods]
@@ -371,6 +379,7 @@ fn solve(
         objective: sol.objective,
         x: sol.x,
         iterations: sol.iters,
+        farkas_ray: sol.farkas_ray,
     })
 }
 
