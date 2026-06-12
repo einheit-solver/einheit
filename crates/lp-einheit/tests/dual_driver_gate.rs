@@ -30,12 +30,14 @@
 //! lowest-index path early on a real degenerate instance), replacing the hollow 0-iteration box that
 //! never reached the dual loop. See the Gate 2 section below.
 //!
-//! Still staged `#[ignore]`d on its **own** remaining dependency (NOT the now-landed selector or
-//! phase 1) — the `#[ignore]` reason names its real blocker:
-//!   * Gate 4 (DSE weights) — the full clamped-weight contract needs #139's DSE + a public weight
-//!     read/perturb hook (HOOK 2). Its exact `‖B⁻ᵀeₚ‖²` oracle + `B = I` unit-init are already LIVE
-//!     (`gate4_dse_oracle_unit_on_identity`, `gate4_dse_oracle_matches_hand_computed_norms`); only the
-//!     stored-weight ≥-lower-bound / selection / mutation asserts wait on the hook.
+//!   * Gate 4 (DSE weights) — **the selection-validity half is now ACTIVE** (#139/#220 landed HOOK 1,
+//!     the `EdgeWeightMode` selector): `gate4_dse_selection_reaches_the_same_optimum` drives the dual
+//!     under `DualSteepestEdge` and proves it reaches the same optimum as Dantzig + the primal (fast
+//!     fixtures; hard tier `#[ignore]`d for speed). The exact `‖B⁻ᵀeₚ‖²` oracle + `B = I` unit-init are
+//!     also LIVE (`gate4_dse_oracle_unit_on_identity`, `gate4_dse_oracle_matches_hand_computed_norms`).
+//!     Only the **introspective** contract (stored clamped weight `≥` the oracle lower bound + the
+//!     mutation test) remains `#[ignore]`d, on its real blocker HOOK 2 — a public read of the driver's
+//!     stored weights (`Solution.dse_weights`), a math follow-up after #220.
 //!
 //! ## COVERAGE BOUNDARY — what a green Gate 1 dual-feasible run does and does NOT prove
 //!
@@ -57,7 +59,7 @@ use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
+use lp_einheit::simplex::{Driver, EdgeWeightMode, Options, farkas_ray_is_valid, solve};
 use lp_einheit::solution::{Solution, Status};
 
 // =================================================================================================
@@ -720,29 +722,153 @@ fn gate4_dse_oracle_matches_hand_computed_norms() {
     }
 }
 
-/// **Gate 4 (the full DSE-weight contract) — staged `#[ignore]`d on the #139 weight hook.** Asserts
-/// 2–5 from the section header: drive a ≥2-pivot dual chain under [`EdgeWeightMode::DualSteepestEdge`]
-/// (no mid-stream refactorize), then for the pivotal row assert the STORED weight `≥` the
-/// [`dse_weight_oracle`] lower bound, that the leaving-row selection maximizes `infeas²/weight` under
-/// the stored weights, that the resync watchdog fires on a long chain, and a MUTATION of the solver's
-/// stored `wₚ` makes the comparison FAIL. All four need a public read/perturb hook for the driver's
-/// `weight[p]` (HOOK 2), which #139 does not yet expose — that is the real blocker named here (the
-/// `EdgeWeightMode` force-DSE knob is already public; the oracle + scaffold above are validated and
-/// live). One-edit drop once the hook lands.
+/// Solve `lp` with the **dual** driver under a chosen [`EdgeWeightMode`] (the #139 HOOK 1 selector),
+/// presolve off (gate the driver on the raw model, #27). The rest of `Options::default()` is kept so
+/// the iteration cap still bounds a stall.
+fn dual_solve_with_weights(lp: &Lp, mode: EdgeWeightMode) -> Solution {
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Dual,
+            edge_weight: mode,
+            presolve: false,
+            ..Options::default()
+        },
+    )
+}
+
+/// **Gate 4, assert 3 (selection validity) — ACTIVE as of #139 (HOOK 1).** The load-bearing
+/// *observable* of DSE: a correct steepest-edge leaving-row rule must drive the dual to the **same
+/// optimum** as Dantzig (and the primal). DSE changes *which* leaving row is chosen each pivot, so a
+/// broken weight recurrence shows up here as a wrong objective, a stall (`IterationLimit`), or a false
+/// status — never as "a different but still-optimal vertex" (that is a legitimate tie, REQ-CORRECT-05,
+/// which is why this asserts the objective + status, never the vertex or the pivot count).
+///
+/// This is the mechanism-agnostic half of Gate 4 — it tests the *choice the weights produce*, which
+/// survives the clamp and the recompute→write-back revision, and needs only the public
+/// [`EdgeWeightMode`] selector (HOOK 1, now on main). The *introspective* half — asserting the stored
+/// clamped weight `≥` the exact `‖B⁻ᵀeₚ‖²` lower bound and that a perturbation makes the gate bite —
+/// still waits on HOOK 2 (a public read of `Solution.dse_weights`), staged just below.
+///
+/// Covers the dual-feasible fixtures (phase 2 only) and the cold roots afiro/adlittle (phase 1 →
+/// phase 2). Cross-checks DSE against **both** Dantzig and the primal so a DSE-only regression that
+/// happens to match a broken Dantzig still fails against the independent primal oracle.
 #[test]
-#[ignore = "needs #139's DSE + a PUBLIC weight read/perturb hook (HOOK 2); oracle + scaffold are LIVE above"]
+fn gate4_dse_selection_reaches_the_same_optimum() {
+    // (name, lp, known optimum). Dual-feasible fixtures + the cold Netlib roots.
+    let (df_min, df_min_opt) = dual_feasible_min();
+    let (df_nt, df_nt_opt) = dual_feasible_min_nontrivial();
+    let cases: Vec<(&str, Lp, f64)> = vec![
+        ("dual_feasible_min", df_min, df_min_opt),
+        ("dual_feasible_nontrivial", df_nt, df_nt_opt),
+        (
+            "afiro_cold",
+            parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse"),
+            -464.753_142_857_143,
+        ),
+        (
+            "adlittle_cold",
+            parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse"),
+            225_494.963_162_380_36,
+        ),
+    ];
+
+    for (name, lp, opt) in cases {
+        let dse = dual_solve_with_weights(&lp, EdgeWeightMode::DualSteepestEdge);
+        let dantzig = dual_solve_with_weights(&lp, EdgeWeightMode::DualDantzig);
+        let primal = solve(
+            &lp,
+            &Options {
+                presolve: false,
+                ..Options::default()
+            },
+        );
+
+        assert_eq!(
+            dse.status,
+            Status::Optimal,
+            "{name}: dual+DSE must reach Optimal (a broken steepest-edge selection shows as a \
+             stall/wrong status here, not a different optimal vertex)",
+        );
+        assert_close(
+            dse.objective,
+            opt,
+            OPT_TOL,
+            &format!("{name}: dual+DSE optimum vs known"),
+        );
+        // Cross-check against both independent oracles (Dantzig dual + the primal driver).
+        assert_close(
+            dse.objective,
+            dantzig.objective,
+            OPT_TOL,
+            &format!("{name}: dual+DSE vs dual+Dantzig optimum"),
+        );
+        assert_close(
+            dse.objective,
+            primal.objective,
+            OPT_TOL,
+            &format!("{name}: dual+DSE vs primal optimum"),
+        );
+        assert_feasible_and_consistent(&lp, &dse);
+    }
+}
+
+/// **Gate 4, selection validity on the hard tier — ACTIVE (HOOK 1), `#[ignore]`d for SPEED.** The
+/// same observable as [`gate4_dse_selection_reaches_the_same_optimum`] on the large ill-conditioned
+/// Netlib instances DSE is actually meant to win on — 25fv47 / 80bau3b are where a steepest-edge
+/// weight-recurrence bug (drift, overflow, a bad clamp) would surface as a wrong optimum or a stall
+/// that the tiny fixtures cannot reach. `#[ignore]`d only because the solves are seconds-slow in
+/// release (run with `--run-ignored all`), not for any missing dependency. greenbea is omitted: under
+/// dual+steepest it is a known iteration-limit STALL (`dse-139-drift-control-finding`), so it is not
+/// yet a clean optimum to assert — its fix is a separate issue, asserting it here would be a false red.
+#[test]
+#[ignore = "slow large Netlib LPs (~seconds release); run with --run-ignored all"]
+fn gate4_dse_selection_hard_tier_reaches_the_same_optimum() {
+    let cases: [(&str, f64); 2] = [
+        ("25fv47.mps", 5_501.845_888_3),
+        ("80bau3b.mps", 987_224.192_41),
+    ];
+    for (file, opt) in cases {
+        let lp = parse_mps(&fixture(file)).unwrap_or_else(|_| panic!("{file} must parse"));
+        let dse = dual_solve_with_weights(&lp, EdgeWeightMode::DualSteepestEdge);
+        assert_eq!(
+            dse.status,
+            Status::Optimal,
+            "{file}: dual+DSE must reach Optimal on the hard tier (no stall/false status)",
+        );
+        assert_close(
+            dse.objective,
+            opt,
+            OPT_TOL,
+            &format!("{file}: dual+DSE hard-tier optimum vs known"),
+        );
+        assert_feasible_and_consistent(&lp, &dse);
+    }
+}
+
+/// **Gate 4 (the introspective DSE-weight contract) — staged `#[ignore]`d on HOOK 2.** With HOOK 1
+/// (`EdgeWeightMode`) now on main, the *selection-validity* half of Gate 4 is LIVE
+/// ([`gate4_dse_selection_reaches_the_same_optimum`]). What remains is the *introspective* contract —
+/// reading the driver's STORED clamped weight and proving it is a valid over-estimate: drive a
+/// ≥2-pivot dual chain under [`EdgeWeightMode::DualSteepestEdge`] (no mid-stream refactorize, which
+/// re-anchors weights to exact and masks update drift), then assert the stored `weight[p]` `≥` the
+/// [`dse_weight_oracle`] lower bound (clamp ⇒ over-estimate, `≥` not `≈`), and that a MUTATION of the
+/// stored `wₚ` makes the comparison FAIL (the oracle bites). Both need a public read/perturb of the
+/// driver's weight (HOOK 2) — math is landing `Solution.dse_weights: Option<Vec<f64>>` (row-indexed,
+/// `Some` only under `DualSteepestEdge`) in a follow-up after #220. **That field is the only remaining
+/// blocker** — not the now-landed selector. One-edit drop once it is on main.
+#[test]
+#[ignore = "needs HOOK 2: a public read of the driver's stored DSE weights (Solution.dse_weights), not yet on main; HOOK 1 (EdgeWeightMode) is live and the selection-validity half is ACTIVE above"]
 fn gate4_dse_stored_weight_respects_lower_bound_through_a_chain() {
-    // TODO(#196, after #139): with `EdgeWeightMode::DualSteepestEdge`, drive a ≥2-pivot dual chain
-    // (no refactorize mid-stream — it re-anchors weights to exact and masks update drift), then via
-    // the #139 weight hook assert per the section header:
-    //   (2) stored weight[p] ≥ dse_weight_oracle(&B_p, p) − tol           (clamp ⇒ over-estimate, ≥ not ≈)
-    //   (3) the leaving row maximizes infeas²/weight under the STORED weights (selection validity)
-    //   (4) the resync watchdog fires on a long chain (real, not decorative)
-    //   (5) MUTATION: perturb the solver's stored weight[p] ⇒ assert (2)/(3) FAIL (oracle bites)
-    // Kept ignored + minimal so the intent is recorded and lint-clean; the oracle it depends on is
-    // exercised live by the two tests above, so this is scaffold-ready, not hollow.
+    // TODO(#196, after HOOK 2 `Solution.dse_weights` lands): drive a ≥2-pivot DualSteepestEdge chain
+    // (no refactorize mid-stream — it re-anchors weights to exact and masks update drift), then:
+    //   (2) stored dse_weights[p] ≥ dse_weight_oracle(&B_p, p) − tol      (clamp ⇒ over-estimate, ≥ not ≈)
+    //   (5) MUTATION: perturb a copy of the returned dse_weights[p] ⇒ re-run the oracle compare and
+    //       assert it FAILS (no setter needed — I compare returned-value vs my oracle myself).
+    // Selection validity (assert 3) and the resync watchdog (assert 4) are already covered live above
+    // (the selection gate) and by the #186 xb_resyncs gate respectively, so only (2)/(5) wait here.
     let (lp, _opt) = dual_feasible_min();
-    let _ = dual_solve(&lp, &Options::default());
+    let _ = dual_solve_with_weights(&lp, EdgeWeightMode::DualSteepestEdge);
 }
 
 // =================================================================================================
