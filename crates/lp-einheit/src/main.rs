@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -61,8 +61,8 @@
 //! stats.presolve.fixed_columns=79
 //! ```
 //!
-//! The `stats.presolve.*` keys are only emitted under `--presolve on` (off is the default, #17);
-//! they are absent otherwise. The `stats.eta_budget_refactorizes` value is the refactorize
+//! The `stats.presolve.*` keys are only emitted when presolve actually ran (on, or auto and
+//! model rows ≥ threshold); they are absent otherwise. The `stats.eta_budget_refactorizes` value is the refactorize
 //! frequency that Forrest–Tomlin reduces (it measures full from-scratch rebuilds forced by
 //! eta-budget exhaustion or a singular update). Use it as the FT before/after headline in
 //! benchmark studies.
@@ -72,6 +72,7 @@ use std::time::Instant;
 
 use lp_einheit::model::Lp;
 use lp_einheit::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
+use lp_einheit::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use lp_einheit::solution::{PhaseBreakdown, Solution, Status};
 use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 
@@ -82,7 +83,9 @@ fn main() -> ExitCode {
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut dual_phase1 = simplex::DualPhase1::CostShift;
     let mut dual_perturb = false;
-    let mut presolve = false; // default off (#17, #260) — net-negative on broad-9; matches Options::default
+    // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
+    // --presolve on|off override the gate; --presolve auto restores it explicitly.
+    let mut presolve = PresolveMode::Auto;
     // Measurement seam for #283: select the longer aggregator / free-column equality substitution
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
     // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
@@ -161,14 +164,15 @@ fn main() -> ExitCode {
             "--dual-perturb" => dual_perturb = true,
             "--presolve" => {
                 let Some(value) = args.next() else {
-                    eprintln!("lp-einheit: --presolve needs a value (on|off)");
+                    eprintln!("lp-einheit: --presolve needs a value (on|off|auto)");
                     return ExitCode::FAILURE;
                 };
                 presolve = match value.as_str() {
-                    "on" => true,
-                    "off" => false,
+                    "on" => PresolveMode::On,
+                    "off" => PresolveMode::Off,
+                    "auto" => PresolveMode::Auto,
                     other => {
-                        eprintln!("lp-einheit: unknown presolve '{other}' (want on|off)");
+                        eprintln!("lp-einheit: unknown presolve '{other}' (want on|off|auto)");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -235,7 +239,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -295,6 +299,13 @@ fn main() -> ExitCode {
         }
     };
 
+    // Resolve the PresolveMode to a concrete on/off decision for this model. `Auto` gates on rows.
+    let presolve_enabled = match presolve {
+        PresolveMode::Off => false,
+        PresolveMode::On => true,
+        PresolveMode::Auto => lp.num_rows() >= PRESOLVE_AUTO_ROWS_THRESHOLD,
+    };
+
     // When --stats is on and presolve is enabled, run presolve explicitly so we can capture the
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
@@ -304,7 +315,7 @@ fn main() -> ExitCode {
     } else {
         DefaultPresolve::default()
     };
-    let (sol, presolve_stats) = if presolve {
+    let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).

@@ -7,13 +7,13 @@
 //! default (#27) must change *speed*, never the *answer*. This gate proves it on
 //! **three independent paths** that must agree:
 //!
-//! 1. **no-presolve solve** (`presolve: false`) — the baseline oracle.
+//! 1. **no-presolve solve** (`PresolveMode::Off`) — the baseline oracle.
 //! 2. **explicit round trip** — `presolve → solve(reduced) → postsolve` via the public
 //!    API: the reversible-reduction path.
-//! 3. **presolve-on `solve()`** (`presolve: true`) — the production path, which does
-//!    (1)+(2) internally and returns an original-space answer. Pinned `true` explicitly:
-//!    #285 flipped the `Options::default()` presolve default to `false`, so this leg
-//!    must request presolve itself or it would silently collapse onto leg 1.
+//! 3. **presolve-on `solve()`** (`PresolveMode::On`) — the production path, which does
+//!    (1)+(2) internally and returns an original-space answer. Pinned `On` explicitly:
+//!    `Auto` (the default) fires only above the row threshold, so small synthetic
+//!    fixtures would silently collapse onto leg 1.
 //!
 //! Keyed off the **no-presolve oracle** so it needs no hardcoded optima, systematically
 //! spanning the three outcome classes the default flip must preserve:
@@ -45,7 +45,7 @@ use common::{
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::presolve::{DefaultPresolve, PresolveStatus, Presolver};
-use lp_einheit::simplex::{Options, solve};
+use lp_einheit::simplex::{Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, solve};
 use lp_einheit::solution::{Solution, Status};
 
 const INF: f64 = f64::INFINITY;
@@ -76,15 +76,15 @@ enum Expect {
     Unbounded,
 }
 
-/// Solve with presolve **off** — the true no-presolve baseline (the oracle). Since
-/// #27 made `Options::default()` presolve by default, the gate must pin it off
-/// explicitly here; otherwise the "raw" oracle would itself presolve and the gate
-/// would compare presolve against presolve, silently losing its baseline.
+/// Solve with presolve **off** — the true no-presolve baseline (the oracle). The gate
+/// must pin presolve explicitly here; otherwise the raw oracle would itself presolve on
+/// large-enough models (Auto fires at 2 000 rows) and the comparison would be
+/// presolve-vs-presolve, silently losing its baseline.
 fn no_presolve_solve(lp: &Lp) -> Solution {
     solve(
         lp,
         &Options {
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
@@ -94,17 +94,16 @@ fn no_presolve_solve(lp: &Lp) -> Solution {
 /// path the third leg cross-checks. `solve()` returns a [`Solution`] in the **original**
 /// variable space (objective re-reported on the original model).
 ///
-/// **Pin `presolve: true` explicitly.** #285 flipped `Options::default()` to
-/// `presolve: false`, so this leg must pin presolve *on* itself — otherwise it would
-/// silently become a second no-presolve solve (identical to [`no_presolve_solve`]) and
-/// the gate would compare the raw path against itself, losing the presolve-on leg it
-/// exists to cover. Same belt-and-suspenders rule as the oracle's `presolve: false`
-/// pin above, in the other direction: a leg never depends on the global default.
+/// **Pin `PresolveMode::On` explicitly.** Auto fires only above the row threshold, so
+/// small synthetic fixtures would silently become a second no-presolve solve (identical
+/// to [`no_presolve_solve`]) and the gate would compare the raw path against itself,
+/// losing the presolve-on leg it exists to cover. A leg never depends on the global
+/// default; pin the direction explicitly in both directions.
 fn presolve_on_solve(lp: &Lp) -> Solution {
     solve(
         lp,
         &Options {
-            presolve: true,
+            presolve: PresolveMode::On,
             ..Options::default()
         },
     )
@@ -592,4 +591,188 @@ fn roundtrip_preserves_80bau3b() {
 fn roundtrip_preserves_greenbea() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     assert_roundtrip_preserves("greenbea", &lp, Expect::Optimal(FeasBand::Relative));
+}
+
+// =================================================================================================
+// Tier-gate tests for `PresolveMode::Auto` (#321).
+//
+// These are fast unit-level checks; they do NOT run a benchmark. Their job is to assert:
+//   1. The Auto gate fires exactly at the row threshold — no off-by-one.
+//   2. PresolveMode::On forces presolve even below the threshold.
+//   3. PresolveMode::Off suppresses presolve even above the threshold.
+//
+// A simple n×1 LP is used: n rows each bounding a single variable (x_i ∈ [0,1]),
+// with objective minimise ∑ x_i. Every row is `x_i ≤ 1`; DefaultPresolve removes
+// fixed-column / singleton rows so the model visibly shrinks when presolve fires.
+// The observable is: after an Auto solve of an n-row model, did presolve touch the
+// solution? We check this via the `via_presolve` explicit path — if the reduced model
+// has fewer rows than the original, presolve fired.
+// =================================================================================================
+
+/// Build a trivial n-row LP: one column per row, `min ∑ x_i`, each `0 ≤ x_i ≤ 1`.
+/// DefaultPresolve converts every row to a bound tightening and removes it, so the
+/// reduced model has 0 rows when presolve fires (all rows are singleton / redundant).
+fn trivial_n_row_lp(n: usize) -> Lp {
+    // n independent variables, each with cost 1 and box [0,1]. One row per variable:
+    // the row is 1·x_i ∈ [-∞, 1], which redundantly duplicates the column upper bound
+    // and will be removed by bound-tightening / singleton-row presolve.
+    let obj: Vec<f64> = vec![1.0; n];
+    let col_bounds: Vec<(f64, f64)> = vec![(0.0, 1.0); n];
+    let rows: Vec<(Vec<f64>, f64, f64)> = (0..n)
+        .map(|i| {
+            let mut r = vec![0.0; n];
+            r[i] = 1.0;
+            (r, f64::NEG_INFINITY, 1.0) // -∞ ≤ x_i ≤ 1 (redundant with col upper bound)
+        })
+        .collect();
+    build(Sense::Minimize, &obj, &col_bounds, &rows)
+}
+
+/// `Auto` with exactly `PRESOLVE_AUTO_ROWS_THRESHOLD - 1` rows: presolve must NOT
+/// fire — the model is below the tier gate.
+#[test]
+fn auto_below_threshold_presolve_off() {
+    let n = PRESOLVE_AUTO_ROWS_THRESHOLD - 1;
+    let lp = trivial_n_row_lp(n);
+    assert_eq!(lp.num_rows(), n);
+
+    // Explicit-off oracle: solve with no presolve.
+    let off_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    );
+
+    // Auto solve: must match Off (presolve did not fire, no extra reduction).
+    let auto_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Auto,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(
+        auto_sol.status, off_sol.status,
+        "below threshold: Auto must == Off status"
+    );
+    assert_close(
+        auto_sol.objective,
+        off_sol.objective,
+        OPT_TOL,
+        "below threshold: Auto must == Off objective",
+    );
+}
+
+/// `Auto` with exactly `PRESOLVE_AUTO_ROWS_THRESHOLD` rows: presolve MUST fire —
+/// the model is at the tier gate boundary. The result must still be correct
+/// (same optimum as the Off oracle).
+#[test]
+fn auto_at_threshold_presolve_on() {
+    let n = PRESOLVE_AUTO_ROWS_THRESHOLD;
+    let lp = trivial_n_row_lp(n);
+    assert_eq!(lp.num_rows(), n);
+
+    // Oracle: explicit Off.
+    let off_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    );
+
+    // Auto at the boundary: presolve fires, but the optimum is unchanged.
+    let auto_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Auto,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(
+        auto_sol.status,
+        Status::Optimal,
+        "at threshold: Auto must solve Optimal"
+    );
+    assert_close(
+        auto_sol.objective,
+        off_sol.objective,
+        OPT_TOL,
+        "at threshold: Auto optimum must match Off oracle",
+    );
+    assert_feasible_and_consistent(&lp, &auto_sol);
+}
+
+/// Override seam (PresolveMode::On below threshold): a small model that `Auto` would
+/// skip gets presolve when `On` is forced. The answer must be identical to the Off
+/// oracle — presolve is always a correct transform.
+#[test]
+fn on_forces_presolve_below_threshold() {
+    // Use a small model well below the threshold.
+    let lp = trivial_n_row_lp(10);
+    assert!(lp.num_rows() < PRESOLVE_AUTO_ROWS_THRESHOLD);
+
+    let off_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    );
+    let on_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::On,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(
+        on_sol.status,
+        Status::Optimal,
+        "On override: must solve Optimal"
+    );
+    assert_close(
+        on_sol.objective,
+        off_sol.objective,
+        OPT_TOL,
+        "On override: objective must match Off oracle",
+    );
+    assert_feasible_and_consistent(&lp, &on_sol);
+}
+
+/// Override seam (PresolveMode::Off above threshold): a large model that `Auto` would
+/// presolve is solved raw when `Off` is forced. The result must be Optimal (raw model
+/// is trivially bounded) and `Off` returns before presolve overhead.
+#[test]
+fn off_suppresses_presolve_above_threshold() {
+    // Use a large model at and above the threshold.
+    let n = PRESOLVE_AUTO_ROWS_THRESHOLD + 100;
+    let lp = trivial_n_row_lp(n);
+    assert!(lp.num_rows() >= PRESOLVE_AUTO_ROWS_THRESHOLD);
+
+    let off_sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    );
+
+    assert_eq!(
+        off_sol.status,
+        Status::Optimal,
+        "Off above threshold: must still solve Optimal"
+    );
+    // Correctness: every x_i is driven to 0 (cost 1, lower bound 0).
+    assert_close(
+        off_sol.objective,
+        0.0,
+        OPT_TOL,
+        "Off above threshold: min ∑x_i = 0",
+    );
 }

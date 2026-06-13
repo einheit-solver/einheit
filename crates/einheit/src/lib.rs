@@ -88,14 +88,14 @@
 //! ## Options
 //!
 //! [`lp::simplex::Options`] controls tolerances, the iteration cap, driver choice (primal / dual),
-//! and presolve. The defaults match HiGHS/SCIP tolerances (`1e-7`) and enable presolve:
+//! and presolve. The defaults match HiGHS/SCIP tolerances (`1e-7`) and use tier-gated presolve:
 //!
 //! ```
-//! use einheit::lp::simplex::{Driver, Options};
+//! use einheit::lp::simplex::{Driver, Options, PresolveMode};
 //!
 //! let opts = Options {
-//!     driver:   Driver::Dual, // use the dual simplex
-//!     presolve: false,        // solve the raw model (A/B benchmarking, escape hatch)
+//!     driver:   Driver::Dual,          // use the dual simplex
+//!     presolve: PresolveMode::Off,     // solve the raw model (A/B benchmarking, escape hatch)
 //!     ..Default::default()
 //! };
 //! ```

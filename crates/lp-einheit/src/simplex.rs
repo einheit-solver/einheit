@@ -187,6 +187,35 @@ pub enum DualPhase1 {
     BoundFlip,
 }
 
+/// Row threshold for [`PresolveMode::Auto`]: presolve runs when the model has at least this
+/// many rows. Calibrated against the broad-9 (#321): the confirmed non-regressing instances are
+/// `greenbea` (2 392 rows, 1.53× win) and `80bau3b` (2 262 rows, 0.97× neutral) — both above
+/// this line. All medium-tier losses (degen3 1 503, ganges 1 309, sctap2 1 090, ship08l 778) and
+/// the remaining hard instance (25fv47 821) fall below it. `25fv47` is a 1.37× win at this build
+/// but excluded conservatively — the threshold can be lowered later once degen3/ganges regressions
+/// close via stronger reductions (#224). Revisit when the reduction set changes materially.
+pub const PRESOLVE_AUTO_ROWS_THRESHOLD: usize = 2_000;
+
+/// Whether and how to run [`DefaultPresolve`] before a solve.
+///
+/// Selected on [`Options::presolve`]; the default is [`Auto`](PresolveMode::Auto).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresolveMode {
+    /// Never presolve. The escape hatch for benchmarking / correctness gating on the raw model
+    /// and the historical #17/#260 default (now superseded by [`Auto`](PresolveMode::Auto)).
+    Off,
+    /// Always presolve, unconditionally. Use for A/B benchmarking or when you know the model is
+    /// large and highly reducible.
+    On,
+    /// **Default.** Presolve only when the model's row count ≥ [`PRESOLVE_AUTO_ROWS_THRESHOLD`]
+    /// (#321). Post-#304 measurements show presolve is a genuine win on the large hard-tier
+    /// instances (greenbea 1.53×, 80bau3b 0.97×) but net-negative on the medium tier (0.89×)
+    /// because pass-cost overhead exceeds the reduction saving on smaller models; the row gate
+    /// captures the former without paying overhead on the latter.
+    #[default]
+    Auto,
+}
+
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
 /// (`wiki/requirements/correctness.md`) and are documented where chosen.
 #[derive(Debug, Clone)]
@@ -230,18 +259,21 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
-    /// Run [`DefaultPresolve`] before the solve and postsolve the result (#27). **Default `false`**
-    /// (#17, #260) — measured net-negative on the broad-9: `DefaultPresolve` is a *stable per-instance
-    /// loss* on `ganges` (0.60×/0.67× wall) and `degen3` (0.88×), and its broad-9 SGM advantage
-    /// (off/on 1.13×) is **greenbea-carried** (0.976× without it), failing the no-regression rule.
-    /// Our reduction set is a subset of HiGHS's — the missing lever is the aggregator / free-column
-    /// substitution cluster (rules 12/8), and even with it the per-pivot LU fill (not pivot count)
-    /// keeps presolve net-negative until the factorization is faster (#258). A good default must be
-    /// net-positive ([[opinionated-good-defaults]]); this one is not yet, so it is opt-in.
-    /// Set `true` to presolve (the reduced model is solved and its primal point lifted back to the
-    /// original space, so the returned [`Solution`] is always in original coordinates). Only the
-    /// default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
-    pub presolve: bool,
+    /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
+    ///
+    /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
+    ///   escape hatch for benchmarking / correctness gating on the raw model).
+    /// - [`PresolveMode::On`] — always presolve, unconditionally (opt-in lever; use for A/B
+    ///   benchmarking or when you know the model is large enough to benefit).
+    /// - [`PresolveMode::Auto`] — **the compiled default** (#321): presolve only when the model's
+    ///   row count ≥ [`PRESOLVE_AUTO_ROWS_THRESHOLD`] (2 000). This is the tier-gated heuristic:
+    ///   post-#304 measurements show presolve is a genuine win on large instances (greenbea 1.53×,
+    ///   80bau3b 0.97×, both ≥ 2 000 rows) but net-negative on the medium tier (0.89×); the row
+    ///   gate admits only the confirmed non-regressing instances, with no false fires on the medium
+    ///   losers (degen3 1 503, ganges 1 309, ship08l 778 rows). Override with `Off` or `On`.
+    ///
+    /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
+    pub presolve: PresolveMode,
 }
 
 impl Default for Options {
@@ -257,7 +289,7 @@ impl Default for Options {
             dual_phase1: DualPhase1::default(),
             dual_perturb: false,
             dual_bland_iters: None,
-            presolve: false,
+            presolve: PresolveMode::Auto,
         }
     }
 }
@@ -273,7 +305,12 @@ impl Default for Options {
 /// badly-scaled instances and is not unconditionally a win; see [`crate::scaling`].
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
-    solve_with_presolve(lp, opts.presolve, |model| {
+    let enabled = match opts.presolve {
+        PresolveMode::Off => false,
+        PresolveMode::On => true,
+        PresolveMode::Auto => lp.num_rows() >= PRESOLVE_AUTO_ROWS_THRESHOLD,
+    };
+    solve_with_presolve(lp, enabled, |model| {
         solve_with(model, opts, SparseLu::new(model.num_rows()))
     })
 }

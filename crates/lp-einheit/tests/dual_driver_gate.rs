@@ -63,7 +63,7 @@ use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::simplex::{
-    Driver, DualPhase1, EdgeWeightMode, Options, farkas_ray_is_valid, solve,
+    Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
 };
 use lp_einheit::solution::{Solution, Status};
 
@@ -89,7 +89,7 @@ fn dual_solve(lp: &Lp, opts: &Options) -> Solution {
         lp,
         &Options {
             driver: Driver::Dual,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..opts.clone()
         },
     )
@@ -812,7 +812,7 @@ fn dual_solve_with_weights(lp: &Lp, mode: EdgeWeightMode) -> Solution {
         &Options {
             driver: Driver::Dual,
             edge_weight: mode,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
@@ -860,7 +860,7 @@ fn gate4_dse_selection_reaches_the_same_optimum() {
         let primal = solve(
             &lp,
             &Options {
-                presolve: false,
+                presolve: PresolveMode::Off,
                 ..Options::default()
             },
         );
@@ -1334,7 +1334,7 @@ fn gate5a_taboo_does_not_break_already_converging_greenbea() {
         &Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     );
@@ -1433,7 +1433,7 @@ fn gate5b_taboo_breaks_the_degen3_dual_cycle() {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_phase1: DualPhase1::CostShift,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     );

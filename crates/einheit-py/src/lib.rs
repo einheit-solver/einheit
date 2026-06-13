@@ -16,7 +16,7 @@ use einheit::lp::builder::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef
 use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
-use einheit::lp::simplex::{Driver, EdgeWeightMode, Options, solve as rust_solve};
+use einheit::lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve as rust_solve};
 use einheit::lp::solution::Status;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -328,7 +328,8 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 ///
 /// - `max_iters` — cap simplex iterations; returns `"iteration_limit"` when hit.
 /// - `driver` — `"primal"` (the Rust default) or `"dual"`.
-/// - `presolve` — `True` / `False`; the Rust default is whatever `Options::default` sets.
+/// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) uses
+///   the tier-gated `Auto` heuristic (presolve on for models with ≥ 2 000 rows).
 /// - `edge_weight` — `"dantzig"` (the Rust default) or `"steepest"`.
 ///
 /// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
@@ -359,7 +360,11 @@ fn solve(
         };
     }
     if let Some(p) = presolve {
-        opts.presolve = p;
+        opts.presolve = if p {
+            PresolveMode::On
+        } else {
+            PresolveMode::Off
+        };
     }
     if let Some(ew) = edge_weight {
         opts.edge_weight = match ew {

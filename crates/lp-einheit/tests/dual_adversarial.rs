@@ -22,10 +22,11 @@
 //! robust to nondeterminism, never an iteration *equality*.
 //!
 //! **Presolve pin.** These tests gate the DRIVER on the raw model, so the `primal`/
-//! `dual` helpers below pin `presolve: false`. #27 made `Options::default()` presolve
-//! by default; its bound-tightening would otherwise reduce some fixtures before the
-//! dual runs (e.g. proving an infeasible box directly) — shadowing the very path under
-//! test, exactly as it broke the existing dual gates (see [[presolve-engine]]).
+//! `dual` helpers below pin `presolve: PresolveMode::Off`. #27 made `Options::default()`
+//! presolve by default (#321 changed it to `Auto`); its bound-tightening would otherwise
+//! reduce some fixtures before the dual runs (e.g. proving an infeasible box directly)
+//! — shadowing the very path under test, exactly as it broke the existing dual gates
+//! (see [[presolve-engine]]).
 
 mod common;
 
@@ -34,7 +35,7 @@ use common::{
     assert_feasible_and_consistent_rel,
 };
 use lp_einheit::model::{Lp, Sense};
-use lp_einheit::simplex::{Driver, Options, solve};
+use lp_einheit::simplex::{Driver, Options, PresolveMode, solve};
 use lp_einheit::solution::{Solution, Status};
 
 const INF: f64 = f64::INFINITY;
@@ -88,15 +89,15 @@ fn build(
 /// Solve `lp` with the **primal** driver (the oracle), presolve pinned off and the
 /// stall cap applied so a divergence shows as a wrong/limit status, not a hang.
 ///
-/// `presolve: false` gates the DRIVER on the raw model: #27 made `Options::default()`
-/// presolve, which would reduce some fixtures before the driver runs (see the module
-/// note) — shadowing the very path under test.
+/// `PresolveMode::Off` gates the DRIVER on the raw model: `Auto` (the default) fires
+/// above the row threshold, which would reduce some fixtures before the driver runs
+/// (see the module note) — shadowing the very path under test.
 fn primal(lp: &Lp) -> Solution {
     solve(
         lp,
         &Options {
             driver: Driver::Primal,
-            presolve: false,
+            presolve: PresolveMode::Off,
             max_iters: STALL_CAP,
             ..Options::default()
         },
@@ -111,7 +112,7 @@ fn dual(lp: &Lp) -> Solution {
         lp,
         &Options {
             driver: Driver::Dual,
-            presolve: false,
+            presolve: PresolveMode::Off,
             max_iters: STALL_CAP,
             ..Options::default()
         },

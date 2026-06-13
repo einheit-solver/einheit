@@ -11,7 +11,7 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
+use lp_einheit::simplex::{Driver, Options, PresolveMode, farkas_ray_is_valid, solve};
 use lp_einheit::solution::Status;
 
 /// Solve `lp` with the dual driver (cold root ⇒ dual phase 1 runs).
@@ -24,7 +24,7 @@ fn dual(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
         lp,
         &Options {
             driver: Driver::Dual,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
@@ -222,7 +222,7 @@ fn dual_bf(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
         &Options {
             driver: Driver::Dual,
             dual_phase1: DualPhase1::BoundFlip,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
@@ -346,7 +346,7 @@ fn dual_perturb(lp: &lp_einheit::model::Lp) -> lp_einheit::Solution {
         &Options {
             driver: Driver::Dual,
             dual_perturb: true,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )

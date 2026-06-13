@@ -15,7 +15,7 @@ use common::{
 };
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::simplex::{Driver, Options, farkas_ray_is_valid, solve};
+use lp_einheit::simplex::{Driver, Options, PresolveMode, farkas_ray_is_valid, solve};
 use lp_einheit::solution::Status;
 
 const INF: f64 = f64::INFINITY;
@@ -71,7 +71,7 @@ fn dual(lp: &Lp) -> lp_einheit::Solution {
         lp,
         &Options {
             driver: Driver::Dual,
-            presolve: false,
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
