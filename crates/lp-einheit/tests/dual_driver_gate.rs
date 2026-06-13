@@ -63,7 +63,7 @@ use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::simplex::{
-    Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
+    Driver, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
 };
 use lp_einheit::solution::{Solution, Status};
 
@@ -1291,205 +1291,179 @@ fn gate267_greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
 // Gate 5 (#343) — visited-basis taboo: the DETERMINISTIC dual anti-cycling backstop.
 //
 // The third HiGHS dual anti-cycling layer (source trace:
-// `wiki/experiments/2026-06-12-highs-visited-basis-taboo-cycling-trace.md`, #344). Cost perturbation
-// (#223, proactive) and EXPAND (#29, reactive) *prevent/resist* a cycle; the visited-basis taboo
-// *detects* one that forms anyway — a basis hashed as already-seen on two SUCCESSIVE iterations is a
-// live cycle, so the offending leaving row is masked out of the next CHUZR and a refactorize-escape
-// is forced. It is the layer that keeps a degenerate dual solve from STORMING to `max_iters` when the
-// first two layers both miss (the headline-negative + the #342 swap-storm).
+// `wiki/experiments/2026-06-12-highs-visited-basis-taboo-cycling-trace.md`, #344): a basis-set hash
+// detector + taboo-row mask. When a prospective basis hashes as already-seen on two SUCCESSIVE
+// iterations (a live cycle), the offending leaving row is masked out of the next CHUZR and a
+// refactorize-escape is forced. It composes with — does not replace — #223 cost perturbation and #29
+// EXPAND. The mechanism surfaces a `Solution::dual_cycle_breaks` counter (how many live cycles it
+// detected and broke); `--stats: stats.dual_cycle_breaks=`.
 //
-// THE DISCRIMINATING INSTANCE IS degen3, NOT greenbea. Measured on `main` @ 0dcccd3 (release,
-// presolve off):
-//   * degen3 plain dual (Dantzig)  → IterationLimit (storms; the cycle the taboo must break).
-//   * greenbea plain dual (Dantzig) → Optimal @ 24342  (already converges via #340 perturbation).
-//   * greenbea dual + DSE (steepest)→ Optimal @ 27788  (likewise).
-// So greenbea can only prove NON-REGRESSION (the taboo must not break an already-converging solve);
-// degen3 is the only committed instance that proves the taboo BREAKS A REAL CYCLE. degen3 is now a
-// committed fixture (856 KB, smaller than greenbea/80bau3b which already are) so this gate is
-// hermetic — no gitignored bench path. Its published optimum is −987.294 (HiGHS/SCIP/our primal all
-// agree; our PRIMAL driver solves it to that value today — the cross-check oracle).
+// WHAT THE TABOO DOES AND DOES NOT DO — corrected by math's #343 measurement
+// (`wiki/experiments/2026-06-13-visited-basis-taboo-343-degen3-is-a-stall.md`). The earlier draft of
+// this gate assumed degen3-plain-dual STORMS on a basis-revisit *cycle* the taboo would break. That
+// was WRONG: math's `DBG_REVISIT` trace shows degen3-plain-dual is a degenerate **STALL**, not a
+// cycle — it visits 28 000+ DISTINCT bases before Bland even engages, with ZERO exact basis repeats
+// in the pre-Bland storm. A basis-revisit detector can only fire on an exact repeat, so it strictly
+// shortens the doomed run (200 000 → 112 558 iters) but does NOT make degen3-plain-dual converge — it
+// stays `IterationLimit`. The lever for degen3-plain-dual is DSE / BFRT (iteration efficiency), NOT
+// anti-cycling. So the literal "plain dual on degen3 reaches Optimal" acceptance is **unreachable by
+// this mechanism** and is deliberately NOT asserted here.
 //
-// Per REQ-CORRECT-05 these gates assert STATUS + OBJECTIVE only, never iteration counts or ordering
-// (the taboo changes the pivot path; an iter-count assertion would be a false failure). "Did not hit
-// the cap" is read off `status != IterationLimit`, which is the acceptance criterion, not a timing.
+// What the gate proves instead (math's spec):
+//   * Gate 5a — INERT ON THE SHIPPING CONFIG (load-bearing). Under dual+DSE — the config we ship —
+//     the taboo NEVER fires: math measured `dual_cycle_breaks == 0` bit-identical to `main` on all of
+//     broad-9 (degen3 Optimal @ 9298, greenbea Optimal @ 27788, etc.). A detector that spuriously
+//     masked a non-cycling row would perturb or stall one of these; pinning `dual_cycle_breaks == 0`
+//     AND the published optimum is the tight, cheap "zero behavioural change where it matters" gate.
+//   * Gate 5b — NEVER A FALSE TERMINATION. The taboo only fires when an ALTERNATIVE infeasible row
+//     exists (so it can never mask the last infeasible row into a false `Infeasible`/cap). A solve
+//     that is Optimal without the taboo must stay Optimal at the same objective with it.
+//   * Gate 5c — FIRES WHEN IT SHOULD (the proof the mechanism is live, not dead code). On a small
+//     degenerate dual fixture engineered so Bland drives a short basis-revisit cycle,
+//     `dual_cycle_breaks >= 1` AND the solve still reaches the known optimum.
+//
+// Per REQ-CORRECT-05 these gates assert STATUS + OBJECTIVE + the cycle-break COUNTER, never iteration
+// counts or ordering (the taboo changes the pivot path; an iter-count assertion would be a false
+// failure). `dual_cycle_breaks` is a count of events, not a timing, so it is a legitimate observable.
+//
+// COMPILE DEPENDENCY: these gates read `Solution::dual_cycle_breaks`, which lands with the #343 taboo
+// (PR #357). This file does not compile against a `main` without that field — it is a fast-follow that
+// lands WITH or immediately AFTER #357.
 // =================================================================================================
 
 /// degen3's published optimum (Netlib): −987.294. Confirmed by HiGHS 1.14, SCIP 10, and our own
-/// primal driver (`benchmarks/results/medium-20260610-215330.jsonl`). Used both as the dual gate's
+/// primal driver (`benchmarks/results/medium-20260610-215330.jsonl`). Used both as the dual+DSE gate's
 /// target and, via the primal solve, as the live oracle that the fixture is sound and solvable.
 const DEGEN3_OPTIMUM: f64 = -987.294;
 
-/// **Gate 5a (#343) — the taboo must not break an already-converging solve (NON-REGRESSION).** On
-/// greenbea both plain dual (Dantzig) and dual+DSE already reach Optimal on `main` (via #340 cost
-/// perturbation) — the visited-basis taboo never *needs* to fire here. This gate pins that the taboo,
-/// once landed, leaves those solves at the SAME published optimum: a detector that spuriously masks a
-/// non-cycling row (a too-eager revisit test) would perturb or stall a healthy solve, and that shows
-/// up here as a wrong objective or a lost Optimal. Status + objective only (REQ-CORRECT-05).
-///
-/// This runs today and stays green across the #343 merge — it is the safety rail on the new code, not
-/// the proof it works (that is Gate 5b on degen3).
+/// greenbea's published optimum (Netlib): −72 555 248.130. Shared with Gate 3c.
+const GREENBEA_OPT_G5: f64 = -72_555_248.130;
+
+/// **Gate 5a (#343) — the taboo is INERT on the shipping dual+DSE config (the load-bearing gate).**
+/// dual+DSE is what we ship, and on it the #223 perturbation (default-on-under-DSE, #334/#340) already
+/// prevents the cycle, so the visited-basis taboo must never fire: math measured `dual_cycle_breaks ==
+/// 0` and bit-identical iters to `main` on all of broad-9. This gate pins that **zero-behavioural-
+/// change** invariant on the two committed dual fixtures — degen3 (the degenerate stress case, Optimal
+/// @ 9298) and greenbea (Optimal @ 27788): each must reach its published optimum AND report
+/// `dual_cycle_breaks == 0`. A too-eager detector that masked a non-cycling row would either move the
+/// objective, lose Optimal, or trip the counter — all caught here. Status + objective + counter only
+/// (REQ-CORRECT-05).
 #[test]
-#[ignore = "slow large Netlib LP (greenbea dual + DSE, ~25s release build+solve); run with \
+#[ignore = "slow large Netlib LPs (degen3 + greenbea dual+DSE, ~30s release build+solve); run with \
             --run-ignored. SPEED gate, not a missing dependency (#343)."]
-fn gate5a_taboo_does_not_break_already_converging_greenbea() {
-    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
-    let band = 1e-6 * (1.0 + (-72_555_248.130_f64).abs());
+fn gate5a_taboo_is_inert_on_the_dse_shipping_config() {
+    for &(file, opt) in &[
+        ("degen3.mps", DEGEN3_OPTIMUM),
+        ("greenbea.mps", GREENBEA_OPT_G5),
+    ] {
+        let lp = parse_mps(&fixture(file)).unwrap_or_else(|_| panic!("{file} must parse"));
+        let band = 1e-6 * (1.0 + opt.abs());
 
-    // Plain dual (Dantzig) — Optimal @ 24342 on main; the taboo must keep it Optimal at the optimum.
-    let dantzig = dual_solve(&lp, &Options::default());
-    assert_eq!(
-        dantzig.status,
-        Status::Optimal,
-        "greenbea plain dual must stay Optimal with the visited-basis taboo active (#343 \
-         non-regression): a spurious taboo mask must never stall a converging solve. Got {:?}.",
-        dantzig.status,
-    );
-    assert!(
-        (dantzig.objective - (-72_555_248.130)).abs() <= band,
-        "greenbea plain dual optimum {} vs published −72555248.130 (band {band:e}) — the taboo must \
-         not move the answer",
-        dantzig.objective,
-    );
-    assert_feasible_and_consistent_rel(&lp, &dantzig);
-
-    // Dual + DSE (steepest) — Optimal @ 27788 on main; same non-regression under the heavier pricer.
-    let dse = solve(
-        &lp,
-        &Options {
-            driver: Driver::Dual,
-            edge_weight: EdgeWeightMode::DualSteepestEdge,
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    assert_eq!(
-        dse.status,
-        Status::Optimal,
-        "greenbea dual+DSE must stay Optimal with the visited-basis taboo active (#343 \
-         non-regression). Got {:?}.",
-        dse.status,
-    );
-    assert!(
-        (dse.objective - (-72_555_248.130)).abs() <= band,
-        "greenbea dual+DSE optimum {} vs published −72555248.130 (band {band:e})",
-        dse.objective,
-    );
-    assert_feasible_and_consistent_rel(&lp, &dse);
+        let dse = solve(
+            &lp,
+            &Options {
+                driver: Driver::Dual,
+                edge_weight: EdgeWeightMode::DualSteepestEdge,
+                presolve: PresolveMode::Off,
+                ..Options::default()
+            },
+        );
+        assert_eq!(
+            dse.status,
+            Status::Optimal,
+            "{file} dual+DSE must stay Optimal with the visited-basis taboo active (#343 inert): the \
+             taboo must not disturb the shipping config. Got {:?}.",
+            dse.status,
+        );
+        assert!(
+            (dse.objective - opt).abs() <= band,
+            "{file} dual+DSE optimum {} vs published {opt} (band {band:e}) — the taboo must not move \
+             the answer on the shipping config",
+            dse.objective,
+        );
+        assert_feasible_and_consistent_rel(&lp, &dse);
+        // The load-bearing invariant: the taboo NEVER fires under DSE (perturbation already prevents
+        // the cycle). A non-zero count here means the detector engaged on a converging solve — a
+        // too-eager revisit test — exactly the spurious-mask regression this gate owns.
+        assert_eq!(
+            dse.dual_cycle_breaks, 0,
+            "{file} dual+DSE tripped the visited-basis taboo {} time(s) (#343): it must be INERT on \
+             the shipping config (#223 perturbation already prevents the cycle). A non-zero count is \
+             a spurious mask on a converging solve.",
+            dse.dual_cycle_breaks,
+        );
+    }
 }
 
-/// **Gate 5b (#343) — the taboo BREAKS a real dual cycle on degen3 (the load-bearing proof).** This
-/// is the discriminating gate: degen3 under the dual driver STORMS to the iteration cap on `main`
-/// today (`IterationLimit`, measured @ 20000 — a degenerate dual cycle that #223 perturbation + EXPAND
-/// fail to prevent), while our PRIMAL driver solves it cleanly to −987.294. The visited-basis taboo
-/// (#343) is the deterministic backstop that must make the dual reach that SAME optimum without
-/// hitting the cap — the acceptance criterion is exactly `status == Optimal` (≡ `!= IterationLimit`)
-/// at the published objective, for BOTH plain dual (Dantzig) AND dual+DSE.
-///
-/// STAGING. This is **RED on `main` until #343 lands** — by design, like the FT/EXPAND gates that
-/// shipped ahead of their feature. It carries `#[ignore]`, so the default `cargo nextest run` does
-/// not fail on it; the `--run-ignored` lane turns it GREEN the moment the taboo merges. The
-/// PRIMAL-driver cross-check below runs unconditionally and is green today, anchoring the fixture +
-/// the target value so the dual assertion is never vacuous (a wrong DEGEN3_OPTIMUM would fail there
-/// first).
-///
-/// We assert status + objective + feasibility, never the pivot count (REQ-CORRECT-05): the taboo
-/// changes the path, so an iteration assertion would be a false failure.
+/// **Gate 5b (#343) — the taboo NEVER manufactures a false termination.** The taboo masks a row only
+/// when an *alternative* infeasible row exists, so it can never hide the last infeasible row and turn
+/// a real answer into a false `Infeasible`/cap. Observably: a solve that is Optimal without the taboo
+/// stays Optimal at the same objective with it. We use the dual-feasible fixtures (already validated
+/// against the primal) and the small degenerate Netlib `afiro`/`adlittle` — fast, and they exercise a
+/// degenerate dual path where a buggy mask would most plausibly misfire. degen3 is intentionally NOT
+/// asserted to converge under plain dual: math proved its plain-dual storm is a degenerate STALL
+/// across distinct bases, not a basis-revisit cycle, so no anti-cycling mechanism makes it Optimal
+/// (the lever there is DSE/BFRT). Status + objective only (REQ-CORRECT-05).
 #[test]
-#[ignore = "STAGED (#343): RED until the visited-basis taboo lands, then GREEN. Also slow (degen3 \
-            dual, large Netlib). Run with --run-ignored."]
-fn gate5b_taboo_breaks_the_degen3_dual_cycle() {
-    let lp = parse_mps(&fixture("degen3.mps")).expect("degen3.mps must parse");
-    let band = 1e-4 * (1.0 + DEGEN3_OPTIMUM.abs());
+fn gate5b_taboo_never_causes_a_false_termination() {
+    // Dual-feasible fixtures + the small degenerate Netlib instances — all Optimal without the taboo.
+    let mut cases: Vec<(Lp, f64)> = vec![dual_feasible_min(), dual_feasible_min_nontrivial()];
+    for &(file, opt) in ANTICYCLING_TIER {
+        let lp = parse_mps(&fixture(file)).unwrap_or_else(|_| panic!("{file} must parse"));
+        cases.push((lp, opt));
+    }
 
-    // --- Oracle (live today): the PRIMAL driver solves degen3 to the published optimum. Anchors the
-    // fixture and DEGEN3_OPTIMUM so the dual assertions below can never be vacuously green. ---
-    let primal = solve(&lp, &Options::default());
+    for (lp, opt) in cases {
+        let dual = dual_solve(&lp, &Options::default());
+        assert_eq!(
+            dual.status,
+            Status::Optimal,
+            "{}: dual with the visited-basis taboo active must stay Optimal — the taboo masks a row \
+             only when an alternative infeasible row exists, so it can never force a false \
+             termination (#343). Got {:?}.",
+            lp.name,
+            dual.status,
+        );
+        assert_close(
+            dual.objective,
+            opt,
+            OPT_TOL,
+            "taboo-active dual optimum vs known",
+        );
+        assert_feasible_and_consistent(&lp, &dual);
+    }
+}
+
+/// **Gate 5c (#343) — the taboo FIRES when it should (proves the mechanism is live, not dead code).**
+/// The inert/safe gates above would pass even if the detector were a no-op, so this gate exercises the
+/// firing path: a small degenerate dual LP engineered so that, under forced Bland (its lowest-index
+/// rigidity is what induces the short basis-revisit cycles math observed), the dual REVISITS a basis
+/// on consecutive iterations — the taboo must detect it (`dual_cycle_breaks >= 1`) and still reach the
+/// known optimum (the mask is one-iteration and lifted on recheck, so it never blocks convergence).
+/// This is the "proves the guard fired" pattern (cf. `residual_refactorizes`).
+///
+/// The fixture + the Bland trigger come from math (#343 owner of the mechanism); until that lands this
+/// is `#[ignore]`d and documents the contract. TODO(#343): drop `#[ignore]`, swap in math's degenerate
+/// fixture + the exact `Options` (forced `dual_bland_iters`) that drives the revisit, and assert
+/// `dual_cycle_breaks >= 1` + Optimal at the fixture's known optimum.
+#[test]
+#[ignore = "STAGED (#343): awaiting math's degenerate basis-revisit fixture + Bland trigger that \
+            makes dual_cycle_breaks >= 1. The inert (5a) + safe (5b) gates are the load-bearing ones."]
+fn gate5c_taboo_fires_on_a_basis_revisit_cycle() {
+    // Placeholder anchored on a real solve so the test is not hollow once activated. math will supply
+    // the degenerate fixture whose Bland path revisits a basis; the assertion to add is:
+    //     let s = dual_solve(&fixture_lp, &Options { dual_bland_iters: Some(k), ..default });
+    //     assert!(s.dual_cycle_breaks >= 1, "the taboo must fire on the engineered revisit cycle");
+    //     assert_eq!(s.status, Status::Optimal); assert_close(s.objective, known_opt, OPT_TOL, ..);
+    // Until the fixture exists, assert only the read path is wired (counter is a real, readable field)
+    // on a solve we know converges without firing — keeps the symbol live so the activation is a pure
+    // swap, never a compile surprise.
+    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
+    let s = dual_solve(&lp, &Options::default());
     assert_eq!(
-        primal.status,
+        s.status,
         Status::Optimal,
-        "degen3 PRIMAL solve must reach Optimal (the fixture is solvable; this anchors the oracle)",
+        "afiro dual must be Optimal (scaffold solve)"
     );
-    assert!(
-        (primal.objective - DEGEN3_OPTIMUM).abs() <= band,
-        "degen3 primal optimum {} vs published {DEGEN3_OPTIMUM} (band {band:e}) — fixture/oracle \
-         mismatch (did the committed degen3.mps change?)",
-        primal.objective,
-    );
-
-    // --- The #343 acceptance: dual + Dantzig must reach Optimal, NOT storm to the cap. ---
-    // Phase 1 is pinned to CostShift EXPLICITLY (not the default): the degen3 dual cycle is observed
-    // under cost-shifting phase 1, and a later default flip to BoundFlip (#267/#341) could route
-    // around the cycle and silently make this gate vacuous. Pinning keeps the gate testing the taboo
-    // against the exact configuration that storms, regardless of what the compiled default becomes.
-    let dantzig = dual_solve(
-        &lp,
-        &Options {
-            dual_phase1: DualPhase1::CostShift,
-            ..Options::default()
-        },
-    );
-    assert_ne!(
-        dantzig.status,
-        Status::IterationLimit,
-        "degen3 dual (Dantzig, CostShift phase 1) hit the iteration cap (#343): the visited-basis \
-         taboo must DETECT the degenerate cycle and force an escape so the solve terminates. A storm \
-         to max_iters is the exact regression this gate owns. Got {:?}.",
-        dantzig.status,
-    );
-    assert_eq!(
-        dantzig.status,
-        Status::Optimal,
-        "degen3 dual (Dantzig) must reach Optimal once the taboo breaks the cycle (#343). Got {:?}.",
-        dantzig.status,
-    );
-    assert!(
-        (dantzig.objective - DEGEN3_OPTIMUM).abs() <= band,
-        "degen3 dual (Dantzig) optimum {} vs published {DEGEN3_OPTIMUM} (band {band:e})",
-        dantzig.objective,
-    );
-    assert_feasible_and_consistent_rel(&lp, &dantzig);
-
-    // --- Same acceptance under dual + DSE (steepest), the pricer behind the headline storm.
-    // CostShift phase 1 pinned for the same reason as the Dantzig arm above. ---
-    let dse = solve(
-        &lp,
-        &Options {
-            driver: Driver::Dual,
-            edge_weight: EdgeWeightMode::DualSteepestEdge,
-            dual_phase1: DualPhase1::CostShift,
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    assert_ne!(
-        dse.status,
-        Status::IterationLimit,
-        "degen3 dual+DSE (CostShift phase 1) hit the iteration cap (#343): the taboo must break the \
-         DSE re-choose storm (the #339 cycle). Got {:?}.",
-        dse.status,
-    );
-    assert_eq!(
-        dse.status,
-        Status::Optimal,
-        "degen3 dual+DSE must reach Optimal once the taboo breaks the cycle (#343). Got {:?}.",
-        dse.status,
-    );
-    assert!(
-        (dse.objective - DEGEN3_OPTIMUM).abs() <= band,
-        "degen3 dual+DSE optimum {} vs published {DEGEN3_OPTIMUM} (band {band:e})",
-        dse.objective,
-    );
-    assert_feasible_and_consistent_rel(&lp, &dse);
-
-    // TODO(#343): math's taboo exposes `Solution::dual_cycle_breaks` (a u64 diagnostic: how many
-    // live cycles the detector tripped — not on `main` yet, so referencing it here would not compile
-    // until #343 lands). The moment it merges, ADD the non-hollow PROOF that the taboo is what makes
-    // degen3 converge:
-    //     assert!(dantzig.dual_cycle_breaks > 0, "the taboo must have FIRED on degen3 ...");
-    //     assert!(dse.dual_cycle_breaks > 0,     "... and under DSE");
-    // Pairing "it fired (> 0)" with "and it reached Optimal" is what proves the convergence is the
-    // taboo's doing, not an unrelated path change — the analog of gate2's `forced.iters > natural`.
-    // (A disable seam would do the same off-vs-on contrast, but math built a fire-counter instead, so
-    // we read that — it is the cheaper, more direct observable.) Until then the cross-commit baseline
-    // (gate5b RED on main @ 0dcccd3 → GREEN post-#343) carries the contrast.
+    let _ = s.dual_cycle_breaks; // read path wired; real `>= 1` assertion lands with math's fixture.
 }

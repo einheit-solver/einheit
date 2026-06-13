@@ -361,6 +361,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_ray: None,
@@ -465,6 +466,26 @@ pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
     ratio: R,
 ) -> Solution {
     Solver::new(lp, opts, basis, pricing, ratio).run()
+}
+
+/// **#343 visited-basis taboo — per-column hash.** Mixes a basic column index into a 64-bit value
+/// with the SplitMix64 finalizer (a well-distributed integer bijection). The dual loop XORs these to
+/// form an **order-independent** hash of the basic column *set*: XOR is commutative and associative
+/// (set membership, not row order, is what a revisited basis shares) and self-inverse (so a pivot
+/// removes the leaving column and adds the entering one in a single `^=`). A good mix is essential —
+/// the raw column indices are small consecutive integers, so XORing them directly would collide
+/// constantly (e.g. `{1,2}` and `{0,3}` both XOR to `3`); SplitMix64 scatters them across the whole
+/// word so distinct sets collide only at the ~`2⁻⁶⁴` birthday rate. A hash collision is *safe*
+/// regardless: it can only taboo a row that was not truly cycling, costing one extra refactorize, never
+/// a wrong answer (the taboo is a transient selection mask, and CHUZR still requires a genuinely
+/// infeasible row).
+#[inline]
+fn column_hash(col: usize) -> u64 {
+    // SplitMix64 finalizer.
+    let mut z = (col as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Validate a **Farkas / dual-infeasibility ray** `y` against `lp` (#141): does it actually *prove*
@@ -825,6 +846,42 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
     /// prior pass's proof no longer applies).
     dual_taboo_rows: Vec<bool>,
+    /// **#343 visited-basis taboo — the deterministic anti-cycling backstop.** Incremental,
+    /// order-independent hash of the **basic column set** (`{ basis[i] }`), maintained in O(1) per
+    /// pivot: XORing each column's [`column_hash`] in on entry and out on exit (XOR is self-inverse,
+    /// so a swap is one `hash ^= h(leaving) ^ h(entering)`). A *set* hash, not a sequence hash — a
+    /// revisited basis is the same set of basic columns regardless of which row each landed in, which
+    /// is exactly the cycle signal. Seeded from the starting basis; rebuilt on every from-scratch
+    /// refactorize ([`rehash_basis`](Self::rehash_basis)) so it can never drift from `basis`. `0` and
+    /// unused off the dual path.
+    dual_basis_hash: u64,
+    /// **#343.** The set of basis-set hashes the dual loop has **visited** since the last clear
+    /// (HiGHS `visited_basis_`). A prospective basis whose hash is already present has been seen
+    /// before — a candidate cycle. Wiped on every from-scratch refactorize / phase change (the eta
+    /// chain that produced those bases is gone), bounding its size and matching HiGHS's
+    /// `clearBadBasisChange`. Empty and unused off the dual path.
+    dual_visited_bases: std::collections::HashSet<u64>,
+    /// **#343.** The iteration at which the dual loop last *detected a revisited basis*. A lone
+    /// revisit is tolerated (it can be a benign degenerate touch); only a revisit on the **immediately
+    /// following** iteration (`iters == dual_last_cycle_iter + 1`) is treated as a live cycle and trips
+    /// the taboo — HiGHS's `previous_iteration_cycling_detected + 1` discriminator that separates a
+    /// converging degenerate solve (occasional revisits) from a storming one (back-to-back revisits).
+    /// `None` until the first revisit.
+    dual_last_cycle_iter: Option<u64>,
+    /// **#343.** The cycle-breaking taboo mask: rows the visited-basis detector has flagged this pass
+    /// as part of a live cycle. Skipped by [`dual_choose_leaving`](Self::dual_choose_leaving) alongside
+    /// the #14 [`dual_taboo_rows`](Self::dual_taboo_rows) so the offending leaving row cannot be
+    /// re-selected — forcing the pricer onto a different row and breaking the cycle. Distinct from the
+    /// #14 mask (which tracks spurious Farkas rays and is cleared on refactorize): the cycle taboo is
+    /// set *after* the forced refactorize so it survives it, then cleared on the next committed pivot
+    /// (a one-iteration mask, HiGHS's `clearBadBasisChangeTabooFlag`). Length `m`, all `false` off the
+    /// dual path.
+    dual_cycle_taboo: Vec<bool>,
+    /// **#343 diagnostic.** How many times the visited-basis detector tripped (a live cycle detected
+    /// ⇒ row tabooed + forced refactorize). Surfaced on [`Solution::dual_cycle_breaks`]; a gate asserts
+    /// it stays `0` on a non-degenerate solve and fires on `degen3`/`greenbea` under DSE. Diagnostics
+    /// only — it never changes the optimum, only whether the loop escapes a cycle deterministically.
+    dual_cycle_breaks: u64,
     /// **#50: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
     /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
     /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),
@@ -952,6 +1009,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_basis: false,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
+            // #343 visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
+            // starting basis at dual-loop entry (`rehash_basis`); the visited set and the cycle-taboo
+            // mask are allocated empty here and only the dual driver ever touches them.
+            dual_basis_hash: 0,
+            dual_visited_bases: std::collections::HashSet::new(),
+            dual_last_cycle_iter: None,
+            dual_cycle_taboo: if opts.driver == Driver::Dual {
+                vec![false; m]
+            } else {
+                Vec::new()
+            },
+            dual_cycle_breaks: 0,
             // #50: the maintained reduced costs exist only for the dual loop; the primal pays
             // neither the memory nor the per-refactorize recompute.
             dual_d: if opts.driver == Driver::Dual {
@@ -1130,6 +1199,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_ray: None,
@@ -1152,6 +1222,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: self.xb_resyncs,
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
+            dual_cycle_breaks: self.dual_cycle_breaks,
             bound_flips: self.bound_flips,
             bound_flip_steps: self.bound_flip_steps,
             farkas_ray: None,
@@ -1254,10 +1325,37 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
         self.dual_fresh_factors = true;
         self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
+        // #343 visited-basis taboo: the eta chain that produced the visited bases is gone, so the
+        // visited set is wiped (HiGHS `clearBadBasisChange` on refactorize), bounding its size. A plain
+        // refactorize keeps the same basis *set* (only the factor is rebuilt), but a #322 singular
+        // repair above *does* substitute logicals — either way `rehash_basis` re-derives the hash from
+        // the (possibly repaired) `self.basis`, keeping it trivially in lock-step and absorbing both the
+        // repair and the cycle-break's own forced refactorize. The cycle-taboo mask (`dual_cycle_taboo`)
+        // is **not** touched here: the cycle break sets it *after* this call so it survives the forced
+        // refactorize and masks the next CHUZR.
+        if !self.dual_visited_bases.is_empty() {
+            self.dual_visited_bases.clear();
+        }
+        self.rehash_basis();
         // #50: maintained reduced costs were accumulated through the now-discarded eta chain;
         // recompute them fresh against the new factors (done lazily at the dual loop's top, so
         // primal-driver refactorizes pay nothing here).
         self.dual_d_valid = false;
+    }
+
+    /// **#343.** Recompute [`dual_basis_hash`](Self::dual_basis_hash) from scratch as the XOR of every
+    /// basic column's [`column_hash`]. The incremental per-pivot `^=` keeps the hash current cheaply;
+    /// this O(m) rebuild re-establishes the `hash == XOR over basis` invariant at the points where the
+    /// basis is (re)established wholesale — dual-loop entry and every from-scratch refactorize — so the
+    /// incremental path can never drift the hash away from `self.basis`. Cheap and dual-only (off the
+    /// dual path `dual_cycle_taboo` is empty and the visited set is never consulted, so the hash is dead
+    /// state, but the rebuild is a handful of XORs and not worth gating).
+    fn rehash_basis(&mut self) {
+        let mut h = 0u64;
+        for &b in &self.basis {
+            h ^= column_hash(b);
+        }
+        self.dual_basis_hash = h;
     }
 
     /// **#322 basis repair — rank-completion with logicals.** Called when a from-scratch refactorize
@@ -2079,6 +2177,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// pivot signal alone, only after a fresh refactorize and a **verified** Farkas ray
     /// (`dual-infeasibility-declaration`); an unverified ray taboos the row and the solve continues.
     fn dual_phase2(&mut self) -> Status {
+        // #343 visited-basis taboo: seed the basis-set hash from the starting basis and clear any
+        // stale visited set / cycle telemetry from a prior driver phase. From here the hash is
+        // maintained incrementally per pivot and re-derived on every refactorize.
+        self.rehash_basis();
+        self.dual_visited_bases.clear();
+        self.dual_visited_bases.insert(self.dual_basis_hash);
+        self.dual_last_cycle_iter = None;
         loop {
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
@@ -2173,6 +2278,51 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 (q, dir, t)
             };
 
+            // 3b. #343 visited-basis cycling detection — the deterministic anti-cycling backstop that
+            // #223 perturbation and #29 EXPAND (which only *prevent / resist* cycling) lack. The pivot
+            // `(leaving = basis[p], entering = q)` would move the basis *set* to a known hash; XOR the
+            // leaving column out and the entering column in (a real basis change — this phase-2 spine
+            // takes no bound flips, so every committed step is exactly this swap). If that prospective
+            // basis was already visited *and* the previous revisit was on the immediately preceding
+            // iteration, we are in a live cycle (HiGHS's `previous_iteration_cycling_detected + 1`
+            // discriminator — a lone revisit can be a benign degenerate touch and is tolerated). Break
+            // it deterministically: taboo the leaving row so CHUZR must pick a different one, and force a
+            // fresh refactorize so the next pass prices on exact factors. The taboo is set *after* the
+            // refactorize (which clears the #14 mask) so it survives, and is a one-iteration mask cleared
+            // on the next commit below.
+            if !self.dual_cycle_taboo.is_empty() {
+                let prospective =
+                    self.dual_basis_hash ^ column_hash(self.basis[p]) ^ column_hash(q);
+                if self.dual_visited_bases.contains(&prospective) {
+                    let consecutive = self.dual_last_cycle_iter == Some(self.iters.wrapping_sub(1));
+                    self.dual_last_cycle_iter = Some(self.iters);
+                    // Only taboo when there is **another** infeasible row to fall back to. Tabooing the
+                    // *sole* infeasible row would mask it from the next CHUZR, which would then find no
+                    // candidate and (after a fresh recheck) stop with a **false** IterationLimit — the
+                    // taboo must never manufacture a termination the un-tabooed solve wouldn't reach. A
+                    // confirmed cycle whose only escape row is the one we are leaving cannot be broken
+                    // by row-masking anyway; fall through and let the pivot commit (the iteration cap /
+                    // Bland are the backstop there). HiGHS's `applyTabooRowOut` zeros one row's
+                    // infeasibility but its CHUZR still has the rest of the infeasible set to choose
+                    // from; this guards the degenerate case where it does not.
+                    if consecutive && self.has_alternative_infeasible_row(p) {
+                        // Live cycle: refactorize (clears #14 taboos, re-derives the hash, wipes the
+                        // visited set), then taboo row `p` so the very next CHUZR cannot re-take the
+                        // cycling pivot. No iteration is consumed — re-pick on the fresh, masked basis.
+                        self.refactorize_basis();
+                        if self.singular_basis {
+                            return Status::IterationLimit; // singular refactorize (#210)
+                        }
+                        self.recompute_basic_values();
+                        self.dual_cycle_taboo[p] = true;
+                        self.dual_cycle_breaks += 1;
+                        continue;
+                    }
+                    // A lone (non-consecutive) revisit, or a confirmed cycle with no fallback row —
+                    // recorded above, tolerated. Fall through and commit the pivot as normal.
+                }
+            }
+
             // 4. FTRAN the entering column, guard against eta drift, then pivot. `col[p]` is the
             // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`. Snapshot the
             // refactorize count first: if the FTRAN guard (or the post-pivot eta-budget rebuild) rebuilds
@@ -2224,6 +2374,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // post-pivot point, so the no-entering branch always sees an accurate `dual_fresh_factors`.
             self.dual_fresh_factors = false;
             self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
+            // #343: maintain the basis-set hash and record the landed basis as visited. If a from-scratch
+            // refactorize fired anywhere in the pivot (drift guard or eta budget), `refactorize_basis`
+            // already re-derived the hash from the new `self.basis` — skip the incremental update;
+            // otherwise XOR the leaving column out and the entering column in (the swap `apply_step`
+            // just made). Then insert the new hash into the visited set and clear the one-iteration
+            // cycle-taboo mask (HiGHS's `clearBadBasisChangeTabooFlag` after the basis change commits).
+            if !self.dual_cycle_taboo.is_empty() {
+                let refactorized = self.refactorizes != refac_before;
+                if !refactorized {
+                    self.dual_basis_hash ^= column_hash(leaving_var) ^ column_hash(q);
+                }
+                self.dual_visited_bases.insert(self.dual_basis_hash);
+                self.dual_cycle_taboo.iter_mut().for_each(|t| *t = false);
+            }
             self.iters += 1;
         }
     }
@@ -2299,6 +2463,16 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         if self.primal_infeasibility() <= 0.0 {
             return Some(Status::Optimal); // feasible + dual-feasible ⇒ optimal
         }
+        // #343: a no-candidate CHUZR must never be caused by a *cycle* taboo masking the last infeasible
+        // row — that would be a false IterationLimit (the un-tabooed solve still has a move). Drop the
+        // one-iteration cycle mask before re-deciding so the recheck assesses the true infeasible set.
+        // (The taboo's job is to deflect the *next* pivot, not to permanently hide a row; once CHUZR has
+        // already found nothing, the deflection is spent.)
+        let had_cycle_taboo = self.dual_cycle_taboo.iter().any(|&t| t);
+        if had_cycle_taboo {
+            self.dual_cycle_taboo.iter_mut().for_each(|t| *t = false);
+            return None; // continue: re-pick with the cycle mask lifted (the row is still infeasible)
+        }
         // Still infeasible, but no non-tabooed leaving row. If the data may be drifted or taboos are
         // masking the only infeasible rows, a fresh refactorize (which clears taboos) lets us re-pick.
         if !self.dual_fresh_factors {
@@ -2335,6 +2509,34 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// **#14 safeguard:** rows in [`dual_taboo_rows`](Self::dual_taboo_rows) are skipped — a row whose
     /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
     /// (HiGHS's `kFailedInfeasibilityProof` taboo), so the solve continues on a different infeasible row.
+    ///
+    /// **#343.** Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
+    /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
+    #[inline]
+    fn dual_cycle_tabooed(&self, i: usize) -> bool {
+        self.dual_cycle_taboo.get(i).copied().unwrap_or(false)
+    }
+
+    /// **#343.** Whether some infeasible basic row **other than `except`** exists that the visited-basis
+    /// taboo could fall back to (skipping rows already #14- or cycle-tabooed). Used to refuse a
+    /// cycle-taboo that would mask the *only* remaining infeasible row — which would manufacture a false
+    /// `IterationLimit` (the un-tabooed solve would not stop there). A plain scan against the same
+    /// violation bar CHUZR uses; cheap relative to the per-pivot BTRAN/FTRAN.
+    fn has_alternative_infeasible_row(&self, except: usize) -> bool {
+        let feas = self.opts.feasibility_tol;
+        (0..self.m).any(|i| {
+            if i == except || self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+                return false;
+            }
+            let b = self.basis[i];
+            let x = self.x[b];
+            self.lo[b] - x > feas || x - self.hi[b] > feas
+        })
+    }
+
+    /// **#343 backstop:** rows in [`dual_cycle_taboo`](Self::dual_cycle_taboo) are skipped too — the
+    /// visited-basis detector flagged that row's pivot as closing a live cycle, so it is masked for one
+    /// CHUZR pass to force a different leaving choice.
     fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
         let feas = self.opts.feasibility_tol;
 
@@ -2347,7 +2549,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // Tabooed rows (#14) are still skipped so a Bland pass can't re-pick a spurious-no-entering row.
         if self.dual_bland_active() {
             for i in 0..self.m {
-                if self.dual_taboo_rows[i] {
+                if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                     continue;
                 }
                 let b = self.basis[i];
@@ -2367,8 +2569,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let mut best_row = None;
         let mut best_score = 0.0_f64; // Dantzig: worst raw violation; DSE: worst Δ²/wᵢ
         for i in 0..self.m {
-            if self.dual_taboo_rows[i] {
-                continue; // spurious-no-entering row, tabooed this pass (#14)
+            if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+                // #14 spurious-no-entering row, or #343 cycle-taboo row — masked this pass.
+                continue;
             }
             let b = self.basis[i];
             let x = self.x[b];
@@ -3401,6 +3604,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,
                     farkas_ray: None,
@@ -3424,6 +3628,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,
                     farkas_ray,

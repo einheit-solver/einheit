@@ -336,6 +336,7 @@ fn main() -> ExitCode {
                 xb_resyncs: 0,
                 singular_repairs: 0,
                 dse_rechooses: 0,
+                dual_cycle_breaks: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
                 farkas_ray: None,
@@ -391,6 +392,7 @@ fn main() -> ExitCode {
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
+        println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
         // Per-phase breakdown (#274): phase1 = primal phase-1 / dual cost-shift; dual_loop = the

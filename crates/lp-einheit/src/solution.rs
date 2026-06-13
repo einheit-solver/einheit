@@ -111,6 +111,13 @@ pub struct Solution {
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
+    /// **#343 visited-basis taboo** — how many times the dual loop detected a *live cycle* (a basis
+    /// revisited on consecutive iterations) and broke it by tabooing the leaving row + forcing a
+    /// refactorize. The deterministic anti-cycling backstop #223 perturbation and #29 EXPAND lack:
+    /// non-zero only on a degenerate dual solve that would otherwise storm to the iteration cap (e.g.
+    /// `degen3`/`greenbea` under DSE); a gate asserts it stays `0` on a non-degenerate solve and fires
+    /// there. Diagnostics only — it never changes the optimum, only whether the loop escapes the cycle.
+    pub dual_cycle_breaks: u64,
     /// **#140 BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
     /// bound during the long-step ratio test). `0` when [`crate::simplex::Options::bound_flip_ratio`] is
     /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)
