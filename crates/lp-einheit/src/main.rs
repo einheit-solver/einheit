@@ -84,6 +84,7 @@ fn main() -> ExitCode {
     let mut dual_phase1 = simplex::DualPhase1::CostShift;
     let mut dual_perturb = false;
     let mut bound_flip_ratio = false;
+    let mut dual_pivot_growth: Option<f64> = None; // #359 largeAlpha Harris band
     // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
     // --presolve on|off override the gate; --presolve auto restores it explicitly.
     let mut presolve = PresolveMode::Auto;
@@ -164,6 +165,20 @@ fn main() -> ExitCode {
             }
             "--dual-perturb" => dual_perturb = true,
             "--bound-flip-ratio" => bound_flip_ratio = true, // #140 BFRT long step
+            "--dual-pivot-growth" => {
+                // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --dual-pivot-growth needs a value (e.g. 1e-2)");
+                    return ExitCode::FAILURE;
+                };
+                dual_pivot_growth = match value.parse::<f64>() {
+                    Ok(t) if t >= 0.0 && t.is_finite() => Some(t),
+                    _ => {
+                        eprintln!("lp-einheit: --dual-pivot-growth wants a non-negative float");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("lp-einheit: --presolve needs a value (on|off|auto)");
@@ -280,6 +295,7 @@ fn main() -> ExitCode {
         dual_phase1,
         dual_perturb,
         bound_flip_ratio,
+        dual_pivot_growth,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,

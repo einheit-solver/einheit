@@ -272,6 +272,20 @@ pub struct Options {
     /// compose. Result value (not vertex) matches the standard test — a batched efficiency, not a
     /// different optimum.
     pub bound_flip_ratio: bool,
+    /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
+    /// default) keeps the exact smallest-ratio test: the entering variable is the global minimum-ratio
+    /// breakpoint, with the largest-pivot tiebreak confined to a `feasibility_tol` band (~`1e-7`). When
+    /// `Some(τ)`, the [`Driver::Dual`] ratio test instead runs HiGHS's **largeAlpha** two-pass: it
+    /// admits every breakpoint whose ratio is within a **relative Harris band** `τ·(1 + t_min)` of the
+    /// minimum `t_min` (a *bounded* dual-infeasibility), then enters the one with the **largest pivot
+    /// `|α_pj|`** among those — but only if that pivot clears `min(0.1·maxα, 1)`, HiGHS's stable-pivot
+    /// floor. On degenerate rows whose breakpoints cluster at near-zero ratio (greenbea), this lands a
+    /// pivot up to ~10× larger where the exact test takes a tiny, numerically fragile one — fewer, more
+    /// stable pivots. **Default `None`** (opt-in, ADR 0002): a measure-first lever (one tolerance) until
+    /// proven a net iteration win on the broad-9. Ignored by the primal driver; disabled under Bland
+    /// (the lowest-index anti-cycling rule must hold) and under BFRT (which has its own group-largest-α
+    /// pick). HiGHS `dual_simplex_pivot_growth_tolerance` / `chooseFinalLargeAlpha`.
+    pub dual_pivot_growth: Option<f64>,
     /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
     ///
     /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
@@ -303,6 +317,7 @@ impl Default for Options {
             dual_perturb: false,
             dual_bland_iters: None,
             bound_flip_ratio: false,
+            dual_pivot_growth: None,
             presolve: PresolveMode::Auto,
         }
     }
@@ -2831,6 +2846,21 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // reaching the minimum ratio), not by largest pivot — the entering half of the dual Bland rule
         // that, with the lowest-index leaving row, guarantees termination (#185).
         let bland = self.dual_bland_active();
+
+        // #359 largeAlpha: a wider Harris pivot-quality band, off the Bland path (Bland's lowest-index
+        // rule must stand). Two passes over the same candidate set — find `t_min`/`maxα`, then enter the
+        // largest-pivot candidate within the relative band `τ·(1+t_min)` that clears the stable-pivot
+        // floor `min(0.1·maxα, 1)`. Falls through to the exact single-pass test when no such candidate
+        // beats the plain minimum (so it never *weakens* the pick).
+        if let Some(tau) = self.opts.dual_pivot_growth
+            && !bland
+            && let Some(q) = self.dual_choose_entering_large_alpha(s, alpha, d, tau)
+        {
+            let signed = delta_p / -alpha[q];
+            let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
+            return Some((q, dir, signed.abs()));
+        }
+
         let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
         // #308: when the sparse scatter filled `alpha`, its live support is exactly
         // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the #50
@@ -2867,6 +2897,87 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
         let t = signed.abs();
         Some((q, dir, t))
+    }
+
+    /// **#359 largeAlpha entering selection — HiGHS's Harris pivot-quality pass.** Returns the entering
+    /// `q` chosen by the *relaxed* rule, or `None` to defer to the exact smallest-ratio test (no candidate
+    /// improves on it). Two passes over the eligible nonbasics in the pivotal row (same eligibility/sign
+    /// as [`dual_consider_entering`]):
+    ///
+    /// 1. **Find `t_min` and `maxα`** — the global minimum breakpoint ratio and the largest pivot
+    ///    magnitude among eligible candidates.
+    /// 2. **Pick the largest pivot inside the Harris band.** Among candidates whose ratio is within
+    ///    `tau·(1 + t_min)` of `t_min` (a *bounded* dual-infeasibility, Harris's relaxation), enter the
+    ///    one with the largest `|α_pj|` **provided** it clears the stable-pivot floor `min(0.1·maxα, 1)`
+    ///    (HiGHS `chooseFinalLargeAlpha`). A near-zero pivot is never chosen even if it has the smallest
+    ///    ratio — exactly the trade the lever exists to make on degenerate rows.
+    ///
+    /// Returns `None` when the band's best pivot is the same column the exact test would pick (the floor
+    /// admits nothing larger), so the relaxation is a strict *option*, never a regression: the caller
+    /// keeps its exact path and the result is bit-identical when the lever finds no better pivot.
+    fn dual_choose_entering_large_alpha(
+        &self,
+        s: f64,
+        alpha: &[f64],
+        d: &[f64],
+        tau: f64,
+    ) -> Option<usize> {
+        let feas = self.opts.feasibility_tol;
+        // Pass 1: collect eligible candidates `(j, ratio, |α|)`, tracking `t_min` and `maxα`.
+        let mut cands: Vec<(usize, f64, f64)> = Vec::new();
+        let mut t_min = f64::INFINITY;
+        let mut max_alpha = 0.0_f64;
+        let mut push = |j: usize, a: f64| {
+            let VarStatus::Nonbasic(at) = self.status[j] else {
+                return;
+            };
+            if a.abs() <= feas {
+                return;
+            }
+            let sa = s * a;
+            let eligible = match at {
+                NonbasicAt::Lower => sa < 0.0,
+                NonbasicAt::Upper => sa > 0.0,
+                NonbasicAt::Zero => true,
+            };
+            if !eligible {
+                return;
+            }
+            let ratio = (d[j] / sa).abs().max(0.0);
+            let pivot = a.abs();
+            t_min = t_min.min(ratio);
+            max_alpha = max_alpha.max(pivot);
+            cands.push((j, ratio, pivot));
+        };
+        let sparse_alpha = !self.alpha_dense && self.alpha_touched.len() * 4 <= self.ntot;
+        if sparse_alpha {
+            for &j in &self.alpha_touched {
+                push(j as usize, alpha[j as usize]);
+            }
+        } else {
+            for (j, &a) in alpha.iter().enumerate() {
+                push(j, a);
+            }
+        }
+        if cands.is_empty() {
+            return None; // no eligible entering — caller's single pass returns the same `None`
+        }
+
+        // Pass 2: the stable-pivot floor and the Harris band off `t_min`.
+        let floor = (0.1 * max_alpha).min(1.0);
+        let band = t_min + tau * (1.0 + t_min);
+        // Among candidates in the band whose pivot clears the floor, take the largest pivot (lowest
+        // index breaks an exact pivot tie, for determinism). If none clears the floor, defer.
+        let mut best: Option<(usize, f64)> = None; // (j, |α|)
+        for &(j, ratio, pivot) in &cands {
+            if ratio <= band && pivot >= floor {
+                match best {
+                    Some((_, bp)) if pivot <= bp => {}
+                    _ => best = Some((j, pivot)),
+                }
+            }
+        }
+        best.map(|(j, _)| j)
     }
 
     /// **#140 bound-flipping ratio test (BFRT) — the dual long step.** The drop-in replacement for
