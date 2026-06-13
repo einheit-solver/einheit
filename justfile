@@ -17,9 +17,10 @@ default:
 
 # --- Rust: build & run ---------------------------------------------------
 
-# Build the whole workspace.
+# Build the whole workspace. Serialized through the shared build lock so two
+# worktrees never compile at once (8 GB box memory safety).
 rust-build:
-    cargo build --workspace --all-features
+    scripts/with-build-lock.sh 'cargo build --workspace --all-features'
 
 # Run the einheit binary (none yet — added with the CLI). Forwards ARGS.
 rust-run *ARGS:
@@ -38,15 +39,14 @@ rust-formatting:
     taplo fmt --check
 
 # CI job "rust-linting": clippy (deny warnings) + unused-dep + rustdoc.
+# Serialized through the shared build lock (8 GB box) — the whole recipe runs
+# under one lock acquisition so the three compiles stay atomic vs other worktrees.
 rust-linting:
-    cargo clippy --all-targets --all-features -- -D warnings
-    cargo machete
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --workspace
+    scripts/with-build-lock.sh 'cargo clippy --all-targets --all-features -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --workspace'
 
-# CI job "rust-testing": tests and doctests.
+# CI job "rust-testing": tests and doctests. Serialized through the build lock.
 rust-testing:
-    cargo nextest run --workspace --all-features
-    cargo test --doc --workspace --all-features
+    scripts/with-build-lock.sh 'cargo nextest run --workspace --all-features && cargo test --doc --workspace --all-features'
 
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
