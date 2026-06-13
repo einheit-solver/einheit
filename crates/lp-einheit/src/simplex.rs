@@ -259,6 +259,19 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
+    /// **#140 bound-flipping ratio test (BFRT).** When `true`, the [`Driver::Dual`] phase-2 ratio test
+    /// takes the **long step**: instead of stopping at the first (smallest) breakpoint, it extends the
+    /// dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
+    /// opposite bound, until the accumulated primal motion covers the leaving variable's full
+    /// bound-to-bound delta. One CHUZR + one aggregated flip-FTRAN drives many flips plus the single
+    /// real pivot — far fewer pivots on **boxed** LPs (its reach is the boxed-variable fraction:
+    /// `80bau3b` ~30 %, `ganges` ~24 %, `greenbea` ~5 %; **inert** on the 0 %-boxed instances incl.
+    /// `degen3`/`25fv47`). **Default `false`** (opt-in, ADR 0002): the standard smallest-ratio test
+    /// stays the default until BFRT is proven a net win on the boxed broad-9 instances. Ignored by the
+    /// primal driver. Shares the `flipBound` primitive with [`DualPhase1::BoundFlip`] (#267), so the two
+    /// compose. Result value (not vertex) matches the standard test — a batched efficiency, not a
+    /// different optimum.
+    pub bound_flip_ratio: bool,
     /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
     ///
     /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
@@ -289,6 +302,7 @@ impl Default for Options {
             dual_phase1: DualPhase1::default(),
             dual_perturb: false,
             dual_bland_iters: None,
+            bound_flip_ratio: false,
             presolve: PresolveMode::Auto,
         }
     }
@@ -347,6 +361,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            bound_flips: 0,
+            bound_flip_steps: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -747,6 +763,16 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// Surfaced so #334 can measure whether perturbation also tames the storm (rate ≤ 2/iter ⇒ DSE
     /// wall-positive) or only fixes the cycle (storm remains ⇒ DSE correct-but-not-winning). 0 off DSE.
     dse_rechooses: u64,
+    /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
+    /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
+    /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
+    /// [`bound_flip_steps`](Self::bound_flip_steps) it gives the average flips-per-long-step, the
+    /// mechanism signal for the iteration win on boxed LPs. Diagnostics only.
+    bound_flips: u64,
+    /// **#140 BFRT** — how many dual pivots took at least one bound flip (a genuine *long* step). The
+    /// fraction `bound_flip_steps / iters` is the share of pivots BFRT lengthened; `bound_flips /
+    /// bound_flip_steps` is the average flips folded into one CHUZR+pivot. Diagnostics only.
+    bound_flip_steps: u64,
     /// Per-phase iteration/wall/refactorize breakdown (#274), recorded at the phase boundaries in
     /// [`run`](Self::run) — never touched per-iteration. Surfaced on [`Solution::phases`].
     phases: PhaseBreakdown,
@@ -911,6 +937,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            bound_flips: 0,
+            bound_flip_steps: 0,
             farkas_seed: None,
             perturb: Vec::new(),
             // DSE weights are dual-only and row-indexed; allocate (to unit) only when the dual driver
@@ -1102,6 +1130,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            bound_flips: 0,
+            bound_flip_steps: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
@@ -1122,6 +1152,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: self.xb_resyncs,
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
+            bound_flips: self.bound_flips,
+            bound_flip_steps: self.bound_flip_steps,
             farkas_ray: None,
             phases: self.phases,
             // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
@@ -2092,19 +2124,53 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             // 3. Dual ratio test: the entering q that bounds the dual step. The reduced costs d̄_j
             // it reads are the **maintained** vector (#50) — no per-iteration cost-BTRAN.
-            let entering = self.dual_ratio_test(leave_at, infeas, &alpha, &self.dual_d);
+            //
+            // #140 BFRT: when enabled, take the **long step** — `dual_ratio_test_bfrt` returns the
+            // entering `q` plus a set of **boxed** nonbasics to flip past. Apply the flips (one
+            // aggregated FTRAN folds them into `x_B`), then compute the pivot's `(dir, t)` from the
+            // **residual** leaving-row motion (the flips have already absorbed part of `infeas`). With
+            // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
+            // bit-identical to the standard smallest-ratio test.
+            let entering = if self.opts.bound_flip_ratio {
+                self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual_d)
+            } else {
+                None
+            };
             self.alpha_buf = alpha;
 
-            let Some((q, dir, t)) = entering else {
-                // No eligible entering variable — *suspected* dual-unbounded ⇒ *possibly* primal
-                // infeasible. The #14 safeguard refuses to declare on this signal alone: on drifted
-                // data it refactorizes and retries; only on fresh data, and only with a verified
-                // Farkas ray, does it conclude Infeasible — otherwise it taboos row `p` and continues
-                // (`dual-infeasibility-declaration`).
+            let (q, dir, t) = if let Some((q, flips)) = entering {
+                // Apply the boxed flips first (a guard-fallback to a single pivot if a flip target is
+                // non-finite — should never fire). Then the residual the pivot must still drive out is
+                // `bound_p − x[basis[p]]` against the updated `x_B`.
+                let pivot_only = !self.apply_bound_flips(&flips);
+                if !flips.is_empty() && !pivot_only {
+                    self.bound_flips += flips.len() as u64;
+                    self.bound_flip_steps += 1;
+                }
+                let bound_p = self.nonbasic_value(self.basis[p], leave_at);
+                let residual = bound_p - self.x[self.basis[p]];
+                // x_B[p] changes by −dir·α_pq·t under a step `t·dir`; solve −dir·α_pq·t = residual.
+                let signed = residual / -self.alpha_buf[q];
+                let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
+                (q, dir, signed.abs())
+            } else if self.opts.bound_flip_ratio {
+                // BFRT enabled but no eligible entering — the dual no-entering signal (#14).
                 match self.dual_handle_no_entering(p, leave_at) {
                     Some(status) => return status,
                     None => continue,
                 }
+            } else {
+                // Standard smallest-ratio test (BFRT off) — reads the pivot row back from `alpha_buf`
+                // (all immutable borrows of `self`; no clone, so the default path is unchanged).
+                let Some((q, dir, t)) =
+                    self.dual_ratio_test(leave_at, infeas, &self.alpha_buf, &self.dual_d)
+                else {
+                    match self.dual_handle_no_entering(p, leave_at) {
+                        Some(status) => return status,
+                        None => continue,
+                    }
+                };
+                (q, dir, t)
             };
 
             // 4. FTRAN the entering column, guard against eta drift, then pivot. `col[p]` is the
@@ -2600,6 +2666,273 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         Some((q, dir, t))
     }
 
+    /// **#140 bound-flipping ratio test (BFRT) — the dual long step.** The drop-in replacement for
+    /// [`dual_ratio_test`](Self::dual_ratio_test) when [`Options::bound_flip_ratio`] is on. Same inputs;
+    /// returns the entering `(q, dir, t)` **plus a flip set** `(j, new_side)` of *boxed* nonbasics to
+    /// move to their opposite bound. On a non-boxed instance the flip set is always empty and the
+    /// returned entering variable is **identical** to the standard test (BFRT degrades to it exactly),
+    /// so this is inert on `degen3`/`25fv47`.
+    ///
+    /// **The algorithm (Maros/Koberstein; HiGHS `HEkkDualRow::chooseFinal`).** The standard test stops
+    /// at the **smallest** breakpoint `t_j = |d̄_j / (s·α_pj)|` — the first nonbasic whose reduced cost
+    /// would hit zero. BFRT walks the breakpoints **smallest-first** and, at each **boxed** nonbasic,
+    /// **flips it** to its opposite bound instead of stopping: the flip is a primal-value jump of
+    /// `±width_j` that absorbs `|α_pj|·width_j` of the leaving variable's required primal motion
+    /// `|delta_p|`, *and* lets the dual step keep growing (the flipped variable is dual-feasible again on
+    /// its new side). Accumulate that absorbed motion over the flipped boxed vars until it would cover
+    /// `|delta_p|`; the breakpoint at which coverage is reached is the genuine **entering** variable (it
+    /// does *not* flip — it enters the basis), and every boxed var crossed strictly before it flips.
+    ///
+    /// A **non-boxed** breakpoint (free or one-sided: no finite opposite bound) **cannot flip**, so the
+    /// step stops there — that variable enters. This is exactly why the reach is the boxed fraction.
+    ///
+    /// **Stability.** Within the final (stopping) breakpoint the entering variable is chosen by **largest
+    /// `|α_pj|`** (the dual analog of our Markowitz largest-pivot tiebreak); a near-zero pivot is skipped
+    /// by the same `|α| ≤ feas` guard as the standard test. Under Bland the long step is disabled (we
+    /// fall back to the single smallest-ratio pivot) so the lowest-index anti-cycling guarantee holds.
+    ///
+    /// Returns `(q, flip_set)` — the entering variable and the boxed nonbasics to flip — or `None`
+    /// exactly when the standard test would (no eligible entering variable — the dual no-entering signal
+    /// the #14 safeguard handles). The caller applies the flips, refreshes `x_B`, then computes the
+    /// pivot's `(dir, t)` from the **residual** leaving-row motion (the flips have already absorbed part
+    /// of `delta_p`), so the step length is never taken against the pre-flip `delta_p`.
+    fn dual_ratio_test_bfrt(
+        &self,
+        leave_at: NonbasicAt,
+        delta_p: f64,
+        alpha: &[f64],
+        d: &[f64],
+    ) -> Option<(usize, Vec<(usize, NonbasicAt)>)> {
+        let feas = self.opts.feasibility_tol;
+        let s = match leave_at {
+            NonbasicAt::Lower => 1.0,
+            NonbasicAt::Upper => -1.0,
+            NonbasicAt::Zero => unreachable!("a leaving basic snaps to a finite bound, never Zero"),
+        };
+
+        // Bland disables the long step: a single smallest-ratio pivot (lowest-index tiebreak) is what
+        // guarantees termination (#185). Reuse the standard test verbatim — no flips.
+        if self.dual_bland_active() {
+            let (q, _dir, _t) = self.dual_ratio_test(leave_at, delta_p, alpha, d)?;
+            return Some((q, Vec::new()));
+        }
+
+        // 1. Collect every eligible breakpoint `(j, ratio, |α|)` in the pivotal row — same eligibility
+        //    and sign rules as `dual_consider_entering`, but we keep ALL of them (not just the min) to
+        //    walk smallest-first. `total_delta = |delta_p|` is the leaving variable's full primal motion
+        //    the flips + final pivot must jointly absorb.
+        let total_delta = delta_p.abs();
+        let mut breakpoints: Vec<(usize, f64, f64)> = Vec::new(); // (j, ratio, |α_pj|)
+        let mut collect = |j: usize, a: f64| {
+            let VarStatus::Nonbasic(at) = self.status[j] else {
+                return;
+            };
+            if a.abs() <= feas {
+                return; // sub-feasibility pivot can't bound the step (near-singular guard)
+            }
+            let sa = s * a;
+            let eligible = match at {
+                NonbasicAt::Lower => sa < 0.0,
+                NonbasicAt::Upper => sa > 0.0,
+                NonbasicAt::Zero => true,
+            };
+            if !eligible {
+                return;
+            }
+            let ratio = (d[j] / sa).abs().max(0.0);
+            breakpoints.push((j, ratio, a.abs()));
+        };
+        let sparse_alpha = !self.alpha_dense && self.alpha_touched.len() * 4 <= self.ntot;
+        if sparse_alpha {
+            for &j in &self.alpha_touched {
+                let j = j as usize;
+                collect(j, alpha[j]);
+            }
+        } else {
+            for (j, &a) in alpha.iter().enumerate() {
+                collect(j, a);
+            }
+        }
+        if breakpoints.is_empty() {
+            return None; // no eligible entering — the dual no-entering signal (#14)
+        }
+
+        // 2. Walk breakpoints smallest-ratio first. Sort by ratio; the largest-|α| stability pick is
+        //    applied *within* the stopping breakpoint group (a relative-tol band on the ratio).
+        breakpoints.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+        // 3. Accumulate absorbed primal motion `Σ |α_pj|·width_j` over flipped BOXED vars until it
+        //    reaches `total_delta`. A non-boxed breakpoint cannot flip and ends the walk immediately.
+        let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
+        let mut absorbed = 0.0_f64;
+        let mut entering: Option<usize> = None;
+        let mut idx = 0;
+        while idx < breakpoints.len() {
+            // The stopping group: all breakpoints whose ratio ties this one (relative band). The
+            // entering variable, if the walk stops in this group, is its largest-|α| member.
+            let group_ratio = breakpoints[idx].1;
+            let band = feas * (1.0 + group_ratio);
+            let group_end = breakpoints[idx..]
+                .iter()
+                .position(|bp| bp.1 > group_ratio + band)
+                .map_or(breakpoints.len(), |off| idx + off);
+
+            // Largest-|α| candidate in this group (the stability pick if the walk stops here).
+            let (best_j, _) = breakpoints[idx..group_end]
+                .iter()
+                .map(|&(j, _, ap)| (j, ap))
+                .fold((usize::MAX, 0.0_f64), |(bj, bp), (j, ap)| {
+                    if ap > bp { (j, ap) } else { (bj, bp) }
+                });
+
+            // Is every breakpoint in this group a boxed nonbasic we could flip past? If even one is
+            // non-boxed, the walk MUST stop at this group (the non-boxed var has no opposite bound).
+            let all_boxed = breakpoints[idx..group_end]
+                .iter()
+                .all(|&(j, _, _)| self.boxed_flip_side(j).is_some());
+
+            // The additional primal motion flipping the WHOLE group would absorb.
+            let group_absorb: f64 = breakpoints[idx..group_end]
+                .iter()
+                .map(|&(j, _, ap)| ap * self.box_width(j))
+                .sum();
+
+            if !all_boxed || absorbed + group_absorb >= total_delta {
+                // Stop here: the largest-|α| member of this group is the entering variable.
+                entering = Some(best_j);
+                break;
+            }
+
+            // Flip the whole group and keep extending the step.
+            for &(j, _, _) in &breakpoints[idx..group_end] {
+                if let Some(new_at) = self.boxed_flip_side(j) {
+                    flips.push((j, new_at));
+                    absorbed += alpha[j].abs() * self.box_width(j);
+                }
+            }
+            idx = group_end;
+        }
+
+        // 4. If the walk consumed every breakpoint without covering `total_delta`, the last group is the
+        //    entering group (the long step reaches as far as the flips allow): its largest-|α| member
+        //    enters and is removed from the speculative flip set. `breakpoints` is non-empty here (the
+        //    empty case returned `None` above), so `last()` always yields.
+        if let (None, Some(&(last_j, last_ratio, _))) = (entering, breakpoints.last()) {
+            let band = feas * (1.0 + last_ratio);
+            let start = breakpoints
+                .iter()
+                .position(|bp| bp.1 >= last_ratio - band)
+                .unwrap_or(0);
+            let best_j = breakpoints[start..]
+                .iter()
+                .map(|&(j, _, ap)| (j, ap))
+                .fold(
+                    (last_j, 0.0_f64),
+                    |(bj, bp), (j, ap)| {
+                        if ap > bp { (j, ap) } else { (bj, bp) }
+                    },
+                )
+                .0;
+            flips.retain(|&(j, _)| breakpoints[start..].iter().all(|&(bj, _, _)| bj != j));
+            entering = Some(best_j);
+        }
+
+        // The entering variable never flips (it enters the basis).
+        if let Some(q) = entering {
+            flips.retain(|&(j, _)| j != q);
+        }
+
+        // **Bit-identity guard.** When no flip was taken, the long step degenerated to a single pivot —
+        // the entering choice MUST match the standard smallest-ratio test exactly (same tiebreak, same
+        // pivot), or a 0 %-boxed instance (`degen3`/`25fv47`) would silently take a *different* — and
+        // possibly non-converging — path. The walk's group/band tiebreak is not guaranteed identical to
+        // `dual_consider_entering`'s running-incumbent rule, so defer to the standard pick whenever the
+        // flip set is empty. (With flips, the long step legitimately changes the entering variable; that
+        // path is validated by the same-optimum gate.)
+        if flips.is_empty() {
+            let (q, _dir, _t) = self.dual_ratio_test(leave_at, delta_p, alpha, d)?;
+            return Some((q, Vec::new()));
+        }
+
+        Some((
+            entering.expect("non-empty breakpoints yield an entering var"),
+            flips,
+        ))
+    }
+
+    /// **#140.** The opposite-bound side variable `k` would flip to in a BFRT long step, or `None` if it
+    /// is **not boxed** (no finite opposite bound to flip to: free, one-sided, or fixed). A boxed
+    /// nonbasic at its lower bound flips to upper and vice versa; the flip changes its primal value by
+    /// `±(hi − lo)` while it stays nonbasic.
+    fn boxed_flip_side(&self, k: usize) -> Option<NonbasicAt> {
+        if !(self.lo[k].is_finite() && self.hi[k].is_finite() && self.lo[k] < self.hi[k]) {
+            return None; // not boxed — cannot flip
+        }
+        match self.status[k] {
+            VarStatus::Nonbasic(NonbasicAt::Lower) => Some(NonbasicAt::Upper),
+            VarStatus::Nonbasic(NonbasicAt::Upper) => Some(NonbasicAt::Lower),
+            _ => None, // a free `Zero` seat or a basic var never flips in BFRT
+        }
+    }
+
+    /// **#140.** The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
+    /// a single bound flip of `k` injects into the leaving row is `α_pk · width`.
+    fn box_width(&self, k: usize) -> f64 {
+        if self.lo[k].is_finite() && self.hi[k].is_finite() {
+            (self.hi[k] - self.lo[k]).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// **#140.** Apply a BFRT flip set: move each boxed nonbasic `(j, new_at)` to its opposite bound and
+    /// fold the resulting primal-value changes into `x_B` through **one** aggregated FTRAN. A flip is a
+    /// primal-value change on a variable that stays **nonbasic**, so the basis matrix `B` is unchanged
+    /// (no factor update, no eta) — the only work is `col_BFRT = B⁻¹·Σⱼ(Δxⱼ·aⱼ)` and `x_B −= col_BFRT`.
+    /// The maintained reduced costs `d̄` are **not** touched: they depend on `y = B⁻ᵀc_B`, which a flip
+    /// does not change. HiGHS's `updateFlip` + single `updateFtranBFRT` (`k` flips → one solve).
+    ///
+    /// Returns `false` if any flip would target a non-finite bound (a guard that should never fire —
+    /// `dual_ratio_test_bfrt` only emits flips for finitely-boxed vars — so the caller treats it as a
+    /// drift signal and falls back to a single pivot); `true` on a clean apply.
+    fn apply_bound_flips(&mut self, flips: &[(usize, NonbasicAt)]) -> bool {
+        if flips.is_empty() {
+            return true;
+        }
+        // Aggregate Σⱼ Δxⱼ·aⱼ into one RHS, where Δxⱼ = value(new_at) − x[j].
+        let mut rhs = vec![0.0; self.m];
+        let mut deltas: Vec<(usize, NonbasicAt, f64)> = Vec::with_capacity(flips.len());
+        for &(j, new_at) in flips {
+            let new_val = self.nonbasic_value(j, new_at);
+            if !new_val.is_finite() {
+                return false; // guard: never flip onto an infinite bound
+            }
+            let dx = new_val - self.x[j];
+            if dx == 0.0 {
+                continue; // already on that side (degenerate) — nothing to inject
+            }
+            for &(row, val) in &self.cols[j] {
+                rhs[row] += val * dx;
+            }
+            deltas.push((j, new_at, new_val));
+        }
+        if deltas.is_empty() {
+            return true;
+        }
+        // One FTRAN: col_BFRT = B⁻¹·rhs, then x_B −= col_BFRT (the basic values absorb the flips).
+        let mut col_bfrt = vec![0.0; self.m];
+        self.basis_fact.ftran(&rhs, &mut col_bfrt);
+        for (i, &c) in col_bfrt.iter().enumerate() {
+            self.x[self.basis[i]] -= c;
+        }
+        // Commit the nonbasic flips (value + side) now that x_B reflects them.
+        for &(j, new_at, new_val) in &deltas {
+            self.status[j] = VarStatus::Nonbasic(new_at);
+            self.x[j] = new_val;
+        }
+        true
+    }
+
     /// Feed the pricing rule the pivot it just took. For a basis change (`leaving` is `Some((row,
     /// var))`), a Devex-style rule also needs the **pivot row** `ρ = e_rᵀ B⁻¹` (`α_j = ρᵀ a_j`),
     /// which costs one extra BTRAN — computed only when the rule asks ([`Pricing::needs_pivot_row`]).
@@ -3068,6 +3401,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    bound_flips: self.bound_flips,
+                    bound_flip_steps: self.bound_flip_steps,
                     farkas_ray: None,
                     phases: self.phases,
                     dse_weights,
@@ -3089,6 +3424,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    bound_flips: self.bound_flips,
+                    bound_flip_steps: self.bound_flip_steps,
                     farkas_ray,
                     phases: self.phases,
                     dse_weights,

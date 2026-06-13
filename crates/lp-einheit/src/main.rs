@@ -83,6 +83,7 @@ fn main() -> ExitCode {
     let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
     let mut dual_phase1 = simplex::DualPhase1::CostShift;
     let mut dual_perturb = false;
+    let mut bound_flip_ratio = false;
     // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
     // --presolve on|off override the gate; --presolve auto restores it explicitly.
     let mut presolve = PresolveMode::Auto;
@@ -162,6 +163,7 @@ fn main() -> ExitCode {
                 };
             }
             "--dual-perturb" => dual_perturb = true,
+            "--bound-flip-ratio" => bound_flip_ratio = true, // #140 BFRT long step
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("lp-einheit: --presolve needs a value (on|off|auto)");
@@ -277,6 +279,7 @@ fn main() -> ExitCode {
         edge_weight,
         dual_phase1,
         dual_perturb,
+        bound_flip_ratio,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -333,6 +336,8 @@ fn main() -> ExitCode {
                 xb_resyncs: 0,
                 singular_repairs: 0,
                 dse_rechooses: 0,
+                bound_flips: 0,
+                bound_flip_steps: 0,
                 farkas_ray: None,
                 phases: PhaseBreakdown::default(),
                 // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -386,6 +391,8 @@ fn main() -> ExitCode {
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
+        println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
+        println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
         // Per-phase breakdown (#274): phase1 = primal phase-1 / dual cost-shift; dual_loop = the
         // dual phase-2 loop (zeros under the primal driver); primal2 = primal phase 2 (the main
         // optimization under the primal driver, the post-handoff cleanup under the dual — #267).

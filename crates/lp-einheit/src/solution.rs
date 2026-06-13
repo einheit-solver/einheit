@@ -111,6 +111,14 @@ pub struct Solution {
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
+    /// **#140 BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
+    /// bound during the long-step ratio test). `0` when [`crate::simplex::Options::bound_flip_ratio`] is
+    /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)
+    /// it gives the flips-per-long-step mechanism signal for the boxed-LP iteration win. Diagnostics only.
+    pub bound_flips: u64,
+    /// **#140 BFRT** — how many dual pivots took at least one bound flip (a *long* step). The fraction
+    /// `bound_flip_steps / iters` is the share of pivots BFRT lengthened. Diagnostics only.
+    pub bound_flip_steps: u64,
     /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
     /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the
