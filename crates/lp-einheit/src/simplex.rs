@@ -308,6 +308,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            singular_repairs: 0,
             dse_rechooses: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
@@ -694,6 +695,14 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     xb_resyncs: u64,
+    /// **#322 basis repairs.** How many mid-solve singular refactorizes were *repaired* by
+    /// rank-completion with logicals (rather than aborting the solve with `IterationLimit`): each is
+    /// one singular event where [`Basis::dependent_rows`] returned a non-empty deterministic
+    /// dependent set, the driver substituted the logical `−eᵣ` for each dependent basic column, and
+    /// the confirming exact refactorize succeeded. Surfaced on [`Solution::singular_repairs`] so a
+    /// gate can assert the repair path demonstrably fired on the `25fv47` dual+cap8 case. 0 on every
+    /// solve that never goes singular. Diagnostics only.
+    singular_repairs: u64,
     /// **#334** total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
     /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)): each is one extra
     /// leaving-row BTRAN. Perf's #338 found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
@@ -863,6 +872,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            singular_repairs: 0,
             dse_rechooses: 0,
             farkas_seed: None,
             perturb: Vec::new(),
@@ -1053,6 +1063,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             xb_resyncs: 0,
+            singular_repairs: 0,
             dse_rechooses: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
@@ -1072,6 +1083,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             eta_budget_refactorizes: self.eta_budget_refactorizes,
             refactorizes: self.refactorizes,
             xb_resyncs: self.xb_resyncs,
+            singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
             farkas_ray: None,
             phases: self.phases,
@@ -1139,13 +1151,23 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         };
         let ok = self.basis_fact.refactorize(&view);
         if !ok {
-            // Mid-solve singular basis (#210): the current column set is linearly dependent —
-            // numerically degenerate pivots (e.g. the pure-Bland path on a large instance) can
-            // drive the basis to a state where no valid LU exists. Record the failure; the simplex
-            // loops check `singular_basis` at their top and exit with `IterationLimit`. We do NOT
-            // attempt a crash-restart here (that is a later improvement); we simply stop safely.
-            self.singular_basis = true;
-            return;
+            // Mid-solve singular basis (#210): a rank-deficient basis the LU cannot factor. The
+            // **#322 exact-retry** lives *inside* `refactorize` (a capped-Markowitz false singular
+            // already retried with exact search), so reaching here means the basis is singular under
+            // **exact** factorization too. **#322 basis repair**: rather than abort, complete the rank
+            // by substituting the logical `−eᵣ` for each dependent basic column and re-factorize. If
+            // the repair succeeds the solve continues from a full-rank basis (a different, valid
+            // vertex); only a genuinely unrepairable singular sets `singular_basis` and stops the
+            // loops (they check it at their top and exit with `IterationLimit`).
+            if !self.repair_singular_basis() {
+                self.singular_basis = true;
+                return;
+            }
+            // Repaired: the nonbasic structurals we evicted moved to their bounds, so the basic
+            // values are stale — restore `A x − I s = 0` against the new (full-rank) factors before
+            // the common post-refactorize bookkeeping below.
+            self.singular_repairs += 1;
+            self.recompute_basic_values();
         }
         // Single choke point for every from-scratch factorization (startup, residual-drift, and
         // eta-budget / singular-update), so this is the true total regardless of trigger.
@@ -1167,6 +1189,73 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // recompute them fresh against the new factors (done lazily at the dual loop's top, so
         // primal-driver refactorizes pay nothing here).
         self.dual_d_valid = false;
+    }
+
+    /// **#322 basis repair — rank-completion with logicals.** Called when a from-scratch refactorize
+    /// reports the current basis singular (under *exact* factorization, the genuine case). Restore
+    /// full rank by replacing each dependent basic column with the logical (slack) `−eᵣ` of its row,
+    /// then re-factorize. Returns `true` iff the repaired basis factors — leaving `self.basis_fact`
+    /// holding that factorization, the evicted structurals parked at a bound, and the substituted
+    /// logicals marked basic (the caller restores `x_B` and runs the post-refactorize bookkeeping).
+    ///
+    /// The dependent set comes from [`Basis::dependent_rows`], which runs the deterministic **exact**
+    /// elimination and rank-completes *in one pass* — so this is a true rank-`k` completion, not the
+    /// one-row-at-a-time cascade the capped re-factorize produced (`2026-06-12-basis-repair-322`
+    /// "Mechanism A"). Each logical `−eᵣ` is a unit column with its only nonzero in the very row the
+    /// elimination could not pivot, so substituting it is guaranteed to supply the missing pivot —
+    /// provided that logical is not *already* basic (then its slack cannot be re-added and the
+    /// deficiency is not this-logical-repairable: we decline and let the caller stop safely). The
+    /// confirming refactorize is the proof the completion worked; if it still reports singular (a
+    /// deficiency no single round of own-row logicals covers) we decline rather than loop.
+    fn repair_singular_basis(&mut self) -> bool {
+        let view = BasisView {
+            cols: &self.cols,
+            basis: &self.basis,
+        };
+        let pivots = self.basis_fact.dependent_pivots(&view);
+        if pivots.is_empty() {
+            // No dependent set (a factorization with no singularity analysis, or a false singular the
+            // exact pass actually factors) — nothing to substitute. Decline; the caller stops safely.
+            return false;
+        }
+        for &(position, row) in &pivots {
+            let logical = self.n + row; // the slack `−e_row` that pivots the missing row
+            // The repair logical must be free to enter: if it is already basic (it already spans), the
+            // deficiency is not repairable by adding it. Decline and let the caller stop safely.
+            if matches!(self.status[logical], VarStatus::Basic) {
+                return false;
+            }
+            // Evict the redundant structural at this basis position to a finite bound (free → 0),
+            // exactly as a nonbasic is parked at the cold start, and install the logical in its place.
+            let evicted = self.basis[position];
+            let at = if self.lo[evicted].is_finite() {
+                NonbasicAt::Lower
+            } else if self.hi[evicted].is_finite() {
+                NonbasicAt::Upper
+            } else {
+                NonbasicAt::Zero
+            };
+            self.status[evicted] = VarStatus::Nonbasic(at);
+            self.x[evicted] = self.nonbasic_value(evicted, at);
+            self.basis[position] = logical;
+            self.status[logical] = VarStatus::Basic;
+        }
+        // Re-factorize the completed basis. `refactorize` runs the configured Markowitz search (cap8
+        // retries exact on a singular), so a clean factor here confirms the rank completion.
+        let view = BasisView {
+            cols: &self.cols,
+            basis: &self.basis,
+        };
+        if !self.basis_fact.refactorize(&view) {
+            return false;
+        }
+        // The basis changed (not merely re-factored), so the row edge-norms `wᵢ = ‖B⁻ᵀeᵢ‖²` no longer
+        // describe it. Reset DSE weights to unit (the exact norm of the substituted logical rows, and
+        // a safe restart elsewhere); the lazy CHUZR write-back re-tightens them as the dual proceeds.
+        if !self.dse_weight.is_empty() {
+            self.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+        }
+        true
     }
 
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
@@ -2940,6 +3029,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
+                    singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     farkas_ray: None,
                     phases: self.phases,
@@ -2960,6 +3050,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
                     xb_resyncs: self.xb_resyncs,
+                    singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     farkas_ray,
                     phases: self.phases,

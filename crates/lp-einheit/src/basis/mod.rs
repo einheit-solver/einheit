@@ -207,6 +207,23 @@ pub trait Basis {
     /// we report it rather than panic.
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool;
 
+    /// **#322 basis repair.** When [`refactorize`](Basis::refactorize) reports the basis singular,
+    /// return the rank-completion pivots — one `(position, row)` pair per missing rank — so the driver
+    /// can restore full rank: evict the redundant basic column at **basis position** `position` and
+    /// install the logical `−e_row` (which pivots the otherwise-unpivotable **row** `row`) in its
+    /// place. Both sets are computed by the same deterministic **exact** elimination, so the pairing is
+    /// stable. An empty result means the basis is actually full-rank (a false singular the *exact*
+    /// analysis factors fine), or the factorization offers no singularity analysis (the default) — in
+    /// either case the driver stops safely as before, so only [`SparseLu`] need implement it.
+    ///
+    /// Pairing the *redundant column* with the *missing row* (not, naïvely, the dependent row's own
+    /// position) is what makes the repair correct: evicting an arbitrary column would destroy a pivot
+    /// some other row needs (the `dependent_rows`-evict-own-position attempt left the basis singular).
+    fn dependent_pivots(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+        let _ = cols;
+        Vec::new()
+    }
+
     /// FTRAN: solve `B x = rhs`, writing `x` into `out` (length `m`).
     fn ftran(&self, rhs: &[f64], out: &mut [f64]);
 

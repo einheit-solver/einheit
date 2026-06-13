@@ -320,6 +320,7 @@ fn main() -> ExitCode {
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
                 xb_resyncs: 0,
+                singular_repairs: 0,
                 dse_rechooses: 0,
                 farkas_ray: None,
                 phases: PhaseBreakdown::default(),

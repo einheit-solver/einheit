@@ -797,6 +797,12 @@ pub struct SparseLu {
     ftran_density: std::cell::Cell<f64>,
     /// Same for the BTRAN result density.
     btran_density: std::cell::Cell<f64>,
+
+    /// **#322 exact-retry diagnostics.** How many times a **capped** (cap8) Markowitz factorization
+    /// reported singular and was re-tried with **exact** search — a false-singular recovered, the basis
+    /// having full rank (the cap's worse pivot order drove fill/cancellation to numerical zero). Surfaced
+    /// via [`SparseLu::exact_retries`] so a gate can assert the retry demonstrably fired on 25fv47-cap8.
+    exact_retries: u32,
 }
 
 /// EWMA decay for the result-density estimators: `d ← 0.95·d + 0.05·(support/m)`. A handful of
@@ -911,6 +917,7 @@ impl SparseLu {
             sparse_btran_hits: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
+            exact_retries: 0,
         }
     }
 
@@ -967,6 +974,14 @@ impl SparseLu {
         let mut lu = Self::new(m);
         lu.search_limit = None;
         lu
+    }
+
+    /// **#322** count of exact-retries: capped-mode factorizations that reported singular and were
+    /// recovered by re-factoring with exact Markowitz (a false singular from the cap's pivot order).
+    /// Always `0` in exact mode. A test can assert this advances on the 25fv47-cap8 repro.
+    #[must_use]
+    pub fn exact_retries(&self) -> u32 {
+        self.exact_retries
     }
 
     /// Apply the LU part only: solve `(L U) z = rhs`, writing into `out`. (Used by FTRAN before the
@@ -1676,8 +1691,14 @@ impl SparseLu {
     }
 }
 
-impl Basis for SparseLu {
-    fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
+impl SparseLu {
+    /// Factor the basis columns using the given Markowitz `search_limit` (`None` = exact). The body of
+    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **#322 exact-retry**:
+    /// the capped (cap8) search can pick a worse pivot order whose fill/cancellation drives entries to
+    /// numerical zero, producing a *false* singular on a basis that has full rank — exact Markowitz
+    /// factors the same basis fine (measured: 25fv47-cap8). So `refactorize` retries here with `None`
+    /// on a capped-mode singular before reporting the basis singular.
+    fn factorize_with(&mut self, cols: &dyn BasisColumns, search_limit: Option<usize>) -> bool {
         let m = self.m;
         debug_assert_eq!(cols.len(), m);
         self.factorized = false;
@@ -1779,7 +1800,7 @@ impl Basis for SparseLu {
             // always factors; only a row with no live entry left is truly singular
             // (numerical-stability). The fallback sweep is the old in-sweep fallback, on demand.
             if row_links.head[0] != NO_LINK {
-                return false; // empty live row → singular basis
+                return false; // empty live row → singular basis (the #322 exact-retry lives in `refactorize`)
             }
             let picked = choose_pivot(
                 &rows,
@@ -1788,10 +1809,10 @@ impl Basis for SparseLu {
                 &row_links,
                 &mut col_rows,
                 &mut marks,
-                self.search_limit,
+                search_limit,
             );
             #[cfg(debug_assertions)]
-            if self.search_limit.is_none() {
+            if search_limit.is_none() {
                 assert_exact_pick(picked, &rows, &row_live, &stats);
             }
             let pivot = picked.or_else(|| {
@@ -1813,7 +1834,7 @@ impl Basis for SparseLu {
                 fallback
             });
             let Some((pr, pc, pval)) = pivot else {
-                return false; // no nonzero pivot anywhere → singular
+                return false; // no nonzero pivot anywhere → singular (#322 exact-retry in `refactorize`)
             };
 
             // --- the pivot row becomes a U row; spread it (minus the pivot col) into `dense` ---
@@ -1952,6 +1973,233 @@ impl Basis for SparseLu {
         self.build_transpose_adj();
         self.factorized = true;
         true
+    }
+
+    /// **#322 basis repair — rank-completion pivot detection.** On a *singular* basis `B`, identify
+    /// the rank-completion pivots `(position, row)`: the **redundant basis-column positions** to evict
+    /// and the **unpivotable rows** whose logical `−e_row` should replace them (rank-completion with
+    /// logicals, [[basis-factorization]]).
+    ///
+    /// Runs a self-contained **exact** Gaussian elimination over the active submatrix (Markowitz
+    /// minimum-degree order, the same relative admissibility test the factorization uses). Each
+    /// successful pivot removes one row *and* one column; on a rank-`m−k` basis exactly `k` rows and
+    /// `k` columns are never pivoted — those leftover **columns** are the redundant basis positions and
+    /// those leftover **rows** are the missing pivots. Pairing them (both ascending) gives `k` repairs
+    /// that are jointly a true rank-`k` completion: drop the `k` redundant columns, add `k` logical
+    /// unit columns at the `k` missing rows.
+    ///
+    /// Determinism comes from the exact order — the failure the first attempt hit
+    /// (`2026-06-12-basis-repair-322` "Mechanism A cascade") was re-factoring under the **capped**
+    /// search, which picks a different pivot order each pass and flags a different row each time. The
+    /// second attempt (evict the *dependent row's own position*) left the basis singular because that
+    /// column was a needed pivot elsewhere; pairing the **redundant column** with the **missing row**
+    /// is the correct completion.
+    ///
+    /// Detection only — builds no `L`/`U`. Called on the rare singular event (off every hot path).
+    /// Returns `(position, row)` pairs, ascending by position; empty means the basis is actually
+    /// full-rank (a false capped-mode singular the exact pass factors fine — no repair needed).
+    ///
+    /// Inherent helper behind the [`Basis::dependent_pivots`] trait forwarder below.
+    fn dependent_pivots_impl(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+        let m = self.m;
+        debug_assert_eq!(cols.len(), m);
+        if m == 0 {
+            return Vec::new();
+        }
+
+        // Active submatrix as sparse rows in **original-row** coordinates (rows stay original
+        // throughout, mirroring `factorize_with`), live columns only.
+        let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
+        for j in 0..m {
+            cols.column(j, &mut |i, v| {
+                if v != 0.0 {
+                    rows[i].push((j, v));
+                }
+            });
+        }
+        let mut row_live = vec![true; m];
+        let mut col_live = vec![true; m];
+        // Per-column largest live magnitude, for the relative admissibility test `|a| ≥ τ·max[j]`.
+        let mut col_max = vec![0.0f64; m];
+        for row in &rows {
+            for &(j, v) in row {
+                col_max[j] = col_max[j].max(v.abs());
+            }
+        }
+        let mut dense = vec![0.0f64; m];
+        // Rows that go empty during elimination — they have no pivot, so they are **missing rows** the
+        // rank completion must fill with a logical. Tracked explicitly (NOT via leftover `row_live`):
+        // a dropped row leaves `row_live=false`, so without this it would silently fall out of the
+        // missing set and desync the column/row pairing (the iter-12605 cardinality mismatch).
+        let mut missing_rows: Vec<usize> = Vec::new();
+
+        for _ in 0..m {
+            // --- pick a pivot: exact minimum-degree (Markowitz) over the live submatrix ---
+            // (score, row, col, value) under the pinned `(score, row, col)` tie-break, matching the
+            // factorization's exact order so the dependent set is the one a full exact factor exposes.
+            // A live row that has gone empty has no pivot — record it as a missing row and drop it from
+            // the active set; its column counterpart stays `col_live` as a redundant position.
+            let mut empty_row: Option<usize> = None;
+            for (i, row) in rows.iter().enumerate() {
+                if row_live[i] && row.is_empty() {
+                    empty_row = Some(i);
+                    break;
+                }
+            }
+            if let Some(i) = empty_row {
+                missing_rows.push(i);
+                row_live[i] = false;
+                continue;
+            }
+
+            let mut best: Option<(usize, usize, usize, f64)> = None;
+            for (i, row) in rows.iter().enumerate() {
+                if !row_live[i] {
+                    continue;
+                }
+                let rc = row.len() - 1;
+                for &(j, v) in row {
+                    if !col_live[j] || !admissible(v, col_max[j]) {
+                        continue;
+                    }
+                    let cc = rows
+                        .iter()
+                        .zip(&row_live)
+                        .filter(|&(r, &live)| live && r.iter().any(|&(c, _)| c == j))
+                        .count();
+                    let score = rc * cc.saturating_sub(1);
+                    if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
+                        best = Some((score, i, j, v));
+                    }
+                }
+            }
+
+            let pivot = best.or_else(|| {
+                // No admissible entry anywhere — relax to the largest live magnitude (pure partial
+                // pivoting), exactly as `factorize_with`'s fallback does, so an ill-conditioned but
+                // full-rank submatrix is not wrongly flagged dependent.
+                let mut fb: Option<(usize, usize, usize, f64)> = None;
+                let mut fb_mag = ZERO_PIVOT;
+                for (i, row) in rows.iter().enumerate() {
+                    if !row_live[i] {
+                        continue;
+                    }
+                    for &(j, v) in row {
+                        if col_live[j] && v.abs() > fb_mag {
+                            fb_mag = v.abs();
+                            fb = Some((0, i, j, v));
+                        }
+                    }
+                }
+                fb
+            });
+
+            let Some((_, pr, pc, pval)) = pivot else {
+                // No nonzero pivot among the remaining live rows/columns: they are all redundant.
+                // Leave them flagged live — the post-loop pairing reads the leftover sets directly.
+                break;
+            };
+
+            // --- eliminate the pivot column from the other live rows (dense spread of the U row) ---
+            for &(j, v) in &rows[pr] {
+                if j != pc {
+                    dense[j] = v;
+                }
+            }
+            for i in 0..m {
+                if !row_live[i] || i == pr {
+                    continue;
+                }
+                let Some(&(_, a_ipc)) = rows[i].iter().find(|&&(c, _)| c == pc) else {
+                    continue;
+                };
+                let mult = a_ipc / pval;
+                let mut new_row: Vec<(usize, f64)> = Vec::with_capacity(rows[i].len());
+                for &(j, v) in &rows[i] {
+                    if j == pc {
+                        continue;
+                    }
+                    let nv = if dense[j] != 0.0 {
+                        v - mult * dense[j]
+                    } else {
+                        v
+                    };
+                    if nv != 0.0 {
+                        new_row.push((j, nv));
+                    }
+                }
+                for &(j, _) in &rows[pr] {
+                    if j != pc && !rows[i].iter().any(|&(c, _)| c == j) {
+                        let nv = -mult * dense[j];
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                        }
+                    }
+                }
+                rows[i] = new_row;
+            }
+            for &(j, _) in &rows[pr] {
+                dense[j] = 0.0;
+            }
+
+            // Commit: the pivot row and column leave the active submatrix.
+            row_live[pr] = false;
+            col_live[pc] = false;
+            rows[pr].clear();
+            // Repair the live max of every still-live column (its entries changed under elimination).
+            for j in 0..m {
+                if col_live[j] {
+                    let mut mx = 0.0f64;
+                    for (i, row) in rows.iter().enumerate() {
+                        if row_live[i]
+                            && let Some(&(_, v)) = row.iter().find(|&&(c, _)| c == j)
+                        {
+                            mx = mx.max(v.abs());
+                        }
+                    }
+                    col_max[j] = mx;
+                }
+            }
+        }
+
+        // Pair the leftover redundant **columns** (basis positions never pivoted) with the leftover
+        // missing **rows** (never pivoted), both ascending. Each successful pivot consumed one of each,
+        // so the two leftover sets have equal size `k` (the rank deficiency); the i-th redundant column
+        // is repaired by the logical of the i-th missing row. The pairing order is arbitrary but
+        // deterministic — any bijection completes the rank (a logical `−e_row` is independent of every
+        // surviving column at `row`), and ascending/ascending is stable across runs.
+        let redundant_cols: Vec<usize> = (0..m).filter(|&j| col_live[j]).collect();
+        // The full missing set = rows dropped empty mid-elimination (`missing_rows`) plus any rows
+        // still live at the "no pivot anywhere" break. Sort for a stable ascending pairing.
+        missing_rows.extend((0..m).filter(|&i| row_live[i]));
+        missing_rows.sort_unstable();
+        debug_assert_eq!(
+            redundant_cols.len(),
+            missing_rows.len(),
+            "rank-completion needs one redundant column per missing row"
+        );
+        redundant_cols.into_iter().zip(missing_rows).collect()
+    }
+}
+
+impl Basis for SparseLu {
+    fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
+        // #322 exact-retry: factor with the configured Markowitz search; if a **capped** search reports
+        // singular, retry once with **exact** search before believing it — a false singular from the
+        // cap's worse pivot order (fill/cancellation to numerical zero) factors fine under exact (the
+        // basis has full rank). Exact mode singular is a genuine singular basis (no retry).
+        if self.factorize_with(cols, self.search_limit) {
+            return true;
+        }
+        if self.search_limit.is_some() {
+            self.exact_retries += 1;
+            return self.factorize_with(cols, None);
+        }
+        false
+    }
+
+    fn dependent_pivots(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+        self.dependent_pivots_impl(cols)
     }
 
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {

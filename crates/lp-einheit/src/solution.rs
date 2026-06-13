@@ -101,6 +101,13 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for issue #42).
     pub xb_resyncs: u64,
+    /// **#322 basis repairs** — how many mid-solve singular refactorizes were *repaired* by
+    /// rank-completion with logicals instead of aborting with `IterationLimit`. Each repair
+    /// substitutes the logical `−eᵣ` for every dependent basic column (the deterministic set from
+    /// [`Basis::dependent_pivots`](crate::basis::Basis::dependent_pivots)) and confirms with an exact
+    /// refactorize. Non-zero only on a path-dependent singular basis (e.g. `25fv47` dual+cap8); a
+    /// gate asserts it fires there. Diagnostics only.
+    pub singular_repairs: u64,
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
