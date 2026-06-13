@@ -499,38 +499,43 @@ fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
 
 // =================================================================================================
 // Gate 3c — the live #14 regression gate on greenbea. The DSE-specific false-Infeasible
-// (dual+steepest Infeasible @ 8311 with a bogus ray) is the headline #14 bug. Until #139 lands
-// `--edge-weight steepest` on `main`, this gate guards the case we CAN exercise today — plain
-// dual+Dantzig greenbea, which already solves Optimal — and carries the TODO to widen to dual+steepest
-// the moment the DSE knob is public. `#[ignore]`d for SPEED (large Netlib LP), not a missing dep.
+// (dual+steepest Infeasible @ 8311 with a bogus ray) is the headline #14 bug, and the
+// greenbea-Optimal verification this task (#194) owns. As of #340 (the #223 cost perturbation +
+// #334 DSE-overflow-guard separation) greenbea dual+steepest now reaches Optimal on `main`, so the
+// gate asserts the **full** property: `== Optimal` + the published objective + no Farkas ray.
+// `#[ignore]`d for SPEED (large Netlib LP, ~12s build+solve), NOT for a missing dependency.
 // =================================================================================================
 
-/// **Gate 3c (#14) — greenbea under the dual must reach Optimal, never a false Infeasible.** The proven
-/// #14 red is greenbea `--driver dual --edge-weight steepest` → `Infeasible` @ 8311 on a *bogus* ray
-/// (`farkas_ray_is_valid` = false; greenbea is feasible — `experiments/2026-06-11-greenbea-bogus-ray.md`).
-/// The #14 fix must make that solve refactorize-validate-taboo instead of declaring, so it reaches the
-/// published optimum. We verify **status + objective**, never the iteration count — the #14 fix changes
-/// the pivot path, so an iter assertion would be a false failure.
+/// **Gate 3c (#14/#194) — greenbea under the dual must reach Optimal, never a false Infeasible.** The
+/// proven #14 red is greenbea `--driver dual --edge-weight steepest` → `Infeasible` @ 8311 on a
+/// *bogus* ray (`farkas_ray_is_valid` = false; greenbea is feasible —
+/// `experiments/2026-06-11-greenbea-bogus-ray.md`). The #14 safeguard makes that solve
+/// refactorize-validate-taboo instead of declaring, so it reaches the published optimum.
 ///
-/// **The #14 regression is now LIVE on the headline instance.** `EdgeWeightMode::DualSteepestEdge`
-/// is on `main` (#139), so this gate exercises the exact configuration that proved the #14 bug —
-/// greenbea `--driver dual --edge-weight steepest`. The assertion is deliberately **`!= Infeasible`**,
-/// not `== Optimal`:
-/// - **Pre-#14 (the bug):** the solve declared `Infeasible` @ 8311 on a *bogus* ray
-///   (`farkas_ray_is_valid` = false; greenbea is feasible — `experiments/2026-06-11-greenbea-bogus-ray.md`).
-///   The gate **bites** there: `Infeasible` fails the `!= Infeasible` assertion.
-/// - **Post-#14 (today, measured on `main`):** the solve gets **past 8311** without ever declaring —
-///   it refactorize-validate-taboos the bogus ray, exactly as #14 intends. It currently terminates at
-///   `IterationLimit` (~11973), a **separate** DSE weight-overflow *stall* (#221), **not** a false
-///   Infeasible. So `!= Infeasible` is the property #14 owns and can prove **today**; the `== Optimal`
-///   arm waits on the #221 overflow fix (asserting `Optimal` now would be a *false red* — it is a real
-///   stall, not a #14 regression).
+/// **Both arms now assert the full Optimal property — this is the #194 greenbea-Optimal verification.**
+/// `EdgeWeightMode::DualSteepestEdge` is on `main` (#139), so the dual+steepest arm exercises the
+/// **exact** configuration that proved the #14 bug, and as of #340 (the #223 cost perturbation, with
+/// #334 separating the DSE overflow guard from anti-cycling) it now reaches Optimal — measured on
+/// current `main`: `Optimal`, objective `−72555248.130`, iters 27788, refactorizes 111, no Farkas ray
+/// (deterministic across reruns). So the prior `!= Infeasible`-only assertion (which waited on the
+/// then-pending DSE-overflow stall — historically tagged #221 in error, the real unblock was #340) is now
+/// upgraded to the full `== Optimal` + objective band + `farkas_ray.is_none()`:
+/// - **Pre-#14 (the bug):** declared `Infeasible` @ 8311 on a bogus ray — fails `== Optimal` (and the
+///   message-bearing `!= Infeasible` guard names the #14-specific failure mode first).
+/// - **Post-#14 + #340 (today, on `main`):** refactorize-validate-taboos the bogus ray and solves
+///   through to the true optimum — the clamp's iteration win is now real.
 ///
-/// We verify **status**, never the iteration count — the #14 fix changes the pivot path, so an iter
-/// assertion would be a false failure. The dual+Dantzig arm (already Optimal today) is the companion
-/// "the dual spine keeps solving greenbea" regression guard, asserted with its known objective.
+/// We verify **status + objective + ray**, never the iteration count — the #14/#340 fixes change the
+/// pivot path, so an iter assertion would be a false failure (REQ-CORRECT-05). The dual+Dantzig arm is
+/// the companion "the dual spine keeps solving greenbea" regression guard, same objective.
+///
+/// NOTE: greenbea-Optimal here does **not** depend on #322 (basis repair for singular mid-solve
+/// refactorize) — the brief's #322 caution predates #340; this solve reaches Optimal with #340 alone
+/// (verified: 111 refactorizes, none singular). If a future change reintroduces a singular-refactorize
+/// stall on greenbea, that surfaces as `IterationLimit` and is the #322 concern, *not* a #14 regression
+/// — the `!= Infeasible` guard keeps the two distinguishable.
 #[test]
-#[ignore = "slow large Netlib LP (~15s release); run with --run-ignored. The dual+steepest == Optimal arm activates with the #221 overflow fix (#14/#194)."]
+#[ignore = "slow large Netlib LP (~12s release build+solve); run with --run-ignored. SPEED gate, not a missing dependency (#14/#194)."]
 fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
     const GREENBEA_OPT: f64 = -72_555_248.130;
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
@@ -552,9 +557,8 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
     assert_feasible_and_consistent(&lp, &dual);
 
     // The #14 headline regression: greenbea dual+STEEPEST is the exact config that declared the bogus
-    // Infeasible @ 8311. With the #14 safeguard it must NEVER declare Infeasible — it taboos the
-    // unproven ray and continues. (It currently stalls at IterationLimit on the #221 DSE overflow;
-    // that is a separate bug, so we assert the #14 property — `!= Infeasible` — not `== Optimal`.)
+    // Infeasible @ 8311. With the #14 safeguard (+ #340 removing the DSE-overflow stall) it must reach
+    // the true optimum — it taboos the unproven ray and continues, never declaring Infeasible.
     let dse = solve(
         &lp,
         &Options {
@@ -563,18 +567,36 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
             ..Options::default()
         },
     );
+    // The #14-specific guard first: a false Infeasible is the regression this gate owns. Asserted
+    // separately from `== Optimal` so a reintroduced bogus-ray declaration reports the #14 failure
+    // mode by name, distinct from a (separate, #322-class) singular-refactorize IterationLimit stall.
     assert_ne!(
         dse.status,
         Status::Infeasible,
         "greenbea dual+steepest must NEVER declare Infeasible (#14): greenbea is feasible, the \
-         pre-#14 red was a bogus-ray Infeasible @ 8311. Got {:?} (IterationLimit is the separate \
-         #221 stall, acceptable here; Infeasible is the #14 regression and is NOT).",
+         pre-#14 red was a bogus-ray Infeasible @ 8311. Got {:?}.",
         dse.status,
     );
-
-    // TODO(#221/#194): once the DSE weight-overflow stall is fixed, greenbea dual+steepest reaches
-    // Optimal — promote the assertion above to `== Optimal` + objective band + `farkas_ray.is_none()`,
-    // matching the dual+Dantzig arm. Until then, asserting Optimal would be a false red (real stall).
+    // The #194 greenbea-Optimal verification: the headline config solves through to the published
+    // optimum (status + objective + no Farkas ray). Live on `main` post-#340.
+    assert_eq!(
+        dse.status,
+        Status::Optimal,
+        "greenbea dual+steepest must reach Optimal (#194): the #14 safeguard taboos the bogus ray \
+         and #340 removed the DSE-overflow stall, so the clamp's iteration win is real. Got {:?}.",
+        dse.status,
+    );
+    assert!(
+        (dse.objective - GREENBEA_OPT).abs() <= band,
+        "greenbea dual+steepest optimum {} vs published {GREENBEA_OPT} (scale-relative band {band:e})",
+        dse.objective,
+    );
+    assert!(
+        dse.farkas_ray.is_none(),
+        "greenbea dual+steepest reached Optimal — it must carry NO Farkas ray (a ray on an Optimal \
+         solve would mean the #14 safeguard seeded a bogus-infeasibility certificate)",
+    );
+    assert_feasible_and_consistent(&lp, &dse);
 }
 
 // =================================================================================================
@@ -899,9 +921,10 @@ fn gate4_dse_selection_reaches_the_same_optimum() {
 /// Netlib instances DSE is actually meant to win on — 25fv47 / 80bau3b are where a steepest-edge
 /// weight-recurrence bug (drift, overflow, a bad clamp) would surface as a wrong optimum or a stall
 /// that the tiny fixtures cannot reach. `#[ignore]`d only because the solves are seconds-slow in
-/// release (run with `--run-ignored all`), not for any missing dependency. greenbea is omitted: under
-/// dual+steepest it is a known iteration-limit STALL (`dse-139-drift-control-finding`), so it is not
-/// yet a clean optimum to assert — its fix is a separate issue, asserting it here would be a false red.
+/// release (run with `--run-ignored all`), not for any missing dependency. greenbea is omitted *here*
+/// only to avoid duplicating a solve: post-#340 it reaches Optimal under dual+steepest (the former
+/// DSE-overflow stall is gone — verified Optimal at obj `−72555248.130`), and that headline solve is
+/// already owned by [`gate3c_greenbea_dual_reaches_optimal_not_false_infeasible`] as the #14/#194 gate.
 #[test]
 #[ignore = "slow large Netlib LPs (~seconds release); run with --run-ignored all"]
 fn gate4_dse_selection_hard_tier_reaches_the_same_optimum() {
@@ -1185,9 +1208,10 @@ fn dual_25fv47_bland_no_panic_no_oob() {
 //      pre-#267 baseline. STAGED as a non-regression guard until math's milestone fix publishes the
 //      target; one-sided `<` against a measured bar, never an equality (REQ-CORRECT-05).
 //
-// Gate on PLAIN dual (default `EdgeWeightMode`), NOT steepest — greenbea dual+steepest still stalls
-// (known, separate issue). `#[ignore]`d: greenbea is a large Netlib LP (~6s release), a speed gate,
-// run in the `--run-ignored` lane.
+// Gate on PLAIN dual (default `EdgeWeightMode`) — this gate isolates the dual→primal handoff cleanup,
+// which is a phase-2 property of the plain-dual path (the steepest-edge Optimal verification lives in
+// gate3c). `#[ignore]`d: greenbea is a large Netlib LP (~6s release), a speed gate, run in the
+// `--run-ignored` lane.
 // =================================================================================================
 
 /// greenbea's optimum — the value the dual reaches today (verified on current main, plain dual:
