@@ -217,6 +217,30 @@ bench-exec CMD:
 build-exec CMD:
     ./scripts/with-build-lock.sh {{CMD}}
 
+# --- Build hygiene -------------------------------------------------------
+
+# Evict lp-einheit from the shared CARGO_TARGET_DIR (both debug + release profiles).
+#
+# WHY: all worktrees share one target/ (see .cargo/config.toml and with-build-lock.sh).
+# That is a memory + disk win on the 8 GB box, but it means a build from branch A can
+# leave stale artifacts that branch B links against. Symptom: a test binary silently
+# links an OLD struct layout (e.g. missing a field added on a sibling branch), causing
+# mysterious panics or wrong behaviour that `cargo test` alone won't catch because it
+# sees a "fresh" build hash.
+#
+# WORKAROUND: run this recipe when switching branch focus OR when a solve/test behaves
+# as though an old binary is running. It cleans ONLY lp-einheit (the solver crate) in
+# both profiles — dependencies are expensive to rebuild and rarely stale; touching them
+# is unnecessary.
+#
+# DETECTION: with-build-lock.sh does NOT currently fingerprint branch → artifact
+# provenance (a future enhancement could stamp the branch/commit into the lock file and
+# warn on mismatch). Until then, the heuristic is: if a test fails in a way that looks
+# like a struct-layout mismatch, run `just clean-lp` before diagnosing further.
+clean-lp:
+    cargo clean -p lp-einheit
+    cargo clean -p lp-einheit --release
+
 # --- Setup ---------------------------------------------------------------
 
 # Install the prek git hooks and report any missing dev tools.
