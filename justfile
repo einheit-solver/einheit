@@ -155,7 +155,7 @@ bench-quick:
 
 # Quick suite including lp einheit: build it release, then run HiGHS vs SCIP vs lp-einheit.
 bench-lp-quick:
-    cargo build --release -p lp-einheit
+    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run --suite quick
 
@@ -163,7 +163,7 @@ bench-lp-quick:
 # size/difficulty only, never by where lp-einheit wins (benchmark-integrity rule).
 # 30s/solver time-limit, 3 repeats. Run bench-setup first to fetch instances.
 bench-lp-medium:
-    cargo build --release -p lp-einheit
+    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite medium --repeats 3 --time-limit 30
@@ -172,7 +172,7 @@ bench-lp-medium:
 # The real goal-verdict measurement: lp-einheit's dense-B⁻¹ v1 takes seconds to minutes
 # here and may time out (expected, recorded honestly). 120s/solver limit, 3 repeats.
 bench-lp-hard:
-    cargo build --release -p lp-einheit
+    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
@@ -186,7 +186,7 @@ bench-lp-hard:
 # REPEATS-style args by editing the recipe, or call the script directly. The cache is
 # main-checkout-only, so we resolve its absolute path from the shared git dir.
 bench-broad-dual-dse REPEATS="3":
-    cargo build --release -p lp-einheit
+    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
     ./scripts/with-bench-lock.sh 'uv run --project benchmarks python \
         benchmarks/broad_dual_dse_sgm.py \
         --bin {{justfile_directory()}}/target/release/lp-einheit \
@@ -208,6 +208,14 @@ bench-report FILE:
 # Example: just bench-exec '/usr/bin/time lp-einheit afiro.mps'
 bench-exec CMD:
     ./scripts/with-bench-lock.sh {{CMD}}
+
+# Run CMD under the global release-BUILD lock (#342): two concurrent `cargo build
+# --release` of this workspace plus a pegged solve is a swap storm. Blocks until the
+# lock frees (a queued build, not a failed one). The bench-lp-* recipes use it
+# automatically; use this for any manual release build while agents are active.
+# Example: just build-exec 'cargo build --release -p lp-einheit'
+build-exec CMD:
+    ./scripts/with-build-lock.sh {{CMD}}
 
 # --- Setup ---------------------------------------------------------------
 

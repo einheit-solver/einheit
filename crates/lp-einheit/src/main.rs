@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -26,6 +26,11 @@
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
 //!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
 //!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.
+//! - `--max-iters N` / `--time-limit SECS`: the #342 benchmark guard rails. Cap the solve at `N`
+//!   simplex iterations (default 1,000,000) and/or `SECS` wall seconds (default unlimited);
+//!   exceeding either exits with `Model status: Iteration limit` — a resource-cap exit, never a
+//!   false Optimal/Infeasible. The benchmark harness passes both so a non-converging arm fails
+//!   fast instead of grinding the machine.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines.
@@ -83,6 +88,11 @@ fn main() -> ExitCode {
     // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
     let mut presolve_aggregator = false;
     let mut stats = false;
+    // #342 benchmark guard rails: cap iterations / wall time so a non-converging solve fails fast
+    // as `Iteration limit` instead of grinding toward the built-in 1M-iteration cap. `None` keeps
+    // the library defaults (1M iters, no time limit).
+    let mut max_iters: Option<u64> = None;
+    let mut time_limit: Option<f64> = None;
     // `None` = the default capped search; `Some(Some(n))` = explicit cap; `Some(None)` = exact.
     let mut markowitz_limit: Option<Option<usize>> = None;
     let mut args = std::env::args().skip(1);
@@ -165,6 +175,34 @@ fn main() -> ExitCode {
             }
             "--presolve-aggregator" => presolve_aggregator = true,
             "--stats" => stats = true,
+            // #342 guard rails: iteration / wall-time caps. Exceeding either exits with
+            // `Model status: Iteration limit` (a resource-cap exit, never a false status).
+            "--max-iters" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --max-iters needs a value (positive iteration count)");
+                    return ExitCode::FAILURE;
+                };
+                max_iters = match value.parse::<u64>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        eprintln!("lp-einheit: --max-iters wants a positive integer");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--time-limit" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --time-limit needs a value (wall seconds)");
+                    return ExitCode::FAILURE;
+                };
+                time_limit = match value.parse::<f64>() {
+                    Ok(s) if s > 0.0 && s.is_finite() => Some(s),
+                    _ => {
+                        eprintln!("lp-einheit: --time-limit wants a positive number of seconds");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // Measurement seam for #49 Part 2 (markowitz-candidate-limit): cap the bucketed
             // Markowitz pivot search's candidates (8 = the math-signed HiGHS form, opt-in until
             // the #241-class fix), or pin `exact` — the default exhaustive-equivalent order.
@@ -197,7 +235,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -229,12 +267,16 @@ fn main() -> ExitCode {
     };
 
     println!("Running lp-einheit {VERSION}");
+    let defaults = simplex::Options::default();
     let opts = simplex::Options {
         driver,
         edge_weight,
         dual_phase1,
         dual_perturb,
-        ..simplex::Options::default()
+        // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
+        max_iters: max_iters.unwrap_or(defaults.max_iters),
+        time_limit,
+        ..defaults
     };
 
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default

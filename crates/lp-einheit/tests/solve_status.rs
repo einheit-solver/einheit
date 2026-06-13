@@ -136,3 +136,50 @@ fn bounded_feasible_is_optimal_not_a_false_proof() {
         "a bounded feasible LP is Optimal, never a false infeasible/unbounded proof"
     );
 }
+
+/// #342 guard rail: a solve whose wall-clock `time_limit` is already exhausted must exit with
+/// `IterationLimit` (the "resource cap hit, no answer" status) at the first loop top — never a
+/// false Optimal/Infeasible, never a grind. An f64::MIN_POSITIVE deadline has provably passed by
+/// the time the loop first checks it, so this is deterministic without sleeping.
+#[test]
+fn exhausted_time_limit_exits_iteration_limit() {
+    let lp = lp_with(
+        Sense::Maximize,
+        &[1.0],
+        &[(0.0, 10.0)],            // x in [0, 10]
+        &[(vec![1.0], -INF, 4.0)], // x <= 4 — feasible and bounded; only the cap stops it
+    );
+    let sol = solve(
+        &lp,
+        &Options {
+            time_limit: Some(f64::MIN_POSITIVE),
+            ..Options::default()
+        },
+    );
+    assert_eq!(
+        sol.status,
+        Status::IterationLimit,
+        "an exhausted time limit is a resource-cap exit, not a false status"
+    );
+}
+
+/// The negative control for the #342 time limit: a generous deadline must not perturb the solve —
+/// same Optimal status as the uncapped run (the limit only ever *stops* work, never changes it).
+#[test]
+fn generous_time_limit_does_not_change_the_answer() {
+    let lp = lp_with(
+        Sense::Maximize,
+        &[1.0],
+        &[(0.0, 10.0)],
+        &[(vec![1.0], -INF, 4.0)],
+    );
+    let sol = solve(
+        &lp,
+        &Options {
+            time_limit: Some(3600.0),
+            ..Options::default()
+        },
+    );
+    assert_eq!(sol.status, Status::Optimal);
+    assert!((sol.objective - 4.0).abs() < 1e-9, "optimum is x = 4");
+}

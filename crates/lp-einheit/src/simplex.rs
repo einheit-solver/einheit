@@ -197,6 +197,12 @@ pub struct Options {
     pub optimality_tol: f64,
     /// Hard cap on simplex iterations before returning [`crate::Status::IterationLimit`].
     pub max_iters: u64,
+    /// Wall-clock cap on a solve, in seconds; `None` (the default) means no time limit. Checked at
+    /// the top of every simplex loop alongside [`max_iters`](Options::max_iters); exceeding it exits
+    /// with [`crate::Status::IterationLimit`] — the same "resource cap hit, no answer" contract as
+    /// the iteration cap, never a false Optimal/Infeasible. The benchmark guard rail (#342): a
+    /// non-converging solve fails fast instead of grinding toward the 1M-iteration cap.
+    pub time_limit: Option<f64>,
     /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Primal`]; the dual
     /// is opt-in behind this selector (ADR 0002) until proven on the hard tier (#131).
     pub driver: Driver,
@@ -245,6 +251,7 @@ impl Default for Options {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
             max_iters: 1_000_000,
+            time_limit: None,
             driver: Driver::Primal,
             edge_weight: EdgeWeightMode::DualDantzig,
             dual_phase1: DualPhase1::default(),
@@ -661,6 +668,11 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     alpha_dense: bool,
 
     iters: u64,
+    /// Wall-clock deadline derived from [`Options::time_limit`] at construction; `None` when no
+    /// limit is set, so the common (unlimited) path never reads the clock. Checked by
+    /// [`hit_resource_limit`](Self::hit_resource_limit) at the top of every simplex loop — one
+    /// `Instant::now()` per *iteration* (an FTRAN/BTRAN dwarfs a clock read), never per inner step.
+    deadline: Option<std::time::Instant>,
     /// How many times the **residual-triggered** refactorize fired (the `refactorize_if_drifted`
     /// path: entering-column FTRAN residual past `REFACTOR_RESIDUAL_TOL`). Diagnostics only —
     /// surfaced on [`Solution::residual_refactorizes`]. Distinct from eta-budget / singular-update /
@@ -844,6 +856,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             alpha_touched: Vec::new(),
             alpha_dense: false,
             iters: 0,
+            deadline: opts
+                .time_limit
+                .map(|secs| std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)),
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
@@ -872,6 +887,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             dual_d_valid: false,
             phases: PhaseBreakdown::default(),
         }
+    }
+
+    /// True when the solve has exhausted a resource cap: the [`Options::max_iters`] iteration cap
+    /// or the [`Options::time_limit`] wall-clock deadline (#342). Both exit with
+    /// [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The clock is read
+    /// only when a deadline is armed (`None` short-circuits), and only once per simplex iteration
+    /// (the loop tops), so the unlimited path pays one branch.
+    fn hit_resource_limit(&self) -> bool {
+        self.iters >= self.opts.max_iters
+            || self
+                .deadline
+                .is_some_and(|d| std::time::Instant::now() >= d)
     }
 
     /// Snapshot the counters a phase boundary needs: `(iters, refactorizes, start)`. Paired with
@@ -1159,7 +1186,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if self.primal_infeasibility() <= 0.0 {
                 return None; // feasible — hand off to phase 2
             }
-            if self.iters >= self.opts.max_iters {
+            if self.hit_resource_limit() {
                 return Some(Status::IterationLimit);
             }
 
@@ -1364,7 +1391,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
-            if self.iters >= self.opts.max_iters {
+            if self.hit_resource_limit() {
                 return Status::IterationLimit;
             }
             // `self.cost` is immutable for the solve; take it out so the `&mut self` pricing call
@@ -1898,7 +1925,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
-            if self.iters >= self.opts.max_iters {
+            if self.hit_resource_limit() {
                 return Status::IterationLimit;
             }
 
