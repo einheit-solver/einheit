@@ -301,6 +301,18 @@ jobq-bench-broad REPEATS="3":
         --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
         --repeats {{REPEATS}}
 
+# Live terminal dashboard — queue tab shows running/queued/recent jobq jobs,
+# refreshed every second.  Benchmarks tab is stubbed until task #407 lands.
+# Read-only: never writes to any store.  Press q to quit.
+jobq-watch:
+    uv run --project benchmarks jobq-watch
+
+# One-shot bench-ledger table.  Stubbed until task #407 (bench-ledger) lands.
+bench-table:
+    @echo "bench-table: bench-ledger (task #407) not yet available."
+    @echo "This recipe will display: date | reason | instance-set | xHiGHS | B/A | status | verdict"
+    @echo "Wire it when #407 merges."
+
 # --- Build hygiene -------------------------------------------------------
 
 # Evict lp-einheit from the shared CARGO_TARGET_DIR (both debug + release profiles).
