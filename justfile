@@ -307,11 +307,23 @@ jobq-bench-broad REPEATS="3":
 jobq-watch:
     uv run --project benchmarks jobq-watch
 
-# One-shot bench-ledger table.  Stubbed until task #407 (bench-ledger) lands.
+# Show every recorded bench run, newest first (validity|date|commit|set|xHiGHS|B/A|status|reason).
 bench-table:
-    @echo "bench-table: bench-ledger (task #407) not yet available."
-    @echo "This recipe will display: date | reason | instance-set | xHiGHS | B/A | status | verdict"
-    @echo "Wire it when #407 merges."
+    uv run --project benchmarks bench-ledger table
+
+# Rebuild the bench-ledger SQLite cache + ledger.sql dump from the JSON sidecars (merge-safe truth).
+# Run after a `git merge` that brought in new sidecars, or if the .db is stale/conflicted.
+bench-ledger-rebuild:
+    uv run --project benchmarks bench-ledger rebuild
+
+# Set a run's verdict/status after the fact (#398): bench-ledger-verdict <id> --verdict "..." --status verified
+bench-ledger-verdict *ARGS:
+    uv run --project benchmarks bench-ledger update-verdict {{ARGS}}
+
+# Regenerate the "## From the ledger" section of performance-log.md from the ledger (#407 closes #397).
+# Non-destructive: only the marked section is rewritten; the hand-maintained history stays intact.
+bench-ledger-perf-log:
+    uv run --project benchmarks bench-ledger gen-perf-log
 
 # --- Build hygiene -------------------------------------------------------
 
