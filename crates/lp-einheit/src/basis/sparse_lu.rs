@@ -778,6 +778,19 @@ pub struct SparseLu {
     /// per-step marker, the DFS stack, and the topological-order output — see [`Reach`]. Behind a
     /// `RefCell` so the `&self` sparse solves can borrow it mutably without an allocation per call.
     reach: std::cell::RefCell<Reach>,
+    /// Scratch for the RHS step-seed list `ftran_sparse`/`btran_sparse` build (the entry permutes the
+    /// RHS support into step space). Reused across solves so the m-BTRAN DSE weight-recompute storm
+    /// (`recompute_dse_weights` → `btran_leaving_row` ×m) pays no per-call allocation — the same
+    /// hot-path-allocation discipline as `work`/`sparse_work`/`reach`.
+    step_seeds_buf: std::cell::RefCell<Vec<usize>>,
+    /// Scratch for the step-indexed solution support `lu_ftran_sparse`/`lu_btran_sparse` return into
+    /// the `ftran_sparse`/`btran_sparse` entry (the support drives the dense→sparse scatter-out).
+    step_support_buf: std::cell::RefCell<Vec<usize>>,
+    /// Scratch for the intermediate-solve support that `lu_ftran_sparse`/`lu_btran_sparse` carry
+    /// between their two triangular passes (the L-support → U seed / the Uᵀ-support → Lᵀ seed),
+    /// previously a per-call `reach.topo.clone()`. Distinct from `reach` (held borrowed alongside it)
+    /// the way `sparse_work` is distinct from `work`.
+    solve_support_buf: std::cell::RefCell<Vec<usize>>,
 
     // --- path observability (#164) ---
     /// Number of `ftran_sparse` calls that took the **sparse reachability path** (not the dense
@@ -913,6 +926,9 @@ impl SparseLu {
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
             reach: std::cell::RefCell::new(Reach::new(m)),
+            step_seeds_buf: std::cell::RefCell::new(Vec::new()),
+            step_support_buf: std::cell::RefCell::new(Vec::new()),
+            solve_support_buf: std::cell::RefCell::new(Vec::new()),
             sparse_ftran_hits: std::cell::Cell::new(0),
             sparse_btran_hits: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
@@ -1505,7 +1521,11 @@ impl SparseLu {
             }
         }
         // The L-solve support is everything reachable from the RHS — the seed for the U back-solve.
-        let mut l_support: Vec<usize> = reach.topo.clone();
+        // Reused scratch (a per-call `reach.topo.clone()` before): distinct `RefCell` from `reach`,
+        // held borrowed alongside it the way `sparse_work` is distinct from `work`.
+        let mut l_support = self.solve_support_buf.borrow_mut();
+        l_support.clear();
+        l_support.extend_from_slice(&reach.topo);
 
         // --- Forrest–Tomlin chain (#164): the dense FTRAN gathers base→U frame (`u_perm`) and then
         // applies the FT row etas forward, both between the L and U passes — mirror that sparsely.
@@ -1513,7 +1533,7 @@ impl SparseLu {
             // Gather the support into the U frame: dense reads `out[u_perm[k]]` for all k; the
             // sparse form writes only the support, via the inverse (`u_perm_inv[base] = k`).
             let mut work = self.sparse_work.borrow_mut();
-            for &b in &l_support {
+            for &b in l_support.iter() {
                 work[b] = out[b];
                 out[b] = 0.0;
             }
@@ -1530,7 +1550,7 @@ impl SparseLu {
             // reads 0.0 — exactly what the dense loop computes there); otherwise apply the same
             // arithmetic as the dense path and the target joins the support.
             reach.begin();
-            for &k in &l_support {
+            for &k in l_support.iter() {
                 reach.mark(k);
             }
             for e in 0..self.ft_etas.len() {
@@ -1619,7 +1639,11 @@ impl SparseLu {
                 }
             }
         }
-        let mut u_support: Vec<usize> = reach.topo.clone();
+        // Reused scratch (a per-call `reach.topo.clone()` before): distinct `RefCell` from `reach`,
+        // held borrowed alongside it the way `sparse_work` is distinct from `work`.
+        let mut u_support = self.solve_support_buf.borrow_mut();
+        u_support.clear();
+        u_support.extend_from_slice(&reach.topo);
 
         // --- Forrest–Tomlin chain (#164): the dense BTRAN applies the row etas reversed+transposed
         // and then scatters U frame → base frame (`u_perm`), both between the Uᵀ and Lᵀ passes —
@@ -1630,7 +1654,7 @@ impl SparseLu {
             // contributes nothing). Walk descending so a later eta's target can be fed by an
             // earlier-walked one, with membership accumulating.
             reach.begin();
-            for &k in &u_support {
+            for &k in u_support.iter() {
                 reach.mark(k);
             }
             for e in (0..self.ft_etas.len()).rev() {
@@ -1655,7 +1679,7 @@ impl SparseLu {
             // Scatter the support from the U frame to the base (L) frame: base step `u_perm[k]`
             // takes U-step `k`'s value (the transpose of FTRAN's gather).
             let mut work = self.sparse_work.borrow_mut();
-            for &k in &u_support {
+            for &k in u_support.iter() {
                 work[k] = out[k];
                 out[k] = 0.0;
             }
@@ -2249,26 +2273,29 @@ impl Basis for SparseLu {
 
         // --- sparse path: solve the LU part by reachability, then apply the eta file sparsely. ---
         // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
-        // it with the RHS in step space: y[row_step[r]] = rhs[r].
-        let mut step_seeds: Vec<usize> = Vec::with_capacity(rhs.index.len());
+        // it with the RHS in step space: y[row_step[r]] = rhs[r]. The seed list and the returned
+        // support are reused scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation
+        // in the m-BTRAN DSE-recompute storm.
+        let mut step_seeds = self.step_seeds_buf.borrow_mut();
+        step_seeds.clear();
         for &r in &rhs.index {
             let r = r as usize;
             let step = self.row_step[r];
             out.values[step] = rhs.values[r];
             step_seeds.push(step);
         }
-        let mut step_support: Vec<usize> = Vec::new();
+        let mut step_support = self.step_support_buf.borrow_mut();
         self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
 
         // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
         // then move it into the dual-form `out` (whose `values` we first zero over the step support).
         let mut work = self.sparse_work.borrow_mut();
-        for &k in &step_support {
+        for &k in step_support.iter() {
             work[self.piv_col[k]] = out.values[k];
             out.values[k] = 0.0;
         }
         debug_assert!(out.index.is_empty());
-        for &k in &step_support {
+        for &k in step_support.iter() {
             let col = self.piv_col[k];
             out.push(col, work[col]);
             work[col] = 0.0;
@@ -2299,25 +2326,28 @@ impl Basis for SparseLu {
 
         // --- sparse path: the LU-transpose solve by reachability (FT-aware: the row etas and the
         // `u_perm` scatter run inside, in dense-path order). Seed it in step space (using
-        // `out.values`): s[col_step[c]] = rhs[c]. ---
-        let mut step_seeds: Vec<usize> = Vec::with_capacity(rhs.index.len());
+        // `out.values`): s[col_step[c]] = rhs[c]. The seed list and the returned support are reused
+        // scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation in the m-BTRAN DSE
+        // weight-recompute storm (`recompute_dse_weights` → `btran_leaving_row` ×m). ---
+        let mut step_seeds = self.step_seeds_buf.borrow_mut();
+        step_seeds.clear();
         for &c in &rhs.index {
             let c = c as usize;
             let step = self.col_step[c];
             out.values[step] = rhs.values[c];
             step_seeds.push(step);
         }
-        let mut step_support: Vec<usize> = Vec::new();
+        let mut step_support = self.step_support_buf.borrow_mut();
         self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
 
         // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
         let mut work = self.sparse_work.borrow_mut();
-        for &k in &step_support {
+        for &k in step_support.iter() {
             work[self.piv_row[k]] = out.values[k];
             out.values[k] = 0.0;
         }
         debug_assert!(out.index.is_empty());
-        for &k in &step_support {
+        for &k in step_support.iter() {
             let row = self.piv_row[k];
             out.push(row, work[row]);
             work[row] = 0.0;
