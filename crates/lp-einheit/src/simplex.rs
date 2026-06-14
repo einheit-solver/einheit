@@ -84,17 +84,29 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// what storms `greenbea`/`25fv47` (#339/#376). (`dse-weight-refresh`, the #25 trace.)
 const DSE_DIVERGENCE_RATIO_MAX: f64 = 9.0;
 
-/// **#22 DSE weight-rot guard — periodic-reset floor** (HiGHS `kMinAbsNumberDevexIterations = 25`).
-/// Even with no divergence spike, refresh the weight vector at least every this-many pivots so slow
-/// accumulated rot can never build past one period. The actual period is `max(this, m / RLV_DIVISOR)`
-/// so large bases (where each recompute is `m` BTRANs and the recurrence drifts more) refresh on a
-/// problem-relative cadence, not an absolute one. (`dse-weight-refresh`, the #25 trace.)
-const DSE_RECOMPUTE_PERIOD_MIN: u64 = 25;
+/// **#22 DSE weight-rot guard — periodic-reset floor** (a *rare* safety net, **not** the primary cadence).
+/// The divergence trigger ([`DSE_DIVERGENCE_RATIO_MAX`]) is the responsive layer; this periodic floor is
+/// only the backstop against slow, broad rot that never spikes any single candidate past the ratio.
+///
+/// **Why this is far larger than HiGHS's `kMinAbsNumberDevexIterations = 25` (#396).** HiGHS's layer-2
+/// periodic reset rebuilds the *Devex reference framework* — a cheap reset-reference-weights-to-`1` memset.
+/// Our recompute is an **exact** `‖B⁻ᵀeᵢ‖²` pass: `m` BTRANs ([`recompute_dse_weights`](Self::recompute_dse_weights)),
+/// orders of magnitude more expensive. Firing *that* every 25 pivots is what made smart-#22 wall-NEGATIVE
+/// (`greenbea` `376` recomputes ≈ `900k` BTRANs, `4.16→20.98s` — see [[dse-weight-rot-guard-22-design]]).
+/// HiGHS keeps its *exact* m-BTRAN recompute on the **refactorize cadence** (its layer 3) — and so do we:
+/// [`refactorize_basis`](Self::refactorize_basis) recomputes the weights on every from-scratch rebuild
+/// (~every `DEFAULT_ETA_BUDGET` pivots). So the periodic floor here is set well **above** that rebuild
+/// cadence; in a normal solve a refactorize-tied recompute resets the clock before this floor is reached,
+/// and the floor only fires if the basis runs an unusually long stretch between refactorizes. The actual
+/// period is `max(this, m / RLV_DIVISOR)`. (`dse-weight-refresh`, the #25 trace; #396 cost correction.)
+const DSE_RECOMPUTE_PERIOD_MIN: u64 = 250;
 
-/// **#22 DSE weight-rot guard — relative-period divisor** (HiGHS `kMinRlvNumberDevexIterations = 1e-2`,
-/// i.e. `1/100` of the problem dimension). The periodic-reset cadence is `max(DSE_RECOMPUTE_PERIOD_MIN,
-/// m / DSE_RECOMPUTE_PERIOD_DIVISOR)`. (`dse-weight-refresh`, the #25 trace.)
-const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 100;
+/// **#22 DSE weight-rot guard — relative-period divisor.** The periodic-reset cadence is
+/// `max(DSE_RECOMPUTE_PERIOD_MIN, m / DSE_RECOMPUTE_PERIOD_DIVISOR)`. Set so the relative term only
+/// overrides the floor on very large bases (`m > 250 · DIVISOR`), keeping the periodic recompute a rare
+/// backstop above the refactorize cadence rather than a per-`m/100`-pivot exact m-BTRAN storm (#396).
+/// (`dse-weight-refresh`, the #25 trace.)
+const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 25;
 
 /// Safety cap on CHUZR write-back **re-choices** per dual iteration, as a multiple of `m`. Each
 /// write-back strictly *raises* the rejected row's weight to its exact `ρᵀρ` (reject ⇒ cheap `<`
@@ -324,13 +336,15 @@ pub struct Options {
     /// fixed cadence (the [`dual_dse_recompute_interval`](Self::dual_dse_recompute_interval) probe):
     /// 1. **divergence** — when the worst per-CHUZR ratio between the cheap (updated) weight and its exact
     ///    `ρᵀρ` exceeds `DSE_DIVERGENCE_RATIO_MAX` (`9`), catching the *broad* rot that storms CHUZR;
-    /// 2. **periodic** — at least every `max(DSE_RECOMPUTE_PERIOD_MIN, m/DSE_RECOMPUTE_PERIOD_DIVISOR)`
-    ///    pivots, a floor against slow accumulated rot;
+    /// 2. **periodic** — a *rare* backstop floor every `max(DSE_RECOMPUTE_PERIOD_MIN, m/DSE_RECOMPUTE_PERIOD_DIVISOR)`
+    ///    pivots, set **above** the refactorize cadence so layer 3 is the de-facto periodic reset (#396);
     /// 3. **refactorize** — once at every from-scratch refactorize (the `m`-BTRAN rebuild already pays).
     ///
-    /// Unlike the fixed-interval probe this fires **only when the weights have actually rotted**, so a
-    /// no-storm instance (`degen3`, `ganges`) pays nothing — removing the small-instance wall cost the
-    /// crude interval imposed (`degen3` +29 %) while keeping the storm wins (`greenbea` −53 % wall).
+    /// Unlike the fixed-interval probe this fires **mostly on real rot** (the divergence trigger) plus the
+    /// refactorize cadence — so a no-storm instance (`degen3`, `ganges`) pays little. The periodic floor is
+    /// the cost knob: it was originally `25` pivots (a mistaken mapping of HiGHS's *cheap* Devex framework reset onto
+    /// our *exact* m-BTRAN pass), which made the guard wall-negative (`greenbea` `376` recomputes,
+    /// `4.16→20.98s`); #396 raises it well above the refactorize cadence so the exact recompute is rare.
     /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
@@ -2864,11 +2878,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
     }
 
-    /// **#22 smart trigger — periodic-reset cadence.** The maximum number of pivots between exact weight
-    /// recomputes, `max(`[`DSE_RECOMPUTE_PERIOD_MIN`]`, m/`[`DSE_RECOMPUTE_PERIOD_DIVISOR`]`)` — an
-    /// absolute floor of 25 with a problem-relative `m/100` term so large bases refresh proportionally
-    /// (each recompute is `m` BTRANs and the recurrence drifts more the larger the basis). HiGHS's
-    /// `kMinAbsNumberDevexIterations`/`kMinRlvNumberDevexIterations` pair. (`dse-weight-refresh`.)
+    /// **#22 smart trigger — periodic-reset cadence (the rare backstop).** The maximum number of pivots
+    /// between exact weight recomputes, `max(`[`DSE_RECOMPUTE_PERIOD_MIN`]`, m/`[`DSE_RECOMPUTE_PERIOD_DIVISOR`]`)`
+    /// — a floor of `250` with a problem-relative `m/25` term. Set deliberately **above** the refactorize
+    /// cadence (~`DEFAULT_ETA_BUDGET` pivots), so the refactorize-tied exact recompute (layer 3) is the
+    /// de-facto periodic reset and this floor only fires on an unusually long stretch between rebuilds.
+    /// Each recompute is `m` BTRANs, so the floor must stay rare — firing it every `25` pivots (the old
+    /// value, a mistaken mapping of HiGHS's *cheap* Devex framework reset onto our *exact* m-BTRAN pass) made
+    /// smart-#22 wall-negative (#396). (`dse-weight-refresh`; #396 cost correction.)
     fn dse_recompute_period(&self) -> u64 {
         DSE_RECOMPUTE_PERIOD_MIN.max(self.m as u64 / DSE_RECOMPUTE_PERIOD_DIVISOR)
     }
