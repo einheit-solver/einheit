@@ -19,8 +19,13 @@ default:
 
 # Build the whole workspace. Serialized through the shared build lock so two
 # worktrees never compile at once (8 GB box memory safety).
+#
+# `--all-features` is intentionally NOT used: einheit-py's `extension-module` feature
+# makes PyO3 leave libpython unresolved (correct for maturin wheel builds, which pass
+# `-undefined dynamic_lookup`; fatal for a bare `cargo build` on macOS arm64 — #403).
+# We enumerate the one workspace feature that matters instead.
 rust-build:
-    scripts/with-build-lock.sh 'cargo build --workspace --all-features'
+    scripts/with-build-lock.sh 'cargo build --workspace -F einheit-good-lp/good_lp'
 
 # Run the einheit binary (none yet — added with the CLI). Forwards ARGS.
 rust-run *ARGS:
@@ -41,12 +46,14 @@ rust-formatting:
 # CI job "rust-linting": clippy (deny warnings) + unused-dep + rustdoc.
 # Serialized through the shared build lock (8 GB box) — the whole recipe runs
 # under one lock acquisition so the three compiles stay atomic vs other worktrees.
+# `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 rust-linting:
-    scripts/with-build-lock.sh 'cargo clippy --all-targets --all-features -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --workspace'
+    scripts/with-build-lock.sh 'cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace'
 
 # CI job "rust-testing": tests and doctests. Serialized through the build lock.
+# `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 rust-testing:
-    scripts/with-build-lock.sh 'cargo nextest run --workspace --all-features && cargo test --doc --workspace --all-features'
+    scripts/with-build-lock.sh 'cargo nextest run --workspace -F einheit-good-lp/good_lp && cargo test --doc --workspace -F einheit-good-lp/good_lp'
 
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
