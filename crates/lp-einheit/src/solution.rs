@@ -111,6 +111,12 @@ pub struct Solution {
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
+    /// **#22 DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
+    /// BTRANs), under the smart trigger ([`crate::simplex::Options::dual_dse_smart_refresh`]) or the
+    /// fixed-interval probe. Pairs with [`dse_rechooses`](Self::dse_rechooses): the guard trades a few
+    /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
+    /// Diagnostics only.
+    pub dse_recomputes: u64,
     /// **#343 visited-basis taboo** — how many times the dual loop detected a *live cycle* (a basis
     /// revisited on consecutive iterations) and broke it by tabooing the leaving row + forcing a
     /// refactorize. The deterministic anti-cycling backstop #223 perturbation and #29 EXPAND lack:

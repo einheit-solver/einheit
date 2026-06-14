@@ -74,6 +74,28 @@ const DSE_MIN_WEIGHT: f64 = 1e-4;
 /// selection, gets validated, and is overwritten. (`dual-driver-design`, the DSE drift-control.)
 const DSE_ACCEPT_RATIO: f64 = 0.25;
 
+/// **#22 DSE weight-rot guard — divergence trigger** (HiGHS `kMaxAllowedDualSteepestEdgeWeightRatio`,
+/// the steepest-edge analogue of Devex's `kMaxAllowedDevexWeightRatio = 3`). HiGHS triggers an exact
+/// whole-vector weight recompute when the *worst* per-CHUZR ratio between the cheap (updated) weight and
+/// its exact `ρᵀρ` exceeds this. Our reference weights are **norms-squared**, so the linear ratio bound
+/// `3` is squared here: `max(updated/exact, exact/updated) > 9`. The accept-threshold
+/// ([`DSE_ACCEPT_RATIO`]) already forms both quantities per candidate, so this is **free** to observe —
+/// it catches the *broad* rot (many rows drifted at once) the lazy per-row write-back cannot, which is
+/// what storms `greenbea`/`25fv47` (#339/#376). (`dse-weight-refresh`, the #25 trace.)
+const DSE_DIVERGENCE_RATIO_MAX: f64 = 9.0;
+
+/// **#22 DSE weight-rot guard — periodic-reset floor** (HiGHS `kMinAbsNumberDevexIterations = 25`).
+/// Even with no divergence spike, refresh the weight vector at least every this-many pivots so slow
+/// accumulated rot can never build past one period. The actual period is `max(this, m / RLV_DIVISOR)`
+/// so large bases (where each recompute is `m` BTRANs and the recurrence drifts more) refresh on a
+/// problem-relative cadence, not an absolute one. (`dse-weight-refresh`, the #25 trace.)
+const DSE_RECOMPUTE_PERIOD_MIN: u64 = 25;
+
+/// **#22 DSE weight-rot guard — relative-period divisor** (HiGHS `kMinRlvNumberDevexIterations = 1e-2`,
+/// i.e. `1/100` of the problem dimension). The periodic-reset cadence is `max(DSE_RECOMPUTE_PERIOD_MIN,
+/// m / DSE_RECOMPUTE_PERIOD_DIVISOR)`. (`dse-weight-refresh`, the #25 trace.)
+const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 100;
+
 /// Safety cap on CHUZR write-back **re-choices** per dual iteration, as a multiple of `m`. Each
 /// write-back strictly *raises* the rejected row's weight to its exact `ρᵀρ` (reject ⇒ cheap `<`
 /// exact), so a given row is rejected at most once before its weight is exact — the loop provably
@@ -286,6 +308,32 @@ pub struct Options {
     /// (the lowest-index anti-cycling rule must hold) and under BFRT (which has its own group-largest-α
     /// pick). HiGHS `dual_simplex_pivot_growth_tolerance` / `chooseFinalLargeAlpha`.
     pub dual_pivot_growth: Option<f64>,
+    /// **#22 DSE weight-rot guard — measurement seam (provisional).** When `Some(n)`, the [`Driver::Dual`]
+    /// steepest-edge loop does an **exact whole-vector recompute** of the reference edge weights
+    /// (`recompute_dse_weights`) every `n` accepted pivots, discarding the
+    /// round-off the Forrest–Goldfarb recurrence accumulates. **Default `None`** (off — the lazy per-row
+    /// CHUZR write-back is the only drift control, as today). This forced-periodic recompute is a
+    /// *measure-first probe* — does killing the rot reduce the CHUZR re-choose storm (`greenbea` 20.67/iter,
+    /// `25fv47` 12.99/iter)? — to be replaced by a **divergence-triggered** recompute (the smart trigger,
+    /// pending the HiGHS weight-accuracy trace). Ignored under Dantzig and the primal driver. An
+    /// iteration-efficiency lever; not bit-identical (a recompute changes the pivot sequence).
+    pub dual_dse_recompute_interval: Option<u64>,
+    /// **#22 DSE weight-rot guard — the productized smart trigger.** When `true`, the [`Driver::Dual`]
+    /// steepest-edge loop does an **exact whole-vector recompute** of the reference edge weights
+    /// (`recompute_dse_weights`) on HiGHS's 3-layer schedule instead of a
+    /// fixed cadence (the [`dual_dse_recompute_interval`](Self::dual_dse_recompute_interval) probe):
+    /// 1. **divergence** — when the worst per-CHUZR ratio between the cheap (updated) weight and its exact
+    ///    `ρᵀρ` exceeds `DSE_DIVERGENCE_RATIO_MAX` (`9`), catching the *broad* rot that storms CHUZR;
+    /// 2. **periodic** — at least every `max(DSE_RECOMPUTE_PERIOD_MIN, m/DSE_RECOMPUTE_PERIOD_DIVISOR)`
+    ///    pivots, a floor against slow accumulated rot;
+    /// 3. **refactorize** — once at every from-scratch refactorize (the `m`-BTRAN rebuild already pays).
+    ///
+    /// Unlike the fixed-interval probe this fires **only when the weights have actually rotted**, so a
+    /// no-storm instance (`degen3`, `ganges`) pays nothing — removing the small-instance wall cost the
+    /// crude interval imposed (`degen3` +29 %) while keeping the storm wins (`greenbea` −53 % wall).
+    /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
+    /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
+    pub dual_dse_smart_refresh: bool,
     /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
     ///
     /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
@@ -318,6 +366,8 @@ impl Default for Options {
             dual_bland_iters: None,
             bound_flip_ratio: false,
             dual_pivot_growth: None,
+            dual_dse_recompute_interval: None,
+            dual_dse_smart_refresh: false,
             presolve: PresolveMode::Auto,
         }
     }
@@ -376,6 +426,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            dse_recomputes: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
@@ -799,6 +850,20 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// Surfaced so #334 can measure whether perturbation also tames the storm (rate ≤ 2/iter ⇒ DSE
     /// wall-positive) or only fixes the cycle (storm remains ⇒ DSE correct-but-not-winning). 0 off DSE.
     dse_rechooses: u64,
+    /// **#22 DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
+    /// BTRANs). Driven by [`Options::dual_dse_recompute_interval`] in the measurement probe; later by the
+    /// divergence trigger. `0` unless the guard is armed. Diagnostics only — pairs with
+    /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
+    dse_recomputes: u64,
+    /// **#22 smart trigger** — the iteration index of the last exact weight recompute, for the
+    /// periodic-reset layer (`iters - last_dse_recompute_iter ≥ period`). Reset on every recompute and on
+    /// a fresh factorization. `0` unless [`Options::dual_dse_smart_refresh`] is armed.
+    last_dse_recompute_iter: u64,
+    /// **#22 smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
+    /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
+    /// The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`]; reset to `1.0` at
+    /// the start of each CHUZR. `1.0` (no divergence) unless [`Options::dual_dse_smart_refresh`] is armed.
+    dse_max_divergence: f64,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1009,6 +1074,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            dse_recomputes: 0,
+            last_dse_recompute_iter: 0,
+            dse_max_divergence: 1.0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,
@@ -1214,6 +1282,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
+            dse_recomputes: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
@@ -1237,6 +1306,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             xb_resyncs: self.xb_resyncs,
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
+            dse_recomputes: self.dse_recomputes,
             dual_cycle_breaks: self.dual_cycle_breaks,
             bound_flips: self.bound_flips,
             bound_flip_steps: self.bound_flip_steps,
@@ -1330,11 +1400,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
         // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
         self.ratio.reset();
-        // DSE weights are **not** touched here. A refactorize rebuilds the factorization of the *same*
-        // basis `B`, so the absolute norms `wᵢ = ‖B⁻ᵀeᵢ‖²` are unchanged; and DSE's entire drift control
-        // is the per-iteration CHUZR write-back-on-select (validate the chosen row's weight against the
-        // exact `ρᵀρ`, re-choose if it rotted) — HiGHS does **no** weight recompute, ever. So no
-        // recompute at refactorize, no drift-triggered recompute: the lazy write-back is exact and free.
+        // DSE weights. A refactorize rebuilds the factorization of the *same* basis `B`, so the absolute
+        // norms `wᵢ = ‖B⁻ᵀeᵢ‖²` are mathematically unchanged. By default (lazy write-back only) the
+        // weights are left untouched — the per-iteration CHUZR write-back-on-select is the whole drift
+        // control. But under the **#22 smart guard** ([`Options::dual_dse_smart_refresh`]) this is layer 3
+        // of HiGHS's weight-accuracy schedule: a from-scratch factor is the cheapest point to refresh the
+        // *whole* vector to exact (the fresh factors make each `eᵢ`-BTRAN accurate, and the rebuild
+        // already paid the from-scratch cost), discarding the Forrest–Goldfarb round-off the recurrence
+        // has accumulated. The per-pivot divergence/periodic layers (1,2) live in the dual loop; this is
+        // the refactorize layer. `last_dse_recompute_iter` is reset so the periodic floor counts from here.
+        if self.opts.dual_dse_smart_refresh && !self.dse_weight.is_empty() {
+            self.recompute_dse_weights();
+            self.dse_recomputes += 1;
+            self.last_dse_recompute_iter = self.iters;
+        }
         // #14 safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
         // dual no-entering branch may assess infeasibility against them. Cleared again by the first
         // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
@@ -2383,6 +2462,27 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             if !self.dse_weight.is_empty() {
                 let refactorized = self.refactorizes != refac_before;
                 self.dse_update(p, &col, refactorized);
+                // #22 weight-rot guard. The refactorize layer (3) is handled in `refactorize_basis`; here
+                // we apply the per-pivot layers: the explicit fixed-interval probe
+                // (`dual_dse_recompute_interval`, the measurement seam) and/or the smart trigger
+                // (`dual_dse_smart_refresh` — divergence-ratio>9 OR the periodic floor). A recompute
+                // discards the Forrest–Goldfarb round-off before it forces the CHUZR re-choose storm.
+                let it = self.iters + 1;
+                let interval_due = self
+                    .opts
+                    .dual_dse_recompute_interval
+                    .is_some_and(|n| n > 0 && it.is_multiple_of(n));
+                let smart_due = self.opts.dual_dse_smart_refresh
+                    && (self.dse_max_divergence > DSE_DIVERGENCE_RATIO_MAX
+                        || it.saturating_sub(self.last_dse_recompute_iter)
+                            >= self.dse_recompute_period());
+                if (interval_due || smart_due) && !refactorized {
+                    // Skip if a refactorize already fired this pivot — `refactorize_basis` (layer 3)
+                    // refreshed the weights exactly, so an immediate second recompute is wasted work.
+                    self.recompute_dse_weights();
+                    self.dse_recomputes += 1;
+                    self.last_dse_recompute_iter = it;
+                }
             }
             // A pivot changed the basis and added an eta: the factors are no longer fresh, and any
             // taboo earned on the prior basis no longer applies (#14). Both are reset here, the single
@@ -2633,10 +2733,26 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let dse = !self.dse_weight.is_empty();
         let max_rechoose = DSE_MAX_RECHOOSE_PER_M * self.m as u32;
         let mut rechoices = 0u32;
+        // #22 smart trigger: track the worst per-candidate weight divergence this CHUZR. Reset to 1.0
+        // (no divergence) and updated below from the same `exact` vs cheap the accept-threshold forms —
+        // free. Only consulted when `dual_dse_smart_refresh` is armed; harmless to maintain otherwise.
+        self.dse_max_divergence = 1.0;
         loop {
             let (p, at, delta) = self.dual_choose_leaving()?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
             let exact = self.btran_leaving_row(p);
+            if dse {
+                // Observe the divergence of the cheap weight from the exact — both directions (a rotted-
+                // *large* weight never trips the accept-threshold but still signals broad rot worth a
+                // refresh). The accept-threshold below only checks the one-sided under-estimate.
+                let cheap = self.dse_weight[p];
+                if cheap > 0.0 && exact > 0.0 {
+                    let ratio = (cheap / exact).max(exact / cheap);
+                    if ratio > self.dse_max_divergence {
+                        self.dse_max_divergence = ratio;
+                    }
+                }
+            }
             if !dse || rechoices >= max_rechoose {
                 return Some((p, at, delta)); // Dantzig, or the backstop — accept this candidate.
             }
@@ -2728,6 +2844,33 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
         // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
         self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+    }
+
+    /// **#22 DSE weight-rot guard — exact whole-vector recompute.** Refresh every reference edge weight
+    /// to its **exact** value `wᵢ = ‖B⁻ᵀeᵢ‖²` (one unit-`eᵢ` BTRAN per row), discarding the round-off the
+    /// [`dse_update`](Self::dse_update) Forrest–Goldfarb recurrence accumulates across a long pivot chain.
+    /// This is the missing complement to the lazy per-row CHUZR write-back ([`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)):
+    /// the write-back fixes only the *chosen* row, so when **many** rows have rotted at once the CHUZR
+    /// storms (re-choosing ~20×/iter on `greenbea`) — a full refresh resets the rot so subsequent CHUZRs
+    /// stop storming (perf #339/#376). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
+    /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
+    fn recompute_dse_weights(&mut self) {
+        if self.dse_weight.is_empty() {
+            return;
+        }
+        for i in 0..self.m {
+            let exact = self.btran_leaving_row(i);
+            self.dse_weight[i] = exact.max(DSE_MIN_WEIGHT);
+        }
+    }
+
+    /// **#22 smart trigger — periodic-reset cadence.** The maximum number of pivots between exact weight
+    /// recomputes, `max(`[`DSE_RECOMPUTE_PERIOD_MIN`]`, m/`[`DSE_RECOMPUTE_PERIOD_DIVISOR`]`)` — an
+    /// absolute floor of 25 with a problem-relative `m/100` term so large bases refresh proportionally
+    /// (each recompute is `m` BTRANs and the recurrence drifts more the larger the basis). HiGHS's
+    /// `kMinAbsNumberDevexIterations`/`kMinRlvNumberDevexIterations` pair. (`dse-weight-refresh`.)
+    fn dse_recompute_period(&self) -> u64 {
+        DSE_RECOMPUTE_PERIOD_MIN.max(self.m as u64 / DSE_RECOMPUTE_PERIOD_DIVISOR)
     }
 
     /// Whether the dual loop should use **Bland's anti-cycling rule** — the same trigger shape as the
@@ -3715,6 +3858,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    dse_recomputes: self.dse_recomputes,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,
@@ -3739,6 +3883,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
+                    dse_recomputes: self.dse_recomputes,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,

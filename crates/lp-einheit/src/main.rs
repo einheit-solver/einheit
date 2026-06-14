@@ -85,6 +85,8 @@ fn main() -> ExitCode {
     let mut dual_perturb = false;
     let mut bound_flip_ratio = false;
     let mut dual_pivot_growth: Option<f64> = None; // #359 largeAlpha Harris band
+    let mut dual_dse_recompute_interval: Option<u64> = None; // #22 DSE weight-rot probe
+    let mut dual_dse_smart_refresh = false; // #22 productized smart trigger (divergence+periodic+refac)
     // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
     // --presolve on|off override the gate; --presolve auto restores it explicitly.
     let mut presolve = PresolveMode::Auto;
@@ -178,6 +180,27 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
+            }
+            "--dse-recompute-interval" => {
+                // #22 DSE weight-rot measurement probe: exact whole-vector recompute every N pivots.
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "lp-einheit: --dse-recompute-interval needs a value (positive integer)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                dual_dse_recompute_interval = match value.parse::<u64>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        eprintln!("lp-einheit: --dse-recompute-interval wants a positive integer");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--dse-smart-refresh" => {
+                // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
+                // refactorize. The default-off greenbea/25fv47 storm-killer.
+                dual_dse_smart_refresh = true;
             }
             "--presolve" => {
                 let Some(value) = args.next() else {
@@ -296,6 +319,8 @@ fn main() -> ExitCode {
         dual_perturb,
         bound_flip_ratio,
         dual_pivot_growth,
+        dual_dse_recompute_interval,
+        dual_dse_smart_refresh,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -352,6 +377,7 @@ fn main() -> ExitCode {
                 xb_resyncs: 0,
                 singular_repairs: 0,
                 dse_rechooses: 0,
+                dse_recomputes: 0,
                 dual_cycle_breaks: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
@@ -408,6 +434,7 @@ fn main() -> ExitCode {
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
+        println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
