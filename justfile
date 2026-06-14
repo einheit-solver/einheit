@@ -260,7 +260,7 @@ jobq-worker-bg:
 
 # Enqueue a command.  KIND is a free-form label (default: other; build/bench are common).
 # Prints the job ID.  Example: just jobq-enqueue build 'cargo build --release -p lp-einheit'
-jobq-enqueue KIND="other" CMD:
+jobq-enqueue KIND="other" *CMD:
     uv run --project benchmarks jobq enqueue --kind {{KIND}} -- {{CMD}}
 
 # Status table of active (queued/running) jobs, or detail for one job by ID.
