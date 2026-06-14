@@ -378,6 +378,9 @@ fn main() -> ExitCode {
                 singular_repairs: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
+                validation_btran_count: 0,
+                validation_btran_support_sum: 0,
+                validation_btran_sparse_routable: 0,
                 dual_cycle_breaks: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
@@ -435,6 +438,21 @@ fn main() -> ExitCode {
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
+        // #424 per-role density (measure-first): the validation-BTRAN storm role's result density.
+        // `sparse_routable / count` = fraction whose ρ is sparse enough for the hyper-sparse path,
+        // sizing the #364 per-role-estimator lever before any (math-gated) routing change.
+        println!(
+            "stats.validation_btran_count={}",
+            sol.validation_btran_count
+        );
+        println!(
+            "stats.validation_btran_support_sum={}",
+            sol.validation_btran_support_sum
+        );
+        println!(
+            "stats.validation_btran_sparse_routable={}",
+            sol.validation_btran_sparse_routable
+        );
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots

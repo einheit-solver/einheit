@@ -117,6 +117,22 @@ pub struct Solution {
     /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
     /// Diagnostics only.
     pub dse_recomputes: u64,
+    /// **#424 per-role density (measure-first)** — total DSE leaving-row **validation BTRANs**
+    /// (`btran_leaving_row` in the CHUZR write-back loop), the unit-`e_p` storm role. With the two
+    /// fields below it sizes the [[164-dse-hyper-sparse-per-role-density]] gap: the shared
+    /// `btran_density` EWMA (fed by the denser pivot-row BTRAN) can force these dense even when their
+    /// own result is sparse. `0` off DSE. Diagnostics only.
+    pub validation_btran_count: u64,
+    /// **#424** running sum of the validation BTRAN result support, so the **mean result density** is
+    /// `validation_btran_support_sum / (validation_btran_count · m)`. Diagnostics only.
+    pub validation_btran_support_sum: u64,
+    /// **#424** how many validation BTRANs had a result density below the BTRAN hyper-sparse gate
+    /// (`K_HYPER_BTRAN = 0.15`) — **sparse-routable**: their `ρ` is sparse enough to take the
+    /// reachability path. The fraction `validation_btran_sparse_routable / validation_btran_count` is
+    /// the lever-sizing number for the per-role estimator split (#364): high ⇒ worth the math-gated
+    /// pivot-order risk; near-zero ⇒ the hard-tier ρ is genuinely dense and the split is a no-op there.
+    /// Diagnostics only.
+    pub validation_btran_sparse_routable: u64,
     /// **#343 visited-basis taboo** — how many times the dual loop detected a *live cycle* (a basis
     /// revisited on consecutive iterations) and broke it by tabooing the leaving row + forcing a
     /// refactorize. The deterministic anti-cycling backstop #223 perturbation and #29 EXPAND lack:
