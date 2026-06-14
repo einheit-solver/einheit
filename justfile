@@ -224,6 +224,83 @@ bench-exec CMD:
 build-exec CMD:
     ./scripts/with-build-lock.sh {{CMD}}
 
+# --- Job queue (jobq) ----------------------------------------------------
+#
+# THE POINT: no agent ever has to ask permission to run anything.
+# Before jobq, the ritual was: ps-check the box, ask the lead, everyone holds
+# builds, run, report done, lead releases.  jobq replaces that entirely.
+# An agent just enqueues; the single-worker consumer serializes everything
+# automatically — no permission, no 'hold builds' broadcast, no coordination.
+#
+# SETUP (one-time, user starts the worker in a dedicated terminal):
+#   just jobq-worker
+#
+# AGENT PATTERN (two turns, no asking):
+#   Turn 1 — enqueue and record the ID:
+#     JID=$(just jobq-build-lp)     # or: just jobq-enqueue build '<cmd>'
+#   Turn 2 (later) — wait for the result:
+#     just jobq-wait $JID           # exits with the build's exit code
+#
+# The DB lives in the shared git common-dir (einheit-jobq.db) — all worktrees
+# share it, same pattern as einheit-exclusive.lock. Override with $EINHEIT_JOBQ_DB.
+
+# Start the Huey consumer worker (foreground; run in a separate terminal).
+# Single worker (-w 1) means all jobs run sequentially — build-XOR-bench for free.
+# Agents MUST NOT call this recipe; only the user starts the worker.
+jobq-worker:
+    @echo "Starting jobq worker (foreground) — Ctrl-C to stop."
+    @echo "DB: $$(git rev-parse --git-common-dir)/einheit-jobq.db"
+    uv run --project benchmarks huey_consumer bench.jobq.huey -w 1
+
+# Background variant — logs to /tmp/jobq-worker.log.
+jobq-worker-bg:
+    @echo "Starting jobq worker in background — logs: /tmp/jobq-worker.log"
+    uv run --project benchmarks huey_consumer bench.jobq.huey -w 1 -q \
+        > /tmp/jobq-worker.log 2>&1 &
+
+# Enqueue a command.  KIND is a free-form label (default: other; build/bench are common).
+# Prints the job ID.  Example: just jobq-enqueue build 'cargo build --release -p lp-einheit'
+jobq-enqueue KIND="other" CMD:
+    uv run --project benchmarks jobq enqueue --kind {{KIND}} -- {{CMD}}
+
+# Status table of active (queued/running) jobs, or detail for one job by ID.
+jobq-status *ID:
+    uv run --project benchmarks jobq status {{ID}}
+
+# List all jobs including completed ones.
+jobq-list:
+    uv run --project benchmarks jobq list --all
+
+# Block until job ID completes; exit with the job's exit code.
+# Example: just jobq-wait <id>
+jobq-wait ID:
+    uv run --project benchmarks jobq wait {{ID}}
+
+# Cancel (revoke) a pending job by ID.
+jobq-cancel ID:
+    uv run --project benchmarks jobq cancel {{ID}}
+
+# Wait for all pending jobs to finish.
+jobq-drain:
+    uv run --project benchmarks jobq drain
+
+# Enqueue a release build of lp-einheit and print the job ID.
+# Use with jobq-wait to wait for it in a later agent turn.
+jobq-build-lp:
+    uv run --project benchmarks jobq enqueue --kind build \
+        -- cargo build --release -p lp-einheit
+
+# Enqueue the broad-9 dual/DSE bench run and print the job ID.
+# Binary and instances-dir are resolved from the main checkout (shared across worktrees).
+jobq-bench-broad REPEATS="3":
+    uv run --project benchmarks jobq enqueue --kind bench \
+        -- uv run --project benchmarks python \
+        benchmarks/broad_dual_dse_sgm.py \
+        --bin "$(dirname "$(git rev-parse --git-common-dir)")/target/release/lp-einheit" \
+        --highs "$(command -v highs)" \
+        --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
+        --repeats {{REPEATS}}
+
 # --- Build hygiene -------------------------------------------------------
 
 # Evict lp-einheit from the shared CARGO_TARGET_DIR (both debug + release profiles).
