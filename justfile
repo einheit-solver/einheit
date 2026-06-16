@@ -290,12 +290,19 @@ jobq-cancel ID:
 jobq-drain:
     uv run --project benchmarks jobq drain
 
+# Print captured stdout/stderr for a job.  Add -f to follow a running job live.
+# Example: just jobq-logs <id>        # print all output so far
+#          just jobq-logs -f <id>     # follow live (Ctrl-C to stop)
+jobq-logs *ARGS:
+    uv run --project benchmarks jobq logs {{ARGS}}
+
 # Recover a wedged/stale queue WITHOUT the worker — safe to run any time.
 # Marks orphaned (worker-died) and stale-version tasks as failed so they stop
 # showing as 'queued'.  Re-enqueue any jobs you still need.
 # Pass --dry-run to preview without writing.
 jobq-doctor *ARGS:
     uv run --project benchmarks jobq doctor {{ARGS}}
+
 
 
 # Rebuild the bench-ledger SQLite cache + ledger.sql dump from the JSON sidecars (merge-safe truth).
