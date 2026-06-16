@@ -241,15 +241,15 @@ build-exec CMD:
 #   Turn 2 (later) — wait for the result:
 #     just jobq-wait $JID           # exits with the build's exit code
 #
-# The DB lives in the shared git common-dir (einheit-jobq.db) — all worktrees
-# share it, same pattern as einheit-exclusive.lock. Override with $EINHEIT_JOBQ_DB.
+# The DB is user-scoped: ${EINHEIT_DATA_DIR:-$HOME/.einheit}/jobq.db — shared
+# across every worktree and clone. Override with $EINHEIT_JOBQ_DB.
 
 # Start the Huey consumer worker (foreground; run in a separate terminal).
 # Single worker (-w 1) means all jobs run sequentially — build-XOR-bench for free.
 # Agents MUST NOT call this recipe; only the user starts the worker.
 jobq-worker:
     @echo "Starting jobq worker (foreground) — Ctrl-C to stop."
-    @echo "DB: $$(git rev-parse --git-common-dir)/einheit-jobq.db"
+    @echo "DB: ${EINHEIT_JOBQ_DB:-${EINHEIT_DATA_DIR:-$HOME/.einheit}/jobq.db}"
     uv run --project benchmarks huey_consumer bench.jobq.huey -w 1
 
 # Background variant — logs to /tmp/jobq-worker.log.
