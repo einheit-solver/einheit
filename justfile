@@ -226,18 +226,18 @@ build-exec CMD:
 
 # --- Job queue (jobq) ----------------------------------------------------
 #
-# THE POINT: no agent ever has to ask permission to run anything.
-# Before jobq, the ritual was: ps-check the box, ask the lead, everyone holds
-# builds, run, report done, lead releases.  jobq replaces that entirely.
-# An agent just enqueues; the single-worker consumer serializes everything
-# automatically — no permission, no 'hold builds' broadcast, no coordination.
+# MANDATORY: ALL CPU-heavy work MUST go through the jobq.
+# Never call scripts/with-build-lock.sh directly — the single -w1 consumer IS
+# the serialization.  Never run bare cargo build — it clobbers the shared
+# target/release slot mid-flight of a teammate's ABBA timing run.
 #
-# SETUP (one-time, user starts the worker in a dedicated terminal):
-#   just jobq-worker
+# SETUP (one-time, user starts the worker — agents must NOT start it):
+#   just jobq-worker-bg           # background; logs → /tmp/jobq-worker.log
 #
 # AGENT PATTERN (two turns, no asking):
-#   Turn 1 — enqueue and record the ID:
-#     JID=$(just jobq-build-lp)     # or: just jobq-enqueue build '<cmd>'
+#   Turn 1 — pass the ENTIRE command as one quoted string:
+#     JID=$(just jobq-enqueue 'cargo build --release -p lp-einheit')
+#     JID=$(just jobq-enqueue 'qmd update && qmd embed')
 #   Turn 2 (later) — wait for the result:
 #     just jobq-wait $JID           # exits with the build's exit code
 #
@@ -258,10 +258,15 @@ jobq-worker-bg:
     uv run --project benchmarks huey_consumer bench.jobq.huey -w 1 -q \
         > /tmp/jobq-worker.log 2>&1 &
 
-# Enqueue a command.  KIND is a free-form label (default: other; build/bench are common).
-# Prints the job ID.  Example: just jobq-enqueue build 'cargo build --release -p lp-einheit'
-jobq-enqueue KIND="other" *CMD:
-    uv run --project benchmarks jobq enqueue --kind {{KIND}} -- {{CMD}}
+# Enqueue ANY shell command and print the job ID.
+# Pass the ENTIRE command as a single quoted string — &&, pipes, redirects all work.
+# Optional KIND label (default: other; build/bench are common but carry no enforcement).
+# Examples:
+#   just jobq-enqueue 'cargo build --release -p lp-einheit'
+#   just jobq-enqueue 'qmd update && qmd embed'
+#   just jobq-enqueue 'python /abs/path/bench.py --repeats 4' bench
+jobq-enqueue CMD kind="other":
+    uv run --project benchmarks jobq enqueue '{{CMD}}' --kind '{{kind}}'
 
 # Status table of active (queued/running) jobs, or detail for one job by ID.
 jobq-status *ID:
@@ -283,23 +288,6 @@ jobq-cancel ID:
 # Wait for all pending jobs to finish.
 jobq-drain:
     uv run --project benchmarks jobq drain
-
-# Enqueue a release build of lp-einheit and print the job ID.
-# Use with jobq-wait to wait for it in a later agent turn.
-jobq-build-lp:
-    uv run --project benchmarks jobq enqueue --kind build \
-        -- cargo build --release -p lp-einheit
-
-# Enqueue the broad-9 dual/DSE bench run and print the job ID.
-# Binary and instances-dir are resolved from the main checkout (shared across worktrees).
-jobq-bench-broad REPEATS="3":
-    uv run --project benchmarks jobq enqueue --kind bench \
-        -- uv run --project benchmarks python \
-        benchmarks/broad_dual_dse_sgm.py \
-        --bin "$(dirname "$(git rev-parse --git-common-dir)")/target/release/lp-einheit" \
-        --highs "$(command -v highs)" \
-        --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
-        --repeats {{REPEATS}}
 
 # Live terminal dashboard — queue tab shows running/queued/recent jobq jobs,
 # refreshed every second.  Benchmarks tab is stubbed until task #407 lands.
