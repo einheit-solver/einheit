@@ -259,14 +259,15 @@ jobq-worker-bg:
         > /tmp/jobq-worker.log 2>&1 &
 
 # Enqueue ANY shell command and print the job ID.
-# Pass the ENTIRE command as a single quoted string — &&, pipes, redirects all work.
-# Optional KIND label (default: other; build/bench are common but carry no enforcement).
+# CMD is shell-quoted via just's quote() so &&, pipes, spaces, and embedded
+# quotes all survive unchanged.  Optional KIND label (default: other).
 # Examples:
 #   just jobq-enqueue 'cargo build --release -p lp-einheit'
 #   just jobq-enqueue 'qmd update && qmd embed'
 #   just jobq-enqueue 'python /abs/path/bench.py --repeats 4' bench
+#   just jobq-enqueue "python bench.py --reason \"my reason\"" bench
 jobq-enqueue CMD kind="other":
-    uv run --project benchmarks jobq enqueue '{{CMD}}' --kind '{{kind}}'
+    uv run --project benchmarks jobq enqueue {{quote(CMD)}} --kind {{quote(kind)}}
 
 # Status table of active (queued/running) jobs, or detail for one job by ID.
 jobq-status *ID:
@@ -288,6 +289,14 @@ jobq-cancel ID:
 # Wait for all pending jobs to finish.
 jobq-drain:
     uv run --project benchmarks jobq drain
+
+# Recover a wedged/stale queue WITHOUT the worker — safe to run any time.
+# Marks orphaned (worker-died) and stale-version tasks as failed so they stop
+# showing as 'queued'.  Re-enqueue any jobs you still need.
+# Pass --dry-run to preview without writing.
+jobq-doctor *ARGS:
+    uv run --project benchmarks jobq doctor {{ARGS}}
+
 
 # Rebuild the bench-ledger SQLite cache + ledger.sql dump from the JSON sidecars (merge-safe truth).
 # Run after a `git merge` that brought in new sidecars, or if the .db is stale/conflicted.
