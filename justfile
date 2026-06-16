@@ -289,16 +289,6 @@ jobq-cancel ID:
 jobq-drain:
     uv run --project benchmarks jobq drain
 
-# Live terminal dashboard — queue tab shows running/queued/recent jobq jobs,
-# refreshed every second.  Benchmarks tab is stubbed until task #407 lands.
-# Read-only: never writes to any store.  Press q to quit.
-jobq-watch:
-    uv run --project benchmarks jobq-watch
-
-# Show every recorded bench run, newest first (validity|date|commit|set|xHiGHS|B/A|status|reason).
-bench-table:
-    uv run --project benchmarks bench-ledger table
-
 # Rebuild the bench-ledger SQLite cache + ledger.sql dump from the JSON sidecars (merge-safe truth).
 # Run after a `git merge` that brought in new sidecars, or if the .db is stale/conflicted.
 bench-ledger-rebuild:
@@ -312,6 +302,26 @@ bench-ledger-verdict *ARGS:
 # Non-destructive: only the marked section is rewritten; the hand-maintained history stays intact.
 bench-ledger-perf-log:
     uv run --project benchmarks bench-ledger gen-perf-log
+
+# --- Dashboard -----------------------------------------------------------
+
+# Install dashboard Node dependencies (run once, or after dashboard/package.json changes).
+dashboard-install:
+    pnpm --dir dashboard install
+
+# Start the dashboard dev server (user-run: never-start-servers rule — run this yourself).
+# Requires `just dashboard-install` first. Opens at http://localhost:3000.
+dashboard: dashboard-install
+    pnpm --dir dashboard dev
+
+# Build the dashboard for production (output: dashboard/.next/).
+dashboard-build: dashboard-install
+    pnpm --dir dashboard build
+
+# Start the production build (user-run: never-start-servers rule — run this yourself).
+# Requires `just dashboard-build` first.
+dashboard-start:
+    pnpm --dir dashboard start
 
 # --- Build hygiene -------------------------------------------------------
 
