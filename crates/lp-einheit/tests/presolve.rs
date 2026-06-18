@@ -875,3 +875,146 @@ fn non_dominated_constraint_kept() {
     assert_close(sol.objective, 5.0, OPT_TOL, "max x s.t. x<=5, x in [0,10]");
     assert_feasible_and_consistent(&lp, &sol);
 }
+
+// --- Forcing-row removal: HiGHS rule 6, the #1 missing greenbea reduction. ---
+
+/// A row forced at its activity *minimum* fixes every variable to its low end.
+/// max x + y  s.t.  x + y <= 0,  x, y >= 0  ->  x = y = 0 (forced), value 0.
+/// act_min = 0 meets the row's upper bound 0, so the only feasible point pins
+/// both variables. Presolve fixes them and drops the row (model -> 0 cols, 0 rows).
+#[test]
+fn forcing_row_at_minimum_fixes_all() {
+    let lp = Builder::new(Sense::Maximize, &[1.0, 1.0])
+        .col_bounds(0, 0.0, INF)
+        .col_bounds(1, 0.0, INF)
+        .row(&[1.0, 1.0], -INF, 0.0) // x + y <= 0, both >= 0 -> forced to 0
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert_eq!(res.model.num_cols(), 0, "forcing fixes both columns");
+    assert_eq!(res.model.num_rows(), 0, "the forcing row is dropped");
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 0.0, OPT_TOL, "max x+y, x+y<=0, x,y>=0");
+    assert_close(sol.x[0], 0.0, OPT_TOL, "x forced to 0");
+    assert_close(sol.x[1], 0.0, OPT_TOL, "y forced to 0");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A row forced at its activity *maximum* fixes every variable to its high end.
+/// min x + y  s.t.  x + y >= 4,  0 <= x,y <= 2  ->  x = y = 2 (forced), value 4.
+/// act_max = 4 meets the row's lower bound 4, so both variables pin to upper.
+#[test]
+fn forcing_row_at_maximum_fixes_all() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .col_bounds(0, 0.0, 2.0)
+        .col_bounds(1, 0.0, 2.0)
+        .row(&[1.0, 1.0], 4.0, INF) // x + y >= 4, both <= 2 -> forced to 2
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert_eq!(res.model.num_cols(), 0, "forcing fixes both columns");
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 4.0, OPT_TOL, "min x+y, x+y>=4, x,y in [0,2]");
+    assert_close(sol.x[0], 2.0, OPT_TOL, "x forced to 2");
+    assert_close(sol.x[1], 2.0, OPT_TOL, "y forced to 2");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// Mixed signs: a negative coefficient flips which bound the forcing pins.
+/// min x - y  s.t.  x - y <= -2,  0 <= x <= 1,  1 <= y <= 3.
+/// act_min = 1*0 + (-1)*3 = -3, act_max = 1*1 + (-1)*1 = 0. Row upper -2 is NOT
+/// met by act_min (-3 != -2), so this row is NOT forced — it is a binding range.
+/// Documents that forcing requires an *exact* activity/bound match. Optimum -3.
+#[test]
+fn forcing_row_mixed_signs_not_forced() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, -1.0])
+        .col_bounds(0, 0.0, 1.0)
+        .col_bounds(1, 1.0, 3.0)
+        .row(&[1.0, -1.0], -INF, -2.0)
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, -3.0, OPT_TOL, "min x-y, x-y<=-2");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// An equality row pinned to its activity bound is a forcing row.
+/// min x + y  s.t.  x + y = 0,  x,y >= 0  ->  x = y = 0, value 0.
+#[test]
+fn forcing_equality_row_pins_all() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 1.0])
+        .col_bounds(0, 0.0, INF)
+        .col_bounds(1, 0.0, INF)
+        .row(&[1.0, 1.0], 0.0, 0.0) // x + y = 0, both >= 0 -> forced to 0
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert_eq!(res.model.num_cols(), 0, "equality forcing fixes both");
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 0.0, OPT_TOL, "min x+y, x+y=0, x,y>=0");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A row that is NOT forced (slack exists) is left for the solver.
+/// max x + y  s.t.  x + y <= 5,  0 <= x,y <= 10  ->  x + y = 5 binding, value 5.
+/// act_min = 0 != 5, so the row does not force; it stays in the reduced model.
+#[test]
+fn non_forcing_row_kept() {
+    let lp = Builder::new(Sense::Maximize, &[1.0, 1.0])
+        .col_bounds(0, 0.0, 10.0)
+        .col_bounds(1, 0.0, 10.0)
+        .row(&[1.0, 1.0], -INF, 5.0)
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+    assert!(
+        res.model.num_cols() > 0,
+        "a non-forcing row must not fix its columns",
+    );
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 5.0, OPT_TOL, "max x+y, x+y<=5");
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+/// A forced fix that contributes to another row folds correctly and stays
+/// objective-consistent through postsolve.
+/// min x + 2y + z  s.t.
+///   x + y = 0       (forcing: x,y >= 0 -> x = y = 0)
+///   x + z >= 1      (after x=0: z >= 1)
+///   0 <= x,y,z
+/// Optimum: x=y=0, z=1, value 1.
+#[test]
+fn forcing_row_folds_into_other_rows() {
+    let lp = Builder::new(Sense::Minimize, &[1.0, 2.0, 1.0])
+        .col_bounds(0, 0.0, INF)
+        .col_bounds(1, 0.0, INF)
+        .col_bounds(2, 0.0, INF)
+        .row(&[1.0, 1.0, 0.0], 0.0, 0.0) // x + y = 0 -> forced
+        .row(&[1.0, 0.0, 1.0], 1.0, INF) // x + z >= 1
+        .build();
+
+    let res = DefaultPresolve::default().presolve(&lp);
+    assert_eq!(res.status, PresolveStatus::Reduced);
+
+    let sol = solve_via_presolve(&lp);
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 1.0, OPT_TOL, "x=y=0, z=1");
+    assert_close(sol.x[0], 0.0, OPT_TOL, "x forced to 0");
+    assert_close(sol.x[1], 0.0, OPT_TOL, "y forced to 0");
+    assert_close(sol.x[2], 1.0, OPT_TOL, "z = 1 after fold");
+    assert_feasible_and_consistent(&lp, &sol);
+}

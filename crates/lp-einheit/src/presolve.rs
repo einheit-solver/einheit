@@ -292,6 +292,10 @@ impl Presolver for IdentityPresolve {
 ///    substitution is skipped. The step is logged for postsolve.
 /// 6. **Dominated constraints** — rows whose full activity interval lies inside
 ///    `[row_lo, row_hi]` are always satisfied and dropped.
+/// 7. **Forcing rows** (HiGHS rule 6) — a row whose activity interval just touches
+///    one of its bounds (`act_min == row_hi` or `act_max == row_lo`) is satisfiable
+///    only at a single point: every variable is fixed to the bound the forcing
+///    implies, then the row drops. Each fix is a logged `Reduction::FixedColumn`.
 ///
 /// All removals are logged reversibly; bound tightening needs no log entry.
 ///
@@ -311,20 +315,81 @@ pub struct DefaultPresolve {
     /// Enable the longer aggregator / free-column equality substitution (default
     /// off — doubletons only; see the type docs for the measured rationale).
     aggregator: bool,
+    /// Fill discipline for equality substitution. Defaults to the **strict** rules
+    /// ([`FillRules::strict`]); [`with_aggregator_fill`](DefaultPresolve::with_aggregator_fill)
+    /// supplies a HiGHS-grade looser cap so the aggregator actually fires.
+    fill: FillRules,
+}
+
+/// Fill discipline for equality substitution (doubleton and aggregator). Equality
+/// substitution fills the LU factors (the dominant per-pivot cost), so reduction
+/// count ≠ wall win — these caps trade reduction against fill.
+///
+/// The **strict** default (`cap = 0`, `max_row_fill = 1`) admits only fill-neutral
+/// folds — it is what the doubleton seam shipped with, and it throttles the
+/// aggregator to almost nothing (greenbea −11 rows vs HiGHS's −547). HiGHS's
+/// aggregator ships a far looser net cap (`+10`) and skips the check entirely for
+/// length-2 rows; the [`with_aggregator_fill`](DefaultPresolve::with_aggregator_fill)
+/// lever exposes that so the aggregator reaches HiGHS-grade reduction — measured
+/// against the broad-9 wall before any default flip (ADR 0002).
+#[derive(Debug, Clone, Copy)]
+pub struct FillRules {
+    /// Maximum *net* new nonzeros a substitution may add matrix-wide (HiGHS default `+10`).
+    pub cap: isize,
+    /// Maximum *new* nonzeros a substitution may add to any **single** row — the dense-row
+    /// LU guard (`ganges` pathology). HiGHS skips this for length-2 rows.
+    pub max_row_fill: usize,
+}
+
+impl FillRules {
+    /// The strict, fill-neutral rules the doubleton seam shipped with (`cap = 0`,
+    /// `max_row_fill = 1`). Keeps the substituted matrix as sparse as the input.
+    #[must_use]
+    pub const fn strict() -> Self {
+        Self {
+            cap: SUBSTITUTION_FILL_CAP,
+            max_row_fill: SUBST_MAX_ROW_FILL,
+        }
+    }
+}
+
+impl Default for FillRules {
+    fn default() -> Self {
+        Self::strict()
+    }
 }
 
 impl DefaultPresolve {
     /// The baseline reduction set with the longer aggregator / free-column
-    /// equality substitution **enabled** (opt-in; default is doubletons only).
+    /// equality substitution **enabled** under the **strict** fill rules (opt-in;
+    /// default is doubletons only). Byte-identical reduction to the historical
+    /// `#258` seam — the aggregator barely fires under `cap = 0`.
     #[must_use]
     pub fn with_aggregator() -> Self {
-        Self { aggregator: true }
+        Self {
+            aggregator: true,
+            fill: FillRules::strict(),
+        }
+    }
+
+    /// The aggregator with an explicit fill discipline — the lever for closing the
+    /// greenbea reduction-reachability gap (1840 → ~951). A looser `cap` (HiGHS
+    /// ships `+10`) lets the aggregator fold the implied-free columns the strict
+    /// `cap = 0` rejects, at the cost of denser LU factors. **Measured against the
+    /// broad-9 wall before any default flip** — the prize is greenbea reduction
+    /// *without* re-igniting the `ganges` dense-row pathology (ADR 0002).
+    #[must_use]
+    pub fn with_aggregator_fill(cap: isize, max_row_fill: usize) -> Self {
+        Self {
+            aggregator: true,
+            fill: FillRules { cap, max_row_fill },
+        }
     }
 }
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
-        run_default(lp, self.aggregator)
+        run_default(lp, self.aggregator, self.fill)
     }
 }
 
@@ -384,7 +449,7 @@ struct Working {
     obj_offset: f64,
 }
 
-fn run_default(lp: &Lp, aggregator: bool) -> PresolveResult {
+fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
     let n = lp.num_cols();
     let m = lp.num_rows();
 
@@ -477,7 +542,7 @@ fn run_default(lp: &Lp, aggregator: bool) -> PresolveResult {
         // (e) Substitute one variable out via an equality row per outer pass
         //     (doubleton always; longer aggregator/free-column rows only when
         //     opted in; re-enter for fixpoint).
-        match reduce_one_substitution(&mut w, m, aggregator) {
+        match reduce_one_substitution(&mut w, m, aggregator, fill) {
             Err(()) => return infeasible(n),
             Ok(Some(step)) => {
                 steps.push(step);
@@ -496,6 +561,11 @@ fn run_default(lp: &Lp, aggregator: bool) -> PresolveResult {
             Err(()) => return infeasible(n),
             Ok(dropped) => changed |= dropped,
         }
+
+        // (h) Forcing rows — a row whose activity is pinned to one bound forces
+        //     every variable to a bound; fix them and drop the row (HiGHS rule 6,
+        //     the #1 missing greenbea reduction). One row per pass; re-enter.
+        changed |= drop_forcing_rows(&mut w, &mut steps);
 
         if !changed {
             break;
@@ -665,6 +735,7 @@ fn reduce_one_substitution(
     w: &mut Working,
     m: usize,
     aggregator: bool,
+    fill: FillRules,
 ) -> Result<Option<Reduction>, ()> {
     // Doubletons always; longer equality rows only when the aggregator is opted in.
     let max_len = if aggregator { usize::MAX } else { 2 };
@@ -695,11 +766,11 @@ fn reduce_one_substitution(
         // Pick the pivot column: the stability-admissible candidate whose
         // substitution adds the fewest net nonzeros (and clears the cap).
         let Some((elim_j, elim_a, net_fill)) =
-            choose_substitution_pivot(w, i, &entries, stability_floor)
+            choose_substitution_pivot(w, i, &entries, stability_floor, fill)
         else {
-            continue;
+            continue; // no admissible pivot for this row — try the next
         };
-        debug_assert!(net_fill <= SUBSTITUTION_FILL_CAP);
+        debug_assert!(net_fill <= fill.cap);
 
         let intercept = rhs / elim_a;
         // Deps: every other live entry of the equality row, with sub_coeff = b_k/a_p.
@@ -851,6 +922,7 @@ fn choose_substitution_pivot(
     i: usize,
     entries: &[(usize, f64)],
     stability_floor: f64,
+    fill: FillRules,
 ) -> Option<(usize, f64, isize)> {
     let is_doubleton = entries.len() == 2;
     let reclaimed = entries.len() as isize; // the dropped equality row's nonzeros
@@ -890,7 +962,7 @@ fn choose_substitution_pivot(
                 }
             }
             added += row_fill as isize;
-            if row_fill > SUBST_MAX_ROW_FILL {
+            if row_fill > fill.max_row_fill {
                 row_pathology = true; // would densify a single row — reject
                 break;
             }
@@ -899,7 +971,7 @@ fn choose_substitution_pivot(
             continue;
         }
         let net_fill = added - reclaimed;
-        if net_fill > SUBSTITUTION_FILL_CAP {
+        if net_fill > fill.cap {
             continue;
         }
         // Prefer least fill; break ties toward the larger pivot (more stable).
@@ -1029,6 +1101,135 @@ fn drop_dominated_constraints(w: &mut Working) -> bool {
         }
     }
     any
+}
+
+/// Tolerance for matching a row's activity interval against its bound in the
+/// **forcing-row** test. A row forces its variables only when the activity bound
+/// it can reach *exactly* meets the row bound (within this slack); a looser match
+/// would fix variables the constraint does not actually pin. Sized like `FIX_TOL`
+/// but scaled by the bound magnitude at the call site to stay relative.
+const FORCING_TOL: f64 = 1e-9;
+
+/// Drop the **first** row whose activity is **forced** to one bound, fixing every
+/// variable in it to the bound the forcing implies. Returns `true` if a row forced,
+/// `false` if none. (A forcing fix never proves infeasibility: the exact
+/// activity/bound match means the forced point is feasible for this row.)
+///
+/// Like [`reduce_one_substitution`], this acts on **one** row per call and lets
+/// the fixpoint loop re-enter: fixing a row's columns folds their activity into
+/// every *other* row's bounds, so a second forcing row's activity interval would
+/// be stale if processed against a pre-fold snapshot in the same sweep.
+///
+/// For a row `lo ≤ Σ aⱼ·xⱼ ≤ hi` with activity interval `[act_min, act_max]`
+/// computed from the *current* column boxes (HiGHS rule 6 — `Forcing-row`, the
+/// #1 missing greenbea reduction at −308 rows,
+/// `wiki/experiments/2026-06-11-highs-presolve-rule-attribution.md`):
+///
+/// - **Forced at the activity minimum** (`act_min ≈ hi`, and `act_min` is finite):
+///   the row's upper bound is reachable *only* when every variable sits at its
+///   activity-minimizing bound (`lower` if `aⱼ > 0`, `upper` if `aⱼ < 0`). Any
+///   other value pushes the activity above `hi`. So every `xⱼ` is **fixed** there.
+/// - **Forced at the activity maximum** (`act_max ≈ lo`, and `act_max` is finite):
+///   symmetric — every `xⱼ` fixed at its activity-maximizing bound.
+///
+/// Each fixed variable is logged as a [`Reduction::FixedColumn`] and folded out
+/// with [`remove_fixed_column`] (its activity moves into the other rows' bounds,
+/// exactly as a `lower == upper` column); the now-empty forcing row drops. The
+/// fix is **reversible**: postsolve pins each column to the recorded bound value.
+///
+/// Requires the binding-side activity to be fully **finite** — an unbounded
+/// variable on the forcing side leaves the activity interval open, so no exact
+/// match is possible and the row is skipped.
+fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
+    let m = w.row_lower.len();
+
+    for i in 0..m {
+        if !w.row_alive[i] || w.row_nnz[i] == 0 {
+            continue;
+        }
+        let entries: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+
+        // Activity interval [act_min, act_max] from current column boxes, tracking
+        // whether each end is finite (an open end can never force).
+        let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
+        let (mut min_finite, mut max_finite) = (true, true);
+        for &(j, a) in &entries {
+            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            if a > 0.0 {
+                if cl.is_finite() {
+                    act_min += a * cl;
+                } else {
+                    min_finite = false;
+                }
+                if cu.is_finite() {
+                    act_max += a * cu;
+                } else {
+                    max_finite = false;
+                }
+            } else {
+                if cu.is_finite() {
+                    act_min += a * cu;
+                } else {
+                    min_finite = false;
+                }
+                if cl.is_finite() {
+                    act_max += a * cl;
+                } else {
+                    max_finite = false;
+                }
+            }
+        }
+
+        let (lo, hi) = (w.row_lower[i], w.row_upper[i]);
+        // Forced at the minimum: activity can only meet `hi` at the low end.
+        let force_min =
+            min_finite && hi.is_finite() && (act_min - hi).abs() <= FORCING_TOL * (1.0 + hi.abs());
+        // Forced at the maximum: activity can only meet `lo` at the high end.
+        let force_max =
+            max_finite && lo.is_finite() && (act_max - lo).abs() <= FORCING_TOL * (1.0 + lo.abs());
+
+        // A row forced at *both* ends (act_min == hi == lo == act_max) is a fully
+        // pinned equality at a single point — handled by `force_min` below; either
+        // branch fixes the same values. Pick `force_min` first.
+        if !force_min && !force_max {
+            continue;
+        }
+
+        // Fix each variable to the bound the forcing implies, in original space.
+        for &(j, a) in &entries {
+            // Forced at min → activity-minimizing bound; at max → maximizing bound.
+            let value = if force_min {
+                if a > 0.0 {
+                    w.col_lower[j]
+                } else {
+                    w.col_upper[j]
+                }
+            } else if a > 0.0 {
+                w.col_upper[j]
+            } else {
+                w.col_lower[j]
+            };
+            debug_assert!(value.is_finite(), "forcing-row fixed to a non-finite bound");
+            // Pin the box to the forced value so the fold is exact, then remove.
+            w.col_lower[j] = value;
+            w.col_upper[j] = value;
+            w.obj_offset += w.col_obj[j] * value;
+            remove_fixed_column(w, j, value);
+            steps.push(Reduction::FixedColumn { orig_col: j, value });
+        }
+        // The forcing row is now empty (all its columns gone) — drop it.
+        drop_row(w, i);
+        return true;
+    }
+
+    false
 }
 
 /// Tolerance for dependent-equation comparisons — coefficient proportionality and

@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -94,6 +94,11 @@ fn main() -> ExitCode {
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
     // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
     let mut presolve_aggregator = false;
+    // #6 aggregator fill-cap lever: relax the equality-substitution fill discipline so the
+    // aggregator actually fires (HiGHS ships net cap +10; our strict default is 0). `Some((cap,
+    // row_fill))` selects `DefaultPresolve::with_aggregator_fill`; `None` keeps the strict default.
+    // Implies the aggregator. Measured against the broad-9 wall before any default flip.
+    let mut presolve_fill: Option<(isize, usize)> = None;
     let mut stats = false;
     // #342 benchmark guard rails: cap iterations / wall time so a non-converging solve fails fast
     // as `Iteration limit` instead of grinding toward the built-in 1M-iteration cap. `None` keeps
@@ -218,6 +223,39 @@ fn main() -> ExitCode {
                 };
             }
             "--presolve-aggregator" => presolve_aggregator = true,
+            // #6 aggregator fill-cap lever. `--presolve-fill-cap N` sets the net fill cap (HiGHS
+            // ships 10); `--presolve-row-fill N` the per-row cap (defaults to 4·cap when unset).
+            // Either flag implies the aggregator.
+            "--presolve-fill-cap" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "lp-einheit: --presolve-fill-cap needs a value (net new-nonzero cap)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(cap) = value.parse::<isize>() else {
+                    eprintln!("lp-einheit: --presolve-fill-cap '{value}' is not an integer");
+                    return ExitCode::FAILURE;
+                };
+                let (_, row) = presolve_fill.unwrap_or((cap, (cap.max(0) as usize) * 4));
+                presolve_fill = Some((cap, row));
+                presolve_aggregator = true;
+            }
+            "--presolve-row-fill" => {
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --presolve-row-fill needs a value (per-row fill cap)");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(row) = value.parse::<usize>() else {
+                    eprintln!(
+                        "lp-einheit: --presolve-row-fill '{value}' is not a non-negative integer"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let (cap, _) = presolve_fill.unwrap_or((10, row));
+                presolve_fill = Some((cap, row));
+                presolve_aggregator = true;
+            }
             "--stats" => stats = true,
             // #342 guard rails: iteration / wall-time caps. Exceeding either exits with
             // `Model status: Iteration limit` (a resource-cap exit, never a false status).
@@ -279,7 +317,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
+            "usage: lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -354,10 +392,10 @@ fn main() -> ExitCode {
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
-    let presolver = if presolve_aggregator {
-        DefaultPresolve::with_aggregator()
-    } else {
-        DefaultPresolve::default()
+    let presolver = match (presolve_fill, presolve_aggregator) {
+        (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
+        (None, true) => DefaultPresolve::with_aggregator(),
+        (None, false) => DefaultPresolve::default(),
     };
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
