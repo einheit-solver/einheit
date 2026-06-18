@@ -17,15 +17,15 @@ default:
 
 # --- Rust: build & run ---------------------------------------------------
 
-# Build the whole workspace. Serialized through the shared build lock so two
-# worktrees never compile at once (8 GB box memory safety).
+# Build the whole workspace. Run through pueue (`pueue add -- just rust-build`) so two
+# worktrees never compile at once (8 GB box memory safety) — see CLAUDE.md / the /pueue skill.
 #
 # `--all-features` is intentionally NOT used: einheit-py's `extension-module` feature
 # makes PyO3 leave libpython unresolved (correct for maturin wheel builds, which pass
 # `-undefined dynamic_lookup`; fatal for a bare `cargo build` on macOS arm64 — #403).
 # We enumerate the one workspace feature that matters instead.
 rust-build:
-    scripts/with-build-lock.sh 'cargo build --workspace -F einheit-good-lp/good_lp'
+    cargo build --workspace -F einheit-good-lp/good_lp
 
 # Run the einheit binary (none yet — added with the CLI). Forwards ARGS.
 rust-run *ARGS:
@@ -44,16 +44,16 @@ rust-formatting:
     taplo fmt --check
 
 # CI job "rust-linting": clippy (deny warnings) + unused-dep + rustdoc.
-# Serialized through the shared build lock (8 GB box) — the whole recipe runs
-# under one lock acquisition so the three compiles stay atomic vs other worktrees.
+# Run through pueue (8 GB box) so the three compiles don't overlap another worktree's
+# build — see CLAUDE.md / the /pueue skill.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 rust-linting:
-    scripts/with-build-lock.sh 'cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace'
+    cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
 
-# CI job "rust-testing": tests and doctests. Serialized through the build lock.
+# CI job "rust-testing": tests and doctests. Run through pueue for serialization.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 rust-testing:
-    scripts/with-build-lock.sh 'cargo nextest run --workspace -F einheit-good-lp/good_lp && cargo test --doc --workspace -F einheit-good-lp/good_lp'
+    cargo nextest run --workspace -F einheit-good-lp/good_lp && cargo test --doc --workspace -F einheit-good-lp/good_lp
 
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
@@ -162,7 +162,7 @@ bench-quick:
 
 # Quick suite including lp einheit: build it release, then run HiGHS vs SCIP vs lp-einheit.
 bench-lp-quick:
-    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
+    cargo build --release -p lp-einheit
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run --suite quick
 
@@ -170,7 +170,7 @@ bench-lp-quick:
 # size/difficulty only, never by where lp-einheit wins (benchmark-integrity rule).
 # 30s/solver time-limit, 3 repeats. Run bench-setup first to fetch instances.
 bench-lp-medium:
-    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
+    cargo build --release -p lp-einheit
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite medium --repeats 3 --time-limit 30
@@ -179,7 +179,7 @@ bench-lp-medium:
 # The real goal-verdict measurement: lp-einheit's dense-B⁻¹ v1 takes seconds to minutes
 # here and may time out (expected, recorded honestly). 120s/solver limit, 3 repeats.
 bench-lp-hard:
-    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
+    cargo build --release -p lp-einheit
     EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
@@ -187,19 +187,20 @@ bench-lp-hard:
 # Broad-set dual / dual+DSE factor-2 validation (#197) — THE honest scoreboard.
 # ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / HiGHS over the broad 9 Netlib LPs,
 # reporting BOTH wall and iteration SGM per tier, with a false-Infeasible counted as a FAIL
-# (never a win). Builds release, runs under the bench lock. The dual+DSE arm needs the #139
+# (never a win). Builds release, then runs the broad-9 ABBA directly (use pueue to serialize
+# against other heavy work). The dual+DSE arm needs the #139
 # `--edge-weight steepest` flag; the 2x2 presolve mode (`--presolve-matrix`) needs #15's einheit
 # `--presolve` flag — both degrade gracefully until they land. Pass --presolve-matrix or --only via
 # REPEATS-style args by editing the recipe, or call the script directly. The cache is
 # main-checkout-only, so we resolve its absolute path from the shared git dir.
 bench-broad-dual-dse REPEATS="3":
-    ./scripts/with-build-lock.sh 'cargo build --release -p lp-einheit'
-    ./scripts/with-bench-lock.sh 'uv run --project benchmarks python \
+    cargo build --release -p lp-einheit
+    uv run --project benchmarks python \
         benchmarks/broad_dual_dse_sgm.py \
         --bin {{justfile_directory()}}/target/release/lp-einheit \
         --highs "$(command -v highs)" \
         --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
-        --repeats {{REPEATS}}'
+        --repeats {{REPEATS}}
 
 # Full benchmark suite.
 bench-full:
@@ -210,140 +211,12 @@ bench-full:
 bench-report FILE:
     uv run --project benchmarks bench report {{FILE}}
 
-# Run CMD under the global benchmark lock so manual profiling/timing runs don't
-# contaminate a concurrent bench-* run.  Pass --wait to block instead of fail fast.
-# Example: just bench-exec '/usr/bin/time lp-einheit afiro.mps'
-bench-exec CMD:
-    ./scripts/with-bench-lock.sh {{CMD}}
-
-# Run CMD under the global release-BUILD lock (#342): two concurrent `cargo build
-# --release` of this workspace plus a pegged solve is a swap storm. Blocks until the
-# lock frees (a queued build, not a failed one). The bench-lp-* recipes use it
-# automatically; use this for any manual release build while agents are active.
-# Example: just build-exec 'cargo build --release -p lp-einheit'
-build-exec CMD:
-    ./scripts/with-build-lock.sh {{CMD}}
-
-# --- Job queue (jobq) ----------------------------------------------------
-#
-# MANDATORY: ALL CPU-heavy work MUST go through the jobq.
-# Never call scripts/with-build-lock.sh directly — the single -w1 consumer IS
-# the serialization.  Never run bare cargo build — it clobbers the shared
-# target/release slot mid-flight of a teammate's ABBA timing run.
-#
-# SETUP (one-time, user starts the worker — agents must NOT start it):
-#   just jobq-worker-bg           # background; logs → /tmp/jobq-worker.log
-#
-# AGENT PATTERN (two turns, no asking):
-#   Turn 1 — pass the ENTIRE command as one quoted string:
-#     JID=$(just jobq-enqueue 'cargo build --release -p lp-einheit')
-#     JID=$(just jobq-enqueue 'qmd update && qmd embed')
-#   Turn 2 (later) — wait for the result:
-#     just jobq-wait $JID           # exits with the build's exit code
-#
-# The DB is user-scoped: ${EINHEIT_DATA_DIR:-$HOME/.einheit}/jobq.db — shared
-# across every worktree and clone. Override with $EINHEIT_JOBQ_DB.
-
-# Start the Huey consumer worker (foreground; run in a separate terminal).
-# Single worker (-w 1) means all jobs run sequentially — build-XOR-bench for free.
-# Agents MUST NOT call this recipe; only the user starts the worker.
-jobq-worker:
-    @echo "Starting jobq worker (foreground) — Ctrl-C to stop."
-    @echo "DB: ${EINHEIT_JOBQ_DB:-${EINHEIT_DATA_DIR:-$HOME/.einheit}/jobq.db}"
-    uv run --project benchmarks huey_consumer bench.jobq.huey -w 1
-
-# Background variant — logs to /tmp/jobq-worker.log.
-jobq-worker-bg:
-    @echo "Starting jobq worker in background — logs: /tmp/jobq-worker.log"
-    uv run --project benchmarks huey_consumer bench.jobq.huey -w 1 -q \
-        > /tmp/jobq-worker.log 2>&1 &
-
-# Enqueue ANY shell command and print the job ID.
-# CMD is shell-quoted via just's quote() so &&, pipes, spaces, and embedded
-# quotes all survive unchanged.  Optional KIND label (default: other).
-# Examples:
-#   just jobq-enqueue 'cargo build --release -p lp-einheit'
-#   just jobq-enqueue 'qmd update && qmd embed'
-#   just jobq-enqueue 'python /abs/path/bench.py --repeats 4' bench
-#   just jobq-enqueue "python bench.py --reason \"my reason\"" bench
-jobq-enqueue CMD kind="other":
-    uv run --project benchmarks jobq enqueue {{quote(CMD)}} --kind {{quote(kind)}}
-
-# Status table of active (queued/running) jobs, or detail for one job by ID.
-jobq-status *ID:
-    uv run --project benchmarks jobq status {{ID}}
-
-# List all jobs including completed ones.
-jobq-list:
-    uv run --project benchmarks jobq list --all
-
-# Block until job ID completes; exit with the job's exit code.
-# Example: just jobq-wait <id>
-jobq-wait ID:
-    uv run --project benchmarks jobq wait {{ID}}
-
-# Cancel (revoke) a pending job by ID.
-jobq-cancel ID:
-    uv run --project benchmarks jobq cancel {{ID}}
-
-# Wait for all pending jobs to finish.
-jobq-drain:
-    uv run --project benchmarks jobq drain
-
-# Print captured stdout/stderr for a job.  Add -f to follow a running job live.
-# Example: just jobq-logs <id>        # print all output so far
-#          just jobq-logs -f <id>     # follow live (Ctrl-C to stop)
-jobq-logs *ARGS:
-    uv run --project benchmarks jobq logs {{ARGS}}
-
-# Recover a wedged/stale queue WITHOUT the worker — safe to run any time.
-# Marks orphaned (worker-died) and stale-version tasks as failed so they stop
-# showing as 'queued'.  Re-enqueue any jobs you still need.
-# Pass --dry-run to preview without writing.
-jobq-doctor *ARGS:
-    uv run --project benchmarks jobq doctor {{ARGS}}
-
-
-
-# Rebuild the bench-ledger SQLite cache + ledger.sql dump from the JSON sidecars (merge-safe truth).
-# Run after a `git merge` that brought in new sidecars, or if the .db is stale/conflicted.
-bench-ledger-rebuild:
-    uv run --project benchmarks bench-ledger rebuild
-
-# Set a run's verdict/status after the fact (#398): bench-ledger-verdict <id> --verdict "..." --status verified
-bench-ledger-verdict *ARGS:
-    uv run --project benchmarks bench-ledger update-verdict {{ARGS}}
-
-# Regenerate the "## From the ledger" section of performance-log.md from the ledger (#407 closes #397).
-# Non-destructive: only the marked section is rewritten; the hand-maintained history stays intact.
-bench-ledger-perf-log:
-    uv run --project benchmarks bench-ledger gen-perf-log
-
-# --- Dashboard -----------------------------------------------------------
-
-# Install dashboard Node dependencies (run once, or after dashboard/package.json changes).
-dashboard-install:
-    pnpm --dir dashboard install
-
-# Start the dashboard dev server (user-run: never-start-servers rule — run this yourself).
-# Requires `just dashboard-install` first. Opens at http://localhost:3000.
-dashboard: dashboard-install
-    pnpm --dir dashboard dev
-
-# Build the dashboard for production (output: dashboard/.next/).
-dashboard-build: dashboard-install
-    pnpm --dir dashboard build
-
-# Start the production build (user-run: never-start-servers rule — run this yourself).
-# Requires `just dashboard-build` first.
-dashboard-start:
-    pnpm --dir dashboard start
 
 # --- Build hygiene -------------------------------------------------------
 
 # Evict lp-einheit from the shared CARGO_TARGET_DIR (both debug + release profiles).
 #
-# WHY: all worktrees share one target/ (see .cargo/config.toml and with-build-lock.sh).
+# WHY: all worktrees share one target/ (see .cargo/config.toml).
 # That is a memory + disk win on the 8 GB box, but it means a build from branch A can
 # leave stale artifacts that branch B links against. Symptom: a test binary silently
 # links an OLD struct layout (e.g. missing a field added on a sibling branch), causing
@@ -355,10 +228,9 @@ dashboard-start:
 # both profiles — dependencies are expensive to rebuild and rarely stale; touching them
 # is unnecessary.
 #
-# DETECTION: with-build-lock.sh does NOT currently fingerprint branch → artifact
-# provenance (a future enhancement could stamp the branch/commit into the lock file and
-# warn on mismatch). Until then, the heuristic is: if a test fails in a way that looks
-# like a struct-layout mismatch, run `just clean-lp` before diagnosing further.
+# DETECTION: there is no branch → artifact provenance fingerprinting. The heuristic is:
+# if a test fails in a way that looks like a struct-layout mismatch, run `just clean-lp`
+# before diagnosing further.
 clean-lp:
     cargo clean -p lp-einheit
     cargo clean -p lp-einheit --release
