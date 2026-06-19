@@ -818,6 +818,20 @@ pub struct SparseLu {
     /// Same for the BTRAN result density.
     btran_density: std::cell::Cell<f64>,
 
+    /// **#430 STEP-1 profiling (feature `btran-profile`).** Per-call BTRAN result-density histogram +
+    /// the routing decision, to characterize the carry's BTRAN density distribution and how often the
+    /// fixed `K_HYPER_BTRAN = 0.15` mis-routes (chose dense when the result was actually sparse).
+    #[cfg(feature = "btran-profile")]
+    btran_profile: std::cell::RefCell<BtranProfile>,
+
+    /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
+    /// [`btran_route_dense`] cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
+    /// **Default `false`** — the shipped path is byte-for-byte unchanged. Flipping this on changes the
+    /// routing decision, which can change `‖ρ‖²` → pivot order (NOT bit-identical — math-gated). Left
+    /// off and unwired to a driver flag until the STEP-1 profile calibrates the cost constants and the
+    /// pivot-order impact is handshaked with the math engineer; toggled in tests + the PROVE harness.
+    btran_cost_model: std::cell::Cell<bool>,
+
     /// **#322 exact-retry diagnostics.** How many times a **capped** (cap8) Markowitz factorization
     /// reported singular and was re-tried with **exact** search — a false-singular recovered, the basis
     /// having full rank (the cap's worse pivot order drove fill/cancellation to numerical zero). Surfaced
@@ -828,6 +842,117 @@ pub struct SparseLu {
 /// EWMA decay for the result-density estimators: `d ← 0.95·d + 0.05·(support/m)`. A handful of
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
+
+/// Near-empty BTRAN input threshold (#430 STEP-2): an `rhs` with `nnz ≤ K_NEAR_EMPTY` is the
+/// unit-`e_p` DSE-validation class the FT-chain blanket-force was wrongly sweeping dense (greenbea:
+/// 25.3% of all BTRANs). `1` = strictly the unit `e_p` — the tightest, safest choice that captures
+/// the measured misroute without touching the genuinely-dense regime ([[2026-06-18-btran-density-profile-430]]).
+const K_NEAR_EMPTY_BTRAN: usize = 1;
+
+/// **#430 STEP-2 — per-call BTRAN routing override.** Returns `true` to route the **dense** `0..m`
+/// sweep, `false` to take the hyper-sparse Gilbert–Peierls reachability path. `carry_dense` is the
+/// routing the **shipped carry** would choose for this call (the fixed `K_HYPER_BTRAN` threshold +
+/// FT-chain guard); this override only changes it for the **near-empty** input class.
+///
+/// **The override is surgical: it only reroutes the near-empty seeds.** The STEP-1 finding
+/// ([[2026-06-18-btran-density-profile-430]]) is that the dense-route waste is the FT-chain
+/// blanket-force sweeping the unit-`e_p` DSE-validation BTRANs (`rhs_nnz = 1`, near-empty *result*)
+/// dense once the running result-density EWMA passes 0.15 — greenbea 25.3% of all BTRANs. A 1-nnz
+/// seed's reachability frontier is genuinely tight on the hard tier (PROVE-verified), so it belongs
+/// on the sparse path regardless of the EWMA. Above the near-empty class we **defer to the carry's
+/// EWMA decision** — the first STEP-2 attempt replaced that with a pure input-nnz cost model and
+/// regressed `25fv47` 1.37× wall (its genuinely-dense BTRANs have modest input nnz but ~70%-dense
+/// results; the EWMA correctly routes them dense, the input-nnz predictor wrongly routed them sparse).
+/// Restoring the carry decision above the threshold keeps `25fv47` on its correct dense routing while
+/// still cashing the greenbea near-empty win (broad-9 ABBA: greenbea 0.857×).
+///
+/// Gated behind `SparseLu::btran_cost_model` (default off); NOT bit-identical (re-routing changes the
+/// FP reassociation of `‖ρ‖²` → DSE accept/reject → pivot order), so opt-in and math-gated.
+#[inline]
+#[must_use]
+fn btran_route_dense(rhs_nnz: usize, carry_dense: bool, m: usize) -> bool {
+    if m == 0 {
+        return true;
+    }
+    // Clause 1 — near-empty input (the unit-`e_p` class the carry blanket-forces dense): route SPARSE
+    // unconditionally. This is the measured #430 misroute and the only call class STEP-2 reroutes.
+    if rhs_nnz <= K_NEAR_EMPTY_BTRAN {
+        return false;
+    }
+    // Clause 2 — everything else: defer to the carry's exact routing (protects `25fv47`'s dense BTRANs).
+    carry_dense
+}
+
+/// **#430 STEP-1 profiling (feature `btran-profile`).** A per-call BTRAN result-density histogram
+/// split by the routing decision, plus the mis-route count (the #430 pathology: the fixed
+/// `K_HYPER_BTRAN = 0.15` estimator forces a call dense even though its *actual* result is sparse
+/// enough to take the cheaper reachability path). Result density `support/m` is bucketed into 20
+/// bins of width 0.05. Dumped to stderr at `Drop`. Zero cost in the default build (the field, the
+/// recording, and the dump are all behind `#[cfg(feature = "btran-profile")]`).
+#[cfg(feature = "btran-profile")]
+#[derive(Default)]
+struct BtranProfile {
+    /// density bucket [b·0.05, (b+1)·0.05) → count, for calls ROUTED SPARSE
+    sparse_hist: [u64; 20],
+    /// density bucket → count, for calls ROUTED DENSE
+    dense_hist: [u64; 20],
+    /// of the dense-routed calls, how many had actual `support/m < K_HYPER_BTRAN` (mis-routed — the
+    /// reachability path would have been cheaper). This is the #430 signal.
+    misrouted_dense: u64,
+    /// total BTRAN calls seen
+    total: u64,
+}
+
+#[cfg(feature = "btran-profile")]
+impl BtranProfile {
+    #[inline]
+    fn record(&mut self, support: usize, m: usize, routed_dense: bool) {
+        self.total += 1;
+        let dens = support as f64 / m as f64;
+        let bucket = ((dens / 0.05) as usize).min(19);
+        if routed_dense {
+            self.dense_hist[bucket] += 1;
+            if dens < super::K_HYPER_BTRAN {
+                self.misrouted_dense += 1;
+            }
+        } else {
+            self.sparse_hist[bucket] += 1;
+        }
+    }
+}
+
+#[cfg(feature = "btran-profile")]
+impl Drop for SparseLu {
+    fn drop(&mut self) {
+        let p = self.btran_profile.borrow();
+        if p.total == 0 {
+            return;
+        }
+        let sparse_total: u64 = p.sparse_hist.iter().sum();
+        let dense_total: u64 = p.dense_hist.iter().sum();
+        eprintln!(
+            "btran-profile: total={} sparse_routed={} dense_routed={} \
+             misrouted_dense={} (K_HYPER_BTRAN={})",
+            p.total,
+            sparse_total,
+            dense_total,
+            p.misrouted_dense,
+            super::K_HYPER_BTRAN,
+        );
+        eprintln!("btran-profile: bucket[lo,hi) sparse_routed dense_routed");
+        for b in 0..20 {
+            let lo = b as f64 * 0.05;
+            let hi = lo + 0.05;
+            if p.sparse_hist[b] == 0 && p.dense_hist[b] == 0 {
+                continue;
+            }
+            eprintln!(
+                "btran-profile: [{lo:.2},{hi:.2}) {} {}",
+                p.sparse_hist[b], p.dense_hist[b],
+            );
+        }
+    }
+}
 
 /// One in-progress DFS frame: a node on the stack plus a **cursor** into its child run in
 /// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
@@ -964,6 +1089,9 @@ impl SparseLu {
             sparse_btran_hits: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
+            #[cfg(feature = "btran-profile")]
+            btran_profile: std::cell::RefCell::new(BtranProfile::default()),
+            btran_cost_model: std::cell::Cell::new(false),
             exact_retries: 0,
         }
     }
@@ -998,6 +1126,21 @@ impl SparseLu {
         self.sparse_btran_hits.get()
     }
 
+    /// **#430 STEP-2 seam.** Enable the per-call BTRAN sparse-vs-dense cost model in place of the
+    /// fixed `K_HYPER_BTRAN` density threshold. **Default off** — the shipped path is byte-for-byte
+    /// unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order, so
+    /// it is NOT bit-identical and stays math-gated; this seam exists for tests and the PROVE harness
+    /// (and, eventually, a driver flag) — see [`btran_route_dense`].
+    pub fn set_btran_cost_model(&self, on: bool) {
+        self.btran_cost_model.set(on);
+    }
+
+    /// Whether the #430 BTRAN cost-model routing is currently enabled (default `false`).
+    #[must_use]
+    pub fn btran_cost_model_enabled(&self) -> bool {
+        self.btran_cost_model.get()
+    }
+
     /// Live nonzeros in the **base** triangular factors `L` and `U` of the current factorization
     /// (`nnz(L) + nnz(U)`, the L unit diagonal implicit and so uncounted). This is the **fill**
     /// metric for the [[sparse-lu-factorization|LU-ordering]] characterization (#495): a sparser
@@ -1008,6 +1151,49 @@ impl SparseLu {
     #[must_use]
     pub fn base_lu_nnz(&self) -> usize {
         self.l_cols.total_nnz() + self.u_rows.total_nnz()
+    }
+
+    /// #430 STEP-2 conditioning canary (debug-assertions only). Recomputes the dense `O(m)` BTRAN of
+    /// `rhs` and asserts the just-produced sparse result `out` matches it on the two-property
+    /// `sparse_equivalence` contract: (1) every genuine dense nonzero (`|v| > 1e-10`) is carried in
+    /// `out.index`, and (2) `‖sparse − dense‖∞ ≤ 1e-9·(1 + ‖dense‖∞)`. A trip here is a real bug
+    /// (the reroute lost a row or drifted past round-off), not benign nondeterminism — STOP, don't
+    /// ship. Cheap to leave in: PROVE-only, and only when the cost model is enabled.
+    #[cfg(debug_assertions)]
+    fn assert_sparse_btran_matches_dense(
+        &self,
+        rhs: &super::SparseVec,
+        out: &super::SparseVec,
+        m: usize,
+    ) {
+        let mut dense = vec![0.0f64; m];
+        self.btran(&rhs.values, &mut dense);
+        let dense_inf = dense.iter().fold(0.0f64, |a, &v| a.max(v.abs()));
+        let tol = 1e-9 * (1.0 + dense_inf);
+        // (1) no genuine dense nonzero is missing from the sparse support.
+        for (i, &v) in dense.iter().enumerate() {
+            if v.abs() > 1e-10 {
+                debug_assert!(
+                    out.index.iter().any(|&j| j as usize == i),
+                    "#430 STEP-2 canary: dense nonzero at row {i} (={v:e}) missing from sparse BTRAN \
+                     support — the reroute dropped a row"
+                );
+            }
+        }
+        // (2) scale-relative value agreement on the sparse support (a different topological sum order
+        // is expected; >1e-9 drift is not). `out.values` is full-length `m`, authoritative at the
+        // `index` positions — index it by the row, not by the support slot.
+        for &row in &out.index {
+            let row = row as usize;
+            let diff = (out.values[row] - dense[row]).abs();
+            debug_assert!(
+                diff <= tol,
+                "#430 STEP-2 canary: sparse BTRAN row {row} = {} diverged from dense {} by {diff:e} \
+                 (tol {tol:e}) — conditioning drift, not benign reassociation",
+                out.values[row],
+                dense[row]
+            );
+        }
     }
 
     /// A factorization with an explicit Markowitz candidate cap: accept the best threshold-stable
@@ -2391,13 +2577,43 @@ impl Basis for SparseLu {
         }
         // The sparse path is FT-aware (#164) — see `ftran_sparse`, including the result-density
         // gate on chained solves.
+        //
+        // Routing: by default the fixed `K_HYPER_BTRAN` density threshold (the shipped carry), whose
+        // FT-chain guard (`predicted_dense` once an eta file is active) blanket-forces dense for a
+        // whole eta-chain stretch — including the near-empty unit-`e_p` DSE-validation BTRANs riding
+        // alongside the genuinely-dense pricing calls (the #430 misroute, greenbea 25.3% of all BTRANs).
+        //
+        // With the #430 STEP-2 routing enabled (`btran_cost_model`, default off, math-gated — see
+        // `btran_route_dense`), a SURGICAL override reroutes ONLY the near-empty class: a 1-nnz seed
+        // takes the sparse reachability path even mid-chain, no matter how high the dense calls dragged
+        // the EWMA. Every other call keeps the carry's exact routing — the first STEP-2 cut replaced
+        // the carry decision wholesale with a per-call input-nnz cost model and regressed 25fv47 1.37×
+        // wall (its dense BTRANs have modest input nnz but ~70%-dense results; the EWMA routes them
+        // dense correctly, the cost model wrongly routed them sparse). The sparse FT-aware path is
+        // already live + validated for low-density chained calls; STEP-2 only widens it to the
+        // near-empty seeds (math sign-off #430: BTRAN reaches over `l_col_adj` + `u_rows` + the eta
+        // walk, none stale through an FT update, so support stays matched mid-chain; the residual is
+        // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
+        // verdict).
         let predicted_dense =
             !self.ft_etas.is_empty() && self.btran_density.get() > super::K_HYPER_BTRAN;
-        if predicted_dense || !rhs.is_sparse(super::K_HYPER_BTRAN) {
+        let carry_dense = predicted_dense || !rhs.is_sparse(super::K_HYPER_BTRAN);
+        let route_dense = if self.btran_cost_model.get() {
+            // #430 STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
+            // it sparse even mid-chain); everything else keeps the carry's exact routing.
+            btran_route_dense(rhs.index.len(), carry_dense, m)
+        } else {
+            carry_dense
+        };
+        if route_dense {
             let mut dense_out = self.sparse_work.borrow_mut();
             self.btran(&rhs.values, &mut dense_out);
             out.scatter_from_dense(&dense_out);
             Self::observe_density(&self.btran_density, out.index.len(), m);
+            #[cfg(feature = "btran-profile")]
+            self.btran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true);
             return;
         }
         self.sparse_btran_hits.set(self.sparse_btran_hits.get() + 1);
@@ -2432,6 +2648,21 @@ impl Basis for SparseLu {
         }
         drop(work);
         Self::observe_density(&self.btran_density, step_support.len(), m);
+        #[cfg(feature = "btran-profile")]
+        self.btran_profile
+            .borrow_mut()
+            .record(step_support.len(), m, false);
+
+        // #430 STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
+        // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify
+        // every such rerouted call against the dense oracle live in the solve — the same support +
+        // 1e-9 scale-relative contract as `tests/sparse_equivalence.rs`, but fired on the actual hard
+        // tier under a long eta chain (the conditioning canary math's #430 sign-off asked for). The
+        // shipped release path is untouched: gated on `debug_assertions` AND `btran_cost_model`.
+        #[cfg(debug_assertions)]
+        if self.btran_cost_model.get() {
+            self.assert_sparse_btran_matches_dense(rhs, out, m);
+        }
     }
 
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
@@ -2455,5 +2686,65 @@ impl Basis for SparseLu {
 
     fn base_lu_nnz(&self) -> usize {
         SparseLu::base_lu_nnz(self)
+    }
+}
+
+#[cfg(test)]
+mod btran_cost_model_tests {
+    //! #430 STEP-2 — unit tests for the surgical BTRAN routing override [`btran_route_dense`]. The
+    //! contract: a **near-empty** input (`rhs_nnz ≤ K_NEAR_EMPTY_BTRAN`, the unit-`e_p` class the carry
+    //! blanket-forces dense) is rerouted SPARSE unconditionally; **every other call defers to the
+    //! carry's decision** (`carry_dense`) so the genuinely-dense regime — `25fv47`'s ~70%-dense BTRANs
+    //! — stays on its correct dense routing. The crux test is
+    //! `near_empty_seed_routes_sparse_regardless_of_carry`: the misrouted seed flips to sparse even
+    //! when the carry says dense; `dense_call_defers_to_carry` is its guard — a non-near-empty call is
+    //! routed exactly as the carry would.
+    use super::{K_NEAR_EMPTY_BTRAN, btran_route_dense};
+
+    #[test]
+    fn empty_basis_routes_dense() {
+        // m == 0: nothing to solve, the dense branch returns immediately. Never index an empty LU.
+        assert!(btran_route_dense(0, false, 0));
+    }
+
+    #[test]
+    fn near_empty_seed_routes_sparse_regardless_of_carry() {
+        // THE STEP-2 FIX: a near-empty unit-`e_p` seed (rhs_nnz = K_NEAR_EMPTY_BTRAN) takes the SPARSE
+        // path even when the carry would route it DENSE (the FT-chain blanket-force the #430 profile
+        // caught — greenbea 25.3% of all BTRANs). The override flips exactly this class.
+        assert!(!btran_route_dense(K_NEAR_EMPTY_BTRAN, true, 2400));
+        // ...and of course also when the carry already agrees on sparse.
+        assert!(!btran_route_dense(K_NEAR_EMPTY_BTRAN, false, 2400));
+    }
+
+    #[test]
+    fn dense_call_defers_to_carry() {
+        // THE 25fv47 GUARD: a NON-near-empty input is routed EXACTLY as the carry would — the override
+        // never touches it. So a genuinely-dense BTRAN the carry routes dense STAYS dense (this is what
+        // the first STEP-2 cut got wrong, regressing 25fv47 1.37× by routing these sparse).
+        let nnz = K_NEAR_EMPTY_BTRAN + 1;
+        assert!(btran_route_dense(nnz, true, 2400)); // carry dense → stays dense
+        assert!(!btran_route_dense(nnz, false, 2400)); // carry sparse → stays sparse
+    }
+
+    #[test]
+    fn override_only_widens_never_narrows() {
+        // The override must never route MORE dense than the carry: for every (nnz, carry) it returns
+        // `false` (sparse) whenever the carry would, and only ADDS sparse routings (the near-empty
+        // class). I.e. `route_dense ⟹ carry_dense`. This is the "never more conservative than the
+        // carry" property tester's oracle gate asserts at the solve level.
+        let m = 2000;
+        for &carry in &[false, true] {
+            for nnz in 0..=m {
+                let routed = btran_route_dense(nnz, carry, m);
+                if routed {
+                    assert!(
+                        carry,
+                        "override routed dense at nnz {nnz} where the carry would route sparse \
+                         (carry={carry}) — it must only ADD sparse routings, never remove them"
+                    );
+                }
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
+//! Usage: `lp-einheit <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -23,6 +23,10 @@
 //!   (#267); defaults to `costshift`. `boundflip` is the synthetic-bound phase 1.
 //! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
+//! - `--btran-cost-model`: route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate
+//!   (#430) instead of the fixed `K_HYPER_BTRAN` density threshold; off by default. NOT
+//!   bit-identical (re-routing changes ‖ρ‖² → pivot order), so math-gated; only bites under
+//!   `--edge-weight steepest` (the DSE validation-BTRAN storm).
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
 //!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
 //!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.
@@ -89,6 +93,12 @@ fn main() -> ExitCode {
     let mut dual_pivot_growth: Option<f64> = None; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = None; // #22 DSE weight-rot probe
     let mut dual_dse_smart_refresh = false; // #22 productized smart trigger (divergence+periodic+refac)
+    // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
+    // routes each solve sparse-vs-dense by a per-call cost estimate instead of the fixed
+    // `K_HYPER_BTRAN` density threshold. NOT bit-identical — re-routing changes the FP
+    // reassociation of ‖ρ‖² → DSE accept/reject → pivot order, so it is math-gated (only meaningful
+    // under `--edge-weight steepest`, where the DSE validation-BTRAN storm exercises the gate).
+    let mut btran_cost_model = false;
     // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
     // --presolve on|off override the gate; --presolve auto restores it explicitly.
     let mut presolve = PresolveMode::Auto;
@@ -208,6 +218,10 @@ fn main() -> ExitCode {
                 // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
                 // refactorize. The default-off greenbea/25fv47 storm-killer.
                 dual_dse_smart_refresh = true;
+            }
+            "--btran-cost-model" => {
+                // #430 per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
+                btran_cost_model = true;
             }
             "--presolve" => {
                 let Some(value) = args.next() else {
@@ -377,6 +391,9 @@ fn main() -> ExitCode {
             Some(None) => SparseLu::with_exact_search(model.num_rows()),
             None => SparseLu::new(model.num_rows()),
         };
+        // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the
+        // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
+        basis.set_btran_cost_model(btran_cost_model);
         match pricer {
             "dantzig" => simplex::solve_with_pricing(model, &opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &opts, basis, Devex::new()),

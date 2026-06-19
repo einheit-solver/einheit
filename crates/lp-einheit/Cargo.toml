@@ -14,5 +14,11 @@ name = "lp_einheit"
 name = "lp-einheit"
 path = "src/main.rs"
 
+[features]
+# Profiling-only: record a per-call BTRAN result-density histogram + the sparse/dense routing
+# decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —
+# all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
+btran-profile = []
+
 [lints]
 workspace = true
