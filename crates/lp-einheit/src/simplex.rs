@@ -956,6 +956,13 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
     /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
     singular_basis: bool,
+    /// **#16 bound-flip→cost-shift fallback.** Set by [`dual_phase1_bound_flip`](Self::dual_phase1_bound_flip)
+    /// when its synthetic-bound subproblem fails to establish a dual-feasible handoff (a degenerate
+    /// small/boxed pathology, not an instance property — see that method). The dispatch in
+    /// [`run`](Self::run) checks this flag and, when set, re-runs the solve via the robust cost-shifting
+    /// phase 1 (#141). `false` on any path that does not hit that pathology — so the bound-flip carry is
+    /// unchanged wherever it works.
+    bound_flip_phase1_fell_back: bool,
     /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
@@ -1139,6 +1146,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             },
             dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
             singular_basis: false,
+            bound_flip_phase1_fell_back: false,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
             // #343 visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
@@ -1230,11 +1238,27 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.phases.phase1 = self.phase_delta(snap);
-                // `phase1_bound_flip` may conclude on the synthetic subproblem (unbounded ⇒ a free
-                // var stays dual-infeasible at true costs ⇒ primal unbounded; iteration limit; or a
-                // singular mid-solve). A conclusive status stands; on a dual-feasible handoff it runs
-                // the true-bounds phase-2 spine itself and returns its status.
-                return self.finish(status);
+                // #16 robustness fallback: if the synthetic-bound subproblem could not establish a
+                // dual-feasible handoff (a degenerate small/boxed pathology — never on the broad-9, see
+                // `dual_phase1_bound_flip`), re-run this solve via the robust cost-shifting phase 1
+                // instead of surfacing a false IterationLimit. Reset the cold all-logical basis
+                // (refactorize + re-seat) so the cost-shift path starts clean, then fall through to it.
+                if self.bound_flip_phase1_fell_back {
+                    self.refactorize_basis();
+                    assert!(
+                        !self.singular_basis,
+                        "cost-shift fallback: the all-logical basis (B = -I) is never singular"
+                    );
+                    self.init_nonbasic_at_bounds();
+                    self.recompute_basic_values();
+                    // fall through to the cost-shifting phase-1 path below.
+                } else {
+                    // `phase1_bound_flip` may conclude on the synthetic subproblem (unbounded ⇒ a free
+                    // var stays dual-infeasible at true costs ⇒ primal unbounded; iteration limit; or a
+                    // singular mid-solve). A conclusive status stands; on a dual-feasible handoff it runs
+                    // the true-bounds phase-2 spine itself and returns its status.
+                    return self.finish(status);
+                }
             }
             let snap = self.phase_snap();
             let shift = self.dual_phase1();
@@ -2166,15 +2190,25 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 break;
             }
         }
-        if self.singular_basis {
-            // Mid-solve singular refactorize (#210): restore true bounds for honest reporting, stop.
-            self.lo = true_lo;
-            self.hi = true_hi;
-            return Status::IterationLimit;
-        }
-        // Restore the true bounds before interpreting a non-Optimal synthetic status.
+        // Restore the true bounds before interpreting the synthetic outcome.
         self.lo = true_lo;
         self.hi = true_hi;
+        // #16 robustness fallback. Bound-flip phase 1 can FAIL TO ESTABLISH A CLEAN DUAL-FEASIBLE
+        // HANDOFF on degenerate small/boxed instances: the synthetic-box table collapses a *boxed*
+        // variable (both true bounds finite) to a degenerate `[0,0]` point box (`(true,true) =>
+        // (0.0,0.0,Lower)` above), and on e.g. a 2×1 boxed-var + single-range-row reduced LP the
+        // synthetic dual stalls before any pivot — the synthetic solve returns `IterationLimit`
+        // (sometimes via a mid-solve singular refactorize, `singular_basis`; sometimes a zero-progress
+        // no-handoff exit). Neither is a property of the instance: the robust cost-shifting phase 1
+        // (#141) solves the *same* LP in one pivot. So do NOT surface a false `IterationLimit` —
+        // signal the dispatch ([`run`](Self::run)) to retry this solve via cost-shifting phase 1. A
+        // pure robustness fallback: it fires only when bound-flip cannot reach a handoff, never on
+        // instances where it does (the entire broad-9), so the bound-flip carry is unchanged there.
+        if self.singular_basis || synth_status == Status::IterationLimit {
+            self.singular_basis = false; // consumed — the fallback refactorizes the cold basis afresh
+            self.bound_flip_phase1_fell_back = true;
+            return Status::IterationLimit; // sentinel; the dispatch checks the flag, not this status
+        }
         match synth_status {
             // Clean dual-feasible handoff → run the true-problem phase 2 below.
             Status::Optimal => {}
@@ -2184,7 +2218,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             // around the logical basis — so an `Infeasible` verdict is the dual-side unboundedness
             // signal, not a true primal infeasibility.)
             Status::Infeasible => return Status::Unbounded,
-            // Iteration limit / anything else: terminal, surface as-is.
+            // Anything else (Optimal/Infeasible/IterationLimit are exhaustive for the synthetic solve):
+            // terminal, surface as-is.
             other => return other,
         }
 
