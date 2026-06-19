@@ -44,7 +44,7 @@ use common::{
 };
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
-use lp_einheit::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use lp_einheit::presolve::{DefaultPresolve, FillRules, PresolveStatus, Presolver};
 use lp_einheit::simplex::{Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, solve};
 use lp_einheit::solution::{Solution, Status};
 
@@ -774,5 +774,296 @@ fn off_suppresses_presolve_above_threshold() {
         0.0,
         OPT_TOL,
         "Off above threshold: min ∑x_i = 0",
+    );
+}
+
+// =================================================================================================
+// Fill-cap optimum-preservation gate (#6) — the HARD-STOP on shipping ANY non-strict aggregator
+// fill cap (the cap=5 ship and the opt-in `--presolve-fill-cap N` knob).
+//
+// The strict-default gate above proves the *shipped* reduction set (doubletons-only, aggregator
+// OFF) is answer-preserving. This gate extends that guarantee to the **aggregator under looser
+// fill discipline** — the lever #491/#500 measure. The aggregator folds implied-free columns the
+// strict `cap = 0` rejects (denser LU, more reduction); a looser cap must still land the *same*
+// optimum, never silently drop a binding box and fabricate a feasible answer.
+//
+// Anchored to the **no-presolve ORACLE** (not pairwise cap equality): each discipline must
+// reproduce the TRUE optimum (status + objective@OPT_TOL + original-space feasibility), so three
+// caps agreeing on a shared *wrong* answer cannot pass. Asserts only the observable outcome, never
+// which substitutions fired or in what order (REQ-CORRECT-01/02/04/05, [[presolve]] reversibility).
+// =================================================================================================
+
+/// A presolve+postsolve round trip on `lp` with the **aggregator enabled under an explicit fill
+/// discipline** — the looser-cap path the strict-default [`via_presolve`] never exercises. A clone
+/// of [`via_presolve`] differing only in the presolver it drives
+/// ([`DefaultPresolve::with_aggregator_fill`] instead of `default()`); the n/m/nnz non-growth
+/// asserts, the presolve-OFF reduced solve, and the postsolve to original space are identical.
+fn via_presolve_fill(lp: &Lp, fill: FillRules) -> ViaPresolve {
+    let res = DefaultPresolve::with_aggregator_fill(fill.cap, fill.max_row_fill).presolve(lp);
+    match res.status {
+        PresolveStatus::Infeasible => ViaPresolve {
+            presolve_status: PresolveStatus::Infeasible,
+            solution: None,
+        },
+        PresolveStatus::Reduced => {
+            // A "reduction" that enlarges the model is a bug whatever answer it lands — the
+            // aggregator *adds* fill, so n/m may shrink while nnz is permitted to grow up to the
+            // input count, never past it (the non-growth contract still holds matrix-wide).
+            assert!(res.model.num_cols() <= lp.num_cols(), "presolve grew n");
+            assert!(res.model.num_rows() <= lp.num_rows(), "presolve grew m");
+            assert!(res.model.nnz() <= lp.nnz(), "presolve grew nnz");
+
+            let reduced = no_presolve_solve(&res.model);
+            let x = res.reductions.postsolve(&reduced.x);
+            assert_eq!(
+                x.len(),
+                lp.num_cols(),
+                "postsolve must restore the full original width",
+            );
+            ViaPresolve {
+                presolve_status: PresolveStatus::Reduced,
+                solution: Some(Solution { x, ..reduced }),
+            }
+        }
+    }
+}
+
+/// The fill-cap gate: the aggregator under `fill` must reproduce the **no-presolve oracle's**
+/// outcome for `lp` — exactly what [`assert_roundtrip_preserves`] asserts for the strict path, but
+/// on [`via_presolve_fill`] and with the discipline tagged into every failure message so a regression
+/// names the cap that broke it. Optimal ⇒ same objective + an original-space-feasible postsolved
+/// point; Infeasible ⇒ proved (never a fabricated optimum — REQ-CORRECT-04); Unbounded ⇒ stays
+/// unbounded. No third (`presolve_on`) leg: the aggregator is opt-in, never reached by `solve()`'s
+/// `Auto`/`On` path, so the production cross-check belongs to the strict gate above.
+#[track_caller]
+fn assert_fill_cap_preserves(name: &str, lp: &Lp, expect: Expect, fill: FillRules) {
+    let tag = format!("{name} [cap={}, row_fill={}]", fill.cap, fill.max_row_fill);
+    let raw = no_presolve_solve(lp);
+    let via = via_presolve_fill(lp, fill);
+
+    match expect {
+        Expect::Optimal(band) => {
+            assert_eq!(
+                raw.status,
+                Status::Optimal,
+                "{tag}: oracle (no-presolve solve) must be Optimal for an Optimal-class fixture",
+            );
+            let sol = via
+                .solution
+                .as_ref()
+                .unwrap_or_else(|| panic!("{tag}: Optimal model must not be presolve-infeasible"));
+            assert_eq!(
+                sol.status,
+                Status::Optimal,
+                "{tag}: aggregator-reduced model must also solve Optimal",
+            );
+            // Same optimum as the ORACLE — a looser cap must not move the answer.
+            assert_close(
+                sol.objective,
+                raw.objective,
+                OPT_TOL,
+                &format!("{tag}: via-fill objective vs no-presolve oracle"),
+            );
+            // Feasible + objective-consistent in the ORIGINAL space — the reversibility check a
+            // wrong substitution fold/restore breaks.
+            match band {
+                FeasBand::Absolute => assert_feasible_and_consistent(lp, sol),
+                FeasBand::Relative => assert_feasible_and_consistent_rel(lp, sol),
+            }
+        }
+        Expect::Infeasible => {
+            assert_eq!(
+                raw.status,
+                Status::Infeasible,
+                "{tag}: oracle (no-presolve solve) must be Infeasible for an Infeasible-class fixture",
+            );
+            // A looser cap that folds a binding box away must NOT turn infeasible into a feasible
+            // optimum — either presolve proves infeasibility, or the reduced solve does
+            // (REQ-CORRECT-04).
+            let proved_infeasible = match (&via.presolve_status, &via.solution) {
+                (PresolveStatus::Infeasible, _) => true,
+                (PresolveStatus::Reduced, Some(sol)) => sol.status == Status::Infeasible,
+                (PresolveStatus::Reduced, None) => unreachable!("Reduced ⇒ a solution"),
+            };
+            assert!(
+                proved_infeasible,
+                "{tag}: raw solve is Infeasible but the aggregator round trip did not prove it \
+                 (presolve_status = {:?}, reduced status = {:?}) — a looser fill cap must NEVER \
+                 turn an infeasible model into an optimum",
+                via.presolve_status,
+                via.solution.as_ref().map(|s| s.status),
+            );
+        }
+        Expect::Unbounded => {
+            assert_eq!(
+                raw.status,
+                Status::Unbounded,
+                "{tag}: oracle (no-presolve solve) must be Unbounded for an Unbounded-class fixture",
+            );
+            let sol = via.solution.as_ref().unwrap_or_else(|| {
+                panic!("{tag}: an unbounded (hence feasible) model must not be presolve-infeasible")
+            });
+            assert_eq!(
+                sol.status,
+                Status::Unbounded,
+                "{tag}: aggregator-reduced model must stay Unbounded, not park at a finite point",
+            );
+        }
+    }
+}
+
+/// The fill disciplines the gate sweeps every fixture across: the **strict** default (`cap = 0`,
+/// the shipped neutral fold), the **cap=5** ship candidate (#500), and the **cap=10** HiGHS-grade
+/// looser cap (#491). Each must land the same oracle optimum — that is the whole guarantee a
+/// non-strict cap needs before it can ship or be exposed as an opt-in knob.
+fn fill_disciplines() -> Vec<FillRules> {
+    vec![
+        FillRules::strict(),
+        FillRules {
+            cap: 5,
+            max_row_fill: 8,
+        },
+        FillRules {
+            cap: 10,
+            max_row_fill: 16,
+        },
+    ]
+}
+
+/// **The fill-cap gate, fast tier.** Every adversarial + small fixture × every fill discipline:
+/// the aggregator reproduces the no-presolve oracle's outcome regardless of how loose the cap is.
+#[test]
+fn fill_cap_preserves_outcome_fast_tier() {
+    for fill in fill_disciplines() {
+        for (name, lp, expect) in fast_roster() {
+            assert_fill_cap_preserves(name, &lp, expect, fill);
+        }
+    }
+}
+
+/// **The substitution-shaped fixtures × every discipline** — small models where a fold/restore
+/// regression is easiest to read. These fold under the strict doubleton/singleton path already, so
+/// the three caps reduce them identically (the cap only *adds* reach on bigger implied-free columns
+/// the strict `cap = 0` rejects — that genuine looser-cap differentiation is the hard-tier greenbea
+/// re-assertion below). Run across every cap regardless, so a cap that mis-folds a small model is
+/// caught cheaply on every CI run:
+///
+/// * **forcing-row-at-max** — a tight equality pins the row to its bound and fixes a column; the
+///   fold must carry the fixed contribution into the objective offset, not drop it.
+/// * **implied-free bounded pivot** — a column whose only binding is the equality is substituted
+///   out (`z = 5 − x`); it must be reconstructed exactly on postsolve.
+/// * **binding-box-infeasible** (REQ-CORRECT-04) — a substitution `y = 10 − x` that ignored y's box
+///   would fabricate a feasible optimum from an infeasible model (max `x+y = 7 < 10`); the oracle is
+///   `Infeasible` and every cap must still prove it (verified: presolve proves it structurally).
+#[test]
+fn fill_cap_preserves_forcing_and_boxed_fixtures() {
+    // Forcing row at its max: x+y ≤ 2 with x,y ≥ 0 and a tight equality x+y = 2 forces the row to
+    // its bound; min x − y drives y up. Oracle optimum is unique; the substitution must preserve it.
+    let forcing_row = build(
+        Sense::Minimize,
+        &[1.0, -1.0],
+        &[(0.0, 2.0), (0.0, 2.0)],
+        &[(vec![1.0, 1.0], 2.0, 2.0)],
+    );
+
+    // Implied-free bounded pivot: z is bounded [0,10] but its only constraint is the equality
+    // x + z = 5 (z = 5 − x), so the aggregator can substitute z out; min x + z s.t. 0 ≤ x ≤ 3.
+    let implied_free = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, 3.0), (0.0, 10.0)],
+        &[(vec![1.0, 1.0], 5.0, 5.0)],
+    );
+
+    // Binding-box-infeasible: the equality x + y = 10 with boxes x ≤ 3, y ≤ 4 is infeasible
+    // (max x+y = 7 < 10). A substitution y = 10 − x that forgot y's box would report a bogus
+    // optimum; every cap must keep it Infeasible (REQ-CORRECT-04).
+    let binding_box_infeasible = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(0.0, 3.0), (0.0, 4.0)],
+        &[(vec![1.0, 1.0], 10.0, 10.0)],
+    );
+
+    for fill in fill_disciplines() {
+        assert_fill_cap_preserves(
+            "forcing_row_at_max",
+            &forcing_row,
+            Expect::Optimal(FeasBand::Absolute),
+            fill,
+        );
+        assert_fill_cap_preserves(
+            "implied_free_bounded_pivot",
+            &implied_free,
+            Expect::Optimal(FeasBand::Absolute),
+            fill,
+        );
+        assert_fill_cap_preserves(
+            "binding_box_infeasible",
+            &binding_box_infeasible,
+            Expect::Infeasible,
+            fill,
+        );
+    }
+}
+
+/// afiro reaches the same optimum under every fill discipline as the no-presolve oracle.
+#[test]
+fn fill_cap_preserves_afiro() {
+    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
+    for fill in fill_disciplines() {
+        assert_fill_cap_preserves("afiro", &lp, Expect::Optimal(FeasBand::Absolute), fill);
+    }
+}
+
+/// adlittle reaches the same optimum under every fill discipline as the no-presolve oracle.
+#[test]
+fn fill_cap_preserves_adlittle() {
+    let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
+    for fill in fill_disciplines() {
+        assert_fill_cap_preserves("adlittle", &lp, Expect::Optimal(FeasBand::Relative), fill);
+    }
+}
+
+// --- Hard tier (slow) — re-assert in-suite what #491's correctness table verified at scale: the
+//     cap=10 HiGHS-grade aggregator lands the published optimum on the hard broad-9 instances.
+//     This is where the looser cap is GENUINELY exercised: greenbea has implied-free columns the
+//     strict `cap = 0` rejects but cap=10 folds (the reduction-reachability gap #491 measured), so
+//     a wrong fold under the loose cap surfaces here, not on the small fast fixtures (which fold
+//     identically at every cap). Behind `#[ignore]` like the strict hard-tier round trips; run with
+//     `--run-ignored all`. ---
+
+/// The cap=10 discipline used by the hard-tier re-assertions (the loosest cap the gate ships).
+const HARD_TIER_FILL: FillRules = FillRules {
+    cap: 10,
+    max_row_fill: 16,
+};
+
+/// greenbea (the worst broad-9 instance, the one the cap=5 ship actually cashes) under the cap=10
+/// aggregator lands the no-presolve oracle's optimum — large-magnitude (≈ −7.26e7), so the
+/// relative band.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the cap=10 aggregator"]
+fn fill_cap_preserves_greenbea() {
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+    assert_fill_cap_preserves(
+        "greenbea",
+        &lp,
+        Expect::Optimal(FeasBand::Relative),
+        HARD_TIER_FILL,
+    );
+}
+
+/// 25fv47 (hard tier, ill-conditioned) under the cap=10 aggregator lands the no-presolve oracle's
+/// optimum.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the cap=10 aggregator"]
+fn fill_cap_preserves_fv47() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    assert_fill_cap_preserves(
+        "25fv47",
+        &lp,
+        Expect::Optimal(FeasBand::Relative),
+        HARD_TIER_FILL,
     );
 }
