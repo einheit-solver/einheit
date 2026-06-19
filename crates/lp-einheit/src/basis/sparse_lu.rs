@@ -822,8 +822,24 @@ pub struct SparseLu {
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
 
+/// One in-progress DFS frame: a node on the stack plus a **cursor** into its child run in
+/// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
+/// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
+/// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost, #482).
+struct Frame {
+    /// The step this frame is exploring.
+    node: usize,
+    /// Offset of this frame's child run in [`Reach::child_buf`] (`child_buf[base..]` while it is the
+    /// top frame — children are appended on push and truncated back to `base` on pop, so the top
+    /// frame's run is always the buffer's tail).
+    base: usize,
+    /// How many of this frame's children have been consumed. The next child to consider is
+    /// `child_buf[base + cursor]`.
+    cursor: usize,
+}
+
 /// Workspace for the depth-first reachability used by the hyper-sparse triangular solves
-/// (Gilbert–Peierls). All three buffers are sized `m` once at construction and reused every solve;
+/// (Gilbert–Peierls). The buffers are sized `m` once at construction and reused every solve;
 /// the marker is reset in `O(touched)` (only the steps a solve actually visits), never `O(m)`.
 struct Reach {
     /// `marker[k] == epoch` iff step `k` has already been pushed in the current DFS. A monotone
@@ -832,10 +848,16 @@ struct Reach {
     marker: Vec<u32>,
     /// Current DFS epoch. Bumped at the start of each reachability pass.
     epoch: u32,
-    /// Explicit DFS stack of in-progress steps so the traversal is iterative (no recursion blowup on
+    /// Explicit DFS stack of in-progress frames so the traversal is iterative (no recursion blowup on
     /// deep factors). A node stays on the stack until all its children are explored, then moves to
-    /// `topo`.
-    stack: Vec<usize>,
+    /// `topo`. Each frame carries a cursor into its child run (#482) so the child list is scanned
+    /// once total, not once per descent.
+    stack: Vec<Frame>,
+    /// Materialized child runs for the frames currently on `stack`, laid out as contiguous tails:
+    /// the top frame's children occupy `child_buf[stack.last().base..]`. Appended on push, truncated
+    /// to the frame's `base` on pop — so its length never exceeds the sum of the live frames' degrees
+    /// (bounded by the longest root-to-leaf path's fan-out, not the whole matrix).
+    child_buf: Vec<usize>,
     /// Reachable steps the DFS found, in finish order. The numeric solve reorders them (ascending for
     /// a forward solve, descending for a back solve) — see [`SparseLu::lu_ftran_sparse`] /
     /// [`SparseLu::lu_btran_sparse`].
@@ -848,6 +870,7 @@ impl Reach {
             marker: vec![0; m],
             epoch: 0,
             stack: Vec::new(),
+            child_buf: Vec::with_capacity(m),
             topo: Vec::with_capacity(m),
         }
     }
@@ -857,6 +880,7 @@ impl Reach {
     fn begin(&mut self) {
         self.topo.clear();
         self.stack.clear();
+        self.child_buf.clear();
         if self.epoch == u32::MAX {
             self.marker.iter_mut().for_each(|x| *x = 0);
             self.epoch = 0;
@@ -1454,6 +1478,14 @@ impl SparseLu {
     /// Depth-first reachability over a step graph whose children of step `k` are given by
     /// `children(k)` (a callback yielding each successor step). Seeds the DFS from `seeds` and fills
     /// `reach.topo` with the set of reachable steps (order unspecified — the numeric caller sorts).
+    ///
+    /// **Cursor-based, true `O(nnz)` (#482).** Each pushed node materializes its child list **once**
+    /// into [`Reach::child_buf`] and is then walked left-to-right via a per-frame cursor, so every
+    /// edge is examined exactly once. (The previous form re-ran `children(node)` from the start on
+    /// every descent — the closure could not early-out — costing `O(deg(node)²)` per node, which bit
+    /// on the denser hard-tier frontiers the cost model wants to route sparse.) The traversal order
+    /// is **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
+    /// finish order is byte-for-byte the same, not merely the same set.
     fn reach_dfs(
         reach: &mut Reach,
         seeds: impl Iterator<Item = usize>,
@@ -1464,31 +1496,58 @@ impl SparseLu {
             if reach.seen(s) {
                 continue;
             }
-            reach.mark(s);
-            reach.stack.push(s);
-            // Iterative DFS: collect children of the top frame, then descend the first unseen one.
-            while let Some(&node) = reach.stack.last() {
-                // Find the next unseen child of `node` not yet pushed.
+            Self::push_frame(reach, s, &children);
+            // Iterative DFS: walk the top frame's materialized children via its cursor, descending
+            // the first unseen one; pop (and emit to `topo`) once the cursor exhausts the run.
+            while !reach.stack.is_empty() {
+                // Copy the top frame's fields out by value so no borrow of `reach` is held while we
+                // re-borrow `reach.child_buf` / `reach.seen` / push the next frame below.
+                let top = reach.stack.len() - 1;
+                let node = reach.stack[top].node;
+                let base = reach.stack[top].base;
+                // Advance the cursor past already-seen children to the next descendable child.
                 let mut next: Option<usize> = None;
-                children(node, &mut |c| {
-                    if next.is_none() && !reach.seen(c) {
+                let mut cur = reach.stack[top].cursor;
+                while base + cur < reach.child_buf.len() {
+                    let c = reach.child_buf[base + cur];
+                    cur += 1;
+                    if !reach.seen(c) {
                         next = Some(c);
+                        break;
                     }
-                });
+                }
+                // Record how far we consumed (the top frame may move once we push, so write first).
+                reach.stack[top].cursor = cur;
                 match next {
-                    Some(c) => {
-                        reach.mark(c);
-                        reach.stack.push(c);
-                    }
+                    Some(c) => Self::push_frame(reach, c, &children),
                     None => {
-                        // No more unseen children: this node is fully explored. `last()` matched
-                        // above, so the stack is non-empty; pop is the same frame, `node`.
+                        // Fully explored: pop, emit, and free this frame's child run (it is the
+                        // buffer's tail, so a truncate to `base` reclaims it in O(1)).
                         reach.stack.pop();
+                        reach.child_buf.truncate(base);
                         reach.topo.push(node);
                     }
                 }
             }
         }
+    }
+
+    /// Mark `node` seen, materialize its children into [`Reach::child_buf`] (the new tail run), and
+    /// push the frame. Factored out so both the seed entry and a descent use the identical path.
+    #[inline]
+    fn push_frame(
+        reach: &mut Reach,
+        node: usize,
+        children: &impl Fn(usize, &mut dyn FnMut(usize)),
+    ) {
+        reach.mark(node);
+        let base = reach.child_buf.len();
+        children(node, &mut |c| reach.child_buf.push(c));
+        reach.stack.push(Frame {
+            node,
+            base,
+            cursor: 0,
+        });
     }
 
     /// Sparse `(L U) z = rhs` (FTRAN's LU part), writing the step-indexed solution into `out` (length
