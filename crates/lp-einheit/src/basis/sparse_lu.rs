@@ -27,11 +27,16 @@ const PIVOT_THRESHOLD: f64 = 0.1;
 /// structural zero — the basis is singular. Distinct from `τ`, which is *relative*.
 const ZERO_PIVOT: f64 = 1e-12;
 
-/// Default eta-budget **backstop**: the count at which the eta chain is force-rebuilt regardless of
-/// the driver's residual trigger. With residual-triggered refactorize as the primary control
-/// (lp-numerics), this can be generous — it bounds memory and worst-case chain length while
-/// well-conditioned bases run a long, cheap chain. (A fixed *low* cap left speed on the table; the
-/// residual trigger instead self-tunes per instance and avoids the ill-conditioned drift cliff.)
+/// Default eta-budget cap: the count at which the eta chain is force-rebuilt regardless of the
+/// driver's residual trigger. The residual-triggered refactorize is the primary *correctness*
+/// control (lp-numerics), but the cap is **not** a free backstop — it is load-bearing for *speed* on
+/// ill-conditioned bases. Measured (#512, [[2026-06-19-eta-budget-500-wall-abba-512]]): raising it
+/// 200→500 is a 29.6% broad-9 wall LOSS. A longer chain drifts `B^-1` harder, so the dual ratio-test
+/// takes worse pivots — greenbea +28% iters, 25fv47 +59% iters with its residual trigger thrashing on
+/// the drifted dense LU (the residual check catches the drift only *after* the bad pivots are taken,
+/// so the cap, not the residual trigger, is what bounds the drift early). Well-conditioned bases do
+/// amortize the factorize bucket at a higher cap, but the ill-conditioned tier sinks the geomean.
+/// Raising this is therefore a conditioning-aware / per-instance change, not a global bump.
 const DEFAULT_ETA_BUDGET: usize = 200;
 
 /// Default Markowitz candidate cap (HiGHS's `searchLimit = min(nwork, 8)`; the `min` is implicit —
