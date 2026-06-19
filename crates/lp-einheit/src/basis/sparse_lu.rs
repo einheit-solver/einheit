@@ -642,6 +642,13 @@ impl FlatRows {
         (&self.idx[off..end], &self.val[off..end])
     }
 
+    /// Total live nonzero count over all rows: `Σ len[k]`. (`val.len()` over-counts — it includes
+    /// relocation garbage from in-place grows; the `len` descriptors are authoritative.) Read-only,
+    /// for the LU-fill characterization (#495); never on a solve hot path.
+    fn total_nnz(&self) -> usize {
+        self.len.iter().map(|&l| l as usize).sum()
+    }
+
     /// The row's index slice only (structure walks: reachability, adjacency builds).
     #[inline]
     fn row_idx(&self, k: usize) -> &[u32] {
@@ -989,6 +996,18 @@ impl SparseLu {
     #[must_use]
     pub fn sparse_btran_count(&self) -> u64 {
         self.sparse_btran_hits.get()
+    }
+
+    /// Live nonzeros in the **base** triangular factors `L` and `U` of the current factorization
+    /// (`nnz(L) + nnz(U)`, the L unit diagonal implicit and so uncounted). This is the **fill**
+    /// metric for the [[sparse-lu-factorization|LU-ordering]] characterization (#495): a sparser
+    /// reduced matrix (e.g. presolve-on `ganges`) can still produce denser factors when the
+    /// Markowitz order mishandles a dense row, and that fill is what the per-pivot solve cost tracks.
+    /// Excludes the [[forrest-tomlin-update|FT eta file]] (a separate update structure) — this is the
+    /// fill the *ordering* controls. Read-only `O(m)`; never on a solve hot path.
+    #[must_use]
+    pub fn base_lu_nnz(&self) -> usize {
+        self.l_cols.total_nnz() + self.u_rows.total_nnz()
     }
 
     /// A factorization with an explicit Markowitz candidate cap: accept the best threshold-stable
@@ -2432,5 +2451,9 @@ impl Basis for SparseLu {
 
     fn eta_budget(&self) -> usize {
         self.eta_budget
+    }
+
+    fn base_lu_nnz(&self) -> usize {
+        SparseLu::base_lu_nnz(self)
     }
 }

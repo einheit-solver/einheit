@@ -437,6 +437,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            lu_fill_peak: 0,
+            lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
@@ -846,6 +848,16 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// catches every trigger (startup + residual + eta-budget) at the one choke point. Surfaced on
     /// [`Solution::refactorizes`]. Diagnostics only.
     refactorizes: u64,
+    /// **LU-fill characterization (#495).** Peak `nnz(L) + nnz(U)` of the base factors over every
+    /// refactorize this solve — the densest the ordering ever made the factors. With `lu_fill_sum`
+    /// (their total) and `refactorizes` (their count) this gives the mean factor fill, the metric for
+    /// the presolve-on densification (`ganges`/`25fv47`): a sparser reduced matrix that nonetheless
+    /// factorizes denser. Sampled at the [`Self::refactorize_basis`] choke point; diagnostics only,
+    /// bit-identical (read-only `Basis::base_lu_nnz`).
+    lu_fill_peak: u64,
+    /// Sum of base `nnz(L) + nnz(U)` over every refactorize this solve (see `lu_fill_peak`). Mean
+    /// per-factor fill = `lu_fill_sum / refactorizes`. Diagnostics only.
+    lu_fill_sum: u64,
     /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the final
     /// `XB_RESYNC_MARGIN` steps before the budget and triggered a from-scratch basic-values resync
     /// (distinct from the periodic-64 path). Surfaced on [`Solution::xb_resyncs`]; lets a gate
@@ -1103,6 +1115,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            lu_fill_peak: 0,
+            lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
@@ -1314,6 +1328,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
+            lu_fill_peak: 0,
+            lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
             dse_rechooses: 0,
@@ -1341,6 +1357,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             residual_refactorizes: self.residual_refactorizes,
             eta_budget_refactorizes: self.eta_budget_refactorizes,
             refactorizes: self.refactorizes,
+            lu_fill_peak: self.lu_fill_peak,
+            lu_fill_sum: self.lu_fill_sum,
             xb_resyncs: self.xb_resyncs,
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
@@ -1438,6 +1456,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // Single choke point for every from-scratch factorization (startup, residual-drift, and
         // eta-budget / singular-update), so this is the true total regardless of trigger.
         self.refactorizes += 1;
+        // LU-fill characterization (#495): sample the fresh base-factor nnz here — the one place
+        // every from-scratch factor passes — and track its peak + running total. Read-only; the
+        // shipped path is byte-for-byte unchanged.
+        let fill = self.basis_fact.base_lu_nnz() as u64;
+        self.lu_fill_peak = self.lu_fill_peak.max(fill);
+        self.lu_fill_sum += fill;
         // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
         // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
         self.ratio.reset();
@@ -3914,6 +3938,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     residual_refactorizes: self.residual_refactorizes,
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
+                    lu_fill_peak: self.lu_fill_peak,
+                    lu_fill_sum: self.lu_fill_sum,
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
@@ -3942,6 +3968,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     residual_refactorizes: self.residual_refactorizes,
                     eta_budget_refactorizes: self.eta_budget_refactorizes,
                     refactorizes: self.refactorizes,
+                    lu_fill_peak: self.lu_fill_peak,
+                    lu_fill_sum: self.lu_fill_sum,
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,

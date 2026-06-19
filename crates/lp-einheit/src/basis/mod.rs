@@ -285,6 +285,14 @@ pub trait Basis {
     fn eta_budget(&self) -> usize {
         usize::MAX
     }
+
+    /// Live nonzeros in the base triangular factors of the current factorization (`nnz(L) + nnz(U)`),
+    /// the **fill** the pivot ordering controls. The LU-ordering characterization (#495) samples this
+    /// after each refactorize to measure factor density vs the reduced-matrix density. Defaults to `0`
+    /// for factorizations that carry no explicit sparse factors (e.g. the dense inverse). Read-only.
+    fn base_lu_nnz(&self) -> usize {
+        0
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -43,6 +43,8 @@
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
 //! stats.xb_resyncs=0
+//! stats.lu_fill_peak=4821
+//! stats.lu_fill_sum=14463
 //! stats.phase1.iters=120
 //! stats.phase1.wall_secs=0.004
 //! stats.phase1.refactorizes=1
@@ -412,6 +414,8 @@ fn main() -> ExitCode {
                 residual_refactorizes: 0,
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
+                lu_fill_peak: 0,
+                lu_fill_sum: 0,
                 xb_resyncs: 0,
                 singular_repairs: 0,
                 dse_rechooses: 0,
@@ -474,6 +478,9 @@ fn main() -> ExitCode {
             sol.eta_budget_refactorizes
         );
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
+        println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
+        println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
         // #424 per-role density (measure-first): the validation-BTRAN storm role's result density.

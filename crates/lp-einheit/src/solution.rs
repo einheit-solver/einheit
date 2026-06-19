@@ -92,6 +92,16 @@ pub struct Solution {
     /// `refactorize_basis` choke point, so it is the true total regardless of which trigger fired.
     /// The headline number for refactorize-cost / FT-frequency telemetry. Diagnostics only.
     pub refactorizes: u64,
+    /// **Peak** base-factor fill `nnz(L) + nnz(U)` over every refactorize this solve (LU-ordering
+    /// characterization, #495) — the densest the Markowitz order ever made the triangular factors.
+    /// With [`lu_fill_sum`][Self::lu_fill_sum] / `refactorizes` (the mean per-factor fill) this is the
+    /// metric for the presolve-on densification (`ganges`/`25fv47`): a sparser reduced matrix that
+    /// nonetheless factorizes denser. Excludes the FT eta file. Diagnostics only (read-only sample).
+    pub lu_fill_peak: u64,
+    /// **Sum** of base-factor fill `nnz(L) + nnz(U)` over every refactorize this solve (see
+    /// [`lu_fill_peak`][Self::lu_fill_peak]). Mean per-factor fill = `lu_fill_sum / refactorizes`.
+    /// Diagnostics only.
+    pub lu_fill_sum: u64,
     /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the
     /// final `XB_RESYNC_MARGIN` steps before the budget and the basic values were recomputed
     /// from scratch instead of updated incrementally. Distinct from the periodic-64 resync
