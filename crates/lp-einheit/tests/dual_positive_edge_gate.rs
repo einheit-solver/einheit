@@ -75,22 +75,27 @@ use lp_einheit::solution::{Solution, Status};
 // byte-identical carry. Presolve is pinned off on all of them (#27).
 // =================================================================================================
 
-/// The **challenger**: the compiled carry (`Options::default()`) with positive-edge turned **ON** at the
-/// aggressive preference factor `psi = 0.5`, presolve off. `psi` is set **explicitly** rather than left
-/// `None`: the override genuinely engages this way regardless of what the armed `None` default resolves
-/// to, and `psi ≥ 1` (the off-as-tie-break config) would make the filter a silent no-op — which the
-/// non-vacuity arm (PE-4) exists to forbid. Pinning everything else to `default()` keeps the gate
-/// measuring the lever on top of whatever the carry currently is (so it guards across a future flip too).
-fn carry_positive_edge_on(lp: &Lp) -> Solution {
+/// The carry with positive-edge **armed** at an explicit preference factor `psi`, presolve off. `psi` is
+/// set explicitly (never left `None`) so the engagement is independent of whatever the armed `None`
+/// default resolves to. `psi = 0.5` is the aggressive/steering value (CLP's, and the armed default) — it
+/// overrides; `psi ≥ 1` is the off-as-tie-break config — armed but the override never fires (the
+/// observe-only mode PE-2b pins). Everything else is `default()`, so the gate measures the lever alone.
+fn carry_positive_edge_armed(lp: &Lp, psi: f64) -> Solution {
     solve(
         lp,
         &Options {
             dual_positive_edge: true,
-            dual_positive_edge_psi: Some(0.5),
+            dual_positive_edge_psi: Some(psi),
             presolve: PresolveMode::Off,
             ..Options::default()
         },
     )
+}
+
+/// The **challenger**: the carry with positive-edge ON at the aggressive `psi = 0.5` — the steering
+/// config the non-vacuity arms (PE-1b/PE-4) require, where the filter actually overrides DSE near-ties.
+fn carry_positive_edge_on(lp: &Lp) -> Solution {
+    carry_positive_edge_armed(lp, 0.5)
 }
 
 /// The **oracle**: the same carry with positive-edge **OFF** (the trusted answer the lever must not
@@ -178,6 +183,75 @@ fn positive_edge_is_off_by_default() {
         "#513 dual positive-edge is an opt-in degeneracy lever (default-off, behind \
          --dual-positive-edge) until its broad-9 wall ABBA verdict reaches `verified` — it must NOT be \
          on by default"
+    );
+}
+
+// =================================================================================================
+// PE-1b — FAST-TIER non-vacuity (runs every CI push, not just nightly).
+// =================================================================================================
+
+/// **PE-1b — fast-tier non-vacuity.** `adlittle` is small (runs in the default `cargo test`) yet
+/// **degenerate enough that the filter actually overrides** at `psi = 0.5` — so it gives the same
+/// non-vacuity proof PE-4 gives on greenbea, but on **every CI push** rather than only the nightly
+/// `#[ignore]` lane. Measured at the committed head (19ee040): `positive_edge_overrides = 20` ON, `0`
+/// OFF, both `Optimal` at the published `225494.96…`. We assert only that the filter **fired** (`> 0`),
+/// never the exact count (REQ-CORRECT-05 — the count is a run property), plus the same optimum.
+///
+/// This makes the whole same-optimum gate non-vacuous in the **fast** tier: without it, a regression
+/// that quietly stopped the filter from ever firing would only be caught nightly. PE-4 keeps the
+/// at-scale showcase (greenbea, the storm instance + the Hager-DASA objective check). `assert_lever_fired`
+/// pins `on > 0` (engaged) and `off == 0` (`positive_edge_overrides` is guard-only — a true control).
+#[test]
+fn positive_edge_fires_fast_tier_adlittle() {
+    let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
+    let on = carry_positive_edge_on(&lp); // psi = 0.5 (steering)
+    let off = carry_positive_edge_off(&lp);
+
+    assert_lever_fired(
+        on.positive_edge_overrides,
+        off.positive_edge_overrides,
+        "#513 positive-edge on adlittle (the small degenerate fast-tier trigger)",
+    );
+    // The filter changed the pivot path but not the answer.
+    assert_same_optimum("adlittle positive-edge", &lp, &off, &on, FeasBand::Relative);
+}
+
+// =================================================================================================
+// PE-2b — armed but DISABLED (psi >= 1): observe-only, bit-identical to the off-override path.
+// =================================================================================================
+
+/// **PE-2b — the observe-only contract (`psi ≥ 1`).** Arming positive-edge with `dual_positive_edge_psi
+/// = Some(1.0)` builds the compatibility partition but the gated preference **never overrides** the DSE
+/// pick — the off-as-tie-break config. This pins that contract: with `psi = 1.0` the override counter is
+/// **exactly 0** (so a future edit that let `psi ≥ 1` still steer would fail loudly), and the optimum is
+/// unchanged from the lever-off carry. Measured at the committed head (19ee040): on adlittle and on
+/// greenbea, `psi = 1.0` gave `positive_edge_overrides = 0` and the same objective + iteration count as
+/// OFF (greenbea 7403 == 7403). The complement of PE-1b/PE-4: those prove `psi < 1` **does** fire; this
+/// proves `psi ≥ 1` **does not** — together they pin that `psi` is the real on/off switch for the
+/// override. Fast-tier (adlittle is small).
+#[test]
+fn positive_edge_psi_one_is_observe_only() {
+    let lp = parse_mps(&fixture("adlittle.mps")).expect("adlittle.mps must parse");
+    let armed_disabled = carry_positive_edge_armed(&lp, 1.0);
+    let off = carry_positive_edge_off(&lp);
+
+    assert_eq!(
+        armed_disabled.status,
+        Status::Optimal,
+        "adlittle positive-edge armed-but-disabled (psi=1.0) must reach Optimal"
+    );
+    assert_eq!(
+        armed_disabled.positive_edge_overrides, 0,
+        "psi = 1.0 is the off-as-tie-break config — the filter must NEVER override the DSE pick \
+         (positive_edge_overrides must be 0); a nonzero count means psi ≥ 1 wrongly steers"
+    );
+    // Armed-but-disabled reaches the same optimum as the lever fully off (it is observe-only).
+    assert_same_optimum(
+        "adlittle positive-edge psi=1.0 (observe-only)",
+        &lp,
+        &off,
+        &armed_disabled,
+        FeasBand::Relative,
     );
 }
 
