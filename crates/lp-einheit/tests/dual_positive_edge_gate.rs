@@ -167,22 +167,23 @@ fn positive_edge_reaches_same_optimum_fast() {
 }
 
 // =================================================================================================
-// PE-2 — the lever is default-off (an opt-in degeneracy lever).
+// PE-2 — the lever is now the COMPILED DEFAULT (promoted #562, was default-off pre-promotion).
 // =================================================================================================
 
-/// **PE-2.** `dual_positive_edge` is **off** in `Options::default()`. Positive-edge is an opt-in lever:
-/// it changes the pivot path and is only a *candidate* win on the degenerate tier (its broad-9 wall
-/// verdict is task #3's ABBA — win-language only at `verified`, per the lever-promotion protocol). This
-/// pins the intended default loudly: a careless edit that flips it on (before it is verified) fails
-/// here — the mirror of the #22 ROT-2 default guard. The choice stays pluggable (ADR 0002):
-/// `solve_with*` / the CLI may select it explicitly.
+/// **PE-2 (inverted by the #562 promotion).** `dual_positive_edge` is now **on** in `Options::default()`:
+/// the verified broad-9 wall win (0.855×, #561) promoted positive-edge from an opt-in lever to the
+/// compiled carry. The contract is the mirror of what it was — this guards the carry from a *silent
+/// UN-arming*: if a careless edit flips the default back off (or the promotion is accidentally reverted),
+/// this fails loudly here, the same #16 default-flip drift-trap discipline. (Pre-promotion this asserted
+/// the lever was OFF; post-promotion it asserts ON — flipped, not deleted, so the protection points at
+/// the new carry.) The choice stays pluggable (ADR 0002): `solve_with*` / the CLI may still disable it
+/// explicitly (`dual_positive_edge: false`, or arm-but-observe-only via `psi ≥ 1` — see PE-2b).
 #[test]
-fn positive_edge_is_off_by_default() {
+fn positive_edge_is_on_by_default() {
     assert!(
-        !Options::default().dual_positive_edge,
-        "#513 dual positive-edge is an opt-in degeneracy lever (default-off, behind \
-         --dual-positive-edge) until its broad-9 wall ABBA verdict reaches `verified` — it must NOT be \
-         on by default"
+        Options::default().dual_positive_edge,
+        "#513 dual positive-edge is the COMPILED CARRY since the #562 promotion (verified 0.855× broad-9 \
+         wall win, #561) — it must be ON by default; a silent un-arming (revert to false) must fail here"
     );
 }
 

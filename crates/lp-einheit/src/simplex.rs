@@ -383,7 +383,8 @@ pub struct Options {
     /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
-    /// **#513 dual positive-edge pricing (Omer/Towhidi/Soumis 2015) — default-off.** When `true`, the
+    /// **#513 dual positive-edge pricing (Omer/Towhidi/Soumis 2015) — ARMED in the carry (default-on,
+    /// verified 0.855× broad-9 wall win, lead-authorized 2026-06-19).** When `true`, the
     /// dual leaving-row selection (`dual_choose_leaving`, CHUZR) overlays
     /// a **degeneracy compatibility filter** on the base (DSE) merit: among the infeasible candidate rows
     /// the base pricer scores within a band of the best, prefer one whose pivot is **non-degenerate**
@@ -402,8 +403,9 @@ pub struct Options {
     /// jump-reset on refactorize) — *not* per pivot — so the FTRAN amortizes. It does **not** replace the
     /// DSE ranking; it breaks DSE's near-ties toward a productive step (the [`Self::dual_positive_edge_psi`]
     /// gated preference), so it composes with exact DSE and #223 perturbation. Non-bit-identical (changes
-    /// the pivot path among DSE near-ties) → oracle-gated, opt-in. Ignored under the primal driver. See
-    /// `positive-edge-design` + `positive-edge-pricing`.
+    /// the pivot path among DSE near-ties) → oracle-gated. Now the compiled default (the [[carry-identity
+    /// guard]] pins it armed); set `false` to recover the pre-#513 #16 carry. Ignored under the primal
+    /// driver. See `positive-edge-design` + `positive-edge-pricing`.
     pub dual_positive_edge: bool,
     /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (CLP's "bidimensional factor"). The
     /// CHUZR scan tracks the best **incompatible** merit and the best **compatible** merit; a compatible
@@ -448,6 +450,17 @@ impl Default for Options {
         // is the arm that ABBA-measured the win; flipping any back to the primal/Dantzig value reverts
         // toward the old carry. The choice stays pluggable (ADR 0002) — `solve_with*` callers and the
         // CLI can select any other arm.
+        //
+        // **#513 dual positive-edge is now ARMED in the carry (LEAD-AUTHORIZED 2026-06-19).** The
+        // verified [[2026-06-19-positive-edge-513-broad9-abba]] broad-9 wall win (within-run B/A 0.855×,
+        // PE 14.5% faster, all-9 Optimal at the carry optimum, non-vacuous) promotes the degeneracy
+        // compatibility filter from opt-in to the default. It recovers exactly the greenbea regression
+        // the #16 carry ate: greenbea 0.619× wall (iters 7403→5639, −24%) and degen3 0.700× cash to
+        // wall, outweighing the priced-out 25fv47 1.100× / 80bau3b 1.038× the compatibility preference
+        // costs on the less-degenerate tier. `dual_positive_edge_psi: Some(0.5)` is the verified band
+        // the win was measured at; a future psi sweep (#11, deferred) may pin a less-aggressive band that
+        // claws back the hard-tier regressions. Reverting `dual_positive_edge` to `false` reverts to the
+        // #16 carry (the [[carry-identity guard]] catches a silent revert).
         Self {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
@@ -462,8 +475,11 @@ impl Default for Options {
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
-            dual_positive_edge: false,
-            dual_positive_edge_psi: None,
+            dual_positive_edge: true,
+            // Explicit Some(0.5) (not None→const): the verified band the 0.855× broad-9 win was
+            // measured at (#561), and the exact value the carry-identity guard (#558) asserts. A psi
+            // sweep (#11, deferred) may pin a less-aggressive band as a follow-up optimization.
+            dual_positive_edge_psi: Some(0.5),
             presolve: PresolveMode::Auto,
         }
     }

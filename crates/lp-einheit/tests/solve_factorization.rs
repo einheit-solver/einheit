@@ -589,16 +589,24 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
         }
 
         // The total counter (#66) is the single choke-point count, so it must equal the sum of
-        // the per-trigger breakdown plus the one startup factorization at every budget — a drift
+        // EVERY per-trigger breakdown plus the one startup factorization at every budget — a drift
         // in this invariant means a refactorize path stopped going through `refactorize_basis`.
+        // The breakdown is residual + eta_budget + singular_repairs: a singular-basis repair
+        // (#322) routes through the same `refactorize_basis` choke-point, so it bumps the total
+        // AND its own `singular_repairs` counter, but is neither residual nor eta_budget. Omitting
+        // it made this identity pass only by luck on instances that happened to hit 0 repairs; the
+        // #513 positive-edge carry changes greenbea's pivot path so it now hits one at budget 50,
+        // surfacing the gap. (Verified at source: simplex.rs `singular_repairs += 1` is on the
+        // repair path that then increments `refactorizes` at the sole choke-point.)
         assert_eq!(
             sol.refactorizes,
-            1 + sol.residual_refactorizes + sol.eta_budget_refactorizes,
+            1 + sol.residual_refactorizes + sol.eta_budget_refactorizes + sol.singular_repairs,
             "greenbea at eta budget {k}: total refactorizes ({}) must equal startup(1) + \
-             residual({}) + eta_budget({})",
+             residual({}) + eta_budget({}) + singular_repairs({})",
             sol.refactorizes,
             sol.residual_refactorizes,
             sol.eta_budget_refactorizes,
+            sol.singular_repairs,
         );
 
         // Inverse of the residual story: a SMALL eta budget forces frequent from-scratch rebuilds

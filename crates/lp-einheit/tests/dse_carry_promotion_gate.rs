@@ -110,6 +110,26 @@ fn carry_default_is_the_dual_dse_arm() {
          `dse_weight_rot_gate::rot_smart_refresh_is_on_by_default` — pinned here too so the whole carry \
          identity lives in one stamp)",
     );
+    // #513/#562 promotion: dual positive-edge is now part of the carry identity (verified 0.855× broad-9
+    // wall win). A silent un-arming (revert to false) must fail the carry-identity stamp here — same
+    // drift-trap discipline that motivated CARRY-1.
+    assert!(
+        d.dual_positive_edge,
+        "the carry must keep #513 dual positive-edge ON by default since the #562 promotion — a revert \
+         to false silently drops a verified wall win from the shipped solve (default-flip-drift-trap-16)",
+    );
+    // The promotion ships at the VERIFIED psi, set EXPLICITLY to `Some(0.5)` in Options::default()
+    // (#562, per the lead — explicit-for-the-record rather than None→const): 0.5 is CLP's value and the
+    // band the 0.855× win was measured at. The psi sweep (#11) is a DEFERRED post-promotion optimization,
+    // not a prerequisite; if it ever pins a different band, that psi-bump PR updates the default AND this
+    // stamp together. Pinning `Some(0.5)` means a silent psi drift off the verified default also fails.
+    assert_eq!(
+        d.dual_positive_edge_psi,
+        Some(0.5),
+        "the carry's #513 positive-edge psi must stay at the verified Some(0.5) (CLP's value, the band the \
+         0.855× broad-9 win was measured at) — a drift here silently changes the carry's pricing \
+         aggressiveness off the verified config (#562; psi sweep #11 is a deferred follow-up, not this)",
+    );
 }
 
 // --- Fast tier: runs in the default `cargo test`. ---
