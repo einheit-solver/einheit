@@ -237,9 +237,10 @@ clean-lp:
 
 # --- Setup ---------------------------------------------------------------
 
-# Install the prek git hooks and report any missing dev tools.
+# Install the prek git hooks + the MOC merge driver, and report any missing dev tools.
 setup:
     @command -v prek >/dev/null 2>&1 && prek install || echo "prek not found — install it: https://github.com/j178/prek"
+    @bash scripts/install-git-hooks.sh
     @echo "Checking dev tools used by recipes…"
     @for t in taplo typos cargo-nextest cargo-deny cargo-machete uv; do \
         command -v $t >/dev/null 2>&1 && echo "  ok   $t" || echo "  MISS $t"; \
