@@ -237,18 +237,22 @@ fn rot_smart_refresh_reaches_same_optimum_fast() {
 }
 
 // =================================================================================================
-// ROT-2 — the lever is default-off.
+// ROT-2 — the lever is now part of the compiled carry (#16).
 // =================================================================================================
 
-/// **ROT-2.** `dual_dse_smart_refresh` is `false` in `Options::default()`. The guard changes the
-/// pivot path and is only a win on the re-choose-storm instances (greenbea/25fv47) — it stays opt-in
-/// (ADR 0002). This guard fails loudly if a careless default flip ever turns it on for everyone.
+/// **ROT-2 (updated by #16).** `dual_dse_smart_refresh` is now `true` in `Options::default()`: the
+/// user-approved #16 promotion flipped the compiled default to the dual + DSE + bound-flip +
+/// cheaper-#22 arm (the [[2026-06-14-cheaper-dse-22-396]] verified win, re-confirmed on the broad-9
+/// wall ABBA — within-run B/A 0.842× vs the Dantzig carry, all-9 Optimal). It is no longer opt-in.
+/// The guard still pins the *intended* default loudly: if a careless edit ever flips it back off (or
+/// the carry regresses to Dantzig), this fails — the same protection ROT-2 always gave, now pointed
+/// at the new carry. The choice stays pluggable (ADR 0002): `solve_with*`/CLI select any other arm.
 #[test]
-fn rot_smart_refresh_is_off_by_default() {
+fn rot_smart_refresh_is_on_by_default() {
     assert!(
-        !Options::default().dual_dse_smart_refresh,
-        "the #22 DSE weight-rot guard (dual_dse_smart_refresh) must be OFF by default — it is an \
-         opt-in pivot-path-changing lever"
+        Options::default().dual_dse_smart_refresh,
+        "the #22 DSE weight-rot guard (dual_dse_smart_refresh) is part of the compiled carry since \
+         #16 — it must be ON by default (the dual+DSE+cheaper-#22 arm, the verified broad-9 win)"
     );
 }
 

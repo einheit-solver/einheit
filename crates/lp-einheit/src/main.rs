@@ -85,14 +85,20 @@ use lp_einheit::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
 fn main() -> ExitCode {
     let mut path = None;
     let mut pricer = "devex";
-    let mut driver = simplex::Driver::Primal;
-    let mut edge_weight = simplex::EdgeWeightMode::DualDantzig;
-    let mut dual_phase1 = simplex::DualPhase1::CostShift;
-    let mut dual_perturb = false;
-    let mut bound_flip_ratio = false;
-    let mut dual_pivot_growth: Option<f64> = None; // #359 largeAlpha Harris band
-    let mut dual_dse_recompute_interval: Option<u64> = None; // #22 DSE weight-rot probe
-    let mut dual_dse_smart_refresh = false; // #22 productized smart trigger (divergence+periodic+refac)
+    // CLI arg defaults are seeded from the library `Options::default()` so the binary's no-flag
+    // behavior IS the compiled carry (#16: dual + DSE + bound-flip + cheaper-#22). Hard-coding them
+    // here previously let the library default and the CLI default drift apart — a default flip in
+    // `Options::default()` would not change what `lp-einheit <file>` actually runs. Seeding from the
+    // struct keeps the two in lockstep forever; an explicit flag still overrides per-field below.
+    let defaults = simplex::Options::default();
+    let mut driver = defaults.driver;
+    let mut edge_weight = defaults.edge_weight;
+    let mut dual_phase1 = defaults.dual_phase1;
+    let mut dual_perturb = defaults.dual_perturb;
+    let mut bound_flip_ratio = defaults.bound_flip_ratio;
+    let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
+    let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
+    let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
     // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
     // routes each solve sparse-vs-dense by a per-call cost estimate instead of the fixed
     // `K_HYPER_BTRAN` density threshold. NOT bit-identical — re-routing changes the FP

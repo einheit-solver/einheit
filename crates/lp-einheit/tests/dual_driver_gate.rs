@@ -63,7 +63,7 @@ use lp_einheit::basis::{Basis, BasisColumns, DenseInverse};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::simplex::{
-    Driver, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
+    Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
 };
 use lp_einheit::solution::{Solution, Status};
 
@@ -634,7 +634,19 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
             (vec![1.0], f64::NEG_INFINITY, 1.0), // x ≤ 1
         ],
     );
-    let infeasible = dual_solve(&contradictory, &Options::default());
+    // Pin the BARE dual arm (Dantzig, no DSE, no smart-refresh): this gate isolates the #14
+    // safeguard's rebuild via an EXACT refactorize count, and it is deliberately DSE-independent.
+    // Since #16 made the compiled default the dual+DSE+cheaper-#22 carry — whose DSE init and
+    // smart-refresh refactorize-tied recompute add their own rebuilds — `Options::default()` would
+    // contaminate the count this gate is built to isolate. Force the minimal arm so `refactorizes`
+    // still means exactly "startup + safeguard".
+    let bare_dual = Options {
+        edge_weight: EdgeWeightMode::DualDantzig,
+        dual_dse_smart_refresh: false,
+        dual_phase1: DualPhase1::CostShift,
+        ..Options::default()
+    };
+    let infeasible = dual_solve(&contradictory, &bare_dual);
     assert_eq!(
         infeasible.status,
         Status::Infeasible,
@@ -652,7 +664,7 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
 
     // Feasible control: the dual reaches Optimal with the safeguard never firing — startup only.
     let (feasible, _opt) = dual_feasible_min();
-    let optimal = dual_solve(&feasible, &Options::default());
+    let optimal = dual_solve(&feasible, &bare_dual);
     assert_eq!(
         optimal.status,
         Status::Optimal,

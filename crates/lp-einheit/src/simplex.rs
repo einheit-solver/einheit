@@ -368,20 +368,31 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         // Defaults match the reference solvers' simplex tolerances (HiGHS/SCIP use 1e-7).
+        //
+        // **The carry is the dual + DSE + cheaper-#22 arm (#16, USER-APPROVED 2026-06-19).** The
+        // verified [[2026-06-14-cheaper-dse-22-396]] broad-9 win (within-run B/A 0.918× wall, all-9
+        // Optimal) promoted the dual steepest-edge driver with bound-flip phase-1 and the cheaper-#22
+        // smart weight-rot guard from an opt-in arm to the compiled default, replacing the primal
+        // driver (9.01× HiGHS) → ~6.6× HiGHS. greenbea regresses under DSE (1.42×, the
+        // [[2026-06-10-dse-greenbea-ceiling|weight-accuracy ceiling]]) but the degen3/25fv47 wins
+        // (0.58× each) carry the broad-9 — eating greenbea is the deliberate trade. Each field below
+        // is the arm that ABBA-measured the win; flipping any back to the primal/Dantzig value reverts
+        // toward the old carry. The choice stays pluggable (ADR 0002) — `solve_with*` callers and the
+        // CLI can select any other arm.
         Self {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
             max_iters: 1_000_000,
             time_limit: None,
-            driver: Driver::Primal,
-            edge_weight: EdgeWeightMode::DualDantzig,
-            dual_phase1: DualPhase1::default(),
+            driver: Driver::Dual,
+            edge_weight: EdgeWeightMode::DualSteepestEdge,
+            dual_phase1: DualPhase1::BoundFlip,
             dual_perturb: false,
             dual_bland_iters: None,
             bound_flip_ratio: false,
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
-            dual_dse_smart_refresh: false,
+            dual_dse_smart_refresh: true,
             presolve: PresolveMode::Auto,
         }
     }
