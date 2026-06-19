@@ -14,7 +14,10 @@
 
 mod common;
 
-use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
+use common::{
+    OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
+    assert_feasible_and_consistent_rel, fixture,
+};
 use lp_einheit::model::{Lp, Sense};
 use lp_einheit::mps::parse_mps;
 use lp_einheit::simplex::{Options, solve};
@@ -225,5 +228,104 @@ fn objsense_maximize_is_solved_as_a_maximize() {
         OPT_TOL,
         "max 3x+2y via OBJSENSE (would be 0 if solved as minimize)",
     );
+    assert_feasible_and_consistent(&lp, &sol);
+}
+
+// --- Hard-tier Netlib regression (the broad-9 instances present as fixtures). ---
+//
+// afiro/adlittle above guard the SMALL instances and run in PR CI. The broad-9 HARD tier
+// (greenbea, 25fv47, 80bau3b, degen3) carried NO carry numeric-drift guard against its
+// published optimum anywhere — the only hard-tier same-optimum checks were the `#[ignore]`'d
+// arm-vs-arm comparisons in `btran_cost_model_oracle.rs` (challenger vs carry, not carry vs
+// the published value). These pin the **carry** (the shipped solve) to each instance's
+// published optimum, so a numeric drift on the hardest, worst-conditioned instances surfaces
+// as a *correctness* failure rather than slipping through. They are `#[ignore]`'d (each is a
+// slow large solve) and run by the nightly `cargo nextest --run-ignored all` job (#521/#522);
+// invoke locally with `--run-ignored all` (or `--ignored`).
+//
+// The optimum is a property of the instance (REQ-CORRECT-01), invariant to the driver, so the
+// default `solve` spine is the right check — we assert only the objective + feasibility, never
+// a vertex or iteration count (REQ-CORRECT-05). Big-magnitude optima use a *relative* band
+// (`assert_close_rel`/`assert_feasible_and_consistent_rel`): a flat 1e-6 absolute band is the
+// wrong tool when the objective runs to ~1e7 and row activities to ~1e4 (it would falsely
+// reject a point correct to ~1e-12 relative — the #33 pitfall).
+//
+// **Anchored to the published high-accuracy optimum, NOT our own solve** — otherwise this test
+// just re-asserts our current output and cannot catch drift toward a *wrong* answer. The values
+// are Hager's LP-DASA high-precision table (10^-12 tolerance, people.clas.ufl.edu/hager), the
+// modern reference. We deliberately do NOT use the Netlib `readme` (MINOS 5.3 on a VAX, 1988):
+// it is a known *stale/imprecise* source — its greenbea value (-7.2462405908e7) is wrong to all
+// but ~3 significant figures (a MINOS scaling/tolerance artifact; the true optimum is ~-7.25553e7),
+// and its 80bau3b value (9.8723216072e5) drifted from the true 9.87224192409e5. Our carry matches
+// the DASA values to the relative band on every instance, which is the property under test.
+
+/// greenbea (Netlib) — published optimum −7.255_525_039_16e7 (Hager LP-DASA, 10^-12), the
+/// worst-conditioned broad-9 instance. Relative band (large magnitude). The Netlib `readme`
+/// value (-7.2462405908e7) is the known-wrong MINOS one — see the section header. Numeric-drift guard.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn greenbea_known_optimum() {
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "greenbea is feasible and bounded"
+    );
+    assert_close_rel(
+        sol.objective,
+        -72_555_250.391_6,
+        OPT_TOL,
+        "greenbea optimum",
+    );
+    assert_feasible_and_consistent_rel(&lp, &sol);
+}
+
+/// 25fv47 (Netlib) — published optimum 5.501_845_888_29e3 (Hager LP-DASA, 10^-12; the Netlib
+/// `readme` agrees here). Relative band (large row activities). Numeric-drift guard.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn fv47_known_optimum() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "25fv47 is feasible and bounded"
+    );
+    assert_close_rel(sol.objective, 5_501.845_888_29, OPT_TOL, "25fv47 optimum");
+    assert_feasible_and_consistent_rel(&lp, &sol);
+}
+
+/// 80bau3b (Netlib) — published optimum 9.872_241_924_09e5 (Hager LP-DASA, 10^-12). Relative band
+/// (large magnitude). The Netlib `readme` value (9.8723216072e5) is stale — see the section
+/// header. Numeric-drift guard.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn bau3b_known_optimum() {
+    let lp = parse_mps(&fixture("80bau3b.mps")).expect("80bau3b.mps must parse");
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "80bau3b is feasible and bounded"
+    );
+    assert_close_rel(sol.objective, 987_224.192_409, OPT_TOL, "80bau3b optimum");
+    assert_feasible_and_consistent_rel(&lp, &sol);
+}
+
+/// degen3 (Netlib) — published optimum ≈ −987.294, a heavily *degenerate* LP (the anti-cycling
+/// stress case). Small magnitude → absolute band. Numeric-drift guard.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn degen3_known_optimum() {
+    let lp = parse_mps(&fixture("degen3.mps")).expect("degen3.mps must parse");
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "degen3 is feasible and bounded"
+    );
+    assert_close(sol.objective, -987.294_000_000_0, OPT_TOL, "degen3 optimum");
     assert_feasible_and_consistent(&lp, &sol);
 }
