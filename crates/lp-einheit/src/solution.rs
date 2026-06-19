@@ -127,6 +127,14 @@ pub struct Solution {
     /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
     /// Diagnostics only.
     pub dse_recomputes: u64,
+    /// **#513 dual positive-edge — override (non-vacuity) counter.** How many committed dual pivots the
+    /// positive-edge compatibility filter actually **overrode** the base (DSE) leaving choice — preferred
+    /// a *compatible* (non-degenerate-step) row over the plain `Δ²/wᵢ` max. `0` unless
+    /// [`crate::simplex::Options::dual_positive_edge`] is armed with an effective band factor `psi < 1`
+    /// (the lever firing); the #513 same-optimum gate's **non-vacuity arm** asserts this is `> 0` on a
+    /// degenerate instance so the oracle gate cannot pass by the filter being a silent no-op. Diagnostics
+    /// only — it never changes the optimum, only which equally-valid leaving row CHUZR picks.
+    pub positive_edge_overrides: u64,
     /// **#424 per-role density (measure-first)** — total DSE leaving-row **validation BTRANs**
     /// (`btran_leaving_row` in the CHUZR write-back loop), the unit-`e_p` storm role. With the two
     /// fields below it sizes the [[164-dse-hyper-sparse-per-role-density]] gap: the shared

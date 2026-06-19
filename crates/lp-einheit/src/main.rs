@@ -99,6 +99,8 @@ fn main() -> ExitCode {
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
+    let mut dual_positive_edge = defaults.dual_positive_edge; // #513 positive-edge degeneracy filter (default-off)
+    let mut dual_positive_edge_psi = defaults.dual_positive_edge_psi; // #513 PE band factor (None ⇒ armed default)
     // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
     // routes each solve sparse-vs-dense by a per-call cost estimate instead of the fixed
     // `K_HYPER_BTRAN` density threshold. NOT bit-identical — re-routing changes the FP
@@ -224,6 +226,32 @@ fn main() -> ExitCode {
                 // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
                 // refactorize. The default-off greenbea/25fv47 storm-killer.
                 dual_dse_smart_refresh = true;
+            }
+            "--dual-positive-edge" => {
+                // #513 positive-edge degeneracy filter on the dual leaving-row choice (default-off).
+                // Rebuilds the per-row compatibility partition on a cadence (one FTRAN of the
+                // dual-degenerate-column aggregate per refresh) and prefers a compatible (non-degenerate-
+                // step) leaving row among DSE near-ties. Only meaningful under the dual+DSE driver.
+                dual_positive_edge = true;
+            }
+            "--dual-positive-edge-psi" => {
+                // #513 band/preference factor psi ∈ (0,1]: a compatible row wins if its DSE merit clears
+                // psi·best_incompatible. Smaller = more aggressive; psi ≥ 1 disables the override. Implies
+                // --dual-positive-edge (the partition must be built to be read).
+                let Some(value) = args.next() else {
+                    eprintln!("lp-einheit: --dual-positive-edge-psi needs a value (0 < psi <= 1)");
+                    return ExitCode::FAILURE;
+                };
+                match value.parse::<f64>() {
+                    Ok(psi) if psi > 0.0 => {
+                        dual_positive_edge = true;
+                        dual_positive_edge_psi = Some(psi);
+                    }
+                    _ => {
+                        eprintln!("lp-einheit: --dual-positive-edge-psi needs 0 < psi <= 1");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
             "--btran-cost-model" => {
                 // #430 per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
@@ -381,6 +409,8 @@ fn main() -> ExitCode {
         dual_pivot_growth,
         dual_dse_recompute_interval,
         dual_dse_smart_refresh,
+        dual_positive_edge,
+        dual_positive_edge_psi,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -443,6 +473,7 @@ fn main() -> ExitCode {
                 singular_repairs: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
+                positive_edge_overrides: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_count: 0,
                 #[cfg(feature = "stats")]
@@ -509,6 +540,12 @@ fn main() -> ExitCode {
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
+        // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
+        // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.
+        println!(
+            "stats.positive_edge_overrides={}",
+            sol.positive_edge_overrides
+        );
         // #424 per-role density (measure-first): the validation-BTRAN storm role's result density.
         // `sparse_routable / count` = fraction whose ρ is sparse enough for the hyper-sparse path,
         // sizing the #364 per-role-estimator lever before any (math-gated) routing change. #532: these

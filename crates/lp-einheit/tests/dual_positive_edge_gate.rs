@@ -1,0 +1,362 @@
+//! **The #513 dual positive-edge same-optimum gate + hard-tier roster.**
+//!
+//! The dual positive-edge rule (Omer/Towhidi/Soumis 2015, COIN-OR CLP) is a **degeneracy filter on the
+//! dual leaving-row choice** (`dual_choose_leaving` / CHUZR): among the leaving candidates the exact-DSE
+//! pricer already scores within a band of the best, it prefers one that yields a **non-degenerate
+//! (positive-length) pivot**, detected by a cheap compatibility test. The shipped predicate is the
+//! source-verified CLP dual form: a random aggregate `wDual = B⁻¹(A_D·ρ)` over the dual-degenerate
+//! columns `D = {nonbasic j : |d̄ⱼ| ≤ 1e-4}` (seeded `ρ`), refreshed by **one FTRAN on a cadence**
+//! (~every 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
+//! `O(1)` flag read per leaving candidate, no per-candidate solve. It does **not** replace the DSE
+//! ranking — it breaks DSE's near-ties toward a productive step via a `psi ∈ (0, 1]` gated preference —
+//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `--dual-positive-edge`, default
+//! **off** (`positive-edge-design`).
+//!
+//! Turning it on **changes the pivot sequence** (which leaving row CHUZR picks) — so this is an
+//! **iteration-efficiency** lever, **non-bit-identical** (it reorders pivots / reassociates
+//! floating-point), and the #482 exact-`==` reachable-set gate does **not** apply. The only correctness
+//! contract is the [[methodology]] **same-optimum oracle** (REQ-CORRECT-01/05): the reported optimum is
+//! a property of the *instance*, not the run, so the lever may take a different path and land a
+//! different optimal vertex, but it MUST reach the **same objective** as the lever-off carry and a
+//! feasible, objective-consistent point. We never assert exact `==`, the iteration count, or a specific
+//! vertex (the lever legitimately changes all three).
+//!
+//! ## What each gate proves
+//!
+//! * **PE-1 — same optimum, fast tier** ([`positive_edge_reaches_same_optimum_fast`]): on small fixtures
+//!   the carry with positive-edge ON reaches the same `Optimal` objective as the carry with it OFF
+//!   (and as the independent primal oracle), feasible + objective-consistent. The cheap correctness
+//!   floor that runs on every CI push. (The lever rarely *fires* on these non-degenerate instances —
+//!   the non-vacuity proof that it actually overrode a pick lives in PE-4, at the degenerate tier where
+//!   the filter exists to fire.)
+//! * **PE-2 — the lever is default-off** ([`positive_edge_is_off_by_default`]): `Options::default()
+//!   .dual_positive_edge == false`. It is an opt-in degeneracy lever (it changes the pivot path and is
+//!   only a candidate win on the degenerate tier) — this catches a careless default flip, the same
+//!   protection the #22 ROT-2 gate gives its lever.
+//! * **PE-3 — hard-tier roster** ([`carry_matches_primal_and_published_*`]): on the worst-conditioned
+//!   broad-9 Netlib instances (greenbea / 25fv47 / 80bau3b / degen3) the **carry** (dual + DSE) reaches
+//!   the **same objective** as the independent **primal** driver AND the **published high-precision
+//!   optimum** (Hager LP-DASA, 10⁻¹², *not* the stale Netlib `readme` — see the anchor note). This is
+//!   the cross-check oracle: dual == primal == published. `#[ignore]`'d for speed (minutes-long large
+//!   solves), run by the nightly `--run-ignored` job (#521/#522).
+//! * **PE-4 — the filter fires + holds the optimum at scale** ([`positive_edge_overrides_and_holds_optimum_at_scale`]):
+//!   on greenbea (the degenerate instance the rule exists for) positive-edge **actually overrides** a
+//!   DSE leaving pick (`positive_edge_overrides > 0`, the non-vacuous observation that the filter
+//!   engaged — NOT an iteration assert) and still reaches the published optimum, identical to the
+//!   lever-off carry. Without this arm the same-optimum gate is **vacuous**: if the filter never fired,
+//!   ON ≡ OFF and "same optimum" is trivially true. `#[ignore]`'d for speed; nightly `--run-ignored` lane.
+//!
+//! Presolve is pinned **off** on every solve here (#27): tier-gated presolve otherwise reduces the model
+//! before the driver runs, shadowing exactly the dual leaving-row path under test. Every assertion is
+//! **observable** — status, objective, feasibility, and the public `positive_edge_overrides` diagnostic
+//! — never the driver's internal `w` vector or compatibility partition (a valid-but-implementation-
+//! specific representation; REQ-CORRECT-05).
+
+mod common;
+
+use common::{
+    FeasBand, OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
+    assert_feasible_and_consistent_rel, assert_lever_fired, assert_same_optimum, fixture,
+};
+use lp_einheit::model::Lp;
+use lp_einheit::mps::parse_mps;
+use lp_einheit::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
+use lp_einheit::solution::{Solution, Status};
+
+// NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
+// counter the #513 design surfaces (the dual leaving-row filter's "how often it overrode the DSE pick").
+// It is `0` whenever the lever is off (a guard-only counter), strictly positive only on a run where the
+// filter engaged. The counter is maintained unconditionally (not behind a profiling feature) so this
+// gate reads it in plain `--release`. See `positive-edge-design`.
+
+// =================================================================================================
+// Arm constructors — every field forced is the one the arm is *about*; the rest is `Options::default()`
+// (the #16 dual+DSE carry), so the gate measures the positive-edge lever alone against the otherwise
+// byte-identical carry. Presolve is pinned off on all of them (#27).
+// =================================================================================================
+
+/// The **challenger**: the compiled carry (`Options::default()`) with positive-edge turned **ON** at the
+/// aggressive preference factor `psi = 0.5`, presolve off. `psi` is set **explicitly** rather than left
+/// `None`: the override genuinely engages this way regardless of what the armed `None` default resolves
+/// to, and `psi ≥ 1` (the off-as-tie-break config) would make the filter a silent no-op — which the
+/// non-vacuity arm (PE-4) exists to forbid. Pinning everything else to `default()` keeps the gate
+/// measuring the lever on top of whatever the carry currently is (so it guards across a future flip too).
+fn carry_positive_edge_on(lp: &Lp) -> Solution {
+    solve(
+        lp,
+        &Options {
+            dual_positive_edge: true,
+            dual_positive_edge_psi: Some(0.5),
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    )
+}
+
+/// The **oracle**: the same carry with positive-edge **OFF** (the trusted answer the lever must not
+/// change). This is the lever-minus-itself control, not the primal — the same-optimum contract for a
+/// lever stacked on the carry is "the filter is invisible to the answer".
+fn carry_positive_edge_off(lp: &Lp) -> Solution {
+    solve(
+        lp,
+        &Options {
+            dual_positive_edge: false,
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    )
+}
+
+/// The independent **primal** oracle (different driver, no DSE, no positive-edge) — presolve off. A
+/// DSE-only or positive-edge-only regression that happens to agree with a broken dual-off run still
+/// fails this cross-check, because the primal reaches the optimum by an entirely different path.
+fn primal_oracle(lp: &Lp) -> Solution {
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Primal,
+            edge_weight: EdgeWeightMode::DualDantzig,
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    )
+}
+
+// =================================================================================================
+// PE-1 — same optimum, fast tier (runs in the default `cargo test`).
+// =================================================================================================
+
+/// **PE-1.** On small fixtures the carry with positive-edge ON reaches the same optimum as the carry
+/// with it OFF and as the independent primal oracle, feasible + objective-consistent. The cheap
+/// correctness floor on every CI push. (Non-vacuity — that the filter actually *overrode* a pick — is
+/// proved at scale in PE-4, on the degenerate tier where the rule fires; these small non-degenerate
+/// LPs are exactly the "near-neutral, rarely fires" regime the design expects.)
+#[test]
+fn positive_edge_reaches_same_optimum_fast() {
+    let cases: &[(&str, &str, FeasBand)] = &[
+        ("afiro", "afiro.mps", FeasBand::Absolute),
+        ("adlittle", "adlittle.mps", FeasBand::Relative),
+    ];
+    for &(name, file, band) in cases {
+        let lp = parse_mps(&fixture(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let on = carry_positive_edge_on(&lp);
+        let off = carry_positive_edge_off(&lp);
+        // The defining invariant: the degeneracy filter cannot change the optimum (objective is a
+        // property of the instance, not the run) — only which equally-optimal path/vertex is taken.
+        assert_same_optimum(name, &lp, &off, &on, band);
+        // Cross-check the ON arm against the independent primal driver too, so a dual-side regression
+        // that happens to match a broken dual-off arm still fails.
+        let primal = primal_oracle(&lp);
+        assert_eq!(
+            primal.status,
+            Status::Optimal,
+            "{name}: primal oracle must solve Optimal"
+        );
+        assert_close(
+            on.objective,
+            primal.objective,
+            OPT_TOL,
+            &format!("{name}: positive-edge ON objective vs the independent primal oracle"),
+        );
+    }
+}
+
+// =================================================================================================
+// PE-2 — the lever is default-off (an opt-in degeneracy lever).
+// =================================================================================================
+
+/// **PE-2.** `dual_positive_edge` is **off** in `Options::default()`. Positive-edge is an opt-in lever:
+/// it changes the pivot path and is only a *candidate* win on the degenerate tier (its broad-9 wall
+/// verdict is task #3's ABBA — win-language only at `verified`, per the lever-promotion protocol). This
+/// pins the intended default loudly: a careless edit that flips it on (before it is verified) fails
+/// here — the mirror of the #22 ROT-2 default guard. The choice stays pluggable (ADR 0002):
+/// `solve_with*` / the CLI may select it explicitly.
+#[test]
+fn positive_edge_is_off_by_default() {
+    assert!(
+        !Options::default().dual_positive_edge,
+        "#513 dual positive-edge is an opt-in degeneracy lever (default-off, behind \
+         --dual-positive-edge) until its broad-9 wall ABBA verdict reaches `verified` — it must NOT be \
+         on by default"
+    );
+}
+
+// =================================================================================================
+// PE-3 — hard-tier roster: dual carry == primal == published high-precision optimum.
+// =================================================================================================
+//
+// The cross-check oracle on the worst-conditioned broad-9 instances: the shipped **carry** (dual + DSE)
+// must reach the same objective as the independent **primal** driver AND the **published** optimum. A
+// drift on any of the three surfaces as a *correctness* failure, not a slow result.
+//
+// **Anchored to the published high-accuracy optimum, NOT our own solve** — anchoring to our output would
+// only re-assert the current answer and could not catch drift toward a *wrong* one. The values are
+// Hager's LP-DASA high-precision table (10⁻¹² tolerance, people.clas.ufl.edu/hager), the modern
+// reference. We deliberately do NOT use the Netlib `readme` (MINOS 5.3 on a VAX, 1988): it is
+// known-imprecise/stale — its greenbea value (-7.2462405908e7) is wrong beyond ~3 significant figures
+// and its 80bau3b value (9.8723216072e5) drifted from the true 9.87224192409e5.
+//
+// Big-magnitude optima use a *relative* band (`assert_close_rel` / `assert_feasible_and_consistent_rel`):
+// a flat 1e-6 absolute band is the wrong tool when the objective runs to ~1e7 and row activities to
+// ~1e4 (it would falsely reject a point correct to ~1e-12 relative — the #33 pitfall). degen3 is small
+// magnitude → absolute band. `#[ignore]`'d for speed; nightly `--run-ignored` job (#521/#522).
+
+/// Cross-check one hard-tier instance: the dual carry, the primal oracle, and the published optimum all
+/// agree (objective + feasibility), never a vertex or iteration count (REQ-CORRECT-05).
+#[track_caller]
+fn roster(name: &str, file: &str, published: f64, band: FeasBand) {
+    let lp = parse_mps(&fixture(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let dual = carry_positive_edge_off(&lp); // the shipped carry (the #513 lever is default-off)
+    let primal = primal_oracle(&lp);
+
+    assert_eq!(
+        dual.status,
+        Status::Optimal,
+        "{name}: the dual carry must solve Optimal"
+    );
+    assert_eq!(
+        primal.status,
+        Status::Optimal,
+        "{name}: the primal oracle must solve Optimal"
+    );
+
+    // dual == primal == published, on the same band as the published check (so a large-magnitude
+    // optimum is judged on its *relative* residual, the #33 pitfall). Both points feasible +
+    // objective-consistent in the original space; never a vertex or iteration count.
+    match band {
+        FeasBand::Absolute => {
+            assert_close(
+                dual.objective,
+                primal.objective,
+                OPT_TOL,
+                &format!("{name}: dual carry vs primal oracle optimum"),
+            );
+            assert_close(
+                dual.objective,
+                published,
+                OPT_TOL,
+                &format!("{name} published optimum"),
+            );
+            assert_feasible_and_consistent(&lp, &dual);
+            assert_feasible_and_consistent(&lp, &primal);
+        }
+        FeasBand::Relative => {
+            assert_close_rel(
+                dual.objective,
+                primal.objective,
+                OPT_TOL,
+                &format!("{name}: dual carry vs primal oracle optimum"),
+            );
+            assert_close_rel(
+                dual.objective,
+                published,
+                OPT_TOL,
+                &format!("{name} published optimum"),
+            );
+            assert_feasible_and_consistent_rel(&lp, &dual);
+            assert_feasible_and_consistent_rel(&lp, &primal);
+        }
+    }
+}
+
+/// greenbea — published −7.255_525_039_16e7 (Hager LP-DASA, 10⁻¹²), the worst-conditioned broad-9 LP and
+/// the degeneracy instance positive-edge targets. Relative band (large magnitude).
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn carry_matches_primal_and_published_greenbea() {
+    roster(
+        "greenbea",
+        "greenbea.mps",
+        -72_555_250.391_6,
+        FeasBand::Relative,
+    );
+}
+
+/// 25fv47 — published 5.501_845_888_29e3 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` agrees here).
+/// Relative band (large row activities).
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn carry_matches_primal_and_published_25fv47() {
+    roster("25fv47", "25fv47.mps", 5_501.845_888_29, FeasBand::Relative);
+}
+
+/// 80bau3b — published 9.872_241_924_09e5 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` value is stale).
+/// Relative band (large magnitude).
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn carry_matches_primal_and_published_80bau3b() {
+    roster(
+        "80bau3b",
+        "80bau3b.mps",
+        987_224.192_409,
+        FeasBand::Relative,
+    );
+}
+
+/// degen3 — published ≈ −987.294, a heavily *degenerate* LP (the anti-cycling stress case, and the
+/// natural positive-edge showcase). Small magnitude → absolute band.
+#[test]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+fn carry_matches_primal_and_published_degen3() {
+    roster(
+        "degen3",
+        "degen3.mps",
+        -987.294_000_000_0,
+        FeasBand::Absolute,
+    );
+}
+
+// =================================================================================================
+// PE-4 — the filter fires + holds the optimum at scale (the non-vacuity arm; #[ignore] for speed).
+// =================================================================================================
+
+/// **PE-4 — non-vacuity.** On greenbea — the degenerate instance positive-edge exists for — the filter
+/// **actually overrides** a DSE leaving pick (`positive_edge_overrides > 0`, the public observation that
+/// the lever engaged) and still reaches the published optimum, identical to the lever-off carry. This is
+/// the arm that makes the same-optimum gate **mean something**: without it, if the filter never fired
+/// then ON ≡ OFF and "same optimum" is vacuously true.
+///
+/// The shared shape-1 helper [`assert_lever_fired`] pins both `on > 0` (the filter overrode at least one
+/// pick) and `off == 0` (`positive_edge_overrides` is a **guard-only** counter — the lever-OFF arm is a
+/// true control), so ON vs OFF genuinely differ in the leaving-row path and the same-optimum check below
+/// is non-trivial. This is an *observation that the override happened*, NOT an iteration-count assertion
+/// (REQ-CORRECT-05 bars iteration/wall asserts). `#[ignore]`'d for **speed** (a large Netlib LP); run
+/// with `--run-ignored`.
+#[test]
+#[ignore = "slow large Netlib LP (greenbea); run with --run-ignored to gate the at-scale #513 filter"]
+fn positive_edge_overrides_and_holds_optimum_at_scale() {
+    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
+    let on = carry_positive_edge_on(&lp);
+    let off = carry_positive_edge_off(&lp);
+
+    assert_eq!(
+        on.status,
+        Status::Optimal,
+        "greenbea carry + positive-edge must reach Optimal"
+    );
+    assert_eq!(
+        off.status,
+        Status::Optimal,
+        "greenbea carry (positive-edge off) must reach Optimal"
+    );
+
+    // The filter must actually override a leaving pick on the storm instance — else this isn't
+    // exercising the lever. Guard-only counter: ON > 0 (engaged) and OFF == 0 (true control).
+    assert_lever_fired(
+        on.positive_edge_overrides,
+        off.positive_edge_overrides,
+        "#513 positive-edge on greenbea (the degenerate instance it exists for)",
+    );
+
+    // Same optimum — the degeneracy filter is invisible to the answer. Relative band (greenbea's optimum
+    // ≈ −7.26e7; an absolute few-e-6 band is meaningless and the ill-conditioned basis carries a few
+    // ulps of accumulated rounding).
+    assert_same_optimum("greenbea positive-edge", &lp, &off, &on, FeasBand::Relative);
+    // And still the published optimum (anchored to Hager LP-DASA — see PE-3 anchor note).
+    assert_close_rel(
+        on.objective,
+        -72_555_250.391_6,
+        OPT_TOL,
+        "greenbea positive-edge ON vs published optimum",
+    );
+}

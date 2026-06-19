@@ -150,6 +150,41 @@ const PERTURB_MULTIPLIER: f64 = 1.0;
 const PERTURB_SCALE: f64 = 5e-7;
 const PERTURB_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
+/// **#513 positive-edge — fixed RNG seed** for the random aggregate `wDual = Σ_{j∈D} ρ_j·A_j`
+/// (reproducibility, ADR 0003 — no wall-clock-dependent randomness). Each dual-degenerate nonbasic
+/// column `j ∈ D` gets a deterministic pseudo-random weight `ρ_j = scaled(splitmix(PE_SEED ⊕ j))` in
+/// `[−5e6, 5e6]` (CLP's `randomNumberGenerator` range), summed into the row-space aggregate before the
+/// single FTRAN. Distinct from [`PERTURB_SEED`] so the two RNG streams never alias.
+const POSITIVE_EDGE_SEED: u64 = 0xA0F2_3C19_57BD_8E41;
+
+/// **#513 positive-edge — `ρ_j` magnitude** (CLP seeds `ρ ∈ [−5e6, 5e6]`). The aggregate is a *random*
+/// combination so any true component in the degenerate subspace survives with probability 1; the exact
+/// scale does not change the classification (it would have to cancel against
+/// [`POSITIVE_EDGE_EPS_COMPAT`] to round-off), but matching CLP keeps the tolerance reasoning portable.
+const POSITIVE_EDGE_RHO_SCALE: f64 = 5e6;
+
+/// **#513 positive-edge — `epsDegeneracy`** (CLP `1e-4`): a nonbasic variable counts as **dual-degenerate**
+/// (in the set `D`) when `|d̄_j| ≤` this. These are where the zero-length dual steps live.
+const POSITIVE_EDGE_EPS_DEGEN: f64 = 1e-4;
+
+/// **#513 positive-edge — `epsCompatibility`** (CLP `1e-7·100 = 1e-5`): basic row `i` is **compatible**
+/// (its pivot is non-degenerate) when `|wDual[i]| <` this after the FTRAN. Too loose mislabels rows
+/// compatible (re-introducing degenerate pivots); too tight finds none.
+const POSITIVE_EDGE_EPS_COMPAT: f64 = 1e-5;
+
+/// **#513 positive-edge — refresh cadence** (CLP `iInterval_ = 100`): the compatibility partition (and
+/// the aggregate FTRAN behind it) is rebuilt at most once every this many pivots, so the one FTRAN
+/// amortizes over ~100 iterations instead of per pivot. A from-scratch refactorize forces an early
+/// rebuild (jump-detection — the partition is stale once `B⁻¹` changed wholesale).
+const POSITIVE_EDGE_CADENCE: u64 = 100;
+
+/// **#513 positive-edge — default band/preference factor `psi`** used when [`Options::dual_positive_edge`]
+/// is armed but [`Options::dual_positive_edge_psi`] is `None` (CLP uses ~`0.5`). A compatible row is
+/// preferred whenever its merit clears `psi · best_incompatible` — so smaller `psi` is more aggressive.
+/// At `psi ≥ 1` the preference is off (pure DSE); the armed default is deliberately `< 1` so that
+/// `dual_positive_edge: true` alone actually steers (the bit-identical-to-off config is `psi ≥ 1`).
+const POSITIVE_EDGE_DEFAULT_PSI: f64 = 0.5;
+
 /// Which simplex driver runs the solve (ADR 0002 pluggable strategy, selected on [`Options`]).
 ///
 /// The driver is the *loop* — primal drives out dual (reduced-cost) infeasibility from a
@@ -348,6 +383,40 @@ pub struct Options {
     /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
+    /// **#513 dual positive-edge pricing (Omer/Towhidi/Soumis 2015) — default-off.** When `true`, the
+    /// dual leaving-row selection (`dual_choose_leaving`, CHUZR) overlays
+    /// a **degeneracy compatibility filter** on the base (DSE) merit: among the infeasible candidate rows
+    /// the base pricer scores within a band of the best, prefer one whose pivot is **non-degenerate**
+    /// (positive-length step). Compatibility is the source-verified dual algorithm (COIN-OR CLP
+    /// `ClpPESimplex`/`ClpPEDualRowSteepest`, Towhidi thesis):
+    ///
+    /// 1. dual-degenerate column set `D = {nonbasic j : |d̄_j| ≤ POSITIVE_EDGE_EPS_DEGEN}`;
+    /// 2. random aggregate `wDual = Σ_{j∈D} ρ_j·A_j` (each degenerate var's **structural** column, a
+    ///    slack contributing its unit column, scaled by a deterministic seeded `ρ_j ∈ [−5e6, 5e6]`);
+    /// 3. **one FTRAN** `wDual ← B⁻¹·wDual` (the whole per-refresh cost — a single triangular solve of
+    ///    the aggregate, *not* a solve per candidate);
+    /// 4. basic row `i` is **compatible** iff `|wDual[i]| < POSITIVE_EDGE_EPS_COMPAT`.
+    ///
+    /// The compatibility partition is rebuilt on a **cadence**
+    /// (`positive_edge_refresh`, ~every `POSITIVE_EDGE_CADENCE` iters,
+    /// jump-reset on refactorize) — *not* per pivot — so the FTRAN amortizes. It does **not** replace the
+    /// DSE ranking; it breaks DSE's near-ties toward a productive step (the [`Self::dual_positive_edge_psi`]
+    /// gated preference), so it composes with exact DSE and #223 perturbation. Non-bit-identical (changes
+    /// the pivot path among DSE near-ties) → oracle-gated, opt-in. Ignored under the primal driver. See
+    /// `positive-edge-design` + `positive-edge-pricing`.
+    pub dual_positive_edge: bool,
+    /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (CLP's "bidimensional factor"). The
+    /// CHUZR scan tracks the best **incompatible** merit and the best **compatible** merit; a compatible
+    /// row is preferred whenever its merit clears `psi · best_incompatible` — so `psi` is a *gated
+    /// preference*, not a tie-break: smaller `psi` is more aggressive (accept a compatible row whose DSE
+    /// merit is up to `1/psi×` worse than the incompatible best), and `psi ≥ 1` disables the preference
+    /// (pure DSE — the bit-identical-to-off config the oracle gate's control arm relies on).
+    ///
+    /// `None` (the default) uses the armed default `POSITIVE_EDGE_DEFAULT_PSI` (`0.5`, CLP's value),
+    /// so `dual_positive_edge: true` alone steers. Set `Some(1.0)` to arm the machinery but never
+    /// override (observe-only). Ignored unless [`Self::dual_positive_edge`] is `true` and the dual+DSE driver
+    /// is active.
+    pub dual_positive_edge_psi: Option<f64>,
     /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
     ///
     /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
@@ -393,6 +462,8 @@ impl Default for Options {
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
+            dual_positive_edge: false,
+            dual_positive_edge_psi: None,
             presolve: PresolveMode::Auto,
         }
     }
@@ -454,6 +525,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             singular_repairs: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]
@@ -962,6 +1034,31 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// unit at every from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a
     /// fresh factor has no eta chain for the cheap update to ride — `dual-driver-design`).
     dse_weight: Vec<f64>,
+    /// **#513 positive-edge — per-row compatibility partition** (length `m`): `compatible[i] = true`
+    /// when basic row `i`'s pivot is non-degenerate (`|wDual[i]| < `[`POSITIVE_EDGE_EPS_COMPAT`]) at the
+    /// last refresh. Read O(1) per candidate by [`dual_choose_leaving`](Solver::dual_choose_leaving).
+    /// Rebuilt on the [`POSITIVE_EDGE_CADENCE`] cadence (and on refactorize) by
+    /// [`positive_edge_refresh`](Solver::positive_edge_refresh) from the aggregate FTRAN. **Empty unless
+    /// [`Options::dual_positive_edge`] is armed**, so the base solve pays nothing. A stale partition
+    /// between refreshes only ever picks a *different equally-valid* leaving row among DSE near-ties —
+    /// never a wrong optimum (oracle-gated regardless).
+    positive_edge_compatible: Vec<bool>,
+    /// **#513 positive-edge — FTRAN result buffer** for the aggregate `wDual = B⁻¹(A_D·ρ)` (length `m`),
+    /// reused across refreshes so the cadence rebuild never reallocates. Empty unless armed.
+    positive_edge_w: Vec<f64>,
+    /// **#513 positive-edge — next pivot index at which to rebuild the partition** (the
+    /// [`POSITIVE_EDGE_CADENCE`] cadence). A from-scratch refactorize sets this to `iters` so the next
+    /// loop iteration rebuilds (jump-detection — `B⁻¹` changed wholesale). `0` (rebuild immediately) at
+    /// startup. Only consulted when armed.
+    positive_edge_next_refresh: u64,
+    /// **#513 positive-edge — non-vacuity counter (surfaced on [`Solution::positive_edge_overrides`]).**
+    /// How many CHUZR iterations the compatibility filter actually **overrode** the base pricer's leaving
+    /// choice — preferred a compatible row over the plain DSE max. The same-optimum gate's non-vacuity
+    /// arm asserts this is `> 0` on a degenerate instance so the gate cannot pass by the filter being a
+    /// silent no-op. `0` unless armed (and `0` when the effective `psi ≥ 1`, the off-as-tie-break
+    /// config). Maintained **unconditionally** (not behind a profiling feature) so the oracle test reads
+    /// it in a plain `--release` build.
+    positive_edge_overrides: u64,
     /// Scratch for the DSE column `τ = B⁻¹ρ` (one extra FTRAN per dual pivot), in dual form so the
     /// FTRAN can take the hyper-sparse path (its `.values` are dense-readable — `0` off the support —
     /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
@@ -1061,6 +1158,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // carries no DSE state and pays neither the storage nor the extra per-pivot FTRAN.
         let dse_enabled =
             opts.driver == Driver::Dual && opts.edge_weight == EdgeWeightMode::DualSteepestEdge;
+        // #513 positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
+        // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
+        let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual_positive_edge;
 
         // Internal cost: minimize. Flip sign for a maximization model.
         let sign = match lp.sense {
@@ -1168,6 +1268,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 Vec::new()
             },
             dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
+            positive_edge_compatible: if positive_edge_enabled {
+                vec![false; m]
+            } else {
+                Vec::new()
+            },
+            positive_edge_w: if positive_edge_enabled {
+                vec![0.0; m]
+            } else {
+                Vec::new()
+            },
+            positive_edge_next_refresh: 0,
+            positive_edge_overrides: 0,
             singular_basis: false,
             bound_flip_phase1_fell_back: false,
             dual_fresh_factors: false,
@@ -1381,6 +1493,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_repairs: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]
@@ -1413,6 +1526,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
             dse_recomputes: self.dse_recomputes,
+            positive_edge_overrides: self.positive_edge_overrides,
             #[cfg(feature = "stats")]
             validation_btran_count: self.validation_btran_count,
             #[cfg(feature = "stats")]
@@ -1553,6 +1667,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // recompute them fresh against the new factors (done lazily at the dual loop's top, so
         // primal-driver refactorizes pay nothing here).
         self.dual_d_valid = false;
+        // #513 positive-edge jump-detection: B⁻¹ changed wholesale, so the compatibility partition (a
+        // B⁻¹·aggregate FTRAN) is stale — force a rebuild on the next dual-loop iteration (which first
+        // recomputes the reduced costs the rebuild's degenerate set needs). `iters` ≤ next ⇒ "rebuild
+        // now"; no-op off the armed dual path.
+        self.positive_edge_next_refresh = self.iters;
     }
 
     /// **#343.** Recompute [`dual_basis_hash`](Self::dual_basis_hash) from scratch as the XOR of every
@@ -2422,6 +2541,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 self.recompute_dual_reduced_costs();
             }
 
+            // #513 positive-edge: rebuild the per-row compatibility partition on the cadence (one FTRAN
+            // of the dual-degenerate-column aggregate per refresh, ~every POSITIVE_EDGE_CADENCE pivots —
+            // NOT per pivot, so it amortizes). `positive_edge_next_refresh` is set to `iters` on a
+            // from-scratch refactorize (jump-detection), forcing an immediate rebuild here. No-op +
+            // unallocated unless armed. Requires valid reduced costs — guaranteed by the recompute above.
+            if !self.positive_edge_compatible.is_empty()
+                && self.iters >= self.positive_edge_next_refresh
+            {
+                self.positive_edge_refresh();
+                self.positive_edge_next_refresh = self.iters + POSITIVE_EDGE_CADENCE;
+            }
+
             // 1. Choose the leaving row, with the DSE **write-back-on-select** drift control (HiGHS's
             //    entire DSE drift control — no weight recompute anywhere). Pick the candidate by the
             //    cheap weight, BTRAN its `e_p` to get the exact `ρᵀρ = ‖B⁻ᵀe_p‖²` (free — it is the
@@ -2781,7 +2912,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     /// **#343 backstop:** rows in [`dual_cycle_taboo`](Self::dual_cycle_taboo) are skipped too — the
     /// visited-basis detector flagged that row's pivot as closing a live cycle, so it is masked for one
     /// CHUZR pass to force a different leaving choice.
-    fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64)> {
+    /// Returns the chosen `(row, snap-bound, Δ)` plus a `pe_overrode` flag: `true` when the #513
+    /// positive-edge compatibility preference picked a **different** row than the plain base-pricer
+    /// (Dantzig/DSE) max would have — the non-vacuity signal the validated wrapper folds into
+    /// [`positive_edge_overrides`](Self::positive_edge_overrides). `false` whenever positive-edge is
+    /// off, in the Bland path, or the compatible preference coincided with the base max.
+    fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
         let feas = self.opts.feasibility_tol;
 
         // **Bland anti-cycling override** (#185, mirrors the primal [`price`](Self::price) Bland switch).
@@ -2791,6 +2927,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // exactly as on the primal: pick the **lowest-index** infeasible basic variable to leave (and
         // the ratio test breaks its entering tie by lowest index too). Deterministic, order-independent.
         // Tabooed rows (#14) are still skipped so a Bland pass can't re-pick a spurious-no-entering row.
+        // Positive-edge does NOT apply in the Bland path — anti-cycling termination must own the choice
+        // (and stay lowest-index), so the degeneracy steering is suppressed here.
         if self.dual_bland_active() {
             for i in 0..self.m {
                 if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
@@ -2799,19 +2937,35 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 let b = self.basis[i];
                 let x = self.x[b];
                 if self.lo[b] - x > feas {
-                    return Some((i, NonbasicAt::Lower, self.lo[b] - x));
+                    return Some((i, NonbasicAt::Lower, self.lo[b] - x, false));
                 }
                 if x - self.hi[b] > feas {
-                    return Some((i, NonbasicAt::Upper, self.hi[b] - x));
+                    return Some((i, NonbasicAt::Upper, self.hi[b] - x, false));
                 }
             }
             return None;
         }
 
+        // #513 positive-edge is active only when the partition is armed and the effective band factor
+        // `psi < 1` (psi ≥ 1 disables the preference — the off-as-tie-break config; `None` ⇒ the armed
+        // default POSITIVE_EDGE_DEFAULT_PSI). When active we track the best *compatible* candidate
+        // separately so the gated preference can choose between it and the base max after the scan.
+        let pe_psi = if self.positive_edge_compatible.is_empty() {
+            None
+        } else {
+            let psi = self
+                .opts
+                .dual_positive_edge_psi
+                .unwrap_or(POSITIVE_EDGE_DEFAULT_PSI);
+            (psi < 1.0).then_some(psi)
+        };
+
         // Normal (non-Bland) selection: Dantzig raw violation, or DSE `Δ²/wᵢ`.
         let dse = !self.dse_weight.is_empty();
         let mut best_row = None;
         let mut best_score = 0.0_f64; // Dantzig: worst raw violation; DSE: worst Δ²/wᵢ
+        let mut best_comp_row = None; // best *compatible* candidate (positive-edge only)
+        let mut best_comp_score = 0.0_f64;
         for i in 0..self.m {
             if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                 // #14 spurious-no-entering row, or #343 cycle-taboo row — masked this pass.
@@ -2840,8 +2994,25 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 best_score = score;
                 best_row = Some((i, at, delta));
             }
+            // Positive-edge: among the same eligible infeasible rows, track the best *compatible* one
+            // (a non-degenerate-step pivot). This never adds an ineligible row — the same-optimum
+            // contract — it only re-orders the choice among already-eligible candidates.
+            if pe_psi.is_some() && self.positive_edge_compatible[i] && score > best_comp_score {
+                best_comp_score = score;
+                best_comp_row = Some((i, at, delta));
+            }
         }
-        best_row
+        // Gated preference (CLP A2): prefer the best compatible row when its merit clears the
+        // psi-relaxed bar `psi · best_incompatible` — i.e. accept a compatible row whose base merit is
+        // up to `1/psi×` worse than the incompatible best, trading that much pricing quality for a
+        // guaranteed productive (non-degenerate) step. Falls back to the base max otherwise.
+        if let (Some(psi), Some(comp)) = (pe_psi, best_comp_row)
+            && best_comp_score >= psi * best_score
+        {
+            let pe_overrode = best_row.map(|(i, ..)| i) != Some(comp.0);
+            return Some((comp.0, comp.1, comp.2, pe_overrode));
+        }
+        best_row.map(|(i, at, delta)| (i, at, delta, false))
     }
 
     /// Choose the leaving row **and BTRAN it** (`ρ = B⁻ᵀe_p` left in `rho_buf` for the caller's
@@ -2867,7 +3038,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // free. Only consulted when `dual_dse_smart_refresh` is armed; harmless to maintain otherwise.
         self.dse_max_divergence = 1.0;
         loop {
-            let (p, at, delta) = self.dual_choose_leaving()?;
+            let (p, at, delta, pe_overrode) = self.dual_choose_leaving()?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
             let exact = self.btran_leaving_row(p);
             if dse {
@@ -2905,7 +3076,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 }
             }
             if !dse || rechoices >= max_rechoose {
-                return Some((p, at, delta)); // Dantzig, or the backstop — accept this candidate.
+                // Dantzig, or the backstop — accept this candidate.
+                if pe_overrode {
+                    self.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
+                }
+                return Some((p, at, delta));
             }
             // Reject iff the cheap weight rotted *too small* (one-sided: only an under-estimate makes a
             // row spuriously win Δ²/w). Write back the exact weight and re-choose.
@@ -2914,6 +3089,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 rechoices += 1;
                 self.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
                 continue;
+            }
+            if pe_overrode {
+                self.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
             }
             return Some((p, at, delta));
         }
@@ -3013,6 +3191,68 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             let exact = self.btran_leaving_row(i);
             self.dse_weight[i] = exact.max(DSE_MIN_WEIGHT);
         }
+    }
+
+    /// **#513 positive-edge — deterministic random weight `ρ_j ∈ [−`[`POSITIVE_EDGE_RHO_SCALE`]`,
+    /// +`[`POSITIVE_EDGE_RHO_SCALE`]`]`** for a dual-degenerate column `j`, seeded by
+    /// [`POSITIVE_EDGE_SEED`] (ADR 0003 — no wall-clock randomness). A SplitMix64 finalizer on
+    /// `PE_SEED ⊕ j` mapped to `(−1, 1)` then scaled — a pure function of `j`, so the random aggregate
+    /// is reproducible across runs and never aliases the #223 perturbation stream.
+    fn positive_edge_rho(j: usize) -> f64 {
+        let h = column_hash(j ^ (POSITIVE_EDGE_SEED as usize));
+        // 53-bit mantissa → [0,1) → (−1,1), then scale. An exact 0 merely drops one column from the
+        // random combination, which the probabilistic guarantee tolerates.
+        let unit = ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+        unit * POSITIVE_EDGE_RHO_SCALE
+    }
+
+    /// **#513 positive-edge — rebuild the per-row compatibility partition** from the source-verified dual
+    /// algorithm (COIN-OR CLP `ClpPESimplex`/`ClpPEDualRowSteepest`):
+    ///
+    /// 1. **Dual-degenerate set** `D = {nonbasic j : |d̄_j| ≤ `[`POSITIVE_EDGE_EPS_DEGEN`]`}` (the
+    ///    nonbasic columns whose near-zero reduced cost makes their dual step degenerate). Basic columns
+    ///    are excluded — their maintained `d̄` is pinned to 0 but they are not where dual degeneracy lives.
+    /// 2. **Random aggregate** `wDual = Σ_{j∈D} ρ_j·A_j` — each degenerate column's **structural** column
+    ///    (`self.cols[j]`; a logical/slack is its `(i, −1)` unit) scaled by the seeded
+    ///    [`positive_edge_rho`](Self::positive_edge_rho) and summed into one row-space vector (`A_D·ρ`).
+    /// 3. **One FTRAN** `wDual ← B⁻¹·wDual` — the *whole* per-refresh cost: a single triangular solve of
+    ///    the aggregate, *not* a solve per candidate.
+    /// 4. **Per-row flag** `compatible[i] = |wDual[i]| < `[`POSITIVE_EDGE_EPS_COMPAT`]. A true component
+    ///    in the degenerate subspace gives a non-zero `wDual[i]` with probability 1 (a random `ρ` can't
+    ///    cancel it), so near-zero ⇒ compatible: the classification is exact up to a measure-zero
+    ///    false-positive set — *not* an edge-norm approximation (the #456 caution does not apply).
+    ///
+    /// Called on the [`POSITIVE_EDGE_CADENCE`] cadence (and forced after a refactorize via
+    /// [`positive_edge_next_refresh`](Self::positive_edge_next_refresh)) — *not* per pivot, so the one
+    /// FTRAN amortizes. No-op (and unallocated) unless [`Options::dual_positive_edge`] is armed. Requires
+    /// the maintained reduced costs to be valid (the dual loop ensures `dual_d_valid` before calling).
+    fn positive_edge_refresh(&mut self) {
+        if self.positive_edge_compatible.is_empty() {
+            return; // not armed
+        }
+        // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ.
+        let mut agg = vec![0.0_f64; self.m];
+        for j in 0..self.ntot {
+            // D is over nonbasic, dual-degenerate columns only. (Basic columns carry a pinned d̄ = 0
+            // and are not where dual degeneracy lives, so they must be excluded.)
+            if !matches!(self.status[j], VarStatus::Nonbasic(_))
+                || self.dual_d[j].abs() > POSITIVE_EDGE_EPS_DEGEN
+            {
+                continue;
+            }
+            let rho = Self::positive_edge_rho(j);
+            for &(row, val) in &self.cols[j] {
+                agg[row] += rho * val;
+            }
+        }
+        // 3. One FTRAN: wDual ← B⁻¹·(A_D·ρ), into the reused `positive_edge_w` result buffer.
+        let mut wdual = std::mem::take(&mut self.positive_edge_w);
+        self.basis_fact.ftran(&agg, &mut wdual);
+        // 4. Per-row compatibility flag from the FTRAN image.
+        for (i, flag) in self.positive_edge_compatible.iter_mut().enumerate() {
+            *flag = wdual[i].abs() < POSITIVE_EDGE_EPS_COMPAT;
+        }
+        self.positive_edge_w = wdual;
     }
 
     /// **#22 smart trigger — periodic-reset cadence (the rare backstop).** The maximum number of pivots
@@ -4015,6 +4255,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,
                     #[cfg(feature = "stats")]
@@ -4048,6 +4289,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,
                     #[cfg(feature = "stats")]
