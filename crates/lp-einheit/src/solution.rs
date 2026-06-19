@@ -132,9 +132,14 @@ pub struct Solution {
     /// fields below it sizes the [[164-dse-hyper-sparse-per-role-density]] gap: the shared
     /// `btran_density` EWMA (fed by the denser pivot-row BTRAN) can force these dense even when their
     /// own result is sparse. `0` off DSE. Diagnostics only.
+    ///
+    /// Gated behind `#[cfg(feature = "stats")]` (#532): the recording site runs a `len`/density scan
+    /// per CHUZR purely to size the #164 lever, so a default release build compiles it out entirely.
+    #[cfg(feature = "stats")]
     pub validation_btran_count: u64,
     /// **#424** running sum of the validation BTRAN result support, so the **mean result density** is
     /// `validation_btran_support_sum / (validation_btran_count · m)`. Diagnostics only.
+    #[cfg(feature = "stats")]
     pub validation_btran_support_sum: u64,
     /// **#424** how many validation BTRANs had a result density below the BTRAN hyper-sparse gate
     /// (`K_HYPER_BTRAN = 0.15`) — **sparse-routable**: their `ρ` is sparse enough to take the
@@ -142,6 +147,7 @@ pub struct Solution {
     /// the lever-sizing number for the per-role estimator split (#364): high ⇒ worth the math-gated
     /// pivot-order risk; near-zero ⇒ the hard-tier ρ is genuinely dense and the split is a no-op there.
     /// Diagnostics only.
+    #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
     /// **#343 visited-basis taboo** — how many times the dual loop detected a *live cycle* (a basis
     /// revisited on consecutive iterations) and broke it by tabooing the leaving row + forcing a

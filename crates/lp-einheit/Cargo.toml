@@ -19,6 +19,13 @@ path = "src/main.rs"
 # decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —
 # all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
 btran-profile = []
+# Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
+# scan/branch on the hot path (#532). Currently the #424 per-role validation-BTRAN density
+# instrumentation, which flipped from cold to always-on once #16 made dual+DSE the compiled default
+# — under the DSE carry it ran a `len`/density/compare per CHUZR for measurement alone. Gated here so
+# the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
+# `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
+stats = []
 
 [lints]
 workspace = true

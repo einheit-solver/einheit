@@ -454,8 +454,11 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             singular_repairs: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            #[cfg(feature = "stats")]
             validation_btran_count: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
+            #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
@@ -908,16 +911,22 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated))
     /// fired across the solve — the unit-`e_p` storm role. Pairs with the two counters below to size
     /// the [[164-dse-hyper-sparse-per-role-density]] gap before any routing change. `0` off DSE.
-    /// Observation only — never changes the solve.
+    /// Observation only — never changes the solve. Gated behind `#[cfg(feature = "stats")]` (#532): the
+    /// recording scan in [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) is pure
+    /// measurement and ran every CHUZR once #16 made dual+DSE the compiled default, so it compiles out
+    /// of a default release build entirely.
+    #[cfg(feature = "stats")]
     validation_btran_count: u64,
     /// **#424** running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
     /// mean result density is `validation_btran_support_sum / (validation_btran_count · m)`. Observation only.
+    #[cfg(feature = "stats")]
     validation_btran_support_sum: u64,
     /// **#424** how many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
     /// `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density` EWMA may
     /// be forcing them dense. This is the lever-sizing number: a large fraction sparse-routable ⇒ the
     /// per-role estimator split (#364 step 2) is worth the math-gated pivot-order risk; near-zero ⇒ the
     /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
+    #[cfg(feature = "stats")]
     validation_btran_sparse_routable: u64,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
@@ -1141,8 +1150,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             dse_recomputes: 0,
             last_dse_recompute_iter: 0,
             dse_max_divergence: 1.0,
+            #[cfg(feature = "stats")]
             validation_btran_count: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
+            #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
@@ -1369,8 +1381,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_repairs: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            #[cfg(feature = "stats")]
             validation_btran_count: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
+            #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
@@ -1398,8 +1413,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             singular_repairs: self.singular_repairs,
             dse_rechooses: self.dse_rechooses,
             dse_recomputes: self.dse_recomputes,
+            #[cfg(feature = "stats")]
             validation_btran_count: self.validation_btran_count,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: self.validation_btran_support_sum,
+            #[cfg(feature = "stats")]
             validation_btran_sparse_routable: self.validation_btran_sparse_routable,
             dual_cycle_breaks: self.dual_cycle_breaks,
             bound_flips: self.bound_flips,
@@ -2857,16 +2875,23 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 // validation BTRAN's result `ρ=B⁻ᵀe_p` now sits in `rho_buf`; record its support so we can
                 // size how many are sparse-yet-forced-dense by the shared `btran_density` EWMA. "Sparse-
                 // routable" mirrors `SparseVec::is_sparse(K_HYPER_BTRAN)`: result density below the gate.
-                let support = self.rho_buf.index.len();
-                self.validation_btran_count += 1;
-                self.validation_btran_support_sum += support as u64;
-                let density = if self.m == 0 {
-                    0.0
-                } else {
-                    support as f64 / self.m as f64
-                };
-                if density < crate::basis::K_HYPER_BTRAN {
-                    self.validation_btran_sparse_routable += 1;
+                //
+                // #532: pure measurement — gated behind `#[cfg(feature = "stats")]` so the `len`/density
+                // scan compiles out of a default release build. This block ran every CHUZR once #16 made
+                // dual+DSE the compiled default; the load-bearing `dse_max_divergence` below stays always-on.
+                #[cfg(feature = "stats")]
+                {
+                    let support = self.rho_buf.index.len();
+                    self.validation_btran_count += 1;
+                    self.validation_btran_support_sum += support as u64;
+                    let density = if self.m == 0 {
+                        0.0
+                    } else {
+                        support as f64 / self.m as f64
+                    };
+                    if density < crate::basis::K_HYPER_BTRAN {
+                        self.validation_btran_sparse_routable += 1;
+                    }
                 }
                 // Observe the divergence of the cheap weight from the exact — both directions (a rotted-
                 // *large* weight never trips the accept-threshold but still signals broad rot worth a
@@ -3990,8 +4015,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,
+                    #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.validation_btran_support_sum,
+                    #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.validation_btran_sparse_routable,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
@@ -4020,8 +4048,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     singular_repairs: self.singular_repairs,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,
+                    #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.validation_btran_support_sum,
+                    #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.validation_btran_sparse_routable,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
