@@ -830,7 +830,7 @@ pub struct SparseLu {
     btran_profile: std::cell::RefCell<BtranProfile>,
 
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
-    /// [`btran_route_dense`] cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
+    /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
     /// **Default `false`** — the shipped path is byte-for-byte unchanged. Flipping this on changes the
     /// routing decision, which can change `‖ρ‖²` → pivot order (NOT bit-identical — math-gated). Left
     /// off and unwired to a driver flag until the STEP-1 profile calibrates the cost constants and the
