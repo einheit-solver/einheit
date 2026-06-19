@@ -291,3 +291,82 @@ pub fn assert_same_optimum(
         }
     }
 }
+
+// =================================================================================================
+// Non-vacuity arm — the lever genuinely ENGAGES
+// =================================================================================================
+//
+// [`assert_same_optimum`] only *means* something if the challenger (lever ON) actually did something
+// different from the oracle (lever OFF). If the lever never fired on the fixtures — a gate threshold
+// it never crossed, a reduction rule that matched nothing, a routing flip that never re-routed — then
+// ON ≡ OFF and "same optimum" is trivially, vacuously true: the gate asserts **nothing**. Every
+// same-optimum gate therefore needs a **second arm** that proves the lever engaged at least once.
+//
+// The non-vacuity arm is keyed on a **public observable** that moves only when the lever fires — a
+// `#[stats]`-style counter, a reduction count, a route tally — never on the driver's internal state.
+// It is the lever author's job to expose such an observable; these helpers assert on it. Three shapes
+// recur (all three are in the suite already — `dse_weight_rot_gate`, `btran_cost_model_oracle`,
+// `presolve_roundtrip_gate` — these lift the shared core):
+//
+//   1. **Guard-only counter** — the cleanest. A counter is nonzero *only* when the lever is on
+//      (`on > 0 && off == 0`). Use [`assert_lever_fired`]. Example: `dse_recomputes` (#22).
+//   2. **Counter shifts** — the metric is nonzero in both arms, but the lever moves it in a known
+//      direction (`on > off`). Use [`assert_metric_strictly_greater`]. Example: `sparse_btran_count`
+//      under the #430 reroute. Aggregate over a sweep so it is robust, not seed-fragile.
+//   3. **Structural reduction** — a presolve/model rule shrinks the problem on a fixture built to
+//      trigger it (`reduced < original`). Use [`assert_strictly_reduced`]. Example: parallel-rows /
+//      duplicate-column merge (#9).
+//
+// **Make it robust, not seed-fragile.** A single random fixture may not trigger the lever; sum the
+// observable over a sweep of fixtures/seeds and assert on the aggregate (the #430 arm runs 40 trials
+// and asserts the *total* sparse-route count rises), or hand-build a fixture that is guaranteed to
+// trigger it (the presolve arms). A non-vacuity arm that itself flakes is worse than none.
+
+/// **Non-vacuity, shape 1 (guard-only counter).** Assert the lever fired: the observable is strictly
+/// positive with the lever ON and exactly zero with it OFF (so the counter is lever-only and ON vs OFF
+/// genuinely differ). `on`/`off` are the counter values from the two arms; `what` names the lever.
+///
+/// This is the strongest non-vacuity proof — it pins both that the lever engaged (`on > 0`) and that
+/// the OFF arm is a true control (`off == 0`), so the paired [`assert_same_optimum`] is comparing two
+/// genuinely different executions.
+#[track_caller]
+pub fn assert_lever_fired(on: u64, off: u64, what: &str) {
+    assert!(
+        on > 0,
+        "{what}: the lever did not fire (ON counter = 0) — the same-optimum gate would be vacuous \
+         (ON ≡ OFF). Pick a fixture the lever actually engages on, or expose the right observable."
+    );
+    assert_eq!(
+        off, 0,
+        "{what}: the lever-OFF control recorded {off} (expected 0) — the counter is not lever-only, \
+         so ON vs OFF do not cleanly differ on it. Use a guard-only counter or `assert_metric_strictly_greater`."
+    );
+}
+
+/// **Non-vacuity, shape 2 (counter shifts).** Assert the lever moved the observable in the expected
+/// direction: strictly greater with the lever ON than OFF, when the metric is naturally nonzero in
+/// both arms (so [`assert_lever_fired`]'s `off == 0` control does not apply). Prefer aggregating
+/// `on`/`off` over a *sweep* of fixtures/seeds and passing the totals, so one unlucky fixture does not
+/// flake the arm. `what` names the lever + what the metric measures.
+#[track_caller]
+pub fn assert_metric_strictly_greater(on: u64, off: u64, what: &str) {
+    assert!(
+        on > off,
+        "{what}: the lever did not move the metric (ON {on} ≤ OFF {off}) — the same-optimum gate would \
+         be vacuous (ON ≡ OFF). Aggregate over more fixtures/seeds, or check the lever is wired on."
+    );
+}
+
+/// **Non-vacuity, shape 3 (structural reduction).** Assert a problem-reducing lever (a presolve rule,
+/// a duplicate merge) made the model strictly smaller along `dimension` on a fixture built to trigger
+/// it — `reduced < original`. Use for levers whose engagement is a size change rather than a counter.
+/// `dimension` names what shrank (e.g. `"rows"`, `"columns"`, `"nnz"`) for the failure message.
+#[track_caller]
+pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str) {
+    assert!(
+        reduced < original,
+        "non-vacuity: the reducing lever left {dimension} unchanged ({reduced} = {original}) on a \
+         fixture built to trigger it — the round-trip same-optimum gate would be vacuous. Build a \
+         fixture the rule actually reduces, or confirm the rule is enabled."
+    );
+}

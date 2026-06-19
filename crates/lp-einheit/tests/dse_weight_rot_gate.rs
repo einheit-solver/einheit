@@ -283,18 +283,14 @@ fn rot_smart_refresh_fires_and_holds_optimum_at_scale() {
     );
 
     // The guard must actually fire on the storm instance — else this isn't exercising the lever.
-    // This is an OBSERVATION that a recompute happened, not an iteration-count assertion.
-    assert!(
-        on.dse_recomputes > 0,
-        "the #22 guard must recompute at least once on greenbea (the storm instance it exists for); \
-         got dse_recomputes={}",
-        on.dse_recomputes
-    );
-    // And DSE-without-the-guard must NOT recompute (the counter is guard-only) — confirms ON vs OFF
-    // genuinely differ in the refresh schedule, so the same-optimum check below is non-trivial.
-    assert_eq!(
-        off.dse_recomputes, 0,
-        "DSE without the guard must take zero recomputes (the counter is guard-only)"
+    // This is an OBSERVATION that a recompute happened, not an iteration-count assertion. The
+    // shared shape-1 helper pins both `on > 0` (the guard fired) and `off == 0` (the counter is
+    // guard-only), so ON vs OFF genuinely differ in the refresh schedule and the same-optimum check
+    // below is non-trivial.
+    common::assert_lever_fired(
+        on.dse_recomputes,
+        off.dse_recomputes,
+        "#22 smart-refresh on greenbea (the storm instance it exists for)",
     );
 
     // Scale-relative band: greenbea's optimum ≈ −7.26e7, where an absolute few-e-6 band is meaningless
