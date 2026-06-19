@@ -1130,7 +1130,7 @@ impl SparseLu {
     /// fixed `K_HYPER_BTRAN` density threshold. **Default off** — the shipped path is byte-for-byte
     /// unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order, so
     /// it is NOT bit-identical and stays math-gated; this seam exists for tests and the PROVE harness
-    /// (and, eventually, a driver flag) — see [`btran_route_dense`].
+    /// (and, eventually, a driver flag) — see the private `btran_route_dense` for the per-call decision.
     pub fn set_btran_cost_model(&self, on: bool) {
         self.btran_cost_model.set(on);
     }

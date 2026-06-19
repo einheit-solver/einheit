@@ -38,8 +38,7 @@
 mod common;
 
 use common::{
-    OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
-    assert_feasible_and_consistent_rel, fixture,
+    FeasBand, OPT_TOL, assert_close_rel, assert_same_optimum as assert_same_optimum_core, fixture,
 };
 use lp_einheit::basis::{Basis, BasisColumns, SparseLu};
 use lp_einheit::model::{Lp, Sense};
@@ -49,14 +48,6 @@ use lp_einheit::solution::{Solution, Status};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
-
-/// Which feasibility band to judge the original-space point on — absolute for well-scaled fixtures,
-/// magnitude-relative for the large / ill-conditioned ones (mirrors `presolve_roundtrip_gate`).
-#[derive(Clone, Copy)]
-enum FeasBand {
-    Absolute,
-    Relative,
-}
 
 /// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into CSC — the same
 /// shape the other `solve()`-level test binaries use.
@@ -116,46 +107,19 @@ fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
     )
 }
 
-/// **The same-optimum oracle.** The carry (cost model OFF) is the oracle; the STEP-2 challenger (ON)
-/// must reproduce its observable outcome. For `Optimal` it must reach the **same objective** within
-/// `OPT_TOL` and a feasible, objective-consistent point in the **original** variable space — never an
-/// exact `==`, never a specific pivot path or iteration count (REQ-CORRECT-05; the reroute legitimately
-/// changes those). `band` picks the feasibility tolerance for the postsolved point.
+/// **The #430 same-optimum gate.** Produce the two arms through the production `solve_with` spine —
+/// the carry (cost model OFF, the oracle) and the STEP-2 challenger (ON) — then hand both to the shared
+/// [`common::assert_same_optimum`] core, which pins the correctness property: both `Optimal`, the same
+/// objective within `OPT_TOL`, and a feasible, objective-consistent point in the original space — never
+/// an exact `==`, the iteration count, or a specific vertex (REQ-CORRECT-05; the reroute legitimately
+/// changes those). `band` picks the feasibility tolerance for the postsolved point. This binary owns
+/// *how* the arms are produced (the BTRAN routing flip); the shared core owns *what* "same optimum"
+/// means, so every non-bit-identical lever asserts the identical guarantee.
 #[track_caller]
 fn assert_same_optimum(name: &str, lp: &Lp, band: FeasBand) {
     let carry = solve_with_cost_model(lp, false);
     let challenger = solve_with_cost_model(lp, true);
-
-    assert_eq!(
-        carry.status,
-        Status::Optimal,
-        "{name}: carry (cost model OFF) must solve Optimal — it is the oracle",
-    );
-    assert_eq!(
-        challenger.status,
-        Status::Optimal,
-        "{name}: STEP-2 challenger (cost model ON) must also solve Optimal, not {:?}",
-        challenger.status,
-    );
-    // Same optimum — the reroute is invisible to the answer.
-    assert_close(
-        challenger.objective,
-        carry.objective,
-        OPT_TOL,
-        &format!("{name}: cost-model-ON objective vs the carry (cost-model-OFF) optimum"),
-    );
-    // The returned point is feasible + objective-consistent in the original space, under both arms
-    // (the challenger may land a different optimal vertex — REQ-CORRECT-05 — but it must be a real one).
-    match band {
-        FeasBand::Absolute => {
-            assert_feasible_and_consistent(lp, &carry);
-            assert_feasible_and_consistent(lp, &challenger);
-        }
-        FeasBand::Relative => {
-            assert_feasible_and_consistent_rel(lp, &carry);
-            assert_feasible_and_consistent_rel(lp, &challenger);
-        }
-    }
+    assert_same_optimum_core(name, lp, &carry, &challenger, band);
 }
 
 // --- Arm 1: the same-optimum roster (hand-LPs + Netlib known optima). ---

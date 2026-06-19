@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use lp_einheit::model::Lp;
-use lp_einheit::solution::Solution;
+use lp_einheit::solution::{Solution, Status};
 
 /// Absolute tolerance for objective-vs-known-optimum comparisons (task spec).
 pub const OPT_TOL: f64 = 1e-6;
@@ -221,4 +221,73 @@ fn assert_feasible_and_consistent_with(lp: &Lp, sol: &Solution, band: impl Fn(f6
         band(sol.objective.abs()),
         "reported objective vs cᵀx + c₀ recomputed from the model",
     );
+}
+
+/// Which feasibility band [`assert_same_optimum`] judges the returned point on: an
+/// absolute `FEAS_TOL` for well-scaled instances, or a magnitude-relative band for the
+/// large / ill-conditioned ones (a flat `1e-6` would falsely reject a genuinely feasible
+/// point whose row activities run to `~1e4`). Selects between
+/// [`assert_feasible_and_consistent`] and [`assert_feasible_and_consistent_rel`].
+#[derive(Clone, Copy)]
+pub enum FeasBand {
+    Absolute,
+    Relative,
+}
+
+/// **The same-optimum correctness oracle** — the shared gate for any lever that may change
+/// the *answer path* but must never change the *answer*, i.e. a **non-bit-identical** flip
+/// (it reorders pivots / reassociates floating-point, so the #482 exact-`==` reachable-set
+/// gate does not apply). The guarantee is the [[methodology]] "Correctness oracle"
+/// (REQ-CORRECT-01/05): the reported optimum is a property of the *instance*, not the run —
+/// so the lever may change iteration count, search path, even *which* optimal vertex is
+/// returned, but `challenger` must reach the **same objective** as the `oracle` (the
+/// lever-off carry) within [`OPT_TOL`], and both points must be feasible + objective-consistent
+/// in the original variable space.
+///
+/// Decoupled from *how* each arm is produced: the caller passes the two already-computed
+/// [`Solution`]s (the routing-flip consumer toggles a basis flag and runs `solve_with`; the
+/// presolve-rule consumer round-trips through `presolve → solve(reduced) → postsolve`), and
+/// this asserts only the observable outcome. Never asserts exact `==`, the iteration count,
+/// or a specific vertex (REQ-CORRECT-05 — the lever legitimately changes all three).
+///
+/// `oracle` is the lever-OFF carry (the trusted answer); `challenger` is the lever-ON arm.
+#[track_caller]
+pub fn assert_same_optimum(
+    name: &str,
+    lp: &Lp,
+    oracle: &Solution,
+    challenger: &Solution,
+    band: FeasBand,
+) {
+    assert_eq!(
+        oracle.status,
+        Status::Optimal,
+        "{name}: oracle (lever OFF, the carry) must solve Optimal — it is the trusted answer",
+    );
+    assert_eq!(
+        challenger.status,
+        Status::Optimal,
+        "{name}: challenger (lever ON) must also solve Optimal, not {:?}",
+        challenger.status,
+    );
+    // Same optimum — the lever is invisible to the answer (objective is a property of the
+    // instance, not the run).
+    assert_close(
+        challenger.objective,
+        oracle.objective,
+        OPT_TOL,
+        &format!("{name}: challenger (lever ON) objective vs the oracle (lever OFF) optimum"),
+    );
+    // Both points feasible + objective-consistent in the original space (the challenger may
+    // land a different optimal vertex — REQ-CORRECT-05 — but it must be a real one).
+    match band {
+        FeasBand::Absolute => {
+            assert_feasible_and_consistent(lp, oracle);
+            assert_feasible_and_consistent(lp, challenger);
+        }
+        FeasBand::Relative => {
+            assert_feasible_and_consistent_rel(lp, oracle);
+            assert_feasible_and_consistent_rel(lp, challenger);
+        }
+    }
 }
