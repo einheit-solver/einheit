@@ -4444,3 +4444,115 @@ impl BasisColumns for BasisView<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod positive_edge_buffer_tests {
+    //! **#577 — `positive_edge_agg` reused-scratch hygiene (the #576/#570 hoist guard).**
+    //!
+    //! #576 hoisted the per-refresh `vec![0.0; m]` aggregation scratch into a reused owned field
+    //! `positive_edge_agg`, cleared (`iter_mut … *v = 0.0`) and refilled each refresh instead of
+    //! reallocated. Its correctness is the invariant that **`positive_edge_refresh`'s output depends only
+    //! on the basis + reduced costs at refresh time, never on what the scratch held from a prior
+    //! refresh** — a correct clear makes the incoming buffer content irrelevant. An end-to-end
+    //! same-optimum test does **not** catch a broken clear (proven by mutation: the buffer feeds the
+    //! compatibility partition → which leaving row CHUZR picks → a *different optimal vertex* but the
+    //! *same objective*, REQ-CORRECT-05). So this guards the invariant at the unit level: build a small
+    //! armed `Solver`, run a refresh, **poison** the scratch with garbage, run the refresh again from the
+    //! identical basis/costs, and assert the partition + `wDual` are **bit-identical**. With a correct
+    //! clear the poison is erased; with a partial/absent clear it leaks into `A_D·ρ` and the second
+    //! refresh diverges — exactly the regression this exists to catch. `#[cfg(test)]` so it compiles out
+    //! of release entirely (zero production surface — the racing-solver instrumentation bar).
+
+    use super::*;
+
+    /// A tiny dual-feasible-ish LP (2 rows, 3 structural cols) — enough that the dual-degenerate set `D`
+    /// is non-empty after we pin reduced costs, so the refresh does real aggregation + FTRAN.
+    fn tiny_lp() -> Lp {
+        // min x0+x1+x2  s.t.  x0+x1 ≤ 4 ,  x1+x2 ≤ 3 ,  x ≥ 0  (CSC: col j → its row entries).
+        Lp {
+            name: "pe-buf-577".into(),
+            sense: Sense::Minimize,
+            obj: vec![1.0, 1.0, 1.0],
+            obj_offset: 0.0,
+            col_ptr: vec![0, 1, 3, 4],
+            row_idx: vec![0, 0, 1, 1],
+            val: vec![1.0, 1.0, 1.0, 1.0],
+            col_lower: vec![0.0, 0.0, 0.0],
+            col_upper: vec![f64::INFINITY; 3],
+            row_lower: vec![f64::NEG_INFINITY; 2],
+            row_upper: vec![4.0, 3.0],
+            col_names: vec!["x0".into(), "x1".into(), "x2".into()],
+            row_names: vec!["c0".into(), "c1".into()],
+        }
+    }
+
+    /// Build an armed (dual + positive-edge) `Solver` with a factorized all-logical basis, and pin the
+    /// structural reduced costs into the dual-degenerate band so `D` is non-empty (the refresh aggregates
+    /// them). Returns a solver on which `positive_edge_refresh()` does real work.
+    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_, SparseLu, Devex, Standard> {
+        let opts = Box::leak(Box::new(Options {
+            driver: Driver::Dual,
+            edge_weight: EdgeWeightMode::DualSteepestEdge,
+            dual_positive_edge: true,
+            dual_positive_edge_psi: Some(0.5),
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        }));
+        let mut s = Solver::new(
+            lp,
+            opts,
+            SparseLu::new(lp.num_rows()),
+            Devex::new(),
+            Standard,
+        );
+        // Factorize the all-logical B = −I (never singular) so the refresh's FTRAN is valid.
+        s.refactorize_basis();
+        assert!(!s.singular_basis, "all-logical basis must be nonsingular");
+        // Put the structural columns into the dual-degenerate set D = {nonbasic j : |d̄_j| ≤ eps}: they
+        // are already Nonbasic(Lower) from `new`; pin their reduced cost to exactly 0 so they qualify.
+        for j in 0..lp.num_cols() {
+            s.dual_d[j] = 0.0;
+        }
+        s
+    }
+
+    /// **The guard.** A refresh after the scratch has been poisoned must produce the **bit-identical**
+    /// partition + `wDual` as a refresh from a clean scratch — proving `positive_edge_refresh` fully
+    /// clears the reused buffer (the #576 invariant). A broken clear lets the poison leak into `A_D·ρ`
+    /// and the second result diverges; this test then fails (verified by mutation: skipping the clear
+    /// turns it red).
+    #[test]
+    fn refresh_is_invariant_to_poisoned_agg_scratch() {
+        let lp = tiny_lp();
+        let mut s = armed_solver_at_refreshable_state(&lp);
+
+        // Clean refresh → reference partition + wDual.
+        s.positive_edge_refresh();
+        let ref_compatible = s.positive_edge_compatible.clone();
+        let ref_w = s.positive_edge_w.clone();
+
+        // Sanity: the refresh did real work — D non-empty means wDual is not the trivial zero vector, so
+        // this test is not vacuous (a no-op refresh would make the invariant trivially hold).
+        assert!(
+            ref_w.iter().any(|v| *v != 0.0),
+            "refresh produced an all-zero wDual — D was empty, the test would be vacuous; \
+             adjust the fixture so the dual-degenerate set is non-empty"
+        );
+
+        // Poison the reused scratch with garbage that a correct clear MUST erase.
+        s.positive_edge_agg.iter_mut().for_each(|v| *v = 1e9);
+
+        // Refresh again from the identical basis + costs. Output must be bit-identical to the clean run.
+        s.positive_edge_refresh();
+        assert_eq!(
+            s.positive_edge_compatible, ref_compatible,
+            "positive_edge_refresh leaked stale scratch state into the compatibility partition — the \
+             reused `positive_edge_agg` buffer (#576) is not fully cleared each refresh"
+        );
+        assert_eq!(
+            s.positive_edge_w, ref_w,
+            "positive_edge_refresh leaked stale scratch state into wDual — the reused `positive_edge_agg` \
+             buffer (#576) is not fully cleared each refresh"
+        );
+    }
+}
