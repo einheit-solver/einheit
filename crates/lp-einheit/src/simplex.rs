@@ -1062,6 +1062,10 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// **#513 positive-edge — FTRAN result buffer** for the aggregate `wDual = B⁻¹(A_D·ρ)` (length `m`),
     /// reused across refreshes so the cadence rebuild never reallocates. Empty unless armed.
     positive_edge_w: Vec<f64>,
+    /// **#513 positive-edge — FTRAN input scratch** for the row-space aggregate `A_D·ρ` (length `m`),
+    /// cleared and refilled each refresh (#570 — hoisted out of the per-refresh `vec![0.0; m]`), reused
+    /// across the [`POSITIVE_EDGE_CADENCE`] rebuilds so the aggregation never reallocates. Empty unless armed.
+    positive_edge_agg: Vec<f64>,
     /// **#513 positive-edge — next pivot index at which to rebuild the partition** (the
     /// [`POSITIVE_EDGE_CADENCE`] cadence). A from-scratch refactorize sets this to `iters` so the next
     /// loop iteration rebuilds (jump-detection — `B⁻¹` changed wholesale). `0` (rebuild immediately) at
@@ -1290,6 +1294,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 Vec::new()
             },
             positive_edge_w: if positive_edge_enabled {
+                vec![0.0; m]
+            } else {
+                Vec::new()
+            },
+            positive_edge_agg: if positive_edge_enabled {
                 vec![0.0; m]
             } else {
                 Vec::new()
@@ -3246,8 +3255,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         if self.positive_edge_compatible.is_empty() {
             return; // not armed
         }
-        // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ.
-        let mut agg = vec![0.0_f64; self.m];
+        // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ,
+        // reusing the owned `positive_edge_agg` scratch (#570 — cleared, not reallocated each refresh).
+        let mut agg = std::mem::take(&mut self.positive_edge_agg);
+        agg.iter_mut().for_each(|v| *v = 0.0);
         for j in 0..self.ntot {
             // D is over nonbasic, dual-degenerate columns only. (Basic columns carry a pinned d̄ = 0
             // and are not where dual degeneracy lives, so they must be excluded.)
@@ -3269,6 +3280,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             *flag = wdual[i].abs() < POSITIVE_EDGE_EPS_COMPAT;
         }
         self.positive_edge_w = wdual;
+        self.positive_edge_agg = agg;
     }
 
     /// **#22 smart trigger — periodic-reset cadence (the rare backstop).** The maximum number of pivots
