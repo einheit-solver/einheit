@@ -836,6 +836,18 @@ pub struct SparseLu {
     #[cfg(feature = "ftran-profile")]
     ftran_profile: std::cell::RefCell<BtranProfile>,
 
+    /// **#19 dense-LU constant-factor profiling (feature `ftran-profile`).** Total nanoseconds spent in
+    /// the dense `lu_ftran`/`lu_btran` triangular solves (the ~85% structural per-pivot bulk #581
+    /// attributed) — the denominator for the scatter-back share below.
+    #[cfg(feature = "ftran-profile")]
+    dense_solve_nanos: std::cell::Cell<u64>,
+    /// **#19** total nanoseconds spent in the **permutation scatter-back + FT-gather** passes of those
+    /// dense solves (the two-pass `work[k]=out[k]` copy + `out[piv[k]]=work[k]` scatter at the end of
+    /// `lu_ftran`/`lu_btran`, plus the `u_perm` FT-gather round-trip). `scatter_nanos / dense_solve_nanos`
+    /// is the constant-factor overhead a HiGHS-style fused permutation would remove — the #19 prize-size.
+    #[cfg(feature = "ftran-profile")]
+    scatter_nanos: std::cell::Cell<u64>,
+
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
     /// **Default `false`** — the shipped path is byte-for-byte unchanged. Flipping this on changes the
@@ -980,6 +992,20 @@ impl Drop for SparseLu {
             "K_HYPER_FTRAN",
             super::K_HYPER_FTRAN,
         );
+        // #19 dense-LU constant-factor: the permutation scatter-back + FT-gather share of the dense
+        // solve. A large share is the prize a HiGHS-style fused permutation would remove.
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dense = self.dense_solve_nanos.get();
+            let scatter = self.scatter_nanos.get();
+            if dense > 0 {
+                eprintln!(
+                    "ftran-profile: dense_solve_nanos={dense} scatter_nanos={scatter} \
+                     scatter_share={:.4}",
+                    scatter as f64 / dense as f64,
+                );
+            }
+        }
     }
 }
 
@@ -1122,6 +1148,10 @@ impl SparseLu {
             btran_profile: std::cell::RefCell::new(BtranProfile::default()),
             #[cfg(feature = "ftran-profile")]
             ftran_profile: std::cell::RefCell::new(BtranProfile::default()),
+            #[cfg(feature = "ftran-profile")]
+            dense_solve_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            scatter_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
             exact_retries: 0,
         }
@@ -1270,6 +1300,9 @@ impl SparseLu {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
             return;
         }
+        // #19 dense-solve wall attribution (feature `ftran-profile`): time the whole solve.
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
         // Forward solve L y = P·rhs, in elimination order. y lives in `out` indexed by step.
         for k in 0..m {
             out[k] = rhs[self.piv_row[k]];
@@ -1286,11 +1319,16 @@ impl SparseLu {
         // Gather the L output from base (L) step order into U step order: U-step `k` reads the L
         // output of base step `u_perm[k]`. Identity (a no-op) until an FT update permutes the U side.
         if !self.ft_etas.is_empty() {
+            #[cfg(feature = "ftran-profile")]
+            let g_t0 = std::time::Instant::now();
             let mut work = self.work.borrow_mut();
             for k in 0..m {
                 work[k] = out[self.u_perm[k]];
             }
             out[..m].copy_from_slice(&work[..m]);
+            #[cfg(feature = "ftran-profile")]
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
         }
         // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
         // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
@@ -1304,7 +1342,16 @@ impl SparseLu {
             }
             out[target] = acc;
         }
-        // Back solve U (Qᵀ x) = y, in elimination order; result still indexed by step in `out`.
+        // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
+        // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
+        // (already done this loop), so the moment it is final we can also place it at its original column
+        // index in `work` — `work[piv_col[k]] = out[k]`. This drops the standalone O(m) snapshot pass the
+        // old two-pass scatter needed only to break the in-place permutation alias; the back-solve still
+        // writes `out[k]` step-indexed for later iterations to read. Byte-identical (same arithmetic,
+        // same order). One final `copy_from_slice` lands the original-indexed result in the caller's `out`.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
         for k in (0..m).rev() {
             let mut acc = out[k];
             let (ix, vx) = self.u_rows.row(k);
@@ -1313,15 +1360,18 @@ impl SparseLu {
                     acc -= val * out[step as usize];
                 }
             }
-            out[k] = acc / self.diag[k];
+            let xk = acc / self.diag[k];
+            out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
+            work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
         }
-        // Scatter step-indexed solution back to original column indices. Reuse the work buffer.
-        let mut work = self.work.borrow_mut();
-        for k in 0..m {
-            work[k] = out[k];
-        }
-        for k in 0..m {
-            out[self.piv_col[k]] = work[k];
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + s_t0.elapsed().as_nanos() as u64);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
         }
     }
 
@@ -1333,6 +1383,9 @@ impl SparseLu {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
             return;
         }
+        // #19 dense-solve wall attribution (feature `ftran-profile`): time the whole solve.
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
         // (L U)ᵀ = Uᵀ Lᵀ. Solve Uᵀ s = Qᵀ·rhs (forward), then Lᵀ w = s (back).
         // s lives in `out` indexed by step.
         for k in 0..m {
@@ -1370,29 +1423,42 @@ impl SparseLu {
         // Scatter from U step order back to base (L) step order — the transpose of FTRAN's gather:
         // U-step `k`'s value belongs to base step `u_perm[k]` for the Lᵀ solve. No-op until FT.
         if !self.ft_etas.is_empty() {
+            #[cfg(feature = "ftran-profile")]
+            let g_t0 = std::time::Instant::now();
             let mut work = self.work.borrow_mut();
             for k in 0..m {
                 work[self.u_perm[k]] = out[k];
             }
             out[..m].copy_from_slice(&work[..m]);
+            #[cfg(feature = "ftran-profile")]
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
         }
         // Back Lᵀ w = s: Lᵀ is upper-triangular in step order. l_cols[k] holds (step, mult) with
         // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
+        // **#19: fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
+        // `out[step>k]` (already done), so place it at its original row index in `work` the moment it's
+        // final, dropping the standalone snapshot pass. Byte-identical; one final `copy_from_slice`.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
         for k in (0..m).rev() {
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);
             for (&step, &mult) in ix.iter().zip(vx) {
                 acc -= mult * out[step as usize];
             }
-            out[k] = acc;
+            out[k] = acc; // keep step-indexed for the remaining iterations' reads
+            work[self.piv_row[k]] = acc; // …and scatter to the original row index, fused
         }
-        // Scatter step-indexed solution back to original row indices (y = Pᵀ w).
-        let mut work = self.work.borrow_mut();
-        for k in 0..m {
-            work[k] = out[k];
-        }
-        for k in 0..m {
-            out[self.piv_row[k]] = work[k];
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + s_t0.elapsed().as_nanos() as u64);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
         }
     }
 
