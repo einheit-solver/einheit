@@ -19,6 +19,11 @@ path = "src/main.rs"
 # decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —
 # all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
 btran-profile = []
+# Profiling-only: the symmetric sibling of `btran-profile` for the τ-FTRAN leg (`dse_form_tau` →
+# `ftran_sparse`). Records the per-call τ=B⁻¹ρ result-density histogram + the sparse/dense routing
+# decision (#581 — sizes the DSE per-pivot τ-tax: is τ intrinsically dense, or sparse-yet-forced-dense
+# like the #430 BTRAN misroute?). Behind `#[cfg(feature = "ftran-profile")]`, zero cost when off.
+ftran-profile = []
 # Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
 # scan/branch on the hot path (#532). Currently the #424 per-role validation-BTRAN density
 # instrumentation, which flipped from cold to always-on once #16 made dual+DSE the compiled default

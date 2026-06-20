@@ -829,6 +829,13 @@ pub struct SparseLu {
     #[cfg(feature = "btran-profile")]
     btran_profile: std::cell::RefCell<BtranProfile>,
 
+    /// **#581 τ-FTRAN profiling (feature `ftran-profile`).** Per-call τ=B⁻¹ρ result-density histogram +
+    /// the routing decision — the symmetric sibling of [`btran_profile`](Self::btran_profile) for the
+    /// DSE `dse_form_tau` → `ftran_sparse` leg. Sizes the per-pivot τ-tax: how dense τ actually is on the
+    /// hard tier, and how often the `K_HYPER_FTRAN` FT-chain guard mis-routes a sparse τ dense.
+    #[cfg(feature = "ftran-profile")]
+    ftran_profile: std::cell::RefCell<BtranProfile>,
+
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
     /// **Default `false`** — the shipped path is byte-for-byte unchanged. Flipping this on changes the
@@ -894,7 +901,7 @@ fn btran_route_dense(rhs_nnz: usize, carry_dense: bool, m: usize) -> bool {
 /// enough to take the cheaper reachability path). Result density `support/m` is bucketed into 20
 /// bins of width 0.05. Dumped to stderr at `Drop`. Zero cost in the default build (the field, the
 /// recording, and the dump are all behind `#[cfg(feature = "btran-profile")]`).
-#[cfg(feature = "btran-profile")]
+#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
 #[derive(Default)]
 struct BtranProfile {
     /// density bucket [b·0.05, (b+1)·0.05) → count, for calls ROUTED SPARSE
@@ -908,16 +915,19 @@ struct BtranProfile {
     total: u64,
 }
 
-#[cfg(feature = "btran-profile")]
+#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
 impl BtranProfile {
+    /// `hyper_threshold` is the leg's hyper-sparse routing gate (`K_HYPER_BTRAN` for the BTRAN leg,
+    /// `K_HYPER_FTRAN` for the τ-FTRAN leg) — a dense-routed call whose actual density is below it was
+    /// mis-routed (the reachability path would have been cheaper; the #430 signal).
     #[inline]
-    fn record(&mut self, support: usize, m: usize, routed_dense: bool) {
+    fn record(&mut self, support: usize, m: usize, routed_dense: bool, hyper_threshold: f64) {
         self.total += 1;
         let dens = support as f64 / m as f64;
         let bucket = ((dens / 0.05) as usize).min(19);
         if routed_dense {
             self.dense_hist[bucket] += 1;
-            if dens < super::K_HYPER_BTRAN {
+            if dens < hyper_threshold {
                 self.misrouted_dense += 1;
             }
         } else {
@@ -926,36 +936,50 @@ impl BtranProfile {
     }
 }
 
-#[cfg(feature = "btran-profile")]
+/// Dump a [`BtranProfile`] density histogram to stderr at solve end, labelled by `tag`
+/// (`"btran-profile"` / `"ftran-profile"`) with the leg's hyper-sparse routing threshold `kname`/`k`.
+#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
+fn dump_density_profile(tag: &str, p: &BtranProfile, kname: &str, k: f64) {
+    if p.total == 0 {
+        return;
+    }
+    let sparse_total: u64 = p.sparse_hist.iter().sum();
+    let dense_total: u64 = p.dense_hist.iter().sum();
+    eprintln!(
+        "{tag}: total={} sparse_routed={} dense_routed={} misrouted_dense={} ({kname}={k})",
+        p.total, sparse_total, dense_total, p.misrouted_dense,
+    );
+    eprintln!("{tag}: bucket[lo,hi) sparse_routed dense_routed");
+    for b in 0..20 {
+        let lo = b as f64 * 0.05;
+        let hi = lo + 0.05;
+        if p.sparse_hist[b] == 0 && p.dense_hist[b] == 0 {
+            continue;
+        }
+        eprintln!(
+            "{tag}: [{lo:.2},{hi:.2}) {} {}",
+            p.sparse_hist[b], p.dense_hist[b]
+        );
+    }
+}
+
+#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
 impl Drop for SparseLu {
     fn drop(&mut self) {
-        let p = self.btran_profile.borrow();
-        if p.total == 0 {
-            return;
-        }
-        let sparse_total: u64 = p.sparse_hist.iter().sum();
-        let dense_total: u64 = p.dense_hist.iter().sum();
-        eprintln!(
-            "btran-profile: total={} sparse_routed={} dense_routed={} \
-             misrouted_dense={} (K_HYPER_BTRAN={})",
-            p.total,
-            sparse_total,
-            dense_total,
-            p.misrouted_dense,
+        #[cfg(feature = "btran-profile")]
+        dump_density_profile(
+            "btran-profile",
+            &self.btran_profile.borrow(),
+            "K_HYPER_BTRAN",
             super::K_HYPER_BTRAN,
         );
-        eprintln!("btran-profile: bucket[lo,hi) sparse_routed dense_routed");
-        for b in 0..20 {
-            let lo = b as f64 * 0.05;
-            let hi = lo + 0.05;
-            if p.sparse_hist[b] == 0 && p.dense_hist[b] == 0 {
-                continue;
-            }
-            eprintln!(
-                "btran-profile: [{lo:.2},{hi:.2}) {} {}",
-                p.sparse_hist[b], p.dense_hist[b],
-            );
-        }
+        #[cfg(feature = "ftran-profile")]
+        dump_density_profile(
+            "ftran-profile",
+            &self.ftran_profile.borrow(),
+            "K_HYPER_FTRAN",
+            super::K_HYPER_FTRAN,
+        );
     }
 }
 
@@ -1096,6 +1120,8 @@ impl SparseLu {
             btran_density: std::cell::Cell::new(0.0),
             #[cfg(feature = "btran-profile")]
             btran_profile: std::cell::RefCell::new(BtranProfile::default()),
+            #[cfg(feature = "ftran-profile")]
+            ftran_profile: std::cell::RefCell::new(BtranProfile::default()),
             btran_cost_model: std::cell::Cell::new(false),
             exact_retries: 0,
         }
@@ -2536,6 +2562,10 @@ impl Basis for SparseLu {
             self.ftran(&rhs.values, &mut dense_out);
             out.scatter_from_dense(&dense_out);
             Self::observe_density(&self.ftran_density, out.index.len(), m);
+            #[cfg(feature = "ftran-profile")]
+            self.ftran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true, super::K_HYPER_FTRAN);
             return;
         }
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
@@ -2571,6 +2601,10 @@ impl Basis for SparseLu {
         }
         drop(work);
         Self::observe_density(&self.ftran_density, step_support.len(), m);
+        #[cfg(feature = "ftran-profile")]
+        self.ftran_profile
+            .borrow_mut()
+            .record(step_support.len(), m, false, super::K_HYPER_FTRAN);
     }
 
     fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -2618,7 +2652,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "btran-profile")]
             self.btran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true);
+                .record(out.index.len(), m, true, super::K_HYPER_BTRAN);
             return;
         }
         self.sparse_btran_hits.set(self.sparse_btran_hits.get() + 1);
@@ -2656,7 +2690,7 @@ impl Basis for SparseLu {
         #[cfg(feature = "btran-profile")]
         self.btran_profile
             .borrow_mut()
-            .record(step_support.len(), m, false);
+            .record(step_support.len(), m, false, super::K_HYPER_BTRAN);
 
         // #430 STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
         // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify

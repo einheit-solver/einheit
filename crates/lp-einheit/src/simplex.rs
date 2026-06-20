@@ -1038,6 +1038,21 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// per sweep are themselves measurement overhead, so this is gated with the counter and never ships.
     #[cfg(feature = "stats")]
     chuzr_sweep_nanos: u64,
+    /// **#581 τ-tax wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    /// [`dse_form_tau`](Self::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided by the
+    /// solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
+    /// can't give: a dense τ that is a small wall slice is not worth a #430-style reroute even where
+    /// recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
+    #[cfg(feature = "ftran-profile")]
+    tau_ftran_nanos: u64,
+    /// **#581 τ-tax wall attribution — the second DSE leg (feature `ftran-profile`).** Total nanoseconds
+    /// spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
+    /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)) — `ρ = B⁻ᵀe_p` + the exact
+    /// `ρᵀρ`, the other half of the DSE per-pivot τ-tax alongside [`tau_ftran_nanos`](Self::tau_ftran_nanos).
+    /// Breaking the ~2.96× per-pivot factor into its two DSE legs tells us which leg owns the tax (and
+    /// whether either is a hyper-sparse-routable vs genuinely-dense cost). Printed at solve end.
+    #[cfg(feature = "ftran-profile")]
+    validation_btran_nanos: u64,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1302,6 +1317,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             chuzr_sweep_calls: 0,
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: 0,
+            #[cfg(feature = "ftran-profile")]
+            tau_ftran_nanos: 0,
+            #[cfg(feature = "ftran-profile")]
+            validation_btran_nanos: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,
@@ -2638,7 +2657,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
             // DSE: form the DSE column `τ = B⁻¹ρ` (one extra FTRAN — DSE's whole marginal cost over
             // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
+            #[cfg(feature = "ftran-profile")]
+            let tau_t0 = std::time::Instant::now();
             self.dse_form_tau();
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.tau_ftran_nanos += tau_t0.elapsed().as_nanos() as u64;
+            }
 
             // 3. Dual ratio test: the entering q that bounds the dual step. The reduced costs d̄_j
             // it reads are the **maintained** vector (#50) — no per-iteration cost-BTRAN.
@@ -3111,7 +3136,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             }
             let (p, at, delta, pe_overrode) = chosen?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
+            #[cfg(feature = "ftran-profile")]
+            let vbtran_t0 = std::time::Instant::now();
             let exact = self.btran_leaving_row(p);
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.validation_btran_nanos += vbtran_t0.elapsed().as_nanos() as u64;
+            }
             if dse {
                 // #424 per-role density instrumentation (observation only — zero behavior change). The
                 // validation BTRAN's result `ρ=B⁻ᵀe_p` now sits in `rho_buf`; record its support so we can
@@ -4301,6 +4332,16 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
 
     /// Package the structural solution and objective in the model's original sense.
     fn finish(mut self, status: Status) -> Solution {
+        // #581 τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
+        // `stats.wall_secs` for the τ-FTRAN's fraction of wall (the prize-size the density profile can't
+        // give). Printed alongside the `ftran-profile` histogram; compiles out of a default build.
+        #[cfg(feature = "ftran-profile")]
+        eprintln!("ftran-profile: tau_ftran_nanos={}", self.tau_ftran_nanos);
+        #[cfg(feature = "ftran-profile")]
+        eprintln!(
+            "ftran-profile: validation_btran_nanos={}",
+            self.validation_btran_nanos
+        );
         // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
         // dual + steepest (`dse_weight` is empty otherwise), and the final basis. Diagnostics only.
         let dse_weights = if self.dse_weight.is_empty() {
