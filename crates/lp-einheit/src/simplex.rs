@@ -548,6 +548,10 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_calls: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
@@ -1016,6 +1020,24 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
     #[cfg(feature = "stats")]
     validation_btran_sparse_routable: u64,
+    /// **#574 CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
+    /// ([`dual_choose_leaving`](Self::dual_choose_leaving)) ran across the solve. Each call visits every
+    /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`
+    /// is the re-choose storm amplification (≥ 1, since the validated wrapper re-runs the sweep on each
+    /// DSE write-back re-choose). This sizes whether an incremental infeasibility list (HiGHS
+    /// `HEkkDualRHS`) would cut a measurable hard-tier scan — the prerequisite the #515 maps set before
+    /// building that lever. Observation only — never changes the solve; gated behind
+    /// `#[cfg(feature = "stats")]` so the recording compiles out of a default release build (the sweep
+    /// runs every CHUZR under the dual+DSE carry, so a counter on it must not be always-on).
+    #[cfg(feature = "stats")]
+    chuzr_sweep_calls: u64,
+    /// **#574 CHUZR scan-share probe — wall attribution.** Total nanoseconds spent inside the
+    /// `dual_choose_leaving` O(m) sweep loop across the solve (one `Instant` pair per call). Divided by
+    /// the solve wall it is the *fraction of wall* the leaving-row scan consumes — the decisive number
+    /// the #515 maps ask for (is the scan a **material** hard-tier share post-#396?). The two clock reads
+    /// per sweep are themselves measurement overhead, so this is gated with the counter and never ships.
+    #[cfg(feature = "stats")]
+    chuzr_sweep_nanos: u64,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1276,6 +1298,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_calls: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_nanos: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,
@@ -1525,6 +1551,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_calls: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
@@ -1558,6 +1588,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             validation_btran_support_sum: self.validation_btran_support_sum,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: self.validation_btran_sparse_routable,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_calls: self.chuzr_sweep_calls,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_nanos: self.chuzr_sweep_nanos,
             dual_cycle_breaks: self.dual_cycle_breaks,
             bound_flips: self.bound_flips,
             bound_flip_steps: self.bound_flip_steps,
@@ -3063,7 +3097,19 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // free. Only consulted when `dual_dse_smart_refresh` is armed; harmless to maintain otherwise.
         self.dse_max_divergence = 1.0;
         loop {
-            let (p, at, delta, pe_overrode) = self.dual_choose_leaving()?;
+            // #574 scan-share probe: each loop turn runs one full O(m) `dual_choose_leaving` sweep
+            // (the terminal turn that finds no candidate still scans all m rows, so the count + wall
+            // attribution must include it — record before the `?`-exit). Pure measurement: the two clock
+            // reads + the counter compile out of a default release build entirely.
+            #[cfg(feature = "stats")]
+            let chuzr_t0 = std::time::Instant::now();
+            let chosen = self.dual_choose_leaving();
+            #[cfg(feature = "stats")]
+            {
+                self.chuzr_sweep_calls += 1;
+                self.chuzr_sweep_nanos += chuzr_t0.elapsed().as_nanos() as u64;
+            }
+            let (p, at, delta, pe_overrode) = chosen?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
             let exact = self.btran_leaving_row(p);
             if dse {
@@ -4290,6 +4336,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     validation_btran_support_sum: self.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.validation_btran_sparse_routable,
+                    #[cfg(feature = "stats")]
+                    chuzr_sweep_calls: self.chuzr_sweep_calls,
+                    #[cfg(feature = "stats")]
+                    chuzr_sweep_nanos: self.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,
@@ -4324,6 +4374,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     validation_btran_support_sum: self.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.validation_btran_sparse_routable,
+                    #[cfg(feature = "stats")]
+                    chuzr_sweep_calls: self.chuzr_sweep_calls,
+                    #[cfg(feature = "stats")]
+                    chuzr_sweep_nanos: self.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual_cycle_breaks,
                     bound_flips: self.bound_flips,
                     bound_flip_steps: self.bound_flip_steps,

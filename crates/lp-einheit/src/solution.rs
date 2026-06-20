@@ -157,6 +157,19 @@ pub struct Solution {
     /// Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
+    /// **#574 CHUZR scan-share probe** — how many O(m) leaving-row sweeps (`dual_choose_leaving`) ran
+    /// across the solve. Total row-visits are `chuzr_sweep_calls · m`; `chuzr_sweep_calls / iters` is the
+    /// re-choose storm amplification (the scaffold to decide whether HiGHS's incremental infeasibility
+    /// list would cut a measurable hard-tier scan — #515 gap #1). Diagnostics only; gated behind
+    /// `#[cfg(feature = "stats")]` so a default release build compiles the recording out.
+    #[cfg(feature = "stats")]
+    pub chuzr_sweep_calls: u64,
+    /// **#574 CHUZR scan-share probe — wall attribution.** Total nanoseconds spent in the
+    /// `dual_choose_leaving` O(m) sweep across the solve. Divided by the solve wall it is the *fraction of
+    /// wall* the leaving-row scan consumes — the decisive #515 number (is the scan a material hard-tier
+    /// share post-#396?). Diagnostics only; gated behind `#[cfg(feature = "stats")]`.
+    #[cfg(feature = "stats")]
+    pub chuzr_sweep_nanos: u64,
     /// **#343 visited-basis taboo** — how many times the dual loop detected a *live cycle* (a basis
     /// revisited on consecutive iterations) and broke it by tabooing the leaving row + forcing a
     /// refactorize. The deterministic anti-cycling backstop #223 perturbation and #29 EXPAND lack:

@@ -480,6 +480,10 @@ fn main() -> ExitCode {
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
+                #[cfg(feature = "stats")]
+                chuzr_sweep_calls: 0,
+                #[cfg(feature = "stats")]
+                chuzr_sweep_nanos: 0,
                 dual_cycle_breaks: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
@@ -564,6 +568,10 @@ fn main() -> ExitCode {
                 "stats.validation_btran_sparse_routable={}",
                 sol.validation_btran_sparse_routable
             );
+            // #574 CHUZR scan-share: sweeps run = chuzr_sweep_calls; total row-visits = ·m;
+            // re-choose amplification = chuzr_sweep_calls / iters; wall fraction = chuzr_sweep_nanos / wall.
+            println!("stats.chuzr_sweep_calls={}", sol.chuzr_sweep_calls);
+            println!("stats.chuzr_sweep_nanos={}", sol.chuzr_sweep_nanos);
         }
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
