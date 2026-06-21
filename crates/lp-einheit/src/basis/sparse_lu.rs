@@ -847,6 +847,18 @@ pub struct SparseLu {
     /// is the constant-factor overhead a HiGHS-style fused permutation would remove — the #19 prize-size.
     #[cfg(feature = "ftran-profile")]
     scatter_nanos: std::cell::Cell<u64>,
+    /// **#620 every-solve dense-LU component audit (feature `ftran-profile`).** Nanoseconds spent in the
+    /// **triangular-solve arithmetic loops** of the dense `lu_ftran`/`lu_btran`, split into the L-leg
+    /// (forward `L`-solve in FTRAN / forward `Uᵀ`-solve in BTRAN) and the U-leg (back `U`-solve in FTRAN /
+    /// back `Lᵀ`-solve in BTRAN) plus the FT row-eta (`R⁻¹`) application. These are the ~85% structural
+    /// bulk #581 attributed but never split internally — the audit that tells us whether a high-reach
+    /// constant-factor brick lives in the arithmetic vs the (now-spent) permutation/scratch passes.
+    #[cfg(feature = "ftran-profile")]
+    l_leg_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    u_leg_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    ft_eta_nanos: std::cell::Cell<u64>,
     /// **#575 ft_update per-pivot alloc profiling (feature `ftran-profile`).** Total nanoseconds spent in
     /// `ft_update` (the Forrest–Tomlin update, one per non-refactorize pivot) — the denominator for the
     /// alloc share below.
@@ -1016,6 +1028,30 @@ impl Drop for SparseLu {
                      scatter_share={:.4}",
                     scatter as f64 / dense as f64,
                 );
+                // #620 every-solve dense-LU component shares: the arithmetic legs (L-leg + U-leg) vs the
+                // FT-eta application vs the residual scatter, all over the dense-solve wall. The legs are
+                // the ~85% #581 attributed; this splits them to find a high-reach brick (or confirm the
+                // arithmetic is matched-to-HiGHS with no slack and the lane's leverage is elsewhere).
+                let l_leg = self.l_leg_nanos.get();
+                let u_leg = self.u_leg_nanos.get();
+                let ft_eta = self.ft_eta_nanos.get();
+                eprintln!(
+                    "ftran-profile: l_leg_nanos={l_leg} u_leg_nanos={u_leg} ft_eta_nanos={ft_eta} \
+                     l_leg_share={:.4} u_leg_share={:.4} ft_eta_share={:.4}",
+                    l_leg as f64 / dense as f64,
+                    u_leg as f64 / dense as f64,
+                    ft_eta as f64 / dense as f64,
+                );
+                // #620: nnz(L) vs nnz(U) of the final factorization — the discriminator. If the U-leg/L-leg
+                // WALL ratio tracks the nnz(U)/nnz(L) ratio, the U-leg is expensive purely because U is
+                // denser (irreducible arithmetic, matched-to-HiGHS); if the wall ratio far exceeds the nnz
+                // ratio, the U-leg loop has a structural inefficiency (a fusable/reorderable brick).
+                let nnz_l = self.l_cols.total_nnz();
+                let nnz_u = self.u_rows.total_nnz();
+                eprintln!(
+                    "ftran-profile: nnz_l={nnz_l} nnz_u={nnz_u} nnz_u_over_l={:.4}",
+                    nnz_u as f64 / nnz_l.max(1) as f64,
+                );
             }
             // #575: the per-pivot ft_update alloc share — the malloc/free a hoisted spike/gathered
             // buffer would remove (NOT the O(m) zeroing). A tiny share = the #422 "too cheap to cash"
@@ -1177,6 +1213,12 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             scatter_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
+            l_leg_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            u_leg_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            ft_eta_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
             ft_update_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             ft_alloc_nanos: std::cell::Cell::new(0),
@@ -1335,6 +1377,9 @@ impl SparseLu {
         for k in 0..m {
             out[k] = rhs[self.piv_row[k]];
         }
+        // #620: time the L-leg arithmetic loop (the forward elimination).
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
         for k in 0..m {
             let yk = out[k];
             if yk != 0.0 {
@@ -1344,6 +1389,9 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
         // Gather the L output from base (L) step order into U step order: U-step `k` reads the L
         // output of base step `u_perm[k]`. Identity (a no-op) until an FT update permutes the U side.
         if !self.ft_etas.is_empty() {
@@ -1361,6 +1409,8 @@ impl SparseLu {
         // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
         // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
         // (ft-update-design). No-op when there are no FT updates.
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
         for e in 0..self.ft_etas.len() {
             let target = self.ft_etas.target[e] as usize;
             let mut acc = out[target];
@@ -1370,6 +1420,9 @@ impl SparseLu {
             }
             out[target] = acc;
         }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
         // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
         // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
         // (already done this loop), so the moment it is final we can also place it at its original column
@@ -1377,21 +1430,27 @@ impl SparseLu {
         // old two-pass scatter needed only to break the in-place permutation alias; the back-solve still
         // writes `out[k]` step-indexed for later iterations to read. Byte-identical (same arithmetic,
         // same order). One final `copy_from_slice` lands the original-indexed result in the caller's `out`.
+        // #620: time the U-leg arithmetic loop (the back-solve + the #19 fused per-element scatter store).
         #[cfg(feature = "ftran-profile")]
-        let s_t0 = std::time::Instant::now();
+        let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
         for k in (0..m).rev() {
             let mut acc = out[k];
             let (ix, vx) = self.u_rows.row(k);
+            // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
             for (&step, &val) in ix.iter().zip(vx) {
-                if step as usize != k {
-                    acc -= val * out[step as usize];
-                }
+                acc -= val * out[step as usize];
             }
             let xk = acc / self.diag[k];
             out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
             work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
         }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos
+            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
         out[..m].copy_from_slice(&work[..m]);
         #[cfg(feature = "ftran-profile")]
         {
@@ -1422,23 +1481,30 @@ impl SparseLu {
         // Forward Uᵀ s = d: Uᵀ is lower-triangular in step order. Process step k ascending; the
         // diagonal is diag[k], the off-diagonals u_rows[j][k] for j<k feed earlier-solved s[j].
         // We scatter each solved s[k] forward to the rows that reference column-step k.
+        // #620: the BTRAN L-leg is this forward Uᵀ-solve (mirror of FTRAN's L-solve).
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
         for k in 0..m {
             let sk = out[k] / self.diag[k];
             out[k] = sk;
             if sk != 0.0 {
                 // u_rows[k] holds entries (step, val) in U's row k → in Uᵀ these are column k's
                 // entries, contributing to s at later steps `step > k`.
+                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
                 let (ix, vx) = self.u_rows.row(k);
                 for (&step, &val) in ix.iter().zip(vx) {
-                    if step as usize != k {
-                        out[step as usize] -= val * sk;
-                    }
+                    out[step as usize] -= val * sk;
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
         // Apply the Forrest–Tomlin row etas transposed (R⁻ᵀ), between the Uᵀ and Lᵀ solves, in
         // **reverse** order: `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ`, and `R⁻ᵀ` of one row eta scatters its single
         // `target` row back over its `src` columns — `s[src] -= f·s[target]` (ft-update-design).
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
         for e in (0..self.ft_etas.len()).rev() {
             let yt = out[self.ft_etas.target[e] as usize];
             if yt != 0.0 {
@@ -1448,6 +1514,9 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
         // Scatter from U step order back to base (L) step order — the transpose of FTRAN's gather:
         // U-step `k`'s value belongs to base step `u_perm[k]` for the Lᵀ solve. No-op until FT.
         if !self.ft_etas.is_empty() {
@@ -1467,8 +1536,9 @@ impl SparseLu {
         // **#19: fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
         // `out[step>k]` (already done), so place it at its original row index in `work` the moment it's
         // final, dropping the standalone snapshot pass. Byte-identical; one final `copy_from_slice`.
+        // #620: the BTRAN U-leg is this back Lᵀ-solve (mirror of FTRAN's U back-solve) + the fused scatter.
         #[cfg(feature = "ftran-profile")]
-        let s_t0 = std::time::Instant::now();
+        let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
         for k in (0..m).rev() {
             let mut acc = out[k];
@@ -1479,6 +1549,12 @@ impl SparseLu {
             out[k] = acc; // keep step-indexed for the remaining iterations' reads
             work[self.piv_row[k]] = acc; // …and scatter to the original row index, fused
         }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos
+            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
         out[..m].copy_from_slice(&work[..m]);
         #[cfg(feature = "ftran-profile")]
         {
@@ -1525,10 +1601,9 @@ impl SparseLu {
         adj.clear();
         adj.resize_with(m, Vec::new);
         for k in 0..m {
+            // #626: `u_rows[k]` is off-diagonals only → every `s` is a genuine off-diagonal edge `s → k`.
             for &s in self.u_rows.row_idx(k) {
-                if s as usize != k {
-                    adj[s as usize].push(k);
-                }
+                adj[s as usize].push(k);
             }
         }
         drop(adj);
@@ -1653,11 +1728,10 @@ impl SparseLu {
             }
         };
         {
+            // #626: `u_rows[s]` is off-diagonals only → seed all of them (no `step != s` diagonal skip).
             let (ix, vx) = self.u_rows.row(s);
             for (&step, &val) in ix.iter().zip(vx) {
-                if step as usize != s {
-                    seed(&mut acc, &mut acc_support, new_step(step as usize), val);
-                }
+                seed(&mut acc, &mut acc_support, new_step(step as usize), val);
             }
         }
         seed(&mut acc, &mut acc_support, t, spike[s]);
@@ -1672,25 +1746,21 @@ impl SparseLu {
         for (k, &sv) in spike.iter().enumerate().take(t + 1).skip(s + 1) {
             let dest = new_step(k); // = k - 1
             let (ix, vx) = self.u_rows.row(k);
-            let mut diag_k = 0.0;
-            for (&step, &val) in ix.iter().zip(vx) {
-                if step as usize == k {
-                    diag_k = val;
-                }
-            }
+            // #626: the diagonal lives in `diag[k]` (no longer scanned out of `u_rows[k]`).
+            let diag_k = self.diag[k];
             shifted_meta.push((dest, diag_k));
             if acc[dest] != 0.0 && diag_k != 0.0 {
                 let f = acc[dest] / diag_k;
                 if f != 0.0 {
                     mults.push((dest, f));
+                    // #626: `u_rows[k]` is off-diagonals only → no entry relabels to `dest` (the diagonal),
+                    // so the old `c != dest` guard is always true; drop it.
                     for (&step, &val) in ix.iter().zip(vx) {
                         let c = new_step(step as usize);
-                        if c != dest {
-                            if acc[c] == 0.0 {
-                                acc_support.push(c);
-                            }
-                            acc[c] -= f * val;
+                        if acc[c] == 0.0 {
+                            acc_support.push(c);
                         }
+                        acc[c] -= f * val;
                     }
                     // The spike sub-diagonal — the last entry of the shifted row.
                     if sv != 0.0 && t != dest {
@@ -1791,13 +1861,17 @@ impl SparseLu {
         }
         // Write the new bump pivot row (position `t`) from `acc`, in ascending column order, and
         // clear the scratch back to all-zero as we read it.
+        // **#626: the new diagonal `acc[t]` goes to `diag[t]` ONLY — it is EXCLUDED from the stored
+        // `bump_row` (which holds off-diagonals only, the new invariant).** The old form stored it in
+        // both `diag[t]` and `u_rows[t]`, where every consumer skipped the `step == t` entry; dropping it
+        // here is bit-identical. (`acc[t]` is still cleared below so the scratch returns all-zero.)
         self.diag[t] = acc[t];
         acc_support.sort_unstable();
         let mut bump_row: Vec<(usize, f64)> = Vec::with_capacity(acc_support.len());
         for &c in &acc_support {
             let v = acc[c];
             acc[c] = 0.0;
-            if v != 0.0 {
+            if c != t && v != 0.0 {
                 bump_row.push((c, v));
             }
         }
@@ -1816,7 +1890,34 @@ impl SparseLu {
 
         // `u_col_adj` was invalidated before the commit; `l_col_adj` stays valid throughout
         // (`L` is untouched by FT updates).
+        #[cfg(debug_assertions)]
+        self.debug_assert_u_offdiagonal();
         true
+    }
+
+    /// **#626 invariant** — U's diagonal lives only in `diag[]`, so every `u_rows[k]` must be
+    /// strictly off-diagonal and `diag[k]` a usable pivot. Guards a future producer regression at
+    /// the write site (refactorize's `push_row`, the FT bump's `replace_row`), independent of the
+    /// `sparse_equivalence` DenseInverse oracle: the assert catches a *layout* slip at the source,
+    /// the oracle catches *value* drift through the solve. Debug-only — zero release cost.
+    #[cfg(debug_assertions)]
+    fn debug_assert_u_offdiagonal(&self) {
+        if !self.factorized {
+            return;
+        }
+        for k in 0..self.m {
+            for &step in self.u_rows.row_idx(k) {
+                debug_assert_ne!(
+                    step as usize, k,
+                    "#626: u_rows[{k}] still holds its diagonal (step==k) — must live only in diag[]"
+                );
+            }
+            debug_assert!(
+                self.diag[k] != 0.0 && self.diag[k].is_finite(),
+                "#626: diag[{k}]={} not a usable pivot",
+                self.diag[k]
+            );
+        }
     }
 
     /// Depth-first reachability over a step graph whose children of step `k` are given by
@@ -1999,11 +2100,10 @@ impl SparseLu {
         for idx in (0..reach.topo.len()).rev() {
             let k = reach.topo[idx];
             let mut acc = out[k];
+            // #626: `u_rows[k]` is off-diagonals only → branchless.
             let (ix, vx) = self.u_rows.row(k);
             for (&step, &val) in ix.iter().zip(vx) {
-                if step as usize != k {
-                    acc -= val * out[step as usize];
-                }
+                acc -= val * out[step as usize];
             }
             out[k] = acc / self.diag[k];
         }
@@ -2021,11 +2121,10 @@ impl SparseLu {
         // --- Forward Uᵀ s = d: s[k] = d[k]/diag[k], then scatter s[k] to steps>k that reference
         // column-step k (i.e. (step in rows whose u_rows contains k)). The dense loop is
         // out[step] -= val·sk for (step,val) in u_rows[k]; reachable set over edges k→step. ---
+        // #626: `u_rows[k]` is off-diagonals only → every entry is a genuine `k → step` edge / off-diagonal.
         Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
             for &step in self.u_rows.row_idx(k) {
-                if step as usize != k {
-                    push(step as usize);
-                }
+                push(step as usize);
             }
         });
         reach.topo.sort_unstable();
@@ -2036,9 +2135,7 @@ impl SparseLu {
             if sk != 0.0 {
                 let (ix, vx) = self.u_rows.row(k);
                 for (&step, &val) in ix.iter().zip(vx) {
-                    if step as usize != k {
-                        out[step as usize] -= val * sk;
-                    }
+                    out[step as usize] -= val * sk;
                 }
             }
         }
@@ -2376,8 +2473,15 @@ impl SparseLu {
             self.row_step[pr] = step;
             self.col_step[pc] = step;
             self.diag.push(pval);
-            // Stash the raw U row + L col; remap original indices to elimination steps afterward.
-            self.u_rows.push_row(&u_row);
+            // Stash the U row + L col; remap original indices to elimination steps afterward.
+            // **#626: the diagonal pivot `(pc, pval)` lives in `diag[k]` ONLY — it is EXCLUDED from the
+            // stored `u_rows[k]`, which now holds strictly off-diagonal entries.** This makes the U-solve
+            // back-loops branchless (no per-element `step != k` test that loads-then-skips the diagonal).
+            // Every `u_rows` consumer already skipped the diagonal, so excluding it is bit-identical.
+            // (Refactorize is the cold path; the small per-pivot filter alloc is immaterial.)
+            let u_row_offdiag: Vec<(usize, f64)> =
+                u_row.iter().copied().filter(|&(j, _)| j != pc).collect();
+            self.u_rows.push_row(&u_row_offdiag);
             self.l_cols.push_row(&l_col);
             // Park the taken pivot-row buffer back in its (dead) slot so its allocation is
             // reclaimed wholesale when `rows` drops, instead of one free per elimination step.
@@ -2399,6 +2503,8 @@ impl SparseLu {
         // views. O(nnz(L)+nnz(U)) once per refactorize, off the Markowitz hot loop.
         self.build_transpose_adj();
         self.factorized = true;
+        #[cfg(debug_assertions)]
+        self.debug_assert_u_offdiagonal();
         true
     }
 
