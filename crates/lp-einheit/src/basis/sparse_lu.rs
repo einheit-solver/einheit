@@ -847,6 +847,18 @@ pub struct SparseLu {
     /// is the constant-factor overhead a HiGHS-style fused permutation would remove — the #19 prize-size.
     #[cfg(feature = "ftran-profile")]
     scatter_nanos: std::cell::Cell<u64>,
+    /// **#575 ft_update per-pivot alloc profiling (feature `ftran-profile`).** Total nanoseconds spent in
+    /// `ft_update` (the Forrest–Tomlin update, one per non-refactorize pivot) — the denominator for the
+    /// alloc share below.
+    #[cfg(feature = "ftran-profile")]
+    ft_update_nanos: std::cell::Cell<u64>,
+    /// **#575** total nanoseconds spent **allocating** the per-pivot `ft_update` scratch — the
+    /// `vec![0.0; m]` spike (and the conditional `gathered` Vec when an FT eta chain is active). This is
+    /// exactly the malloc/free a hoisted clear-and-reuse buffer would remove (NOT the O(m) zeroing, which
+    /// happens either way). `ft_alloc_nanos / ft_update_nanos` sizes whether the #575 hoist could cash —
+    /// the [[sparse-solve-scratch-bufs-422|#422]] "allocs too cheap to cash" question, measured.
+    #[cfg(feature = "ftran-profile")]
+    ft_alloc_nanos: std::cell::Cell<u64>,
 
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
@@ -1005,6 +1017,18 @@ impl Drop for SparseLu {
                     scatter as f64 / dense as f64,
                 );
             }
+            // #575: the per-pivot ft_update alloc share — the malloc/free a hoisted spike/gathered
+            // buffer would remove (NOT the O(m) zeroing). A tiny share = the #422 "too cheap to cash"
+            // regime confirmed; a large share = the hoist could cash.
+            let ft_upd = self.ft_update_nanos.get();
+            let ft_alloc = self.ft_alloc_nanos.get();
+            if ft_upd > 0 {
+                eprintln!(
+                    "ftran-profile: ft_update_nanos={ft_upd} ft_alloc_nanos={ft_alloc} \
+                     ft_alloc_share={:.4}",
+                    ft_alloc as f64 / ft_upd as f64,
+                );
+            }
         }
     }
 }
@@ -1152,6 +1176,10 @@ impl SparseLu {
             dense_solve_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             scatter_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            ft_update_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            ft_alloc_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
             exact_retries: 0,
         }
@@ -1523,7 +1551,13 @@ impl SparseLu {
 
         // --- spike₀ = L⁻¹ P a_q : forward-solve the base L against the raw entering column, in
         //     step space. (P maps original row → step via `row_step`.) ---
+        // #575: time just the malloc of the per-pivot spike (the alloc a hoisted buffer would remove).
+        #[cfg(feature = "ftran-profile")]
+        let a_t0 = std::time::Instant::now();
         let mut spike = vec![0.0; m];
+        #[cfg(feature = "ftran-profile")]
+        self.ft_alloc_nanos
+            .set(self.ft_alloc_nanos.get() + a_t0.elapsed().as_nanos() as u64);
         for &(row, v) in entering_col {
             spike[self.row_step[row]] = v;
         }
@@ -1539,7 +1573,15 @@ impl SparseLu {
         // Gather from base (L) step order into U step order (`u_perm`), the same reconciliation the
         // solves do between L and U. No-op when `u_perm` is identity (no prior FT update).
         if !self.ft_etas.is_empty() {
+            // #575: the `gathered` Vec is the second per-pivot alloc (FT-active only). Time the alloc;
+            // the `.map().collect()` also does the O(m) gather work, which a hoist would NOT remove, but
+            // here we attribute the whole thing to alloc as an upper bound (it is tiny either way).
+            #[cfg(feature = "ftran-profile")]
+            let g_t0 = std::time::Instant::now();
             let gathered: Vec<f64> = self.u_perm.iter().map(|&p| spike[p]).collect();
+            #[cfg(feature = "ftran-profile")]
+            self.ft_alloc_nanos
+                .set(self.ft_alloc_nanos.get() + g_t0.elapsed().as_nanos() as u64);
             spike = gathered;
         }
         // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
@@ -2774,7 +2816,15 @@ impl Basis for SparseLu {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
         }
-        self.ft_update(leaving, entering_col)
+        // #575: time the whole `ft_update` (one per non-refactorize pivot) — the denominator for the
+        // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let ok = self.ft_update(leaving, entering_col);
+        #[cfg(feature = "ftran-profile")]
+        self.ft_update_nanos
+            .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        ok
     }
 
     fn needs_refactorize(&self) -> bool {
