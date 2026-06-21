@@ -847,6 +847,19 @@ pub struct SparseLu {
     /// is the constant-factor overhead a HiGHS-style fused permutation would remove — the #19 prize-size.
     #[cfg(feature = "ftran-profile")]
     scatter_nanos: std::cell::Cell<u64>,
+    /// **#641 final-copy isolation (feature `ftran-profile`).** Of `scatter_nanos`, the portion spent in
+    /// the **every-solve** final `copy_from_slice(work → out)` only (excludes the eta-active `u_perm`
+    /// gather round-trip, which `scatter_nanos` also sums). Disambiguates a genuinely misleading
+    /// conflated metric: it proved the every-solve copy is only 1.2-2.2% of dense wall (too cheap, #422)
+    /// and the bulk of `scatter_nanos` is the eta-active-only gather (#594 banked-wash territory).
+    #[cfg(feature = "ftran-profile")]
+    final_copy_nanos: std::cell::Cell<u64>,
+    /// **#641 seed-gather isolation (feature `ftran-profile`).** The every-solve permutation seed
+    /// `out[k] = rhs[piv_row[k]]` (FTRAN) / `rhs[piv_col[k]]` (BTRAN) at the top of each dense solve —
+    /// a random-read gather firing both legs regardless of FT state. The highest-reach un-mined
+    /// every-solve component (7-12% of dense wall); a bit-identical gather→scatter flip washed (#643).
+    #[cfg(feature = "ftran-profile")]
+    seed_nanos: std::cell::Cell<u64>,
     /// **#620 every-solve dense-LU component audit (feature `ftran-profile`).** Nanoseconds spent in the
     /// **triangular-solve arithmetic loops** of the dense `lu_ftran`/`lu_btran`, split into the L-leg
     /// (forward `L`-solve in FTRAN / forward `Uᵀ`-solve in BTRAN) and the U-leg (back `U`-solve in FTRAN /
@@ -1022,11 +1035,18 @@ impl Drop for SparseLu {
         {
             let dense = self.dense_solve_nanos.get();
             let scatter = self.scatter_nanos.get();
+            let final_copy = self.final_copy_nanos.get();
+            let seed = self.seed_nanos.get();
             if dense > 0 {
+                // #641: split the conflated `scatter_nanos` into the every-solve final copy vs the
+                // eta-active gather, and size the every-solve permutation seed separately.
                 eprintln!(
                     "ftran-profile: dense_solve_nanos={dense} scatter_nanos={scatter} \
-                     scatter_share={:.4}",
+                     final_copy_nanos={final_copy} seed_nanos={seed} scatter_share={:.4} \
+                     final_copy_share={:.4} seed_share={:.4}",
                     scatter as f64 / dense as f64,
+                    final_copy as f64 / dense as f64,
+                    seed as f64 / dense as f64,
                 );
                 // #620 every-solve dense-LU component shares: the arithmetic legs (L-leg + U-leg) vs the
                 // FT-eta application vs the residual scatter, all over the dense-solve wall. The legs are
@@ -1213,6 +1233,10 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             scatter_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
+            final_copy_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            seed_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
             l_leg_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             u_leg_nanos: std::cell::Cell::new(0),
@@ -1374,9 +1398,15 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         // Forward solve L y = P·rhs, in elimination order. y lives in `out` indexed by step.
+        // #641: time the every-solve permutation seed (a random-read gather over `rhs`).
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
         for k in 0..m {
             out[k] = rhs[self.piv_row[k]];
         }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         // #620: time the L-leg arithmetic loop (the forward elimination).
         #[cfg(feature = "ftran-profile")]
         let l_t0 = std::time::Instant::now();
@@ -1455,8 +1485,9 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         {
             drop(work);
-            self.scatter_nanos
-                .set(self.scatter_nanos.get() + s_t0.elapsed().as_nanos() as u64);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
             self.dense_solve_nanos
                 .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
         }
@@ -1475,9 +1506,15 @@ impl SparseLu {
         let solve_t0 = std::time::Instant::now();
         // (L U)ᵀ = Uᵀ Lᵀ. Solve Uᵀ s = Qᵀ·rhs (forward), then Lᵀ w = s (back).
         // s lives in `out` indexed by step.
+        // #641: time the every-solve permutation seed (mirror of `lu_ftran`).
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
         for k in 0..m {
             out[k] = rhs[self.piv_col[k]];
         }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         // Forward Uᵀ s = d: Uᵀ is lower-triangular in step order. Process step k ascending; the
         // diagonal is diag[k], the off-diagonals u_rows[j][k] for j<k feed earlier-solved s[j].
         // We scatter each solved s[k] forward to the rows that reference column-step k.
@@ -1559,8 +1596,9 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         {
             drop(work);
-            self.scatter_nanos
-                .set(self.scatter_nanos.get() + s_t0.elapsed().as_nanos() as u64);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
             self.dense_solve_nanos
                 .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
         }
