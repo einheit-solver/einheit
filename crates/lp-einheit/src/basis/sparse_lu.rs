@@ -3009,3 +3009,247 @@ mod btran_cost_model_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod uleg_diagonal_layout_tests {
+    //! **#626 — the separated-diagonal U-leg layout invariant guard (the in-crate structural net).**
+    //!
+    //! #626 makes the dense + sparse U-solve back-loops **branchless** by storing U's diagonal pivot
+    //! **separately** from the off-diagonal entries: `diag[k]` holds the pivot at step `k`, and
+    //! `u_rows[k]` is the **strictly off-diagonal** part of U's row `k` (no `step == k` entry). The
+    //! loops then drop the per-element `if step != k` test that previously loaded-then-skipped the
+    //! diagonal every row of every solve (perf #620: the U-leg is 3–4× the L-leg despite ≤ nnz —
+    //! structural, not arithmetic).
+    //!
+    //! The change is **bit-identical** because the diagonal lived **redundantly** in both `diag[k]`
+    //! and `u_rows[k]` before, and every consumer already skipped the `u_rows` copy. Removing it from
+    //! `u_rows` therefore changes no arithmetic — *provided* the invariant actually holds at the
+    //! layout level. The producers (refactorize `push_row`, `ft_update`'s bump `replace_row`) and the
+    //! one consumer that read the diagonal back **out** of `u_rows` (`ft_update`'s diag recovery) all
+    //! had to change together; a slip in any one is a **silent corruption** an end-to-end same-optimum
+    //! test cannot see — the result is still a valid basis solve, just on a path the optimum hides
+    //! (REQ-CORRECT-05).
+    //!
+    //! **Why this can't be an integration test.** The invariant is about the *intermediate storage
+    //! layout* of the private `u_rows` / `diag` fields, not the solve output. The companion
+    //! integration guard (`tests/uleg_diagonal_structure.rs`) cross-checks the **values** the dense
+    //! U-leg produces against a `DenseInverse` oracle through a non-identity FT chain; this in-crate
+    //! module is the **structural** net that observes the layout directly — the producers really do
+    //! exclude the diagonal, after a refactorize **and** after every FT update over the bump range.
+    //!
+    //! **Mutation-validated** (the trust gate): re-introducing the diagonal into the stored row in
+    //! either producer — `refactorize` pushing the full `u_row` (not `u_row_offdiag`), or `ft_update`'s
+    //! `bump_row` keeping the `c == t` diagonal entry — turns these RED. (See the test docstrings for
+    //! the exact mutation each one catches.)
+
+    use super::{Basis, BasisColumns, SparseLu, ZERO_PIVOT};
+
+    /// Deterministic LCG — the same generator the `sparse_equivalence` / `lu_fused_scatter_direction`
+    /// harnesses use, so fixtures are reproducible run to run (REQ-CORRECT-05: we assert on the
+    /// structural invariant, never on a particular nondeterministic path).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0
+        }
+        fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+            let u = (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+            lo + u * (hi - lo)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n
+        }
+    }
+
+    /// A column-major dense `m×m` basis that also serves as the [`BasisColumns`] view, so the LU and
+    /// the oracle refactorize from identical data.
+    struct DenseBasis {
+        m: usize,
+        a: Vec<f64>, // a[j*m + i] = B[i][j]
+    }
+    impl DenseBasis {
+        fn zeros(m: usize) -> Self {
+            Self {
+                m,
+                a: vec![0.0; m * m],
+            }
+        }
+        fn set(&mut self, i: usize, j: usize, v: f64) {
+            self.a[j * self.m + i] = v;
+        }
+    }
+    impl BasisColumns for DenseBasis {
+        fn len(&self) -> usize {
+            self.m
+        }
+        fn column(&self, i: usize, f: &mut dyn FnMut(usize, f64)) {
+            for r in 0..self.m {
+                let v = self.a[i * self.m + r];
+                if v != 0.0 {
+                    f(r, v);
+                }
+            }
+        }
+    }
+
+    /// A well-conditioned random basis: unit diagonal + a few small off-diagonal entries per column.
+    /// Diagonal-dominant so it (and its FT updates) stay nonsingular and U has genuine off-diagonal
+    /// fill (otherwise `u_rows[k]` would be empty and the invariant trivially holds — vacuous).
+    fn random_basis(rng: &mut Rng, m: usize) -> DenseBasis {
+        let mut b = DenseBasis::zeros(m);
+        for j in 0..m {
+            b.set(j, j, 1.0);
+            let extra = rng.below(4) as usize;
+            for _ in 0..extra {
+                let i = rng.below(m as u64) as usize;
+                if i != j {
+                    b.set(i, j, rng.uniform(-0.3, 0.3));
+                }
+            }
+        }
+        b
+    }
+
+    /// Replace column `leaving` of the tracked dense basis with `q` — keeps the dense reference equal
+    /// to the basis `B'` the factorization now represents after an FT update.
+    fn replace_column(bp: &mut DenseBasis, leaving: usize, q: &[f64]) {
+        for (i, &v) in q.iter().enumerate() {
+            bp.set(i, leaving, v);
+        }
+    }
+
+    /// **The invariant.** For every elimination step `k`:
+    ///  - `u_rows[k]` is **strictly off-diagonal** — it contains no entry at column-step `k`; and
+    ///  - `diag[k]` holds the pivot, which must be **usable** (`|diag[k]| > ZERO_PIVOT`).
+    ///
+    /// Returns the total off-diagonal nnz observed, so the caller can assert non-vacuity (the
+    /// invariant is meaningless if U has no off-diagonal entries to keep separate from the diagonal).
+    #[track_caller]
+    fn assert_offdiag_invariant(lu: &SparseLu, what: &str) -> usize {
+        let m = lu.m;
+        assert_eq!(lu.diag.len(), m, "{what}: diag length must equal m");
+        // `u_rows` is descriptor-indexed by step; `len` carries one entry per step after a build.
+        assert_eq!(
+            lu.u_rows.len.len(),
+            m,
+            "{what}: u_rows must hold one row per elimination step"
+        );
+        let mut offdiag_nnz = 0usize;
+        for k in 0..m {
+            let pivot = lu.diag[k];
+            assert!(
+                pivot.abs() > ZERO_PIVOT,
+                "{what}: diag[{k}] = {pivot:e} is not a usable pivot — the diagonal must live in \
+                 diag[], nonzero (a zero here means the pivot was lost, not just moved out of u_rows)"
+            );
+            let (ix, vx) = lu.u_rows.row(k);
+            for (&step, &val) in ix.iter().zip(vx) {
+                assert_ne!(
+                    step as usize, k,
+                    "{what}: u_rows[{k}] contains its own diagonal entry (step == {k}, val = {val:e}) \
+                     — #626 requires u_rows to be STRICTLY OFF-DIAGONAL. The diagonal must live in \
+                     diag[{k}] ONLY. A producer (refactorize push_row / ft_update bump replace_row) \
+                     left the pivot in the stored row; the branchless U-solve loops then double-count \
+                     it (no `step != k` skip), a silent valid-but-wrong solve the optimum hides \
+                     (REQ-CORRECT-05)."
+                );
+                offdiag_nnz += 1;
+            }
+        }
+        offdiag_nnz
+    }
+
+    /// **#626 layout invariant — fresh refactorize.** Over many random well-conditioned bases, the
+    /// freshly built factorization must store U's diagonal in `diag[]` only: `u_rows[k]` is strictly
+    /// off-diagonal and `diag[k]` is a usable pivot. Catches a `refactorize` that pushes the full
+    /// `u_row` (diagonal included) into `u_rows` instead of `u_row_offdiag`.
+    ///
+    /// Mutation-validate: in `refactorize`, swap `self.u_rows.push_row(&u_row_offdiag)` back to
+    /// `self.u_rows.push_row(&u_row)` → RED on the first basis with off-diagonal fill.
+    #[test]
+    fn refactorize_stores_diagonal_separately() {
+        let mut rng = Rng(0x_0626_5EAF_0DEC_2026u64);
+        let mut total_offdiag = 0usize;
+        for _ in 0..200u32 {
+            let m = 12 + rng.below(28) as usize;
+            let bp = random_basis(&mut rng, m);
+            let mut lu = SparseLu::new(m);
+            assert!(
+                lu.refactorize(&bp),
+                "random diagonal-dominant basis must factor"
+            );
+            total_offdiag += assert_offdiag_invariant(&lu, "after refactorize");
+        }
+        assert!(
+            total_offdiag > 0,
+            "no off-diagonal U entry was ever observed — the invariant held only vacuously; the \
+             fixtures must produce genuine U fill for the diagonal-exclusion to mean anything"
+        );
+    }
+
+    /// **#626 layout invariant — held through an FT chain.** The invariant must survive Forrest–Tomlin
+    /// updates: `ft_update`'s bump `replace_row` must write the new bump pivot row **off-diagonal only**
+    /// (the diagonal `acc[t]` → `diag[t]`), and the relabelled descriptors over the bump range must not
+    /// reintroduce a `step == k` entry. We assert the invariant after **every** update (not just at the
+    /// end) so a single bump that violates it is caught at the exact step it happens.
+    ///
+    /// Mutation-validate: in `ft_update`, change the `bump_row` filter `if c != t && v != 0.0` back to
+    /// `if v != 0.0` (keep the diagonal entry `c == t`) → RED at the first FT update that takes.
+    #[test]
+    fn ft_chain_preserves_diagonal_separation() {
+        let mut rng = Rng(0x_0626_F7E7_AC7A_2026u64);
+        let mut total_etas = 0usize;
+        let mut total_offdiag = 0usize;
+        for _ in 0..120u32 {
+            let m = 16 + rng.below(28) as usize;
+            let mut bp = random_basis(&mut rng, m);
+            let mut lu = SparseLu::new(m);
+            assert!(
+                lu.refactorize(&bp),
+                "random diagonal-dominant basis must factor"
+            );
+            assert_offdiag_invariant(&lu, "before any FT update");
+
+            // Apply updates one at a time, asserting the invariant after each so a violating bump is
+            // pinned to its step (asserting only at the end would let a transient slip self-cancel).
+            let chain = 3 + rng.below(6) as usize;
+            let mut applied = 0;
+            for _ in 0..chain {
+                let q: Vec<f64> = (0..m).map(|_| rng.uniform(-1.0, 1.0)).collect();
+                let mut d = vec![0.0; m];
+                lu.ftran(&q, &mut d);
+                let leaving = rng.below(m as u64) as usize;
+                if d[leaving].abs() <= 1e-3 {
+                    continue;
+                }
+                let q_sparse: Vec<(usize, f64)> = q
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &v)| v != 0.0)
+                    .map(|(i, &v)| (i, v))
+                    .collect();
+                if lu.update(leaving, &d, &q_sparse) {
+                    replace_column(&mut bp, leaving, &q);
+                    applied += 1;
+                    total_offdiag +=
+                        assert_offdiag_invariant(&lu, "after an FT update (bump replace_row)");
+                }
+            }
+            total_etas += applied;
+        }
+        assert!(
+            total_etas > 0,
+            "no FT update ever took — the bump producer (ft_update replace_row) and the diag-recovery \
+             consumer were never exercised; the FT-chain arm of the invariant would be vacuous"
+        );
+        assert!(
+            total_offdiag > 0,
+            "FT updates took but left no off-diagonal U fill to inspect — the invariant held only \
+             vacuously through the chain"
+        );
+    }
+}
