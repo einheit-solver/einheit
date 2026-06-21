@@ -461,6 +461,12 @@ impl Default for Options {
         // the win was measured at; a future psi sweep (#11, deferred) may pin a less-aggressive band that
         // claws back the hard-tier regressions. Reverting `dual_positive_edge` to `false` reverts to the
         // #16 carry (the [[carry-identity guard]] catches a silent revert).
+        //
+        // **#140/#582 BFRT (bound-flip long-step ratio test) is now ARMED in the carry.** A verified
+        // ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9 Optimal) on top of the PE+dense-LU
+        // carry; greenbea the sole regressor (1.22×) but rock-steady. Shipped UNGATED — the
+        // boxed-fraction auto-gate was falsified by measurement (BFRT wins biggest on 0%-boxed
+        // czprob/degen3/25fv47). See the `bound_flip_ratio` field below; the carry guard pins it on.
         Self {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
@@ -471,7 +477,12 @@ impl Default for Options {
             dual_phase1: DualPhase1::BoundFlip,
             dual_perturb: false,
             dual_bland_iters: None,
-            bound_flip_ratio: false,
+            // #140/#582 BFRT (long-step bound-flipping dual ratio test) is part of the carry since the
+            // #582 promotion: a verified ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9
+            // Optimal) on top of the PE+dense-LU-fuse carry. greenbea is the sole regressor (1.22×) but
+            // rock-steady; it cannot turn BFRT off where it wins biggest (the falsified boxed-fraction
+            // auto-gate). The [[carry-identity guard]] catches a silent revert to `false`.
+            bound_flip_ratio: true,
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,

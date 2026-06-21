@@ -352,8 +352,19 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
     for &(name, opt) in ANTICYCLING_TIER {
         let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
 
+        // BFRT is pinned OFF on both arms: this gate isolates the #185 dual BLAND anti-cycling
+        // mechanism, and the #582-default BFRT long step changes the pivot path the forced-vs-natural
+        // iteration comparison below is built around (it can absorb the extra lowest-index Bland pivots,
+        // collapsing `forced.iters > natural.iters` — drift-trap-16). Pinning it false keeps the test
+        // faithful to what it guards; BFRT correctness has its own gate (`bfrt_boxed_gate.rs`).
         // Baseline: the natural dual path (production Bland trigger, effectively never fires here).
-        let natural = dual_solve(&lp, &Options::default());
+        let natural = dual_solve(
+            &lp,
+            &Options {
+                bound_flip_ratio: false,
+                ..Options::default()
+            },
+        );
         assert_eq!(
             natural.status,
             Status::Optimal,
@@ -365,6 +376,7 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
             &lp,
             &Options {
                 dual_bland_iters: Some(2),
+                bound_flip_ratio: false,
                 ..Options::default()
             },
         );

@@ -192,6 +192,11 @@ fn main() -> ExitCode {
             }
             "--dual-perturb" => dual_perturb = true,
             "--bound-flip-ratio" => bound_flip_ratio = true, // #140 BFRT long step
+            // #582 off-switch: BFRT is ON by the compiled default since the #582 promotion, so the
+            // explicit `--bound-flip-ratio` above is a no-op for the carry. `--no-bound-flip-ratio`
+            // turns it OFF — the A-baseline (pre-BFRT carry) arm a composition ABBA needs against the
+            // new default (without it, a no-flag binary IS the BFRT carry → default-flip-drift-trap-16).
+            "--no-bound-flip-ratio" => bound_flip_ratio = false,
             "--dual-pivot-growth" => {
                 // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {

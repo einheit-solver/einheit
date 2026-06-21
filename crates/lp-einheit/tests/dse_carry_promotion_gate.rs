@@ -130,6 +130,17 @@ fn carry_default_is_the_dual_dse_arm() {
          0.855× broad-9 win was measured at) — a drift here silently changes the carry's pricing \
          aggressiveness off the verified config (#562; psi sweep #11 is a deferred follow-up, not this)",
     );
+    // #140/#582 promotion: the BFRT long-step bound-flipping dual ratio test is now part of the carry
+    // identity (verified ~5.9% broad-9 wall win, within-run B/A SGM 0.9415, all-9 Optimal). Shipped
+    // UNGATED — the boxed-fraction auto-gate was falsified by measurement (BFRT wins biggest on 0%-boxed
+    // instances). A silent un-arming (revert to false) must fail the carry-identity stamp here, the same
+    // drift-trap discipline as the PE assertion above.
+    assert!(
+        d.bound_flip_ratio,
+        "the carry must keep #140 BFRT (bound-flip long-step ratio test) ON by default since the #582 \
+         promotion — a revert to false silently drops a verified ~5.9% wall win from the shipped solve \
+         (default-flip-drift-trap-16)",
+    );
 }
 
 // --- Fast tier: runs in the default `cargo test`. ---
