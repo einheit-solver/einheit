@@ -1041,9 +1041,72 @@ fn dump_density_profile(tag: &str, p: &BtranProfile, kname: &str, k: f64) {
     }
 }
 
-#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
+#[cfg(any(
+    feature = "btran-profile",
+    feature = "ftran-profile",
+    feature = "ustruct-probe"
+))]
 impl Drop for SparseLu {
     fn drop(&mut self) {
+        // #669: the FINAL U-factor (and L-factor) row-length distribution — the structural metric that
+        // decides whether a loop-shape / constant-factor U-leg lever can bite. `u_rows[k]` is U's row k
+        // off-diagonals (post-#626), so its length is the count of FMAs the U-back-solve does per step.
+        // Hyper-sparse 1-4-entry rows = a serial-reduction chain too short to be worth restructuring
+        // (#457/#663 NO-GO); a long-row tail = real chain to break. Walks the stores once at solve end
+        // (never the hot path); compiles out of the default build.
+        #[cfg(feature = "ustruct-probe")]
+        if self.factorized {
+            let m = self.m;
+            // Histogram buckets by row length: 0, 1, 2, 3, 4, 5-8, 9-16, 17-32, 33-64, 65+.
+            const EDGES: [usize; 9] = [0, 1, 2, 3, 4, 8, 16, 32, 64];
+            let bucket = |len: usize| -> usize {
+                match len {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    4 => 4,
+                    5..=8 => 5,
+                    9..=16 => 6,
+                    17..=32 => 7,
+                    33..=64 => 8,
+                    _ => 9,
+                }
+            };
+            let dump = |label: &str, len_of: &dyn Fn(usize) -> usize| {
+                let mut hist = [0usize; 10];
+                let mut total = 0usize;
+                let mut max_len = 0usize;
+                for k in 0..m {
+                    let len = len_of(k);
+                    hist[bucket(len)] += 1;
+                    total += len;
+                    max_len = max_len.max(len);
+                }
+                let mean = total as f64 / m.max(1) as f64;
+                // Render: m, nnz, mean, max, then each bucket count. Edges echo for parsing.
+                eprintln!(
+                    "ustruct-probe: leg={label} m={m} nnz={total} mean_rowlen={mean:.4} \
+                     max_rowlen={max_len} hist_edges=[0,1,2,3,4,5-8,9-16,17-32,33-64,65+] \
+                     hist=[{},{},{},{},{},{},{},{},{},{}]",
+                    hist[0],
+                    hist[1],
+                    hist[2],
+                    hist[3],
+                    hist[4],
+                    hist[5],
+                    hist[6],
+                    hist[7],
+                    hist[8],
+                    hist[9],
+                );
+                let _ = EDGES; // edges documented in the printed label
+            };
+            // U: row k off-diagonal count (the FMA count of the U-back-solve at step k).
+            dump("U", &|k| self.u_rows.row_idx(k).len());
+            // L: column k entry count (the L-leg's per-step work; the forward-solve mirror).
+            dump("L", &|k| self.l_cols.row_idx(k).len());
+        }
         #[cfg(feature = "btran-profile")]
         dump_density_profile(
             "btran-profile",

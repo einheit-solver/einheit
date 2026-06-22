@@ -31,6 +31,13 @@ ftran-profile = []
 # the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
 # `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
 stats = []
+# Measurement-only (#669): at solve end, dump the FINAL U-factor row-length distribution (a histogram
+# of `nnz(U[k,:])` over all steps k) + the L-factor mirror to stderr — the structural metric that
+# decides whether a loop-shape / constant-factor U-leg lever can bite (long U-rows = serial-reduction
+# chain to break; hyper-sparse 1-4-entry rows = nothing to break, the #457/#663 NO-GO regime). Walks
+# the private `u_rows` / `l_cols` once in `Drop`, never on the hot path; the default release build is
+# byte-for-byte unaffected (the scan compiles out entirely, like `ftran-profile`).
+ustruct-probe = []
 
 [lints]
 workspace = true
