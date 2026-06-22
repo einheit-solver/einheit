@@ -96,6 +96,7 @@ fn main() -> ExitCode {
     let mut dual_phase1 = defaults.dual_phase1;
     let mut dual_perturb = defaults.dual_perturb;
     let mut bound_flip_ratio = defaults.bound_flip_ratio;
+    let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
@@ -197,6 +198,10 @@ fn main() -> ExitCode {
             // turns it OFF — the A-baseline (pre-BFRT carry) arm a composition ABBA needs against the
             // new default (without it, a no-flag binary IS the BFRT carry → default-flip-drift-trap-16).
             "--no-bound-flip-ratio" => bound_flip_ratio = false,
+            // #663 column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
+            // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
+            "--u-back-colscatter" => u_back_colscatter = true,
+            "--no-u-back-colscatter" => u_back_colscatter = false,
             "--dual-pivot-growth" => {
                 // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
@@ -411,6 +416,7 @@ fn main() -> ExitCode {
         dual_phase1,
         dual_perturb,
         bound_flip_ratio,
+        u_back_colscatter,
         dual_pivot_growth,
         dual_dse_recompute_interval,
         dual_dse_smart_refresh,

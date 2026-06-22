@@ -293,6 +293,14 @@ pub trait Basis {
     fn base_lu_nnz(&self) -> usize {
         0
     }
+
+    /// **#663** Opt into the column-scatter dense FTRAN U-back-solve (HiGHS `ftranU` shape) instead of
+    /// the shipped row dot-product. Default no-op (only [`SparseLu`] has the two forms); the driver
+    /// calls it once from [`Options`](crate::simplex::Options) at construction. NOT bit-identical when
+    /// on (reassociates the FP sum → can flip a ratio-test tie — math-gated, oracle-gated).
+    fn set_u_back_colscatter(&mut self, on: bool) {
+        let _ = on;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -738,6 +738,26 @@ pub struct SparseLu {
     u_col_adj: std::cell::RefCell<Vec<Vec<usize>>>,
     /// Whether `u_col_adj` matches the current (possibly FT-rewritten) `U` (#164).
     u_col_adj_valid: std::cell::Cell<bool>,
+    /// **#663 column-scatter U-back-solve.** The column-wise VALUE store of U's off-diagonals — the
+    /// transpose of `u_rows`. `u_cols[k]` holds `(row, U[row, k])` for the rows `row < k` that
+    /// reference column-step `k` (exactly the `u_col_adj[k]` set, but with values). The shipped FTRAN
+    /// U-back-solve is a row dot-product over `u_rows`; the opt-in column-scatter form
+    /// (`u_back_colscatter`) processes columns descending and scatters each solved `x_k` to the rows
+    /// `row < k` via this store — HiGHS's `ftranU` shape, which pipelines (independent stores) instead
+    /// of fighting the dot-product's serial reduction chain (#657 spike: 2.2–3.9× the dot-product).
+    /// Kept current **lazily** like `u_col_adj` (transpose of the authoritative `u_rows`, so rebuilding
+    /// is always correct): `u_cols_valid` tracks freshness; `ft_update` invalidates it, the dense
+    /// FTRAN U-solve rebuilds on demand. Only built/read when the opt-in is on. Behind a `RefCell` so
+    /// the `&self` solve can rebuild.
+    u_cols: std::cell::RefCell<FlatRows>,
+    /// Whether `u_cols` matches the current (possibly FT-rewritten) `U` (#663).
+    u_cols_valid: std::cell::Cell<bool>,
+    /// **#663** opt-in: run the dense FTRAN U-back-solve as a column-scatter over `u_cols` instead of
+    /// the shipped row dot-product over `u_rows`. Default `false` (the shipped path is byte-for-byte
+    /// unchanged). NOT bit-identical when on (the column-major accumulation reassociates the sum →
+    /// ≤1ulp/step, can flip a ratio-test tie — math-gated, oracle-gated, broad-9 ABBA). Set from
+    /// `Options::u_back_colscatter` at construction.
+    u_back_colscatter: bool,
     /// `l_col_adj[s]` = the steps `k` with `s ∈ l_cols[k]` — L's column view (Lᵀ super-diagonal), the
     /// BTRAN Lᵀ-back-solve reachability graph (`s → k`).
     l_col_adj: Vec<Vec<usize>>,
@@ -870,30 +890,15 @@ pub struct SparseLu {
     l_leg_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     u_leg_nanos: std::cell::Cell<u64>,
-    /// **#657 spike — column-scatter U-back-solve isolation probe (feature `uleg-scatter-probe`).**
-    /// Of the FTRAN dense U-back-solve, the nanoseconds the SAME arithmetic costs when re-shaped from
-    /// the row dot-product (`acc = out[k] - Σ val·out[step]; out[k] = acc/diag[k]`, a serial reduction
-    /// chain on `acc`) into HiGHS's column-elimination scatter order (`xk = out[k]/diag[k]; out[i] -=
-    /// U[i,k]·xk` for rows `i<k`, independent stores). Times ONLY the scatter loop — the transpose
-    /// build that feeds it is excluded — to size the achievable per-nnz ceiling of the scatter shape
-    /// against the shipped dot-product (`u_leg_nanos`). Probe-only: NOT bit-identical (reassociated
-    /// sum), runs ALONGSIDE the shipped loop (the shipped result is still authoritative). The #657
-    /// go/no-go number.
-    #[cfg(feature = "uleg-scatter-probe")]
-    uleg_scatter_nanos: std::cell::Cell<u64>,
-    /// **#657 spike** — the probe's column-store of U's off-diagonals, rebuilt from `u_rows` each
-    /// dense FTRAN solve (the transpose). `(idx, val)` per column-step, addressed by `(off, len)`.
-    /// Probe scratch only; the build is excluded from `uleg_scatter_nanos`.
-    #[cfg(feature = "uleg-scatter-probe")]
-    uleg_probe_store: std::cell::RefCell<FlatRows>,
-    /// **#657 spike** — probe output buffer for the re-shaped solve (so it never clobbers the shipped
-    /// `out`). Length `m`, reused.
-    #[cfg(feature = "uleg-scatter-probe")]
-    uleg_probe_out: std::cell::RefCell<Vec<f64>>,
-    /// **#657 spike** — max |probe − shipped| over all probed solves, proving the column-scatter
-    /// reshape is arithmetically equivalent (a tiny FP-reassociation residual, not a wrong answer).
-    #[cfg(feature = "uleg-scatter-probe")]
-    uleg_probe_max_diff: std::cell::Cell<f64>,
+    /// **#663 (feature `ftran-profile`).** Nanoseconds spent in the lazy `rebuild_u_cols` transpose
+    /// (the column-store rebuild the colscatter U-solve triggers after each `ft_update` invalidates
+    /// `u_cols`). Split out of `u_leg_nanos` so the scatter-loop time (the win) is measured separately
+    /// from the rebuild cost (the maintenance tax) — the make-or-break for lazy-rebuild vs a bounded
+    /// FT-bump patch. Plus a call counter to size rebuild frequency vs solves.
+    #[cfg(feature = "ftran-profile")]
+    uleg_rebuild_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    uleg_rebuild_calls: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     ft_eta_nanos: std::cell::Cell<u64>,
     /// **#575 ft_update per-pivot alloc profiling (feature `ftran-profile`).** Total nanoseconds spent in
@@ -1036,26 +1041,9 @@ fn dump_density_profile(tag: &str, p: &BtranProfile, kname: &str, k: f64) {
     }
 }
 
-#[cfg(any(
-    feature = "btran-profile",
-    feature = "ftran-profile",
-    feature = "uleg-scatter-probe"
-))]
+#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
 impl Drop for SparseLu {
     fn drop(&mut self) {
-        #[cfg(feature = "uleg-scatter-probe")]
-        {
-            let shipped = self.u_leg_nanos.get();
-            let probe = self.uleg_scatter_nanos.get();
-            if probe > 0 {
-                eprintln!(
-                    "uleg-scatter-probe: shipped_dotproduct_u_leg_nanos={shipped} \
-                     probe_colscatter_nanos={probe} speedup={:.3}x max_abs_diff={:.3e}",
-                    shipped as f64 / probe.max(1) as f64,
-                    self.uleg_probe_max_diff.get(),
-                );
-            }
-        }
         #[cfg(feature = "btran-profile")]
         dump_density_profile(
             "btran-profile",
@@ -1103,6 +1091,18 @@ impl Drop for SparseLu {
                     u_leg as f64 / dense as f64,
                     ft_eta as f64 / dense as f64,
                 );
+                // #663: the lazy-rebuild maintenance tax of the colscatter U-solve (excluded from
+                // u_leg_nanos above). rebuild_share over dense-solve wall + calls = how badly the
+                // per-pivot rebuild swamps the scatter win → the case for a bounded FT-bump patch.
+                let reb = self.uleg_rebuild_nanos.get();
+                let reb_calls = self.uleg_rebuild_calls.get();
+                if reb_calls > 0 {
+                    eprintln!(
+                        "ftran-profile: uleg_rebuild_nanos={reb} uleg_rebuild_calls={reb_calls} \
+                         uleg_rebuild_share={:.4}",
+                        reb as f64 / dense as f64,
+                    );
+                }
                 // #620: nnz(L) vs nnz(U) of the final factorization — the discriminator. If the U-leg/L-leg
                 // WALL ratio tracks the nnz(U)/nnz(L) ratio, the U-leg is expensive purely because U is
                 // denser (irreducible arithmetic, matched-to-HiGHS); if the wall ratio far exceeds the nnz
@@ -1247,6 +1247,9 @@ impl SparseLu {
             diag: Vec::new(),
             u_col_adj: std::cell::RefCell::new(Vec::new()),
             u_col_adj_valid: std::cell::Cell::new(false),
+            u_cols: std::cell::RefCell::new(FlatRows::new()),
+            u_cols_valid: std::cell::Cell::new(false),
+            u_back_colscatter: false,
             l_col_adj: Vec::new(),
             factorized: false,
             ft_etas: FtEtaFile::new(),
@@ -1281,14 +1284,10 @@ impl SparseLu {
             l_leg_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             u_leg_nanos: std::cell::Cell::new(0),
-            #[cfg(feature = "uleg-scatter-probe")]
-            uleg_scatter_nanos: std::cell::Cell::new(0),
-            #[cfg(feature = "uleg-scatter-probe")]
-            uleg_probe_store: std::cell::RefCell::new(FlatRows::new()),
-            #[cfg(feature = "uleg-scatter-probe")]
-            uleg_probe_out: std::cell::RefCell::new(vec![0.0; m]),
-            #[cfg(feature = "uleg-scatter-probe")]
-            uleg_probe_max_diff: std::cell::Cell::new(0.0),
+            #[cfg(feature = "ftran-profile")]
+            uleg_rebuild_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            uleg_rebuild_calls: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             ft_eta_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
@@ -1502,65 +1501,6 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
-        // #657 PROBE: time the column-scatter re-shape of the U-back-solve on a COPY of the post-FT
-        // vector. Build the column store of U's off-diagonals (`u_cols[k]` = the rows `i<k` with
-        // `U[i,k]≠0`, transpose of `u_rows`) — EXCLUDED from the timer — then run the back-solve as a
-        // column-elimination scatter (HiGHS ftranU shape): descend k, finalize `xk = out[k]/diag[k]`,
-        // scatter `out[i] -= U[i,k]·xk`. Times only the scatter loop. The probe never touches the
-        // shipped `out`; the shipped dot-product loop below stays authoritative.
-        #[cfg(feature = "uleg-scatter-probe")]
-        {
-            // Build the transpose (column) value store of U's off-diagonals. u_rows[k] holds
-            // (step, val) = U[k, step] with step>k; for the column store we want, per column-step c,
-            // the entries (k, U[k,c]) with k<c. So row k's entry (step, val) becomes column step's
-            // entry (k, val).
-            let mut store = self.uleg_probe_store.borrow_mut();
-            store.clear();
-            // Count per-column to size, then fill. Two-pass CSR build keeps the store contiguous.
-            let mut counts = vec![0u32; m];
-            for k in 0..m {
-                for &step in self.u_rows.row_idx(k) {
-                    counts[step as usize] += 1;
-                }
-            }
-            let total: usize = counts.iter().map(|&c| c as usize).sum();
-            store.idx.resize(total, 0);
-            store.val.resize(total, 0.0);
-            let mut running = 0u32;
-            for &cnt in counts.iter().take(m) {
-                store.off.push(running);
-                store.len.push(0);
-                store.cap.push(cnt);
-                running += cnt;
-            }
-            for k in 0..m {
-                let (ix, vx) = self.u_rows.row(k);
-                for (&step, &val) in ix.iter().zip(vx) {
-                    let c = step as usize;
-                    let pos = store.off[c] as usize + store.len[c] as usize;
-                    store.idx[pos] = k as u32;
-                    store.val[pos] = val;
-                    store.len[c] += 1;
-                }
-            }
-            // Snapshot the post-FT vector as the probe input.
-            let mut pout = self.uleg_probe_out.borrow_mut();
-            pout[..m].copy_from_slice(&out[..m]);
-            // TIME ONLY the column-scatter back-solve.
-            let p_t0 = std::time::Instant::now();
-            for k in (0..m).rev() {
-                let xk = pout[k] / self.diag[k];
-                pout[k] = xk;
-                if xk != 0.0 {
-                    let (ix, vx) = store.row(k);
-                    for (&i, &uik) in ix.iter().zip(vx) {
-                        pout[i as usize] -= uik * xk;
-                    }
-                }
-            }
-            self.uleg_scatter_nanos
-                .set(self.uleg_scatter_nanos.get() + p_t0.elapsed().as_nanos() as u64);
-        }
         // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
         // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
         // (already done this loop), so the moment it is final we can also place it at its original column
@@ -1570,36 +1510,64 @@ impl SparseLu {
         // same order). One final `copy_from_slice` lands the original-indexed result in the caller's `out`.
         // #620: time the U-leg arithmetic loop (the back-solve + the #19 fused per-element scatter store).
         #[cfg(feature = "ftran-profile")]
+        let mut rebuild_dt: u64 = 0;
+        #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
-        for k in (0..m).rev() {
-            let mut acc = out[k];
-            let (ix, vx) = self.u_rows.row(k);
-            // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
-            for (&step, &val) in ix.iter().zip(vx) {
-                acc -= val * out[step as usize];
+        if self.u_back_colscatter {
+            // #663 COLUMN-SCATTER form (HiGHS `ftranU` shape). The shipped loop below is a row
+            // DOT-PRODUCT (`acc = out[k] - Σ val·out[step]`) whose `acc` reduction is a serial
+            // loop-carried dependency (no ILP). This form instead processes column `k` descending,
+            // finalizes `xk = out[k]/diag[k]` (all contributions from columns `>k` have already been
+            // scattered in), then scatters `out[row] -= U[row,k]·xk` to the rows `row < k` — independent
+            // stores that pipeline. NOT bit-identical: each `out[row]` now sums its contributions in
+            // column-major (descending-k) order vs the dot-product's row-major order → ≤1ulp/step
+            // reassociation → can flip a ratio-test tie (math-gated, oracle-gated, broad-9 ABBA).
+            if !self.u_cols_valid.get() {
+                drop(work);
+                #[cfg(feature = "ftran-profile")]
+                let r_t0 = std::time::Instant::now();
+                self.rebuild_u_cols();
+                #[cfg(feature = "ftran-profile")]
+                {
+                    rebuild_dt = r_t0.elapsed().as_nanos() as u64;
+                    self.uleg_rebuild_nanos
+                        .set(self.uleg_rebuild_nanos.get() + rebuild_dt);
+                    self.uleg_rebuild_calls
+                        .set(self.uleg_rebuild_calls.get() + 1);
+                }
+                work = self.work.borrow_mut();
             }
-            let xk = acc / self.diag[k];
-            out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
-            work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
-        }
-        #[cfg(feature = "ftran-profile")]
-        self.u_leg_nanos
-            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
-        // #657 PROBE: confirm the column-scatter reshape produced the same step-indexed solution as
-        // the shipped dot-product (`out[k]` now holds it). A tiny diff = FP reassociation only.
-        #[cfg(feature = "uleg-scatter-probe")]
-        {
-            let pout = self.uleg_probe_out.borrow();
-            let mut md = self.uleg_probe_max_diff.get();
-            for k in 0..m {
-                let d = (pout[k] - out[k]).abs();
-                if d > md {
-                    md = d;
+            let cols = self.u_cols.borrow();
+            for k in (0..m).rev() {
+                let xk = out[k] / self.diag[k];
+                out[k] = xk; // finalized; remaining (smaller-k) columns read it via the scatter below
+                work[self.piv_col[k]] = xk; // #19 fused permutation scatter to the original column index
+                if xk != 0.0 {
+                    let (ix, vx) = cols.row(k);
+                    for (&row, &uik) in ix.iter().zip(vx) {
+                        out[row as usize] -= uik * xk;
+                    }
                 }
             }
-            self.uleg_probe_max_diff.set(md);
+            drop(cols);
+        } else {
+            for k in (0..m).rev() {
+                let mut acc = out[k];
+                let (ix, vx) = self.u_rows.row(k);
+                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
+                for (&step, &val) in ix.iter().zip(vx) {
+                    acc -= val * out[step as usize];
+                }
+                let xk = acc / self.diag[k];
+                out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
+                work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
+            }
         }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos.set(
+            self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64 - rebuild_dt, // #663: exclude rebuild
+        );
         // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
         #[cfg(feature = "ftran-profile")]
         let s_t0 = std::time::Instant::now();
@@ -1768,6 +1736,51 @@ impl SparseLu {
         }
         drop(adj);
         self.u_col_adj_valid.set(true);
+    }
+
+    /// **#663** Rebuild the column-wise VALUE store `u_cols` from the current `u_rows` and mark it
+    /// valid. `O(nnz(U))` two-pass CSR transpose. A pure transpose of the authoritative `u_rows`, so
+    /// the result is always correct regardless of any FT rewrite — `u_cols[col]` lists `(row, val)`
+    /// for every off-diagonal `u_rows[row]` entry `(col, val)` with `col < row` (i.e. `row > col`,
+    /// the back-solve's transpose edge). Runs at refactorize and on demand when the dense FTRAN
+    /// U-back-solve finds it stale (`&self` via the `RefCell`). Only invoked when `u_back_colscatter`.
+    fn rebuild_u_cols(&self) {
+        let m = self.m;
+        let mut cols = self.u_cols.borrow_mut();
+        cols.clear();
+        // Pass 1 — count per column.
+        let mut counts = vec![0u32; m];
+        for row in 0..m {
+            for &col in self.u_rows.row_idx(row) {
+                counts[col as usize] += 1;
+            }
+        }
+        // Lay out the descriptors + reserve the arena.
+        let total: usize = counts.iter().map(|&c| c as usize).sum();
+        cols.idx.resize(total, 0);
+        cols.val.resize(total, 0.0);
+        let mut running = 0u32;
+        for &cnt in counts.iter().take(m) {
+            cols.off.push(running);
+            cols.len.push(0);
+            cols.cap.push(cnt);
+            running += cnt;
+        }
+        // Pass 2 — scatter each row's entries into their columns, preserving ascending-row order
+        // within a column (rows are walked ascending, so each column's entries land row-ascending —
+        // the back-solve processes them in this order).
+        for row in 0..m {
+            let (ix, vx) = self.u_rows.row(row);
+            for (&col, &val) in ix.iter().zip(vx) {
+                let c = col as usize;
+                let pos = cols.off[c] as usize + cols.len[c] as usize;
+                cols.idx[pos] = row as u32;
+                cols.val[pos] = val;
+                cols.len[c] += 1;
+            }
+        }
+        drop(cols);
+        self.u_cols_valid.set(true);
     }
 
     /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
@@ -1953,6 +1966,11 @@ impl SparseLu {
         // maintain machinery the workload never exercises; the patch lives in git history for
         // when a real consumer (DSE's FTRAN) makes it pay.
         self.u_col_adj_valid.set(false);
+        // #663: the column VALUE store likewise goes stale with the U rewrite — invalidate it (the
+        // dense FTRAN U-back-solve rebuilds on demand, transpose of the rewritten `u_rows`). Lazy,
+        // not patched: the bounded over-the-bump patch is deferred (the same +14pp concern that
+        // killed the `u_col_adj` incremental patch above) until the rebuild cost is measured.
+        self.u_cols_valid.set(false);
         // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
         // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
         // In place on the flat slot: one compaction+relabel pass (entry order preserved — exactly
@@ -2402,6 +2420,8 @@ impl SparseLu {
         self.diag.clear();
         self.u_col_adj.borrow_mut().clear();
         self.u_col_adj_valid.set(false);
+        self.u_cols.borrow_mut().clear();
+        self.u_cols_valid.set(false); // #663: rebuilt on demand by the first colscatter U-solve
         self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;
@@ -3107,6 +3127,10 @@ impl Basis for SparseLu {
 
     fn base_lu_nnz(&self) -> usize {
         SparseLu::base_lu_nnz(self)
+    }
+
+    fn set_u_back_colscatter(&mut self, on: bool) {
+        self.u_back_colscatter = on;
     }
 }
 

@@ -341,6 +341,15 @@ pub struct Options {
     /// compose. Result value (not vertex) matches the standard test — a batched efficiency, not a
     /// different optimum.
     pub bound_flip_ratio: bool,
+    /// **#663 column-scatter U-back-solve.** When `true`, the dense FTRAN U-back-solve runs as a
+    /// column-elimination scatter (HiGHS `ftranU` shape — independent stores that pipeline) instead of
+    /// the shipped row dot-product (a serial loop-carried reduction). The #657 spike measured the
+    /// reshape at 2.2–3.9× the dot-product isolated (~5–10% broad-9 wall ceiling). **Default `false`**
+    /// (opt-in, ADR 0002): NOT bit-identical — the column-major accumulation reassociates the U-solve
+    /// sum (≤1ulp/step) and can flip a ratio-test tie (a different-but-valid vertex, same optimum;
+    /// REQ-CORRECT-05 / DASA), so it stays a measure-first, oracle-gated, broad-9-ABBA lever until
+    /// proven a net wall win. Affects only [`SparseLu`]; ignored by the dense-inverse oracle.
+    pub u_back_colscatter: bool,
     /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
     /// default) keeps the exact smallest-ratio test: the entering variable is the global minimum-ratio
     /// breakpoint, with the largest-pivot tiebreak confined to a `feasibility_tol` band (~`1e-7`). When
@@ -483,6 +492,8 @@ impl Default for Options {
             // rock-steady; it cannot turn BFRT off where it wins biggest (the falsified boxed-fraction
             // auto-gate). The [[carry-identity guard]] catches a silent revert to `false`.
             bound_flip_ratio: true,
+            // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
+            u_back_colscatter: false,
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
@@ -1215,11 +1226,14 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
 }
 
 impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
-    fn new(lp: &'a Lp, opts: &'a Options, basis_fact: B, mut pricer: P, ratio: R) -> Self {
+    fn new(lp: &'a Lp, opts: &'a Options, mut basis_fact: B, mut pricer: P, ratio: R) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let ntot = n + m;
         pricer.reset(ntot);
+        // #663: thread the opt-in column-scatter U-back-solve into the factorization (no-op for any
+        // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
+        basis_fact.set_u_back_colscatter(opts.u_back_colscatter);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)
