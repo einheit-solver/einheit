@@ -100,10 +100,10 @@
 //! };
 //! ```
 
-/// Einheit's LP solver — the [`lp-einheit`](lp_einheit) crate, re-exported as `einheit::lp` so it
+/// Einheit's LP solver — the [`einheit-lp`](einheit_lp) crate, re-exported as `einheit::lp` so it
 /// is reachable through the umbrella. Solves the LP relaxation at every node of the racing search.
 #[doc(inline)]
-pub use lp_einheit as lp;
+pub use einheit_lp as lp;
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn lp_is_reexported() {
-        // `einheit::lp` resolves to the lp-einheit crate's public API.
+        // `einheit::lp` resolves to the einheit-lp crate's public API.
         assert!(!super::lp::VERSION.is_empty());
     }
 }

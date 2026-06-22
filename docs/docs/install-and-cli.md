@@ -9,16 +9,16 @@ Rust 1.96+):
 ```console
 $ git clone https://github.com/Dniskk/einheit
 $ cd einheit
-$ cargo build --release -p lp-einheit
+$ cargo build --release -p einheit-lp
 ```
 
-The optimized binary lands at `target/release/lp-einheit`. (A debug build —
-`cargo build -p lp-einheit` — also works and is fine for small instances, just slower.)
+The optimized binary lands at `target/release/einheit-lp`. (A debug build —
+`cargo build -p einheit-lp` — also works and is fine for small instances, just slower.)
 
 You can also run it without installing, straight from the workspace:
 
 ```console
-$ cargo run --release -p lp-einheit -- instance.mps
+$ cargo run --release -p einheit-lp -- instance.mps
 ```
 
 ## Running the solver
@@ -26,8 +26,8 @@ $ cargo run --release -p lp-einheit -- instance.mps
 The CLI takes a single argument: the path to an [MPS file](input-format.md).
 
 ```console
-$ lp-einheit afiro.mps
-Running lp-einheit 0.0.0
+$ einheit-lp afiro.mps
+Running einheit-lp 0.0.0
 Model status: Optimal
 Objective value: -464.7531428571
 Simplex iterations: 42
@@ -36,7 +36,7 @@ Simplex iterations: 42
 The output is line-oriented and deliberately mirrors the format
 [HiGHS](https://highs.dev/) prints, so the same log-parsing tooling reads both:
 
-- `Running lp-einheit <version>` — banner with the crate version.
+- `Running einheit-lp <version>` — banner with the crate version.
 - `Model status: <status>` — one of `Optimal`, `Infeasible`, `Unbounded`, or `Iteration limit`.
 - `Objective value: <value>` — the optimum in the model's original sense, printed to 12 decimal
   places. **Only printed when the status is `Optimal`.**
@@ -53,14 +53,14 @@ A non-`Optimal` *solve* (e.g. a genuinely infeasible model) is **not** an error 
 reports the status. Only usage and input errors fail. For example:
 
 ```console
-$ lp-einheit
-usage: lp-einheit <instance.mps>
+$ einheit-lp
+usage: einheit-lp <instance.mps>
 
-$ lp-einheit missing.mps
-lp-einheit: cannot read missing.mps: No such file or directory (os error 2)
+$ einheit-lp missing.mps
+einheit-lp: cannot read missing.mps: No such file or directory (os error 2)
 
-$ lp-einheit broken.mps
-lp-einheit: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
+$ einheit-lp broken.mps
+einheit-lp: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
 ```
 
 Parse errors are **line-tagged** so you can find the offending record quickly.

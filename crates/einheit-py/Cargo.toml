@@ -15,7 +15,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The umbrella crate — we bind against its public `einheit::lp` surface, never
-# `lp-einheit` directly, so the Python API tracks the same root Rust users see.
+# `einheit-lp` directly, so the Python API tracks the same root Rust users see.
 einheit = { path = "../einheit" }
 
 # abi3-py311: build a single stable-ABI wheel that works on CPython 3.11+ (matches

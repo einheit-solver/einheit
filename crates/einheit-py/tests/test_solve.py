@@ -38,8 +38,8 @@ BOUNDS
 ENDATA
 """
 
-# afiro.mps lives in the lp-einheit crate's fixtures, shared with the Rust suite.
-AFIRO = Path(__file__).resolve().parents[2] / "lp-einheit" / "tests" / "fixtures" / "afiro.mps"
+# afiro.mps lives in the einheit-lp crate's fixtures, shared with the Rust suite.
+AFIRO = Path(__file__).resolve().parents[2] / "einheit-lp" / "tests" / "fixtures" / "afiro.mps"
 AFIRO_OPTIMUM = -464.7531428571
 
 

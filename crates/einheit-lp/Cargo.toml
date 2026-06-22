@@ -1,0 +1,36 @@
+[package]
+name = "einheit-lp"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "einheit-lp — Einheit's sparse LP solver (the LP relaxation engine)."
+
+[lib]
+name = "einheit_lp"
+
+[[bin]]
+name = "einheit-lp"
+path = "src/main.rs"
+
+[features]
+# Profiling-only: record a per-call BTRAN result-density histogram + the sparse/dense routing
+# decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —
+# all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
+btran-profile = []
+# Profiling-only: the symmetric sibling of `btran-profile` for the τ-FTRAN leg (`dse_form_tau` →
+# `ftran_sparse`). Records the per-call τ=B⁻¹ρ result-density histogram + the sparse/dense routing
+# decision (#581 — sizes the DSE per-pivot τ-tax: is τ intrinsically dense, or sparse-yet-forced-dense
+# like the #430 BTRAN misroute?). Behind `#[cfg(feature = "ftran-profile")]`, zero cost when off.
+ftran-profile = []
+# Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
+# scan/branch on the hot path (#532). Currently the #424 per-role validation-BTRAN density
+# instrumentation, which flipped from cold to always-on once #16 made dual+DSE the compiled default
+# — under the DSE carry it ran a `len`/density/compare per CHUZR for measurement alone. Gated here so
+# the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
+# `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
+stats = []
+
+[lints]
+workspace = true

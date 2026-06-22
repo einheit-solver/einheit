@@ -1,0 +1,218 @@
+//! Parser tests for [`einheit_lp::lp_format::parse_lp`] (CPLEX LP format).
+//!
+//! The reader produces the **same** canonical [`Lp`] as [`einheit_lp::mps::parse_mps`], so the
+//! tests check two things:
+//!
+//! * **Hand-known models** — tiny LP-format files whose parsed [`Lp`] is worked out by hand:
+//!   objective sense + coefficients, the two-sided row windows (`<=`, `>=`, `=`, ranged), and the
+//!   column bounds (`Bounds` forms, `free`, `Binary`). Each also *solves* to its known optimum, so
+//!   a structural misread surfaces as a wrong value.
+//! * **MPS ↔ LP round-trip** — the same model written in both formats parses to the same matrix,
+//!   objective, and bounds (the formats differ only in incidental names).
+//! * **Errors** — malformed input fails with a line-tagged [`einheit_lp::lp_format::LpError`],
+//!   never a silent misread.
+
+mod common;
+
+use common::{assert_close, column, fixture};
+use einheit_lp::lp_format::parse_lp;
+use einheit_lp::mps::parse_mps;
+use einheit_lp::simplex::{Options, solve};
+use einheit_lp::solution::Status;
+use einheit_lp::{Lp, Sense};
+
+const INF: f64 = f64::INFINITY;
+const TOL: f64 = 1e-9;
+
+/// The objective sense, coefficients, row windows, and column boxes of a small max LP, plus a solve
+/// to its hand-known optimum (12 at (4,0)).
+#[test]
+fn maximize_example_parses_and_solves() {
+    let text = "\
+\\ max 3 x1 + 2 x2  s.t.  x1 + x2 <= 4,  x1 + 3 x2 <= 6
+Maximize
+ obj: 3 x1 + 2 x2
+Subject To
+ c1: x1 + x2 <= 4
+ c2: x1 + 3 x2 <= 6
+Bounds
+ 0 <= x1 <= 10
+ x2 >= 0
+End
+";
+    let lp = parse_lp(text).expect("parse");
+    assert_eq!(lp.sense, Sense::Maximize);
+    assert_eq!(lp.num_rows(), 2);
+    assert_eq!(lp.num_cols(), 2);
+    assert_eq!(lp.col_names, ["x1", "x2"]);
+    assert_eq!(lp.row_names, ["c1", "c2"]);
+    assert_eq!(lp.obj, [3.0, 2.0]);
+    assert_eq!(lp.row_lower, [-INF, -INF]);
+    assert_eq!(lp.row_upper, [4.0, 6.0]);
+    assert_eq!(lp.col_lower, [0.0, 0.0]);
+    assert_eq!(lp.col_upper, [10.0, INF]);
+
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, 12.0, TOL, "max 3x1+2x2");
+}
+
+/// Equality rows, negative coefficients, and implicit `+` between terms; finite column bounds.
+/// min -x - 2y  s.t.  x + y = 10,  0<=x<=6, 0<=y<=8  ->  -18 at (2, 8).
+#[test]
+fn equality_negative_coeffs_and_bounds() {
+    let text = "\
+Minimize
+ -x - 2 y
+Subject To
+ x + y = 10
+Bounds
+ x <= 6
+ y <= 8
+End
+";
+    let lp = parse_lp(text).expect("parse");
+    assert_eq!(lp.sense, Sense::Minimize);
+    assert_eq!(lp.obj, [-1.0, -2.0]);
+    assert_eq!(lp.row_lower, [10.0]);
+    assert_eq!(lp.row_upper, [10.0]);
+    assert_eq!(lp.col_upper, [6.0, 8.0]);
+
+    let sol = solve(&lp, &Options::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert_close(sol.objective, -18.0, TOL, "min -x-2y s.t. x+y=10");
+}
+
+/// A ranged row `2 <= x + y <= 5` (both `<=` and the reversed `>=` spelling) and a free variable.
+#[test]
+fn ranged_rows_and_free_var() {
+    let le = parse_lp("Minimize\n y\nSubject To\n r: 2 <= x + y <= 5\nBounds\n x <= 1\nEnd\n")
+        .expect("parse <=");
+    assert_eq!(le.row_lower, [2.0]);
+    assert_eq!(le.row_upper, [5.0]);
+
+    // The reversed spelling `5 >= x + y >= 2` is the same window [2, 5].
+    let ge =
+        parse_lp("Maximize\n y\nSubject To\n r: 5 >= x + y >= 2\nBounds\n x <= 1\n y <= 3\nEnd\n")
+            .expect("parse >=");
+    assert_eq!(ge.row_lower, [2.0]);
+    assert_eq!(ge.row_upper, [5.0]);
+
+    // free variable -> (-inf, +inf).
+    let fr = parse_lp("Minimize\n x\nSubject To\n c: x + y >= 1\nBounds\n x free\nEnd\n")
+        .expect("parse free");
+    let xj = fr.col_names.iter().position(|c| c == "x").unwrap();
+    assert_eq!(fr.col_lower[xj], -INF);
+    assert_eq!(fr.col_upper[xj], INF);
+}
+
+/// `Binary` gives a `[0, 1]` box; `General` is parsed but integrality is dropped (LP relaxation).
+#[test]
+fn binary_and_general_sections() {
+    let lp = parse_lp(
+        "Maximize\n z + b + g\nSubject To\n c: z + b + g <= 10\nBounds\n z <= 4\nBinary\n b\nGeneral\n g\nEnd\n",
+    )
+    .expect("parse");
+    let b = lp.col_names.iter().position(|c| c == "b").unwrap();
+    let g = lp.col_names.iter().position(|c| c == "g").unwrap();
+    assert_eq!(lp.col_lower[b], 0.0, "binary lower");
+    assert_eq!(lp.col_upper[b], 1.0, "binary upper");
+    // General var keeps the default [0, +inf) box (integrality dropped, REQ-MODEL-02).
+    assert_eq!(lp.col_lower[g], 0.0);
+    assert_eq!(lp.col_upper[g], INF);
+}
+
+/// Operator aliases (`=<`, `=>`), `s.t.` section alias, auto-named constraints, and `-inf` bounds.
+#[test]
+fn operator_and_section_aliases() {
+    let lp = parse_lp("Min\n x\ns.t.\n x =< 9\n x => 3\nBounds\n x >= -inf\nEnd\n").expect("parse");
+    assert_eq!(lp.num_rows(), 2);
+    // Two unnamed rows get auto names c1, c2.
+    assert_eq!(lp.row_names, ["c1", "c2"]);
+    assert_eq!(lp.row_upper[0], 9.0);
+    assert_eq!(lp.row_lower[1], 3.0);
+    assert_eq!(lp.col_lower[0], -INF, "x >= -inf");
+}
+
+/// The same model in MPS and LP format must parse to the same matrix, objective, sense, and bounds
+/// (names differ by format and are not compared).
+#[test]
+fn mps_lp_round_trip_same_model() {
+    let from_mps = parse_mps(&fixture("maximize.mps")).expect("maximize.mps");
+    let lp_text = "\
+Maximize
+ profit: 3 x + 2 y
+Subject To
+ c1: x + y <= 4
+ c2: x + 3 y <= 6
+End
+";
+    let from_lp = parse_lp(lp_text).expect("lp parse");
+    assert_same_program(&from_mps, &from_lp);
+}
+
+/// Assert two [`Lp`]s describe the same program: same sense, objective, bounds, and matrix content
+/// (compared per column via the `row -> value` map so CSC ordering is irrelevant). Names are not
+/// compared — MPS and LP carry different incidental labels for the same model.
+#[track_caller]
+fn assert_same_program(a: &Lp, b: &Lp) {
+    assert_eq!(a.sense, b.sense, "sense");
+    assert_eq!(a.num_cols(), b.num_cols(), "n");
+    assert_eq!(a.num_rows(), b.num_rows(), "m");
+    assert_eq!(a.obj, b.obj, "objective");
+    assert_eq!(a.col_lower, b.col_lower, "col_lower");
+    assert_eq!(a.col_upper, b.col_upper, "col_upper");
+    assert_eq!(a.row_lower, b.row_lower, "row_lower");
+    assert_eq!(a.row_upper, b.row_upper, "row_upper");
+    for j in 0..a.num_cols() {
+        assert_eq!(column(a, j), column(b, j), "column {j} content");
+    }
+}
+
+// --- error handling: malformed input fails with a located error, never a silent misread. ---
+
+#[test]
+fn missing_objective_keyword_errors() {
+    let err = parse_lp("x + y <= 4\nEnd\n").expect_err("must error");
+    assert!(err.message.contains("objective keyword"), "got: {err}");
+}
+
+#[test]
+fn constraint_without_relation_errors() {
+    let err = parse_lp("Minimize\n x\nSubject To\n x + y\nEnd\n").expect_err("must error");
+    assert!(err.message.contains("no relation"), "got: {err}");
+    assert!(err.line.is_some(), "error should be line-tagged");
+}
+
+#[test]
+fn empty_model_errors() {
+    let err = parse_lp("Minimize\nEnd\n").expect_err("must error");
+    assert!(err.message.contains("empty model"), "got: {err}");
+}
+
+#[test]
+fn bad_rhs_number_errors() {
+    let err =
+        parse_lp("Minimize\n x\nSubject To\n x <= notanumber\nEnd\n").expect_err("must error");
+    assert!(err.line.is_some(), "error should be line-tagged: {err}");
+}
+
+/// A duplicate constraint name must fail with a located error that names the offender.
+/// The parser explicitly emits `"duplicate constraint name"` — exercise that path.
+#[test]
+fn duplicate_constraint_name_errors() {
+    let text = "\
+Minimize
+ x
+Subject To
+ c1: x >= 1
+ c1: x <= 5
+End
+";
+    let err = parse_lp(text).expect_err("must error on duplicate name");
+    assert!(
+        err.message.contains("duplicate"),
+        "expected 'duplicate' in error, got: {err}"
+    );
+    assert!(err.line.is_some(), "error should be line-tagged: {err}");
+}

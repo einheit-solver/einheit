@@ -8,7 +8,7 @@ the problem infeasible or unbounded.
 
 ## What is Einheit?
 
-- **Run it** — `lp-einheit instance.mps` parses, solves, and prints a compact HiGHS-style
+- **Run it** — `einheit-lp instance.mps` parses, solves, and prints a compact HiGHS-style
   report. See [Install & CLI usage](install-and-cli.md).
 - **Embed it** — `use einheit::lp::{mps, simplex};` to parse and solve in-process and get a
   structured `Solution`. See the [Library API](library-api.md).

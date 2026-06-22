@@ -9,8 +9,8 @@ description = "Einheit — a racing MIP solver (umbrella crate)."
 
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
-# root (e.g. `einheit::lp`). See crates/lp-einheit.
-lp-einheit = { path = "../lp-einheit" }
+# root (e.g. `einheit::lp`). See crates/einheit-lp.
+einheit-lp = { path = "../einheit-lp" }
 
 [lints]
 workspace = true

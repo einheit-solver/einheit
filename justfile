@@ -160,27 +160,27 @@ bench-setup:
 bench-quick:
     uv run --project benchmarks bench --root benchmarks run --suite quick
 
-# Quick suite including lp einheit: build it release, then run HiGHS vs SCIP vs lp-einheit.
+# Quick suite including lp einheit: build it release, then run HiGHS vs SCIP vs einheit-lp.
 bench-lp-quick:
-    cargo build --release -p lp-einheit
-    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
+    cargo build --release -p einheit-lp
+    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/einheit-lp" \
         uv run --project benchmarks bench --root benchmarks run --suite quick
 
 # Medium tier: mid-size Netlib LPs (1-15 s each, ~2-5 min total) — selected by
-# size/difficulty only, never by where lp-einheit wins (benchmark-integrity rule).
+# size/difficulty only, never by where einheit-lp wins (benchmark-integrity rule).
 # 30s/solver time-limit, 3 repeats. Run bench-setup first to fetch instances.
 bench-lp-medium:
-    cargo build --release -p lp-einheit
-    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
+    cargo build --release -p einheit-lp
+    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/einheit-lp" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite medium --repeats 3 --time-limit 30
 
-# Hard tier: large Netlib LPs (solve time >> startup) — HiGHS vs SCIP vs lp-einheit.
-# The real goal-verdict measurement: lp-einheit's dense-B⁻¹ v1 takes seconds to minutes
+# Hard tier: large Netlib LPs (solve time >> startup) — HiGHS vs SCIP vs einheit-lp.
+# The real goal-verdict measurement: einheit-lp's dense-B⁻¹ v1 takes seconds to minutes
 # here and may time out (expected, recorded honestly). 120s/solver limit, 3 repeats.
 bench-lp-hard:
-    cargo build --release -p lp-einheit
-    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/lp-einheit" \
+    cargo build --release -p einheit-lp
+    EINHEIT_LP_BIN="{{justfile_directory()}}/target/release/einheit-lp" \
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
 
@@ -194,10 +194,10 @@ bench-lp-hard:
 # REPEATS-style args by editing the recipe, or call the script directly. The cache is
 # main-checkout-only, so we resolve its absolute path from the shared git dir.
 bench-broad-dual-dse REPEATS="3":
-    cargo build --release -p lp-einheit
+    cargo build --release -p einheit-lp
     uv run --project benchmarks python \
         benchmarks/broad_dual_dse_sgm.py \
-        --bin {{justfile_directory()}}/target/release/lp-einheit \
+        --bin {{justfile_directory()}}/target/release/einheit-lp \
         --highs "$(command -v highs)" \
         --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
         --repeats {{REPEATS}}
@@ -214,7 +214,7 @@ bench-report FILE:
 
 # --- Build hygiene -------------------------------------------------------
 
-# Evict lp-einheit from the shared CARGO_TARGET_DIR (both debug + release profiles).
+# Evict einheit-lp from the shared CARGO_TARGET_DIR (both debug + release profiles).
 #
 # WHY: all worktrees share one target/ (see .cargo/config.toml).
 # That is a memory + disk win on the 8 GB box, but it means a build from branch A can
@@ -224,7 +224,7 @@ bench-report FILE:
 # sees a "fresh" build hash.
 #
 # WORKAROUND: run this recipe when switching branch focus OR when a solve/test behaves
-# as though an old binary is running. It cleans ONLY lp-einheit (the solver crate) in
+# as though an old binary is running. It cleans ONLY einheit-lp (the solver crate) in
 # both profiles — dependencies are expensive to rebuild and rarely stale; touching them
 # is unnecessary.
 #
@@ -232,8 +232,8 @@ bench-report FILE:
 # if a test fails in a way that looks like a struct-layout mismatch, run `just clean-lp`
 # before diagnosing further.
 clean-lp:
-    cargo clean -p lp-einheit
-    cargo clean -p lp-einheit --release
+    cargo clean -p einheit-lp
+    cargo clean -p einheit-lp --release
 
 # --- Setup ---------------------------------------------------------------
 

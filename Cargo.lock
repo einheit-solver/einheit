@@ -36,7 +36,7 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 name = "einheit"
 version = "0.0.0"
 dependencies = [
- "lp-einheit",
+ "einheit-lp",
 ]
 
 [[package]]
@@ -47,6 +47,10 @@ dependencies = [
  "good_lp",
  "lp-solvers",
 ]
+
+[[package]]
+name = "einheit-lp"
+version = "0.0.0"
 
 [[package]]
 name = "einheit-py"
@@ -218,10 +222,6 @@ name = "log"
 version = "0.4.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
-
-[[package]]
-name = "lp-einheit"
-version = "0.0.0"
 
 [[package]]
 name = "lp-solvers"

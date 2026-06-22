@@ -32,7 +32,7 @@ maximized according to the file's `OBJSENSE`.
 
 ## Two ways to use it
 
-- **As a command-line tool** — `lp-einheit instance.mps` parses, solves, and prints a compact,
+- **As a command-line tool** — `einheit-lp instance.mps` parses, solves, and prints a compact,
   HiGHS-style report. See [Install & CLI usage](install-and-cli.md).
 - **As a Rust library** — `use einheit::lp::{mps, simplex};` to parse and solve in-process and get a
   structured `Solution`. See [Library API](library-api.md).

@@ -10,7 +10,7 @@ einheit = { path = "../einheit/crates/einheit" }
 ```
 
 Everything below lives under `einheit::lp` — `einheit::lp::{model, mps, simplex, solution}`. (The
-engine's own crate is `lp-einheit`; `einheit::lp` is the public path you import.)
+engine's own crate is `einheit-lp`; `einheit::lp` is the public path you import.)
 
 ## The shape of the API
 
