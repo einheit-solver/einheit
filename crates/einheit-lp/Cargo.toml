@@ -31,6 +31,11 @@ ftran-profile = []
 # the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
 # `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
 stats = []
+# Spike-only (#657): time a COLUMN-SCATTER re-shape of the FTRAN dense U-back-solve alongside the
+# shipped row dot-product, to size the achievable per-nnz ceiling of the HiGHS-style scatter shape.
+# Implies `ftran-profile` (needs `u_leg_nanos` as the comparison baseline). Probe-only, NOT
+# bit-identical; never shipped — exists to produce the #657 go/no-go number, then reverts.
+uleg-scatter-probe = ["ftran-profile"]
 
 [lints]
 workspace = true

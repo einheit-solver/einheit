@@ -870,6 +870,30 @@ pub struct SparseLu {
     l_leg_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     u_leg_nanos: std::cell::Cell<u64>,
+    /// **#657 spike — column-scatter U-back-solve isolation probe (feature `uleg-scatter-probe`).**
+    /// Of the FTRAN dense U-back-solve, the nanoseconds the SAME arithmetic costs when re-shaped from
+    /// the row dot-product (`acc = out[k] - Σ val·out[step]; out[k] = acc/diag[k]`, a serial reduction
+    /// chain on `acc`) into HiGHS's column-elimination scatter order (`xk = out[k]/diag[k]; out[i] -=
+    /// U[i,k]·xk` for rows `i<k`, independent stores). Times ONLY the scatter loop — the transpose
+    /// build that feeds it is excluded — to size the achievable per-nnz ceiling of the scatter shape
+    /// against the shipped dot-product (`u_leg_nanos`). Probe-only: NOT bit-identical (reassociated
+    /// sum), runs ALONGSIDE the shipped loop (the shipped result is still authoritative). The #657
+    /// go/no-go number.
+    #[cfg(feature = "uleg-scatter-probe")]
+    uleg_scatter_nanos: std::cell::Cell<u64>,
+    /// **#657 spike** — the probe's column-store of U's off-diagonals, rebuilt from `u_rows` each
+    /// dense FTRAN solve (the transpose). `(idx, val)` per column-step, addressed by `(off, len)`.
+    /// Probe scratch only; the build is excluded from `uleg_scatter_nanos`.
+    #[cfg(feature = "uleg-scatter-probe")]
+    uleg_probe_store: std::cell::RefCell<FlatRows>,
+    /// **#657 spike** — probe output buffer for the re-shaped solve (so it never clobbers the shipped
+    /// `out`). Length `m`, reused.
+    #[cfg(feature = "uleg-scatter-probe")]
+    uleg_probe_out: std::cell::RefCell<Vec<f64>>,
+    /// **#657 spike** — max |probe − shipped| over all probed solves, proving the column-scatter
+    /// reshape is arithmetically equivalent (a tiny FP-reassociation residual, not a wrong answer).
+    #[cfg(feature = "uleg-scatter-probe")]
+    uleg_probe_max_diff: std::cell::Cell<f64>,
     #[cfg(feature = "ftran-profile")]
     ft_eta_nanos: std::cell::Cell<u64>,
     /// **#575 ft_update per-pivot alloc profiling (feature `ftran-profile`).** Total nanoseconds spent in
@@ -1012,9 +1036,26 @@ fn dump_density_profile(tag: &str, p: &BtranProfile, kname: &str, k: f64) {
     }
 }
 
-#[cfg(any(feature = "btran-profile", feature = "ftran-profile"))]
+#[cfg(any(
+    feature = "btran-profile",
+    feature = "ftran-profile",
+    feature = "uleg-scatter-probe"
+))]
 impl Drop for SparseLu {
     fn drop(&mut self) {
+        #[cfg(feature = "uleg-scatter-probe")]
+        {
+            let shipped = self.u_leg_nanos.get();
+            let probe = self.uleg_scatter_nanos.get();
+            if probe > 0 {
+                eprintln!(
+                    "uleg-scatter-probe: shipped_dotproduct_u_leg_nanos={shipped} \
+                     probe_colscatter_nanos={probe} speedup={:.3}x max_abs_diff={:.3e}",
+                    shipped as f64 / probe.max(1) as f64,
+                    self.uleg_probe_max_diff.get(),
+                );
+            }
+        }
         #[cfg(feature = "btran-profile")]
         dump_density_profile(
             "btran-profile",
@@ -1240,6 +1281,14 @@ impl SparseLu {
             l_leg_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             u_leg_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "uleg-scatter-probe")]
+            uleg_scatter_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "uleg-scatter-probe")]
+            uleg_probe_store: std::cell::RefCell::new(FlatRows::new()),
+            #[cfg(feature = "uleg-scatter-probe")]
+            uleg_probe_out: std::cell::RefCell::new(vec![0.0; m]),
+            #[cfg(feature = "uleg-scatter-probe")]
+            uleg_probe_max_diff: std::cell::Cell::new(0.0),
             #[cfg(feature = "ftran-profile")]
             ft_eta_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
@@ -1453,6 +1502,65 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        // #657 PROBE: time the column-scatter re-shape of the U-back-solve on a COPY of the post-FT
+        // vector. Build the column store of U's off-diagonals (`u_cols[k]` = the rows `i<k` with
+        // `U[i,k]≠0`, transpose of `u_rows`) — EXCLUDED from the timer — then run the back-solve as a
+        // column-elimination scatter (HiGHS ftranU shape): descend k, finalize `xk = out[k]/diag[k]`,
+        // scatter `out[i] -= U[i,k]·xk`. Times only the scatter loop. The probe never touches the
+        // shipped `out`; the shipped dot-product loop below stays authoritative.
+        #[cfg(feature = "uleg-scatter-probe")]
+        {
+            // Build the transpose (column) value store of U's off-diagonals. u_rows[k] holds
+            // (step, val) = U[k, step] with step>k; for the column store we want, per column-step c,
+            // the entries (k, U[k,c]) with k<c. So row k's entry (step, val) becomes column step's
+            // entry (k, val).
+            let mut store = self.uleg_probe_store.borrow_mut();
+            store.clear();
+            // Count per-column to size, then fill. Two-pass CSR build keeps the store contiguous.
+            let mut counts = vec![0u32; m];
+            for k in 0..m {
+                for &step in self.u_rows.row_idx(k) {
+                    counts[step as usize] += 1;
+                }
+            }
+            let total: usize = counts.iter().map(|&c| c as usize).sum();
+            store.idx.resize(total, 0);
+            store.val.resize(total, 0.0);
+            let mut running = 0u32;
+            for &cnt in counts.iter().take(m) {
+                store.off.push(running);
+                store.len.push(0);
+                store.cap.push(cnt);
+                running += cnt;
+            }
+            for k in 0..m {
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    let c = step as usize;
+                    let pos = store.off[c] as usize + store.len[c] as usize;
+                    store.idx[pos] = k as u32;
+                    store.val[pos] = val;
+                    store.len[c] += 1;
+                }
+            }
+            // Snapshot the post-FT vector as the probe input.
+            let mut pout = self.uleg_probe_out.borrow_mut();
+            pout[..m].copy_from_slice(&out[..m]);
+            // TIME ONLY the column-scatter back-solve.
+            let p_t0 = std::time::Instant::now();
+            for k in (0..m).rev() {
+                let xk = pout[k] / self.diag[k];
+                pout[k] = xk;
+                if xk != 0.0 {
+                    let (ix, vx) = store.row(k);
+                    for (&i, &uik) in ix.iter().zip(vx) {
+                        pout[i as usize] -= uik * xk;
+                    }
+                }
+            }
+            self.uleg_scatter_nanos
+                .set(self.uleg_scatter_nanos.get() + p_t0.elapsed().as_nanos() as u64);
+        }
         // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
         // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
         // (already done this loop), so the moment it is final we can also place it at its original column
@@ -1478,6 +1586,20 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.u_leg_nanos
             .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        // #657 PROBE: confirm the column-scatter reshape produced the same step-indexed solution as
+        // the shipped dot-product (`out[k]` now holds it). A tiny diff = FP reassociation only.
+        #[cfg(feature = "uleg-scatter-probe")]
+        {
+            let pout = self.uleg_probe_out.borrow();
+            let mut md = self.uleg_probe_max_diff.get();
+            for k in 0..m {
+                let d = (pout[k] - out[k]).abs();
+                if d > md {
+                    md = d;
+                }
+            }
+            self.uleg_probe_max_diff.set(md);
+        }
         // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
         #[cfg(feature = "ftran-profile")]
         let s_t0 = std::time::Instant::now();
