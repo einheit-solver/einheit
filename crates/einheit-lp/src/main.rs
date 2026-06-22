@@ -80,7 +80,7 @@ use einheit_lp::model::Lp;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use einheit_lp::solution::{PhaseBreakdown, Solution, Status};
-use einheit_lp::{Dantzig, Devex, SparseLu, VERSION, lp_format, mps, simplex};
+use einheit_lp::{Dantzig, Devex, GeometricMean, SparseLu, VERSION, lp_format, mps, simplex};
 
 fn main() -> ExitCode {
     let mut path = None;
@@ -96,6 +96,7 @@ fn main() -> ExitCode {
     let mut dual_phase1 = defaults.dual_phase1;
     let mut dual_perturb = defaults.dual_perturb;
     let mut bound_flip_ratio = defaults.bound_flip_ratio;
+    let mut scale = defaults.scale; // #103/#672 geometric-mean matrix scaling (default-off, gated)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
@@ -198,6 +199,11 @@ fn main() -> ExitCode {
             // turns it OFF — the A-baseline (pre-BFRT carry) arm a composition ABBA needs against the
             // new default (without it, a no-flag binary IS the BFRT carry → default-flip-drift-trap-16).
             "--no-bound-flip-ratio" => bound_flip_ratio = false,
+            // #103/#672: geometric-mean matrix scaling. Default-OFF (gated until the broad-9 ABBA
+            // earns it); `--no-scale` is the explicit off-switch so a future default-on flip still has
+            // an in-binary OFF arm for the verdict ABBA (the default-flip off-switch discipline).
+            "--scale" => scale = true,
+            "--no-scale" => scale = false,
             // #663 column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
@@ -422,6 +428,7 @@ fn main() -> ExitCode {
         dual_dse_smart_refresh,
         dual_positive_edge,
         dual_positive_edge_psi,
+        scale,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -431,7 +438,9 @@ fn main() -> ExitCode {
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
     // sparse-LU basis (ADR 0002); only the entering rule varies. `opts.driver` (primal/dual)
     // composes with either pricer through the shared `solve_with*` path.
-    let solve_fn = |model: &Lp| -> Solution {
+    // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
+    // own basis from the model it is handed (#27 presolve choke-point contract).
+    let inner_solve = |model: &Lp| -> Solution {
         // #49: the basis honors --markowitz-limit (exact bucketed default, cap opt-in; ADR 0002).
         let basis = match markowitz_limit {
             Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
@@ -444,6 +453,18 @@ fn main() -> ExitCode {
         match pricer {
             "dantzig" => simplex::solve_with_pricing(model, &opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &opts, basis, Devex::new()),
+        }
+    };
+    // #103/#672: when `--scale` is on, scale the (presolved) model with the geometric-mean scaler
+    // before the inner solve and unscale the primal on return — composing through the `solve_scaled`
+    // choke point so the scaler no-ops (no clone) on an already-balanced model. Off by default → the
+    // inner solve runs on the raw model, byte-for-byte the shipped path.
+    let solve_fn = |model: &Lp| -> Solution {
+        if scale {
+            // Borrow `inner_solve` (a fresh `FnOnce` per call) so `solve_fn` stays `Fn`.
+            simplex::solve_scaled(model, &GeometricMean, |m| inner_solve(m))
+        } else {
+            inner_solve(model)
         }
     };
 

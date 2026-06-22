@@ -443,6 +443,18 @@ pub struct Options {
     ///
     /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: PresolveMode,
+    /// Whether to apply iterated geometric-mean matrix [scaling](crate::scaling) before the first
+    /// factorization (#103/#672). **Default `false`** — the historical default solved unscaled even
+    /// though the whole open-source field scales (HiGHS equilibration, Clp geometric, GLOP). Scaling
+    /// shrinks the coefficient-magnitude spread (8/9 broad-9 instances escape the no-scale band, the
+    /// hard tier widest at ~10⁶), which cuts both the iteration count (balanced reduced costs) and the
+    /// conditioning (fewer residual refactorizes, a steadier ratio test). It is **not bit-identical**:
+    /// the power-of-two factors add zero round-off, but the rebalanced reduced costs change the pivot
+    /// path (a same-optimum path change, REQ-CORRECT-05 — never a wrong answer; the solution is
+    /// unscaled on return so the reported `x`/objective are in original units). Gated off until the
+    /// broad-9 ABBA earns it. The CLI exposes `--scale`/`--no-scale`. Composes with presolve: the
+    /// reduced model is scaled, so both run.
+    pub scale: bool,
 }
 
 impl Default for Options {
@@ -503,6 +515,10 @@ impl Default for Options {
             // sweep (#11, deferred) may pin a less-aggressive band as a follow-up optimization.
             dual_positive_edge_psi: Some(0.5),
             presolve: PresolveMode::Auto,
+            // #103/#672: matrix scaling is OFF by default — it changes the pivot path (not
+            // bit-identical), so it ships gated behind `--scale` until the broad-9 ABBA earns it,
+            // even though the field scales by default. Flip to `true` only on a verified wall win.
+            scale: false,
         }
     }
 }
@@ -632,13 +648,16 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
 
 /// Apply a [`Scaler`] to `lp`, solve the scaled problem with `solve_fn`, and **unscale** the primal
 /// solution before returning it (the objective is already in original units — see
-/// [`crate::scaling`]). When the scaler declines (an [identity][Scaling::is_identity] scaling — an
-/// already-balanced matrix, or the improvement gate rejecting), the original `lp` is solved with no
-/// clone and no unscale, so the well-scaled common case pays nothing.
+/// [`crate::scaling`]). When the scaler declines (an identity scaling — an already-balanced matrix,
+/// or the improvement gate rejecting), the original `lp` is solved with no clone and no unscale, so
+/// the well-scaled common case pays nothing.
 ///
-/// This is the single choke point where scaling enters the solve, keeping the [`Solver`] itself
-/// scaling-agnostic (it only ever sees a better-conditioned `Lp`).
-fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
+/// This is the single choke point where scaling enters the solve, keeping the solver itself
+/// scaling-agnostic (it only ever sees a better-conditioned `Lp`). Public so a caller composing its
+/// own basis/pricer/presolve (e.g. the CLI's `--scale` path, #672) can scale the model it hands the
+/// inner solve without going through [`solve_with_scaler`]'s fixed `SparseLu`/`Devex` choice.
+#[must_use]
+pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
     lp: &Lp,
     scaler: &S,
     solve_fn: F,
