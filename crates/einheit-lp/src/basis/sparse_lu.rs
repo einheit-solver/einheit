@@ -914,6 +914,17 @@ pub struct SparseLu {
     #[cfg(feature = "ftran-profile")]
     ft_alloc_nanos: std::cell::Cell<u64>,
 
+    /// **#678 τ-share sizing (feature `ftran-profile`).** Nanoseconds spent in the two permutation
+    /// scatter passes a GLOP-style `RightSolveForTau` permutation-share would eliminate: the sparse
+    /// **BTRAN scatter-out** (step→original via `piv_row`, `btran_sparse` tail) plus the sparse
+    /// **τ-FTRAN seed-in** (original→step via `row_step`, `ftran_sparse` head). This is an UPPER bound
+    /// on the prize — it sums *every* BTRAN's scatter-out, not just the accepted pricing BTRAN whose
+    /// `ρ` feeds `dse_form_tau`. Compared against `tau_ftran_nanos` (the #581 whole-τ-FTRAN timer) it
+    /// tells us whether the shareable surface clears the bar before any share is built. Pairs with the
+    /// #643 seed-flip wash (reordering one such pass was already <0.5%).
+    #[cfg(feature = "ftran-profile")]
+    tau_share_nanos: std::cell::Cell<u64>,
+
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
     /// **Default `false`** — the shipped path is byte-for-byte unchanged. Flipping this on changes the
@@ -1177,6 +1188,15 @@ impl Drop for SparseLu {
                     nnz_u as f64 / nnz_l.max(1) as f64,
                 );
             }
+            // #678 τ-share sizing: the two sparse permutation scatter passes a GLOP RightSolveForTau
+            // permutation-share would eliminate (BTRAN step→original un-permute + τ-FTRAN original→step
+            // seed). Absolute nanos; divide by the simplex `tau_ftran_nanos` print to get the prize as a
+            // share of the whole τ-FTRAN. UPPER bound (sums every BTRAN's un-permute, not just the
+            // accepted pricing BTRAN that feeds dse_form_tau).
+            let tau_share = self.tau_share_nanos.get();
+            if tau_share > 0 {
+                eprintln!("ftran-profile: tau_share_nanos={tau_share}");
+            }
             // #575: the per-pivot ft_update alloc share — the malloc/free a hoisted spike/gathered
             // buffer would remove (NOT the O(m) zeroing). A tiny share = the #422 "too cheap to cash"
             // regime confirmed; a large share = the hoist could cash.
@@ -1357,6 +1377,8 @@ impl SparseLu {
             ft_update_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             ft_alloc_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            tau_share_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
             exact_retries: 0,
         }
@@ -3034,12 +3056,18 @@ impl Basis for SparseLu {
         // in the m-BTRAN DSE-recompute storm.
         let mut step_seeds = self.step_seeds_buf.borrow_mut();
         step_seeds.clear();
+        // #678 τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
         for &r in &rhs.index {
             let r = r as usize;
             let step = self.row_step[r];
             out.values[step] = rhs.values[r];
             step_seeds.push(step);
         }
+        #[cfg(feature = "ftran-profile")]
+        self.tau_share_nanos
+            .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         let mut step_support = self.step_support_buf.borrow_mut();
         self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
 
@@ -3131,6 +3159,10 @@ impl Basis for SparseLu {
         self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
 
         // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
+        // #678 τ-share sizing: time the step→original un-permute — the BTRAN half of the prize (the
+        // FTRAN would consume this step-space `out` directly under a share, skipping this round trip).
+        #[cfg(feature = "ftran-profile")]
+        let unperm_t0 = std::time::Instant::now();
         let mut work = self.sparse_work.borrow_mut();
         for &k in step_support.iter() {
             work[self.piv_row[k]] = out.values[k];
@@ -3143,6 +3175,9 @@ impl Basis for SparseLu {
             work[row] = 0.0;
         }
         drop(work);
+        #[cfg(feature = "ftran-profile")]
+        self.tau_share_nanos
+            .set(self.tau_share_nanos.get() + unperm_t0.elapsed().as_nanos() as u64);
         Self::observe_density(&self.btran_density, step_support.len(), m);
         #[cfg(feature = "btran-profile")]
         self.btran_profile
