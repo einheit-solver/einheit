@@ -1,0 +1,186 @@
+//! **Dual steepest-edge (DSE) reference weights** and **#513 positive-edge compatibility
+//! pricing** — the dual leaving-row weighting machinery carved out of the `Solver` driver
+//! (issue #563). These are additional `impl Solver` methods, moved verbatim; the entry points
+//! ([`super::Solver::dual_choose_leaving`] etc.) call them unchanged.
+//!
+//! - DSE: form `τ = B⁻¹ρ`, the Forrest–Goldfarb rank-1 weight update, the exact whole-vector
+//!   recompute, and the periodic-reset cadence (`dual-driver-design`, the DSE recurrence).
+//! - Positive-edge: the seeded random `ρ_j` and the per-row compatibility-partition refresh
+//!   (`positive-edge-design`).
+
+use super::*;
+
+impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+    /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
+    /// in `rho_buf` by the accepting [`btran_leaving_row`](Self::btran_leaving_row) — one extra FTRAN,
+    /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight
+    /// `ρᵀρ` is **not** formed here — it was already returned by `btran_leaving_row` for the CHUZR
+    /// validation. No-op under Dantzig (`dse_weight` empty). `dual-driver-design`, the DSE recurrence.
+    pub(super) fn dse_form_tau(&mut self) {
+        if self.dse_weight.is_empty() {
+            return;
+        }
+        self.basis_fact
+            .ftran_sparse(&self.rho_buf, &mut self.dse_tau);
+    }
+
+    /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
+    /// with leaving row `p`, entering-column FTRAN image `col = â_q = B⁻¹a_q` (so `α_p = col[p]` is the
+    /// pivot), and whether a refactorize fired since `τ` was formed. The leaving weight `w[p]` going in
+    /// is already CHUZR-validated against the exact `ρᵀρ` (see [`dse_update`](Self::dse_update)).
+    ///
+    /// The rank-1 Forrest–Goldfarb sweep over the rows where `â_q` is nonzero:
+    /// ```text
+    /// γ_new  = w[p] / α_p²;   Kai = −2 / α_p
+    /// for i ≠ p with α_i ≠ 0:  w[i] += α_i·(γ_new·α_i + Kai·τ[i]);  w[i] = max(DSE_MIN_WEIGHT, w[i])
+    /// w[p] = max(γ_new, DSE_MIN_WEIGHT)       # the NEW row-p weight (new-basis ‖B̄⁻ᵀe_p‖²)
+    /// ```
+    /// `τ = B⁻¹ρ` was cached in `dse_tau` by the capture.
+    ///
+    /// **Input weight is already validated by CHUZR.** With the write-back-on-select drift control, the
+    /// leaving row's `w[p]` was validated against the exact `ρᵀρ` *before* this pivot was accepted (and
+    /// written back to the exact value if it had rotted). So the recurrence consumes `w[p]` directly —
+    /// no post-pivot honest check, no failure counting, no recompute. This is HiGHS's mechanism: the
+    /// only weight validation is at selection time.
+    ///
+    /// **Refactorize guard:** a refactorize rebuilds the *factorization* of the **same** basis `B`, so
+    /// `τ` (formed from `ρ` against the pre-refactorize factor) is the same vector mathematically — but
+    /// it came from a *drifted* factor (drift is why the refactorize fired), so it may be inaccurate.
+    /// Rather than feed a possibly-noisy `τ` into the rank-1 sweep over **all** rows, skip the sweep and
+    /// set only the pivotal row's new weight `w[p] = w[p] / α_p²` (the same `γ_new` the sweep would have
+    /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
+    /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
+    pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
+        let alpha_p = col[p];
+        let w_p_in = self.dse_weight[p]; // already CHUZR-validated against the exact ρᵀρ
+        // A near-zero pivot would have refactorized in `apply_step`; guard anyway so the recurrence is
+        // always well-posed.
+        if refactorized || alpha_p == 0.0 {
+            let gamma_new = if alpha_p == 0.0 {
+                w_p_in
+            } else {
+                w_p_in / (alpha_p * alpha_p)
+            };
+            self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+            return;
+        }
+
+        let gamma_new = w_p_in / (alpha_p * alpha_p);
+        let kai = -2.0 / alpha_p;
+        let tau = &self.dse_tau.values; // dense-readable, 0 off τ's support
+        for (i, &alpha_i) in col.iter().enumerate() {
+            if alpha_i == 0.0 || i == p {
+                continue; // p is set below; skip dead rows (hyper-sparse-friendly)
+            }
+            // The Forrest–Goldfarb additive update `β̄ᵢ = wᵢ − 2(αᵢ/αₚ)τᵢ + (αᵢ/αₚ)²·wₚ`, floored at the
+            // hard minimum — exactly HiGHS's `updateDualSteepestEdgeWeights` (floor-only, no max-cap and
+            // no `(αᵢ/αₚ)²·wₚ` lower-bound clamp). The quadratic term `gamma_new·αᵢ²` IS a valid
+            // same-basis lower bound in exact arithmetic, but clamping *up to* it (#221, the
+            // [[2026-06-10-dse-greenbea-ceiling]] "beyond HiGHS" clamp) is **actively harmful**: when the
+            // pivot `αₚ` is tiny, `γ_new = wₚ/αₚ²` is enormous, so the clamp forces *every* touched row up
+            // to an enormous value → the weight vector overflows to `+inf` within a few iterations, those
+            // rows score `viol²/∞ = 0`, go invisible to CHUZR, and the dual stalls (greenbea). The
+            // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already present),
+            // which recomputes the leaving-row weight exactly and re-chooses — not a per-row clamp.
+            let w = self.dse_weight[i] + alpha_i * kai * tau[i] + gamma_new * alpha_i * alpha_i;
+            self.dse_weight[i] = w.max(DSE_MIN_WEIGHT);
+        }
+        // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
+        self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+    }
+
+    /// **#22 DSE weight-rot guard — exact whole-vector recompute.** Refresh every reference edge weight
+    /// to its **exact** value `wᵢ = ‖B⁻ᵀeᵢ‖²` (one unit-`eᵢ` BTRAN per row), discarding the round-off the
+    /// [`dse_update`](Self::dse_update) Forrest–Goldfarb recurrence accumulates across a long pivot chain.
+    /// This is the missing complement to the lazy per-row CHUZR write-back ([`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)):
+    /// the write-back fixes only the *chosen* row, so when **many** rows have rotted at once the CHUZR
+    /// storms (re-choosing ~20×/iter on `greenbea`) — a full refresh resets the rot so subsequent CHUZRs
+    /// stop storming (perf #339/#376). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
+    /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
+    pub(super) fn recompute_dse_weights(&mut self) {
+        if self.dse_weight.is_empty() {
+            return;
+        }
+        for i in 0..self.m {
+            let exact = self.btran_leaving_row(i);
+            self.dse_weight[i] = exact.max(DSE_MIN_WEIGHT);
+        }
+    }
+
+    /// **#513 positive-edge — deterministic random weight `ρ_j ∈ [−`[`POSITIVE_EDGE_RHO_SCALE`]`,
+    /// +`[`POSITIVE_EDGE_RHO_SCALE`]`]`** for a dual-degenerate column `j`, seeded by
+    /// [`POSITIVE_EDGE_SEED`] (ADR 0003 — no wall-clock randomness). A SplitMix64 finalizer on
+    /// `PE_SEED ⊕ j` mapped to `(−1, 1)` then scaled — a pure function of `j`, so the random aggregate
+    /// is reproducible across runs and never aliases the #223 perturbation stream.
+    fn positive_edge_rho(j: usize) -> f64 {
+        let h = column_hash(j ^ (POSITIVE_EDGE_SEED as usize));
+        // 53-bit mantissa → [0,1) → (−1,1), then scale. An exact 0 merely drops one column from the
+        // random combination, which the probabilistic guarantee tolerates.
+        let unit = ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+        unit * POSITIVE_EDGE_RHO_SCALE
+    }
+
+    /// **#513 positive-edge — rebuild the per-row compatibility partition** from the source-verified dual
+    /// algorithm (COIN-OR CLP `ClpPESimplex`/`ClpPEDualRowSteepest`):
+    ///
+    /// 1. **Dual-degenerate set** `D = {nonbasic j : |d̄_j| ≤ `[`POSITIVE_EDGE_EPS_DEGEN`]`}` (the
+    ///    nonbasic columns whose near-zero reduced cost makes their dual step degenerate). Basic columns
+    ///    are excluded — their maintained `d̄` is pinned to 0 but they are not where dual degeneracy lives.
+    /// 2. **Random aggregate** `wDual = Σ_{j∈D} ρ_j·A_j` — each degenerate column's **structural** column
+    ///    (`self.cols[j]`; a logical/slack is its `(i, −1)` unit) scaled by the seeded
+    ///    [`positive_edge_rho`](Self::positive_edge_rho) and summed into one row-space vector (`A_D·ρ`).
+    /// 3. **One FTRAN** `wDual ← B⁻¹·wDual` — the *whole* per-refresh cost: a single triangular solve of
+    ///    the aggregate, *not* a solve per candidate.
+    /// 4. **Per-row flag** `compatible[i] = |wDual[i]| < `[`POSITIVE_EDGE_EPS_COMPAT`]. A true component
+    ///    in the degenerate subspace gives a non-zero `wDual[i]` with probability 1 (a random `ρ` can't
+    ///    cancel it), so near-zero ⇒ compatible: the classification is exact up to a measure-zero
+    ///    false-positive set — *not* an edge-norm approximation (the #456 caution does not apply).
+    ///
+    /// Called on the [`POSITIVE_EDGE_CADENCE`] cadence (and forced after a refactorize via
+    /// [`positive_edge_next_refresh`](Self::positive_edge_next_refresh)) — *not* per pivot, so the one
+    /// FTRAN amortizes. No-op (and unallocated) unless [`Options::dual_positive_edge`] is armed. Requires
+    /// the maintained reduced costs to be valid (the dual loop ensures `dual_d_valid` before calling).
+    pub(super) fn positive_edge_refresh(&mut self) {
+        if self.positive_edge_compatible.is_empty() {
+            return; // not armed
+        }
+        // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ,
+        // reusing the owned `positive_edge_agg` scratch (#570 — cleared, not reallocated each refresh).
+        let mut agg = std::mem::take(&mut self.positive_edge_agg);
+        agg.iter_mut().for_each(|v| *v = 0.0);
+        for j in 0..self.ntot {
+            // D is over nonbasic, dual-degenerate columns only. (Basic columns carry a pinned d̄ = 0
+            // and are not where dual degeneracy lives, so they must be excluded.)
+            if !matches!(self.status[j], VarStatus::Nonbasic(_))
+                || self.dual_d[j].abs() > POSITIVE_EDGE_EPS_DEGEN
+            {
+                continue;
+            }
+            let rho = Self::positive_edge_rho(j);
+            for &(row, val) in &self.cols[j] {
+                agg[row] += rho * val;
+            }
+        }
+        // 3. One FTRAN: wDual ← B⁻¹·(A_D·ρ), into the reused `positive_edge_w` result buffer.
+        let mut wdual = std::mem::take(&mut self.positive_edge_w);
+        self.basis_fact.ftran(&agg, &mut wdual);
+        // 4. Per-row compatibility flag from the FTRAN image.
+        for (i, flag) in self.positive_edge_compatible.iter_mut().enumerate() {
+            *flag = wdual[i].abs() < POSITIVE_EDGE_EPS_COMPAT;
+        }
+        self.positive_edge_w = wdual;
+        self.positive_edge_agg = agg;
+    }
+
+    /// **#22 smart trigger — periodic-reset cadence (the rare backstop).** The maximum number of pivots
+    /// between exact weight recomputes, `max(`[`DSE_RECOMPUTE_PERIOD_MIN`]`, m/`[`DSE_RECOMPUTE_PERIOD_DIVISOR`]`)`
+    /// — a floor of `250` with a problem-relative `m/25` term. Set deliberately **above** the refactorize
+    /// cadence (~`DEFAULT_ETA_BUDGET` pivots), so the refactorize-tied exact recompute (layer 3) is the
+    /// de-facto periodic reset and this floor only fires on an unusually long stretch between rebuilds.
+    /// Each recompute is `m` BTRANs, so the floor must stay rare — firing it every `25` pivots (the old
+    /// value, a mistaken mapping of HiGHS's *cheap* Devex framework reset onto our *exact* m-BTRAN pass) made
+    /// smart-#22 wall-negative (#396). (`dse-weight-refresh`; #396 cost correction.)
+    pub(super) fn dse_recompute_period(&self) -> u64 {
+        DSE_RECOMPUTE_PERIOD_MIN.max(self.m as u64 / DSE_RECOMPUTE_PERIOD_DIVISOR)
+    }
+}

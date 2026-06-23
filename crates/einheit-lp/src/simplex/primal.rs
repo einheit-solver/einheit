@@ -1,0 +1,394 @@
+//! The **primal simplex driver** carved out of the `Solver` loop (issue #563): the two-phase
+//! primal (phase 1 drives out bound infeasibility, phase 2 optimizes), the pricing entry
+//! (`price`/`reduced_cost`, delegating to the pluggable [`Pricing`] rule with the Bland
+//! override), and the primal ratio test + entering bound-flip. Additional `impl Solver`
+//! methods, moved verbatim; the loop in [`super`] and the dual driver call the shared
+//! `phase2`/`price`/`reduced_cost`/feasibility helpers unchanged. See [[simplex-driver]],
+//! [[pricing]], [[ratio-test]].
+
+use super::*;
+
+impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+    // --- Phase 1: minimize bound infeasibility ---------------------------------------------
+
+    /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven
+    /// infeasible or hits the iteration cap; `None` once a feasible basis is reached.
+    pub(super) fn phase1(&mut self) -> Option<Status> {
+        loop {
+            // `primal_infeasibility` already measures each violation against the relative bar
+            // (`bound_violation_tol`); a strictly-positive sum means some variable is still violating
+            // beyond its own tolerance. Comparing the relative sum to a bare `feas` would re-introduce
+            // the absolute bar #33 fixes, so terminate as soon as the (already relatively-screened)
+            // sum is zero.
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+            }
+            if self.primal_infeasibility() <= 0.0 {
+                return None; // feasible — hand off to phase 2
+            }
+            if self.hit_resource_limit() {
+                return Some(Status::IterationLimit);
+            }
+
+            // Phase-1 cost: +1 for each basic var above its upper bound, −1 for each below its
+            // lower bound, 0 otherwise. Duals price the entering variable against this objective.
+            // The same relative bar as the termination test, so a variable the loop prices as
+            // infeasible is exactly one the termination test still counts (no oscillation at the
+            // tolerance boundary).
+            let mut phase1_cost = vec![0.0; self.ntot];
+            for i in 0..self.m {
+                let b = self.basis[i];
+                let tol = self.bound_violation_tol(self.x[b], self.lo[b], self.hi[b]);
+                if self.x[b] > self.hi[b] + tol {
+                    phase1_cost[b] = 1.0;
+                } else if self.x[b] < self.lo[b] - tol {
+                    phase1_cost[b] = -1.0;
+                }
+            }
+
+            let y = self.btran(&phase1_cost);
+            let Some((q, dir)) = self.price(&phase1_cost, &y) else {
+                // No improving direction, but the basis may be eta-chain-drifted: the reduced-cost
+                // scan can spuriously find no entering on stale factors (#241, the primal mirror of
+                // the dual #14 safeguard). Never declare Infeasible off a non-fresh basis — refactorize
+                // and retry; only conclude on exact, freshly-factorized data.
+                match self.phase1_handle_no_progress() {
+                    Some(status) => return Some(status),
+                    None => continue, // refactorized → re-price on fresh data (no iteration consumed)
+                }
+            };
+
+            let col = self.ftran_col(q);
+            let col = self.refactorize_if_drifted(q, col);
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+            }
+            if !self.phase1_step(q, dir, &col) {
+                // Could not make progress (no blocking var and infeasibility cannot fall). On a drifted
+                // basis this can be a spurious ratio-test failure, so apply the same fresh-factors gate
+                // before concluding infeasible (#241).
+                match self.phase1_handle_no_progress() {
+                    Some(status) => return Some(status),
+                    None => continue, // refactorized → retry on fresh data
+                }
+            }
+            self.iters += 1;
+        }
+    }
+
+    /// **#241 safeguard — primal phase-1 "no progress / no entering".** The primal mirror of the dual
+    /// [`dual_handle_no_entering`](Self::dual_handle_no_entering) (#14): never declare `Infeasible`
+    /// off a drifted basis. The phase-1 "no improving entering" / "ratio test cannot reduce
+    /// infeasibility" signal is only trustworthy on **fresh, from-scratch factors** — an over-long eta
+    /// chain can make the reduced-cost scan or the ratio test spuriously stall on a genuinely feasible
+    /// LP (the false-`Infeasible` lottery, #241). Returns:
+    /// - `None` ⇒ the loop should `continue` — the factors were drifted, so we refactorized, resynced
+    ///   the basic values, and the next loop turn re-prices on exact data (the stall often dissolves).
+    /// - `Some(Status::Infeasible)` ⇒ on **fresh** factors (`eta_count() == 0`) the phase-1 objective
+    ///   is still at a minimum with residual infeasibility — the genuine certificate (the phase-1 LP's
+    ///   optimum is strictly positive ⇒ no feasible point for the original).
+    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize (#210) — exit safely.
+    ///
+    /// HiGHS's pillars 1+2 (read the verdict only off a fresh `rebuild()` with `update_count == 0`)
+    /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
+    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once #223 adds primal
+    /// perturbation, so the strip belongs here (`2026-06-12-highs-primal-phase1-infeasibility-guard-trace`).
+    fn phase1_handle_no_progress(&mut self) -> Option<Status> {
+        // Pillars 1+2: if any eta updates have accumulated since the last from-scratch factor, the
+        // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
+        // conclusion is drawn on non-fresh factors.
+        if self.basis_fact.eta_count() > 0 {
+            self.refactorize_basis();
+            if self.singular_basis {
+                return Some(Status::IterationLimit); // singular refactorize (#210): exit safely
+            }
+            self.recompute_basic_values();
+            return None; // continue: re-price / retry on the fresh basis
+        }
+
+        // Fresh factors. Recompute the basic values to be certain the infeasibility test reads exact
+        // data (cheap — one FTRAN of the RHS), then confirm the model is still infeasible. If a fresh
+        // resync cleared the violation, we are actually feasible: hand off to phase 2 (return `None`,
+        // the loop top sees `primal_infeasibility() <= 0` and exits phase 1).
+        self.recompute_basic_values();
+        if self.primal_infeasibility() <= 0.0 {
+            return None; // feasible after the fresh resync — not infeasible
+        }
+        // Fresh factors, exact values, no entering candidate, still infeasible: the phase-1 objective
+        // is at its minimum with positive residual — the genuine infeasibility certificate.
+        Some(Status::Infeasible)
+    }
+
+    /// The feasibility tolerance for a single bound violation, made **relative** to the magnitude of
+    /// the value and the bound it is compared against: `feas · (1 + max(|v|, |lo|, |hi|))`.
+    ///
+    /// A purely *absolute* tolerance (`feas`) is too strict on ill-conditioned or badly-scaled LPs:
+    /// the achievable residual on a basic variable of magnitude `M`, recovered through a basis of
+    /// condition `κ`, is on the order of `κ · ε · M` — which can exceed `feas` even though the point
+    /// is genuinely feasible (the [[scaling]] concept page; issue #33). On the #33 Vandermonde system
+    /// the solver stalls at a violation of `1.3e-7` on a variable of magnitude `~40`: above the
+    /// absolute `1e-7` bar, so the feasible vertex is falsely rejected as `Infeasible` — but only
+    /// `~3e-9` *relative*, comfortably inside this bar (`1e-7 · 41 ≈ 4e-6`). Scaling (part 2) is the
+    /// deeper fix; this relative bar is the cheap, immediate one, and the two compose
+    /// ([[scaling#scaling-vs-relative-tolerances]]). For a well-scaled variable near magnitude 1 the
+    /// bar is `≈ 2·feas`, so it does not loosen the common case meaningfully.
+    pub(super) fn bound_violation_tol(&self, v: f64, lo: f64, hi: f64) -> f64 {
+        // Infinite bounds are never violated, so they must not inflate the scale (an `inf` bound
+        // would make the bar `inf` and certify any violation against the *finite* bound). Only finite
+        // magnitudes count.
+        let finite = |x: f64| if x.is_finite() { x.abs() } else { 0.0 };
+        let scale = finite(v).max(finite(lo)).max(finite(hi));
+        self.opts.feasibility_tol * (1.0 + scale)
+    }
+
+    /// Sum of bound violations across the basic variables, each measured against a **relative**
+    /// feasibility bar (see [`bound_violation_tol`](Self::bound_violation_tol)).
+    pub(super) fn primal_infeasibility(&self) -> f64 {
+        let mut s = 0.0;
+        for i in 0..self.m {
+            let b = self.basis[i];
+            let v = self.x[b];
+            let tol = self.bound_violation_tol(v, self.lo[b], self.hi[b]);
+            if v > self.hi[b] + tol {
+                s += v - self.hi[b];
+            } else if v < self.lo[b] - tol {
+                s += self.lo[b] - v;
+            }
+        }
+        s
+    }
+
+    /// One phase-1 pivot, single-breakpoint ratio test. `dir = +1` means the entering variable
+    /// increases, `−1` decreases. We move the entering variable until the *first* event:
+    ///
+    /// * a **feasible** basic variable reaches one of its finite bounds (and would leave), or
+    /// * an **infeasible** basic variable returns to its violated bound (becoming feasible — also a
+    ///   valid leaving event, capping the step so infeasibility never overshoots), or
+    /// * the entering variable reaches its own opposite bound (a bound flip, no basis change).
+    ///
+    /// Taking the minimum positive breakpoint guarantees the total infeasibility does not increase.
+    /// Returns false if the step is unbounded (should not occur — phase 1 is bounded below by 0).
+    fn phase1_step(&mut self, q: usize, dir: f64, col: &[f64]) -> bool {
+        let feas = self.opts.feasibility_tol;
+
+        // The entering variable's own opposite-bound flip caps the step.
+        let mut t_max = self.entering_bound_flip(q, dir);
+        let mut leave: Option<(usize, f64, NonbasicAt)> = None;
+
+        for (i, &ci) in col.iter().enumerate() {
+            // d x_B[i] / dt = −dir * col[i].
+            let delta = -dir * ci;
+            if delta.abs() <= feas {
+                continue;
+            }
+            let b = self.basis[i];
+            let xb = self.x[b];
+
+            // The bound this basic variable runs into, depending on its feasibility and direction.
+            // The feasibility classification uses the same relative bar as `primal_infeasibility`, so
+            // a variable counted infeasible here is exactly one the termination test still counts (a
+            // variable inside its relative tolerance falls through to the feasible-leaving branches).
+            let viol_tol = self.bound_violation_tol(xb, self.lo[b], self.hi[b]);
+            let target: Option<(f64, NonbasicAt)> = if xb > self.hi[b] + viol_tol {
+                // Above its upper bound. Moving down (delta < 0) it re-enters at hi.
+                (delta < 0.0).then_some((self.hi[b], NonbasicAt::Upper))
+            } else if xb < self.lo[b] - viol_tol {
+                // Below its lower bound. Moving up (delta > 0) it re-enters at lo.
+                (delta > 0.0).then_some((self.lo[b], NonbasicAt::Lower))
+            } else if delta > 0.0 && self.hi[b].is_finite() {
+                Some((self.hi[b], NonbasicAt::Upper))
+            } else if delta < 0.0 && self.lo[b].is_finite() {
+                Some((self.lo[b], NonbasicAt::Lower))
+            } else {
+                None
+            };
+
+            if let Some((bound, at)) = target {
+                let t = ((bound - xb) / delta).max(0.0);
+                if t < t_max {
+                    t_max = t;
+                    leave = Some((i, ci, at));
+                }
+            }
+        }
+
+        if !t_max.is_finite() {
+            return false;
+        }
+        self.apply_step(q, dir, t_max, col, leave)
+    }
+
+    // --- Phase 2: optimize the real objective ----------------------------------------------
+
+    pub(super) fn phase2(&mut self) -> Status {
+        // Start phase 2 from a fresh Devex reference frame: phase 1 priced a different (infeasibility)
+        // objective without maintaining weights, so the current nonbasic set is the right frame for
+        // the real objective. Cheap, and keeps the approximation honest.
+        self.pricer.reset(self.ntot);
+        // Discard any accumulated ratio-test tolerance drift entering phase 2 (no-op except EXPAND).
+        self.ratio.reset();
+        loop {
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
+            if self.hit_resource_limit() {
+                return Status::IterationLimit;
+            }
+            // `self.cost` is immutable for the solve; take it out so the `&mut self` pricing call
+            // doesn't alias it, then restore. Zero-copy (a Vec move each way).
+            let cost = std::mem::take(&mut self.cost);
+            let y = self.btran(&cost);
+            let entering = self.price(&cost, &y);
+            self.cost = cost;
+
+            let Some((q, dir)) = entering else {
+                return Status::Optimal;
+            };
+            // FTRAN the entering column, then refactorize if it has drifted — a drifted `col` could
+            // otherwise mislead the ratio test (even into a false unbounded) before the count cap.
+            let col = self.ftran_col(q);
+            let col = self.refactorize_if_drifted(q, col);
+            if self.singular_basis {
+                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
+            match self.primal_ratio_test(q, dir, &col) {
+                RatioOutcome::Unbounded => return Status::Unbounded,
+                RatioOutcome::Step { t, leave } => {
+                    // Capture the leaving variable + its row BEFORE apply_step mutates the basis, so
+                    // the pricer's weight update sees the correct pivot. On a bound flip (leave is
+                    // None) there is no basis change.
+                    let leaving = leave.map(|(row, _, _)| (row, self.basis[row]));
+                    if !self.apply_step(q, dir, t, &col, leave) {
+                        return Status::Optimal; // degenerate stall handled by Bland inside price
+                    }
+                    if self.singular_basis {
+                        // Mid-step singular refactorize inside `apply_step` (#210): same hole as
+                        // the dual loop — `notify_pricer`'s pivot-row BTRAN would walk the dead
+                        // factorization; exit before it exactly as the loop top would.
+                        return Status::IterationLimit;
+                    }
+                    // Update the pricing rule's per-pivot state (no-op for Dantzig).
+                    self.notify_pricer(q, leaving, &col);
+                    // Advance the ratio rule's per-iteration state (no-op except EXPAND, whose
+                    // working tolerance drifts one tick per accepted pivot).
+                    self.ratio.on_step();
+                }
+            }
+            self.iters += 1;
+        }
+    }
+
+    // --- Pricing (entering variable) -------------------------------------------------------
+
+    /// Choose the entering variable for objective `cost` and duals `y`. Delegates to the pluggable
+    /// [`Pricing`] rule on reduced costs `d_k = cost_k − yᵀ a_k`, except under the **Bland
+    /// override**: after many degenerate steps the driver bypasses the rule and takes the
+    /// first-eligible index (smallest), which guarantees termination regardless of the pricer
+    /// (ratio-test, pricing). Returns the entering variable and direction, or `None` at
+    /// optimality for this objective.
+    pub(super) fn price(&mut self, cost: &[f64], y: &[f64]) -> Option<(usize, f64)> {
+        let tol = self.opts.optimality_tol;
+        let use_bland = self.iters > (self.ntot as u64) * 8 + 200;
+
+        if use_bland {
+            // Bland: first eligible nonbasic by index. Overrides the pricing rule for termination.
+            for k in 0..self.ntot {
+                let VarStatus::Nonbasic(at) = self.status[k] else {
+                    continue;
+                };
+                let d = self.reduced_cost(k, cost, y);
+                let dir = match at {
+                    NonbasicAt::Lower if d < -tol => 1.0,
+                    NonbasicAt::Upper if d > tol => -1.0,
+                    NonbasicAt::Zero if d < -tol => 1.0,
+                    NonbasicAt::Zero if d > tol => -1.0,
+                    _ => continue,
+                };
+                return Some((k, dir));
+            }
+            return None;
+        }
+
+        // Fill the pricer's view: reduced cost per variable + a nonbasic-status projection.
+        for k in 0..self.ntot {
+            match self.status[k] {
+                VarStatus::Nonbasic(at) => {
+                    self.reduced_buf[k] = self.reduced_cost(k, cost, y);
+                    self.status_view[k] = Some(at.into());
+                }
+                VarStatus::Basic => self.status_view[k] = None,
+            }
+        }
+        let view = PriceView {
+            status: &self.status_view,
+            reduced_cost: &self.reduced_buf,
+            tol,
+        };
+        self.pricer.select(&view)
+    }
+
+    /// Reduced cost `d_k = cost_k − yᵀ a_k`.
+    pub(super) fn reduced_cost(&self, k: usize, cost: &[f64], y: &[f64]) -> f64 {
+        let mut d = cost[k];
+        for &(row, val) in &self.cols[k] {
+            d -= y[row] * val;
+        }
+        d
+    }
+
+    // --- Ratio test (leaving variable) -----------------------------------------------------
+
+    /// Bounded-variable primal ratio test for phase 2 — chooses the step length and the leaving
+    /// variable through the pluggable [`RatioTest`] seam (ADR 0002, ratio-test). Determines how far
+    /// the entering variable `q` can move in direction `dir` before a basic variable hits a bound or
+    /// `q` reaches its own opposite bound (a bound flip).
+    ///
+    /// The driver projects its per-*variable* state onto per-*row* slices (`basic_value/lower/upper`
+    /// indexed by basis row) into reused scratch, builds a [`RatioView`], and lets the strategy pick
+    /// the leave. The default [`Standard`] rule is the exact min-ratio test with a largest-pivot
+    /// tiebreak; either way the choice never changes the optimum (any valid blocking row is a legal
+    /// leave, correctness REQ-CORRECT-05). The driver then snaps the leaving variable exactly onto
+    /// its bound in [`apply_step`](Self::apply_step).
+    fn primal_ratio_test(&mut self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
+        // Project the basic variables' values and boxes onto per-row scratch slices the strategy
+        // indexes by basis row (the driver's `x`/`lo`/`hi` are per variable).
+        for i in 0..self.m {
+            let b = self.basis[i];
+            self.basic_value_buf[i] = self.x[b];
+            self.basic_lower_buf[i] = self.lo[b];
+            self.basic_upper_buf[i] = self.hi[b];
+        }
+        let view = RatioView {
+            col,
+            basic_value: &self.basic_value_buf,
+            basic_lower: &self.basic_lower_buf,
+            basic_upper: &self.basic_upper_buf,
+            dir,
+            entering_flip: self.entering_bound_flip(q, dir),
+            feas_tol: self.opts.feasibility_tol,
+        };
+        match self.ratio.choose(&view) {
+            ratio_test::RatioOutcome::Unbounded => RatioOutcome::Unbounded,
+            ratio_test::RatioOutcome::Step { t, leave } => RatioOutcome::Step {
+                t,
+                leave: leave.map(|(row, pivot, at)| (row, pivot, NonbasicAt::from(at))),
+            },
+        }
+    }
+
+    /// The step at which the entering variable would hit its *opposite* bound (a bound flip).
+    /// `+∞` when that bound is infinite.
+    fn entering_bound_flip(&self, q: usize, dir: f64) -> f64 {
+        if dir > 0.0 {
+            if self.hi[q].is_finite() {
+                self.hi[q] - self.x[q]
+            } else {
+                f64::INFINITY
+            }
+        } else if self.lo[q].is_finite() {
+            self.x[q] - self.lo[q]
+        } else {
+            f64::INFINITY
+        }
+    }
+}
