@@ -55,6 +55,16 @@ rust-linting:
 rust-testing:
     cargo nextest run --workspace -F einheit-good-lp/good_lp && cargo test --doc --workspace -F einheit-good-lp/good_lp
 
+# The #563 refactor behavior-identity gate (`refactor_behavior_identity.rs`). Runs the FULL
+# fingerprint check — CI tier + the slow hard tier (degen3/25fv47/80bau3b/greenbea) + the
+# cache-only broad-9 mediums (skipped if the benchmark cache is absent) — via `--run-ignored all`.
+# This is math's green light per refactor chunk: a GREEN run proves the module split changed no
+# solver behavior (bit-identical objective/iters/refactorize-cadence/fill/final-vertex). The hard
+# tier is where the gate's teeth are — the small CI fixtures are too well-conditioned to move under
+# a subtle path change, so always run THIS (not just the fast `cargo nextest`) before merging a chunk.
+refactor-gate:
+    cargo nextest run -p einheit-lp --run-ignored all -E 'test(behavior_identical) | test(goldens_match_published)'
+
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
     cargo deny check
