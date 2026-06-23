@@ -29,3 +29,14 @@ all = { level = "warn", priority = -1 }
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+# #683 battle-map: a profiling profile that is byte-for-byte the release optimization (same opt-level,
+# fat LTO, single codegen unit — so the sampled cycle distribution matches what ships) BUT carries full
+# debug line info for symbolication under a sampling profiler (samply/Instruments). Frame pointers are
+# kept so the unwinder can walk inlined frames. Builds to its own `target/profiling/` dir, so it never
+# clobbers the shipped `target/release/` slot. Pure measurement infra; never the shipped binary.
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = false
+force-frame-pointers = true
