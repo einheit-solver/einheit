@@ -55,6 +55,54 @@ const DEFAULT_SEARCH_LIMIT: usize = 8;
 /// "Not linked / list end" sentinel for [`CountLinks`].
 const NO_LINK: usize = usize::MAX;
 
+/// **#696 hot-path bounds-check elision (ADR 0004).** Read `solution[i]` with the bounds check
+/// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
+/// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
+/// step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot prove
+/// in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's single hottest
+/// loop (the [[`#620`]] dense back-solve, 43–57 % of dense-solve wall). This is the lever the #696
+/// audit proved by disassembly. Profiled per [[lever-promotion-protocol]]; bit-identical (same value,
+/// no reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
+///
+/// # Safety
+/// `i` MUST be `< solution.len()`. Every step index stored in the factor (`l_cols`/`u_rows` column
+/// lists, `piv_row`/`piv_col`, the `ft_etas` `src`/`target`) is in `0..m` by factorization
+/// construction — `refactorize`/`ft_update` only ever push step indices in `0..m`, and `solution` is
+/// always the `m`-length working buffer. The debug build re-checks this on every access; the #626
+/// `#[cfg(debug_assertions)]` structural invariant guards the factor itself. (math-engineer sign-off
+/// on the writer-side invariant; ADR 0004 records the contract.)
+#[inline(always)]
+fn solve_get(solution: &[f64], i: usize) -> f64 {
+    #[cfg(debug_assertions)]
+    {
+        solution[i]
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`
+        // (see the doc-comment invariant; re-checked in debug builds).
+        unsafe { *solution.get_unchecked(i) }
+    }
+}
+
+/// **#696** mutable sibling of [`solve_get`] for the read-modify-write solve sites
+/// (`solution[i] -= …`). Same invariant and the same debug-checked / release-unchecked split.
+///
+/// # Safety
+/// `i` MUST be `< solution.len()` — see [`solve_get`] for the factorization invariant.
+#[inline(always)]
+fn solve_get_mut(solution: &mut [f64], i: usize) -> &mut f64 {
+    #[cfg(debug_assertions)]
+    {
+        &mut solution[i]
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`.
+        unsafe { solution.get_unchecked_mut(i) }
+    }
+}
+
 /// Doubly-linked **count buckets** (Suhl–Suhl / MA48 / HiGHS lineage — markowitz-candidate-limit):
 /// `head[k]` chains the live ids whose count is exactly `k`, so the pivot search visits candidates
 /// in ascending-count order instead of sweeping the whole active submatrix (the sweep profiled at
@@ -1548,7 +1596,7 @@ impl SparseLu {
             if yk != 0.0 {
                 let (ix, vx) = self.l_cols.row(k);
                 for (&step, &mult) in ix.iter().zip(vx) {
-                    out[step as usize] -= mult * yk;
+                    *solve_get_mut(out, step as usize) -= mult * yk;
                 }
             }
         }
@@ -1642,7 +1690,7 @@ impl SparseLu {
                 let (ix, vx) = self.u_rows.row(k);
                 // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
                 for (&step, &val) in ix.iter().zip(vx) {
-                    acc -= val * out[step as usize];
+                    acc -= val * solve_get(out, step as usize);
                 }
                 let xk = acc / self.diag[k];
                 out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
@@ -1705,7 +1753,7 @@ impl SparseLu {
                 // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
                 let (ix, vx) = self.u_rows.row(k);
                 for (&step, &val) in ix.iter().zip(vx) {
-                    out[step as usize] -= val * sk;
+                    *solve_get_mut(out, step as usize) -= val * sk;
                 }
             }
         }
@@ -1756,7 +1804,7 @@ impl SparseLu {
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);
             for (&step, &mult) in ix.iter().zip(vx) {
-                acc -= mult * out[step as usize];
+                acc -= mult * solve_get(out, step as usize);
             }
             out[k] = acc; // keep step-indexed for the remaining iterations' reads
             work[self.piv_row[k]] = acc; // …and scatter to the original row index, fused
@@ -2283,7 +2331,7 @@ impl SparseLu {
             if yk != 0.0 {
                 let (ix, vx) = self.l_cols.row(k);
                 for (&step, &mult) in ix.iter().zip(vx) {
-                    out[step as usize] -= mult * yk;
+                    *solve_get_mut(out, step as usize) -= mult * yk;
                 }
             }
         }
@@ -2366,7 +2414,7 @@ impl SparseLu {
             // #626: `u_rows[k]` is off-diagonals only → branchless.
             let (ix, vx) = self.u_rows.row(k);
             for (&step, &val) in ix.iter().zip(vx) {
-                acc -= val * out[step as usize];
+                acc -= val * solve_get(out, step as usize);
             }
             out[k] = acc / self.diag[k];
         }
@@ -2398,7 +2446,7 @@ impl SparseLu {
             if sk != 0.0 {
                 let (ix, vx) = self.u_rows.row(k);
                 for (&step, &val) in ix.iter().zip(vx) {
-                    out[step as usize] -= val * sk;
+                    *solve_get_mut(out, step as usize) -= val * sk;
                 }
             }
         }
@@ -2469,7 +2517,7 @@ impl SparseLu {
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);
             for (&step, &mult) in ix.iter().zip(vx) {
-                acc -= mult * out[step as usize];
+                acc -= mult * solve_get(out, step as usize);
             }
             out[k] = acc;
         }
