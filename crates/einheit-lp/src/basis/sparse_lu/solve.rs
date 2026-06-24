@@ -1,0 +1,637 @@
+//! The **triangular solves** carved out of `SparseLu` (issue #563) — the hot path: the dense
+//! `lu_ftran`/`lu_btran` and the hyper-sparse `lu_ftran_sparse`/`lu_btran_sparse` (Gilbert–Peierls
+//! reachability) back/forward solves, plus the `reach_dfs` DFS + `push_frame` they drive. Kept in
+//! ONE module so the DFS child-expansion closures inline within the file (perf #563 boundary
+//! review). The #696 bounds-check accessor (`solve_get`/`solve_get_mut`, the crate's first
+//! `unsafe` — ADR [[0004-hot-path-zero-overhead]]) lives here with its only callers. The `Reach`/
+//! `Frame` types stay in [`super`] (they are `SparseLu` struct-field types); this module reaches
+//! them + the `#[inline]` `FlatRows` row accessors via `use super::*`. Move-only, bit-identical.
+//! See [[basis-factorization]], [[hyper-sparsity]], [[dse-hyper-sparse-solves]].
+
+use super::*;
+
+/// **#696 hot-path bounds-check elision (ADR 0004).** Read `solution[i]` with the bounds check
+/// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
+/// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
+/// step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot prove
+/// in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's single hottest
+/// loop (the [[`#620`]] dense back-solve, 43–57 % of dense-solve wall). This is the lever the #696
+/// audit proved by disassembly. Profiled per [[lever-promotion-protocol]]; bit-identical (same value,
+/// no reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
+///
+/// # Safety
+/// `i` MUST be `< solution.len()`. Every step index stored in the factor (`l_cols`/`u_rows` column
+/// lists, `piv_row`/`piv_col`, the `ft_etas` `src`/`target`) is in `0..m` by factorization
+/// construction — `refactorize`/`ft_update` only ever push step indices in `0..m`, and `solution` is
+/// always the `m`-length working buffer. The debug build re-checks this on every access; the #626
+/// `#[cfg(debug_assertions)]` structural invariant guards the factor itself. (math-engineer sign-off
+/// on the writer-side invariant; ADR 0004 records the contract.)
+#[inline(always)]
+fn solve_get(solution: &[f64], i: usize) -> f64 {
+    #[cfg(debug_assertions)]
+    {
+        solution[i]
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`
+        // (see the doc-comment invariant; re-checked in debug builds).
+        unsafe { *solution.get_unchecked(i) }
+    }
+}
+
+/// **#696** mutable sibling of [`solve_get`] for the read-modify-write solve sites
+/// (`solution[i] -= …`). Same invariant and the same debug-checked / release-unchecked split.
+///
+/// # Safety
+/// `i` MUST be `< solution.len()` — see [`solve_get`] for the factorization invariant.
+#[inline(always)]
+fn solve_get_mut(solution: &mut [f64], i: usize) -> &mut f64 {
+    #[cfg(debug_assertions)]
+    {
+        &mut solution[i]
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`.
+        unsafe { solution.get_unchecked_mut(i) }
+    }
+}
+
+impl SparseLu {
+    /// Apply the LU part only: solve `(L U) z = rhs`, writing into `out`. (Used by FTRAN before the
+    /// eta file is applied.)
+    pub(super) fn lu_ftran(&self, rhs: &[f64], out: &mut [f64]) {
+        let m = self.m;
+        if !self.factorized {
+            // No complete factorization (a singular basis the driver must recover from). Return a
+            // zero solution rather than index a partial LU — never undefined behavior in release.
+            out[..m].iter_mut().for_each(|o| *o = 0.0);
+            return;
+        }
+        // #19 dense-solve wall attribution (feature `ftran-profile`): time the whole solve.
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
+        // Forward solve L y = P·rhs, in elimination order. y lives in `out` indexed by step.
+        // #641: time the every-solve permutation seed (a random-read gather over `rhs`).
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for k in 0..m {
+            out[k] = rhs[self.piv_row[k]];
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        // #620: time the L-leg arithmetic loop (the forward elimination).
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
+        for k in 0..m {
+            let yk = out[k];
+            if yk != 0.0 {
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, step as usize) -= mult * yk;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
+        // Gather the L output from base (L) step order into U step order: U-step `k` reads the L
+        // output of base step `u_perm[k]`. Identity (a no-op) until an FT update permutes the U side.
+        if !self.ft_etas.is_empty() {
+            #[cfg(feature = "ftran-profile")]
+            let g_t0 = std::time::Instant::now();
+            let mut work = self.work.borrow_mut();
+            for k in 0..m {
+                work[k] = out[self.u_perm[k]];
+            }
+            out[..m].copy_from_slice(&work[..m]);
+            #[cfg(feature = "ftran-profile")]
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
+        }
+        // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
+        // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
+        // (ft-update-design). No-op when there are no FT updates.
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
+        for e in 0..self.ft_etas.len() {
+            let target = self.ft_etas.target[e] as usize;
+            let mut acc = out[target];
+            let (ix, vx) = self.ft_etas.mults.row(e);
+            for (&src, &f) in ix.iter().zip(vx) {
+                acc -= f * out[src as usize];
+            }
+            out[target] = acc;
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
+        // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
+        // (already done this loop), so the moment it is final we can also place it at its original column
+        // index in `work` — `work[piv_col[k]] = out[k]`. This drops the standalone O(m) snapshot pass the
+        // old two-pass scatter needed only to break the in-place permutation alias; the back-solve still
+        // writes `out[k]` step-indexed for later iterations to read. Byte-identical (same arithmetic,
+        // same order). One final `copy_from_slice` lands the original-indexed result in the caller's `out`.
+        // #620: time the U-leg arithmetic loop (the back-solve + the #19 fused per-element scatter store).
+        #[cfg(feature = "ftran-profile")]
+        let mut rebuild_dt: u64 = 0;
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
+        if self.u_back_colscatter {
+            // #663 COLUMN-SCATTER form (HiGHS `ftranU` shape). The shipped loop below is a row
+            // DOT-PRODUCT (`acc = out[k] - Σ val·out[step]`) whose `acc` reduction is a serial
+            // loop-carried dependency (no ILP). This form instead processes column `k` descending,
+            // finalizes `xk = out[k]/diag[k]` (all contributions from columns `>k` have already been
+            // scattered in), then scatters `out[row] -= U[row,k]·xk` to the rows `row < k` — independent
+            // stores that pipeline. NOT bit-identical: each `out[row]` now sums its contributions in
+            // column-major (descending-k) order vs the dot-product's row-major order → ≤1ulp/step
+            // reassociation → can flip a ratio-test tie (math-gated, oracle-gated, broad-9 ABBA).
+            if !self.u_cols_valid.get() {
+                drop(work);
+                #[cfg(feature = "ftran-profile")]
+                let r_t0 = std::time::Instant::now();
+                self.rebuild_u_cols();
+                #[cfg(feature = "ftran-profile")]
+                {
+                    rebuild_dt = r_t0.elapsed().as_nanos() as u64;
+                    self.uleg_rebuild_nanos
+                        .set(self.uleg_rebuild_nanos.get() + rebuild_dt);
+                    self.uleg_rebuild_calls
+                        .set(self.uleg_rebuild_calls.get() + 1);
+                }
+                work = self.work.borrow_mut();
+            }
+            let cols = self.u_cols.borrow();
+            for k in (0..m).rev() {
+                let xk = out[k] / self.diag[k];
+                out[k] = xk; // finalized; remaining (smaller-k) columns read it via the scatter below
+                work[self.piv_col[k]] = xk; // #19 fused permutation scatter to the original column index
+                if xk != 0.0 {
+                    let (ix, vx) = cols.row(k);
+                    for (&row, &uik) in ix.iter().zip(vx) {
+                        out[row as usize] -= uik * xk;
+                    }
+                }
+            }
+            drop(cols);
+        } else {
+            for k in (0..m).rev() {
+                let mut acc = out[k];
+                let (ix, vx) = self.u_rows.row(k);
+                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
+                for (&step, &val) in ix.iter().zip(vx) {
+                    acc -= val * solve_get(out, step as usize);
+                }
+                let xk = acc / self.diag[k];
+                out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
+                work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos.set(
+            self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64 - rebuild_dt, // #663: exclude rebuild
+        );
+        // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// Apply the LU part transposed: solve `(L U)ᵀ w = rhs`, writing into `out`. (Used by BTRAN
+    /// after the eta file is applied in reverse.)
+    pub(super) fn lu_btran(&self, rhs: &[f64], out: &mut [f64]) {
+        let m = self.m;
+        if !self.factorized {
+            out[..m].iter_mut().for_each(|o| *o = 0.0);
+            return;
+        }
+        // #19 dense-solve wall attribution (feature `ftran-profile`): time the whole solve.
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
+        // (L U)ᵀ = Uᵀ Lᵀ. Solve Uᵀ s = Qᵀ·rhs (forward), then Lᵀ w = s (back).
+        // s lives in `out` indexed by step.
+        // #641: time the every-solve permutation seed (mirror of `lu_ftran`).
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for k in 0..m {
+            out[k] = rhs[self.piv_col[k]];
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        // Forward Uᵀ s = d: Uᵀ is lower-triangular in step order. Process step k ascending; the
+        // diagonal is diag[k], the off-diagonals u_rows[j][k] for j<k feed earlier-solved s[j].
+        // We scatter each solved s[k] forward to the rows that reference column-step k.
+        // #620: the BTRAN L-leg is this forward Uᵀ-solve (mirror of FTRAN's L-solve).
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
+        for k in 0..m {
+            let sk = out[k] / self.diag[k];
+            out[k] = sk;
+            if sk != 0.0 {
+                // u_rows[k] holds entries (step, val) in U's row k → in Uᵀ these are column k's
+                // entries, contributing to s at later steps `step > k`.
+                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, step as usize) -= val * sk;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
+        // Apply the Forrest–Tomlin row etas transposed (R⁻ᵀ), between the Uᵀ and Lᵀ solves, in
+        // **reverse** order: `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ`, and `R⁻ᵀ` of one row eta scatters its single
+        // `target` row back over its `src` columns — `s[src] -= f·s[target]` (ft-update-design).
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
+        for e in (0..self.ft_etas.len()).rev() {
+            let yt = out[self.ft_etas.target[e] as usize];
+            if yt != 0.0 {
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    out[src as usize] -= f * yt;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        // Scatter from U step order back to base (L) step order — the transpose of FTRAN's gather:
+        // U-step `k`'s value belongs to base step `u_perm[k]` for the Lᵀ solve. No-op until FT.
+        if !self.ft_etas.is_empty() {
+            #[cfg(feature = "ftran-profile")]
+            let g_t0 = std::time::Instant::now();
+            let mut work = self.work.borrow_mut();
+            for k in 0..m {
+                work[self.u_perm[k]] = out[k];
+            }
+            out[..m].copy_from_slice(&work[..m]);
+            #[cfg(feature = "ftran-profile")]
+            self.scatter_nanos
+                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
+        }
+        // Back Lᵀ w = s: Lᵀ is upper-triangular in step order. l_cols[k] holds (step, mult) with
+        // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
+        // **#19: fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
+        // `out[step>k]` (already done), so place it at its original row index in `work` the moment it's
+        // final, dropping the standalone snapshot pass. Byte-identical; one final `copy_from_slice`.
+        // #620: the BTRAN U-leg is this back Lᵀ-solve (mirror of FTRAN's U back-solve) + the fused scatter.
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
+        for k in (0..m).rev() {
+            let mut acc = out[k];
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * solve_get(out, step as usize);
+            }
+            out[k] = acc; // keep step-indexed for the remaining iterations' reads
+            work[self.piv_row[k]] = acc; // …and scatter to the original row index, fused
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos
+            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        // The only standalone scatter cost left post-#19 is this one O(m) copy_from_slice.
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
+        }
+    }
+
+    // --- hyper-sparse (Gilbert–Peierls reachability) triangular solves -------------------------
+    //
+    // The dense `lu_ftran`/`lu_btran` sweep all `m` steps. When the solution touches only `k ≪ m`
+    // steps (the hyper-sparse case — the Devex pivot row on `80bau3b`/`greenbea`), that is `O(m)`
+    // work for `O(k)` output. Gilbert–Peierls instead does a depth-first reachability pass from the
+    // RHS support to find exactly the steps that can be nonzero, then a numeric solve over only
+    // those. Work becomes `O(nnz touched)`. These produce the **same** values as the dense path up
+    // to floating-point reassociation (the equivalence gate's scale-relative tolerance, not
+    // bit-for-bit), since the per-step arithmetic is identical — only the dead steps are skipped.
+
+    /// Depth-first reachability over a step graph whose children of step `k` are given by
+    /// `children(k)` (a callback yielding each successor step). Seeds the DFS from `seeds` and fills
+    /// `reach.topo` with the set of reachable steps (order unspecified — the numeric caller sorts).
+    ///
+    /// **Cursor-based, true `O(nnz)` (#482).** Each pushed node materializes its child list **once**
+    /// into [`Reach::child_buf`] and is then walked left-to-right via a per-frame cursor, so every
+    /// edge is examined exactly once. (The previous form re-ran `children(node)` from the start on
+    /// every descent — the closure could not early-out — costing `O(deg(node)²)` per node, which bit
+    /// on the denser hard-tier frontiers the cost model wants to route sparse.) The traversal order
+    /// is **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
+    /// finish order is byte-for-byte the same, not merely the same set.
+    fn reach_dfs(
+        reach: &mut Reach,
+        seeds: impl Iterator<Item = usize>,
+        children: impl Fn(usize, &mut dyn FnMut(usize)),
+    ) {
+        reach.begin();
+        for s in seeds {
+            if reach.seen(s) {
+                continue;
+            }
+            Self::push_frame(reach, s, &children);
+            // Iterative DFS: walk the top frame's materialized children via its cursor, descending
+            // the first unseen one; pop (and emit to `topo`) once the cursor exhausts the run.
+            while !reach.stack.is_empty() {
+                // Copy the top frame's fields out by value so no borrow of `reach` is held while we
+                // re-borrow `reach.child_buf` / `reach.seen` / push the next frame below.
+                let top = reach.stack.len() - 1;
+                let node = reach.stack[top].node;
+                let base = reach.stack[top].base;
+                // Advance the cursor past already-seen children to the next descendable child.
+                let mut next: Option<usize> = None;
+                let mut cur = reach.stack[top].cursor;
+                while base + cur < reach.child_buf.len() {
+                    let c = reach.child_buf[base + cur];
+                    cur += 1;
+                    if !reach.seen(c) {
+                        next = Some(c);
+                        break;
+                    }
+                }
+                // Record how far we consumed (the top frame may move once we push, so write first).
+                reach.stack[top].cursor = cur;
+                match next {
+                    Some(c) => Self::push_frame(reach, c, &children),
+                    None => {
+                        // Fully explored: pop, emit, and free this frame's child run (it is the
+                        // buffer's tail, so a truncate to `base` reclaims it in O(1)).
+                        reach.stack.pop();
+                        reach.child_buf.truncate(base);
+                        reach.topo.push(node);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mark `node` seen, materialize its children into [`Reach::child_buf`] (the new tail run), and
+    /// push the frame. Factored out so both the seed entry and a descent use the identical path.
+    #[inline]
+    fn push_frame(
+        reach: &mut Reach,
+        node: usize,
+        children: &impl Fn(usize, &mut dyn FnMut(usize)),
+    ) {
+        reach.mark(node);
+        let base = reach.child_buf.len();
+        children(node, &mut |c| reach.child_buf.push(c));
+        reach.stack.push(Frame {
+            node,
+            base,
+            cursor: 0,
+        });
+    }
+
+    /// Sparse `(L U) z = rhs` (FTRAN's LU part), writing the step-indexed solution into `out` (length
+    /// `m`) and returning the support (the reachable steps). `out` must be zero on entry at every
+    /// position this returns; the caller zeroes only what it later reads. The seed support `rhs_steps`
+    /// is the RHS in **step space** (already permuted by `row_step`), with the values pre-scattered
+    /// into `out`.
+    pub(super) fn lu_ftran_sparse(
+        &self,
+        out: &mut [f64],
+        rhs_steps: &[usize],
+        support: &mut Vec<usize>,
+    ) {
+        let mut reach = self.reach.borrow_mut();
+
+        // --- L forward solve: y[step] -= mult·y[k] for (step,mult) in l_cols[k]. Reachable set over
+        // edges k→step. ---
+        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
+            for &step in self.l_cols.row_idx(k) {
+                push(step as usize);
+            }
+        });
+        // Process in ascending step order (a valid topological order for the forward solve — every
+        // edge goes k→step with step>k). Sorting the *reachable* set keeps this O(nnz log nnz),
+        // still far below the O(m) dense sweep on hyper-sparse instances.
+        reach.topo.sort_unstable();
+        for idx in 0..reach.topo.len() {
+            let k = reach.topo[idx];
+            let yk = out[k];
+            if yk != 0.0 {
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, step as usize) -= mult * yk;
+                }
+            }
+        }
+        // The L-solve support is everything reachable from the RHS — the seed for the U back-solve.
+        // Reused scratch (a per-call `reach.topo.clone()` before): distinct `RefCell` from `reach`,
+        // held borrowed alongside it the way `sparse_work` is distinct from `work`.
+        let mut l_support = self.solve_support_buf.borrow_mut();
+        l_support.clear();
+        l_support.extend_from_slice(&reach.topo);
+
+        // --- Forrest–Tomlin chain (#164): the dense FTRAN gathers base→U frame (`u_perm`) and then
+        // applies the FT row etas forward, both between the L and U passes — mirror that sparsely.
+        if !self.ft_etas.is_empty() {
+            // Gather the support into the U frame: dense reads `out[u_perm[k]]` for all k; the
+            // sparse form writes only the support, via the inverse (`u_perm_inv[base] = k`).
+            let mut work = self.sparse_work.borrow_mut();
+            for &b in l_support.iter() {
+                work[b] = out[b];
+                out[b] = 0.0;
+            }
+            for b in l_support.iter_mut() {
+                let k = self.u_perm_inv[*b];
+                out[k] = work[*b];
+                work[*b] = 0.0;
+                *b = k; // the support now lives in the U frame
+            }
+            drop(work);
+            // Row etas forward, in eta order (an eta's `src` may be an earlier eta's `target`, so
+            // membership must accumulate as we walk): `out[target] -= Σ f·out[src]`. An eta whose
+            // target and sources are all outside the support is a structural no-op (every operand
+            // reads 0.0 — exactly what the dense loop computes there); otherwise apply the same
+            // arithmetic as the dense path and the target joins the support.
+            reach.begin();
+            for &k in l_support.iter() {
+                reach.mark(k);
+            }
+            for e in 0..self.ft_etas.len() {
+                let target = self.ft_etas.target[e] as usize;
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                let mut hit = reach.seen(target);
+                if !hit {
+                    hit = ix.iter().any(|&src| reach.seen(src as usize));
+                }
+                if !hit {
+                    continue;
+                }
+                let mut acc = out[target];
+                for (&src, &f) in ix.iter().zip(vx) {
+                    acc -= f * out[src as usize];
+                }
+                out[target] = acc;
+                if !reach.seen(target) {
+                    reach.mark(target);
+                    l_support.push(target);
+                }
+            }
+        }
+
+        // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
+        // (step,val) in u_rows[k]. In the back solve out[k] depends on out[step] (step>k), so fill
+        // propagates step→k — the *transpose* of the row view. Reachability over u_col_adj (column
+        // view: s → {k : s ∈ u_rows[k]}, a superset of the true edges under an active chain —
+        // rebuilt on demand here if an update invalidated it, kept current incrementally while
+        // this path is in use) from the L-support gives U's fill; process descending. ---
+        if !self.u_col_adj_valid.get() {
+            self.rebuild_u_col_adj();
+        }
+        let u_adj = self.u_col_adj.borrow();
+        Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
+            for &k in &u_adj[s] {
+                push(k);
+            }
+        });
+        drop(u_adj);
+        reach.topo.sort_unstable();
+        // Descending step order is the valid topological order for the back solve.
+        for idx in (0..reach.topo.len()).rev() {
+            let k = reach.topo[idx];
+            let mut acc = out[k];
+            // #626: `u_rows[k]` is off-diagonals only → branchless.
+            let (ix, vx) = self.u_rows.row(k);
+            for (&step, &val) in ix.iter().zip(vx) {
+                acc -= val * solve_get(out, step as usize);
+            }
+            out[k] = acc / self.diag[k];
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+    }
+
+    /// Sparse `(L U)ᵀ w = rhs` (BTRAN's LU part), writing the step-indexed solution into `out` and
+    /// returning its support. `(L U)ᵀ = Uᵀ Lᵀ`: forward solve `Uᵀ s = rhs` then back solve
+    /// `Lᵀ w = s`, mirroring [`lu_btran`](Self::lu_btran). `rhs_steps` is the RHS in step space
+    /// (permuted by `col_step`), values pre-scattered into `out`.
+    pub(super) fn lu_btran_sparse(
+        &self,
+        out: &mut [f64],
+        rhs_steps: &[usize],
+        support: &mut Vec<usize>,
+    ) {
+        let mut reach = self.reach.borrow_mut();
+
+        // --- Forward Uᵀ s = d: s[k] = d[k]/diag[k], then scatter s[k] to steps>k that reference
+        // column-step k (i.e. (step in rows whose u_rows contains k)). The dense loop is
+        // out[step] -= val·sk for (step,val) in u_rows[k]; reachable set over edges k→step. ---
+        // #626: `u_rows[k]` is off-diagonals only → every entry is a genuine `k → step` edge / off-diagonal.
+        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
+            for &step in self.u_rows.row_idx(k) {
+                push(step as usize);
+            }
+        });
+        reach.topo.sort_unstable();
+        for idx in 0..reach.topo.len() {
+            let k = reach.topo[idx];
+            let sk = out[k] / self.diag[k];
+            out[k] = sk;
+            if sk != 0.0 {
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, step as usize) -= val * sk;
+                }
+            }
+        }
+        // Reused scratch (a per-call `reach.topo.clone()` before): distinct `RefCell` from `reach`,
+        // held borrowed alongside it the way `sparse_work` is distinct from `work`.
+        let mut u_support = self.solve_support_buf.borrow_mut();
+        u_support.clear();
+        u_support.extend_from_slice(&reach.topo);
+
+        // --- Forrest–Tomlin chain (#164): the dense BTRAN applies the row etas reversed+transposed
+        // and then scatters U frame → base frame (`u_perm`), both between the Uᵀ and Lᵀ passes —
+        // mirror that sparsely.
+        if !self.ft_etas.is_empty() {
+            // Etas reversed: `out[src] -= f·out[target]` — the sources join the support when the
+            // target carries a nonzero (the dense loop's own `yt != 0.0` guard; a zero target
+            // contributes nothing). Walk descending so a later eta's target can be fed by an
+            // earlier-walked one, with membership accumulating.
+            reach.begin();
+            for &k in u_support.iter() {
+                reach.mark(k);
+            }
+            for e in (0..self.ft_etas.len()).rev() {
+                let target = self.ft_etas.target[e] as usize;
+                if !reach.seen(target) {
+                    continue; // out[target] is structurally zero — the dense loop's no-op case
+                }
+                let yt = out[target];
+                if yt == 0.0 {
+                    continue; // numerically zero — same skip as the dense path
+                }
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    let src = src as usize;
+                    out[src] -= f * yt;
+                    if !reach.seen(src) {
+                        reach.mark(src);
+                        u_support.push(src);
+                    }
+                }
+            }
+            // Scatter the support from the U frame to the base (L) frame: base step `u_perm[k]`
+            // takes U-step `k`'s value (the transpose of FTRAN's gather).
+            let mut work = self.sparse_work.borrow_mut();
+            for &k in u_support.iter() {
+                work[k] = out[k];
+                out[k] = 0.0;
+            }
+            for k in u_support.iter_mut() {
+                let b = self.u_perm[*k];
+                out[b] = work[*k];
+                work[*k] = 0.0;
+                *k = b; // the support now lives in the base frame
+            }
+            drop(work);
+        }
+
+        // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill
+        // propagates step→k — the transpose of the row view. Reachability over l_col_adj (column
+        // view: s → {k : s ∈ l_cols[k]}) from the Uᵀ-support; process descending. ---
+        Self::reach_dfs(&mut reach, u_support.iter().copied(), |s, push| {
+            for &k in &self.l_col_adj[s] {
+                push(k);
+            }
+        });
+        reach.topo.sort_unstable();
+        for idx in (0..reach.topo.len()).rev() {
+            let k = reach.topo[idx];
+            let mut acc = out[k];
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * solve_get(out, step as usize);
+            }
+            out[k] = acc;
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+    }
+}

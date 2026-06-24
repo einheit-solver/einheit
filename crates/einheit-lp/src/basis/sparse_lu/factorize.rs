@@ -1,0 +1,955 @@
+//! **From-scratch LU factorization** carved out of `SparseLu` (issue #563): the bucketed
+//! Markowitz pivot search (count-bucket linked lists, column stats, the threshold-stable
+//! `choose_pivot` with the #49 candidate cap + exact-mode argmin certifier) and the
+//! `factorize_with` / `dependent_pivots_impl` driver methods. Move-only; the free Markowitz
+//! types/fns are module-private here, the two `SparseLu` methods are `pub(super)` so the
+//! `impl Basis` refactorize/dependent_pivots wrappers in [`super`] call them. The constants
+//! (`PIVOT_THRESHOLD`, `ZERO_PIVOT`, `DEFAULT_SEARCH_LIMIT`) live in [`super`].
+//! See [[basis-factorization]], [[markowitz-candidate-limit]].
+
+use super::*;
+
+/// "Not linked / list end" sentinel for [`CountLinks`].
+const NO_LINK: usize = usize::MAX;
+
+/// Doubly-linked **count buckets** (Suhl–Suhl / MA48 / HiGHS lineage — markowitz-candidate-limit):
+/// `head[k]` chains the live ids whose count is exactly `k`, so the pivot search visits candidates
+/// in ascending-count order instead of sweeping the whole active submatrix (the sweep profiled at
+/// ~94% of refactorize self-time, #49). Every count change is an O(1) relink, piggybacked on the
+/// call sites that already maintain the counts; the lists are a pure function of the elimination
+/// history, so the search stays deterministic.
+struct CountLinks {
+    /// `head[k]` = first id in bucket `k`, or [`NO_LINK`]. Sized `m + 1` (a count is at most `m`).
+    head: Vec<usize>,
+    /// `next[id]` within its bucket, or [`NO_LINK`] at the tail.
+    next: Vec<usize>,
+    /// `prev[id]` within its bucket, or [`NO_LINK`] when `id` is its bucket's head.
+    prev: Vec<usize>,
+    /// `key[id]` = the bucket currently holding `id`, or [`NO_LINK`] if unlinked.
+    key: Vec<usize>,
+}
+
+impl CountLinks {
+    fn new(m: usize) -> Self {
+        Self {
+            head: vec![NO_LINK; m + 1],
+            next: vec![NO_LINK; m],
+            prev: vec![NO_LINK; m],
+            key: vec![NO_LINK; m],
+        }
+    }
+
+    /// Push `id` onto the front of bucket `k`. `id` must be unlinked.
+    #[inline]
+    fn link(&mut self, id: usize, k: usize) {
+        debug_assert_eq!(self.key[id], NO_LINK);
+        let h = self.head[k];
+        self.next[id] = h;
+        self.prev[id] = NO_LINK;
+        if h != NO_LINK {
+            self.prev[h] = id;
+        }
+        self.head[k] = id;
+        self.key[id] = k;
+    }
+
+    /// Remove `id` from its bucket. `id` must be linked.
+    #[inline]
+    fn unlink(&mut self, id: usize) {
+        let k = self.key[id];
+        debug_assert_ne!(k, NO_LINK);
+        let (p, n) = (self.prev[id], self.next[id]);
+        if p != NO_LINK {
+            self.next[p] = n;
+        } else {
+            self.head[k] = n;
+        }
+        if n != NO_LINK {
+            self.prev[n] = p;
+        }
+        self.key[id] = NO_LINK;
+    }
+
+    /// Move `id` to bucket `k` (no-op if already there; links if currently unlinked).
+    #[inline]
+    fn relink(&mut self, id: usize, k: usize) {
+        if self.key[id] == k {
+            return;
+        }
+        if self.key[id] != NO_LINK {
+            self.unlink(id);
+        }
+        self.link(id, k);
+    }
+}
+
+/// Live column statistics for the Markowitz pivot search, maintained **incrementally** during
+/// elimination instead of recomputed from all live rows at every step (the recompute profiled at
+/// ~30% of `refactorize`). Exactness contract: `cnt[j]` is the live nonzero count of column `j`
+/// and `max[j]` the largest live magnitude — bit-identical to a fresh recompute, so the pivot
+/// sequence (and thus the factors) is unchanged (lp-numerics: same *what*, faster *how*).
+///
+/// The hard part of an incremental max is removal: when the last max-achieving entry leaves a
+/// column the max must *drop*, which a running max can't express. `max_cnt[j]` counts the live
+/// entries achieving `max[j]`; only when it reaches zero is the column marked dirty and lazily
+/// recomputed in one pass over the live rows at the end of the step. LP bases are full of ±1
+/// ties, so most steps repair nothing and the pass is skipped entirely.
+struct ColStats {
+    /// Live nonzero count per column (the `c` in the Markowitz score `(r−1)(c−1)`).
+    cnt: Vec<usize>,
+    /// Largest live magnitude per column (the threshold-pivoting reference).
+    max: Vec<f64>,
+    /// Number of live entries with `|v| == max[j]` — the max's reference count.
+    max_cnt: Vec<usize>,
+    /// `dirty[j]`: `max[j]` lost its last achiever and is stale until [`repair`](Self::repair).
+    dirty: Vec<bool>,
+    /// The dirty columns, as a worklist (deduped via `dirty`); drained every step.
+    dirty_cols: Vec<usize>,
+    /// Count buckets over the live columns, keyed by the exact `cnt[j]` — the column side of the
+    /// bucketed pivot search (#49 Part 2). Relinked on every count change; a pivoted-out column is
+    /// unlinked. Columns that never had a live entry are never linked.
+    links: CountLinks,
+}
+
+impl ColStats {
+    fn new(m: usize) -> Self {
+        Self {
+            cnt: vec![0; m],
+            max: vec![0.0; m],
+            max_cnt: vec![0; m],
+            dirty: vec![false; m],
+            dirty_cols: Vec::new(),
+            links: CountLinks::new(m),
+        }
+    }
+
+    /// Account a live entry `(j, v)` appearing — initial build or elimination fill (`v != 0.0`).
+    #[inline]
+    fn insert(&mut self, j: usize, v: f64) {
+        self.cnt[j] += 1;
+        self.links.relink(j, self.cnt[j]);
+        if !self.dirty[j] {
+            let mag = v.abs();
+            if mag > self.max[j] {
+                self.max[j] = mag;
+                self.max_cnt[j] = 1;
+            } else if mag == self.max[j] {
+                self.max_cnt[j] += 1;
+            }
+        }
+    }
+
+    /// Account a live entry `(j, v)` disappearing (cancellation, or its row pivoting out). A
+    /// value *change* is `remove(old)` followed by `insert(new)`.
+    #[inline]
+    fn remove(&mut self, j: usize, v: f64) {
+        self.cnt[j] -= 1;
+        self.links.relink(j, self.cnt[j]);
+        if !self.dirty[j] && v.abs() == self.max[j] {
+            self.max_cnt[j] -= 1;
+            if self.max_cnt[j] == 0 {
+                self.dirty[j] = true;
+                self.dirty_cols.push(j);
+            }
+        }
+    }
+
+    /// The column was pivoted out: zero its stats so they match what a fresh recompute would see
+    /// (no live entries). It is never on the dirty worklist here — the worklist drains every
+    /// step, and a dying column's entries bypass [`remove`](Self::remove).
+    #[inline]
+    fn kill_col(&mut self, j: usize) {
+        debug_assert!(!self.dirty[j]);
+        self.cnt[j] = 0;
+        self.max[j] = 0.0;
+        self.max_cnt[j] = 0;
+        self.links.unlink(j);
+    }
+
+    /// Recompute `max`/`max_cnt` for the dirty columns in one pass over the live rows, then
+    /// drain the worklist. Skipped outright (no pass at all) when nothing is dirty.
+    fn repair(&mut self, rows: &[Vec<(usize, f64)>], row_live: &[bool]) {
+        if self.dirty_cols.is_empty() {
+            return;
+        }
+        for &j in &self.dirty_cols {
+            self.max[j] = 0.0;
+            self.max_cnt[j] = 0;
+        }
+        for (row, &live) in rows.iter().zip(row_live) {
+            if !live {
+                continue;
+            }
+            for &(j, v) in row {
+                if self.dirty[j] {
+                    let mag = v.abs();
+                    if mag > self.max[j] {
+                        self.max[j] = mag;
+                        self.max_cnt[j] = 1;
+                    } else if mag == self.max[j] {
+                        self.max_cnt[j] += 1;
+                    }
+                }
+            }
+        }
+        for &j in &self.dirty_cols {
+            self.dirty[j] = false;
+        }
+        self.dirty_cols.clear();
+    }
+
+    /// Debug-only bit-stability gate: recompute every column's stats fresh from the live rows —
+    /// exactly the per-step pass the incremental maintenance replaced — and assert equality, so
+    /// the pivot search provably sees byte-identical inputs. Runs at the top of every elimination
+    /// step in debug builds (the whole test suite certifies the contract); compiled out in release.
+    #[cfg(debug_assertions)]
+    fn assert_consistent(&self, rows: &[Vec<(usize, f64)>], row_live: &[bool]) {
+        let mut fresh = Self::new(self.cnt.len());
+        for (row, &live) in rows.iter().zip(row_live) {
+            if !live {
+                continue;
+            }
+            for &(j, v) in row {
+                fresh.insert(j, v);
+            }
+        }
+        assert_eq!(self.cnt, fresh.cnt, "incremental col cnt drifted");
+        assert_eq!(self.max, fresh.max, "incremental col max drifted");
+        assert_eq!(
+            self.max_cnt, fresh.max_cnt,
+            "incremental col max_cnt drifted"
+        );
+        // Bucket coherence: every linked column sits in the bucket of its exact live count, and
+        // every column with a live entry is linked (so the bucketed search provably sees it).
+        for j in 0..self.cnt.len() {
+            let key = self.links.key[j];
+            if key != NO_LINK {
+                assert_eq!(key, fresh.cnt[j], "col {j} bucket key drifted");
+            } else {
+                assert_eq!(fresh.cnt[j], 0, "col {j} has live entries but is unlinked");
+            }
+        }
+    }
+}
+
+/// Whether a live entry may be the pivot: a real value (not denormal junk) that passes the
+/// relative stability threshold against its column's exact live max — byte-for-byte the same
+/// predicate the full sweep applied (numerical-stability; the τ-guarantee is untouched by #49).
+#[inline]
+fn admissible(v: f64, col_max: f64) -> bool {
+    let mag = v.abs();
+    mag > ZERO_PIVOT && mag >= PIVOT_THRESHOLD * col_max
+}
+
+/// Scratch for [`choose_pivot`]'s in-place compaction of the lazy `col_rows` lists: an
+/// epoch-stamped per-row marker dedups ids without an `O(m)` clear per scan.
+struct ScanMarks {
+    seen: Vec<u32>,
+    epoch: u32,
+}
+
+impl ScanMarks {
+    fn new(m: usize) -> Self {
+        Self {
+            seen: vec![0; m],
+            epoch: 0,
+        }
+    }
+
+    /// Start a new scan; returns the fresh epoch. Re-zeroes the marks the one time it laps.
+    #[inline]
+    fn begin(&mut self) -> u32 {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
+}
+
+/// Choose the elimination pivot by **bucketed Markowitz search** (Suhl–Suhl / MA48 / HiGHS
+/// lineage — markowitz-candidate-limit, #49 Part 2). Walk the column and row count buckets in
+/// ascending count order, score only the candidates reached, and stop once no unexamined entry
+/// can win: after the count-`k` buckets are exhausted, every unexamined entry lies in a column
+/// *and* a row of count `> k`, so its score is at least `k²` — the walk ends when
+/// `best_score < k²` (strictly, so a tie at the bound is still found and the pinned tie-break
+/// stays global). The bound is exact: the default search returns the same pivot an exhaustive
+/// sweep would, in `O(|bucket| · count)` instead of `O(live nnz)` per step.
+///
+/// With `limit = Some(n)` the search additionally accepts the best-so-far once `n` candidate
+/// columns/rows have been examined, or immediately on a zero-fill (singleton) pivot — the HiGHS
+/// `searchLimit = min(nwork, 8)` cap — but only from count level 2 up: **level 1 is always
+/// scanned in full**, so the zero-fill (singleton) pivots keep the pinned global tie-break in
+/// every mode. (Measured: an instant first-singleton accept flipped the ill-conditioned drift
+/// canary to a spurious singular — which zero-fill pivot goes first is numerically load-bearing
+/// on knife-edge bases, while capping levels ≥ 2 only trades fill.) The cap still trades exact
+/// score minimality for a hard bound on search cost; the chosen pivot is always threshold-stable,
+/// but *which* minimal pivot is found then depends on bucket order, so the cap is a pivot-order
+/// change gated separately (#49).
+///
+/// Ties on the score break to the lowest row index, then the lowest column index — the pinned
+/// deterministic tie-break from the #49 sign-off. Returns `None` when no live entry passes the
+/// stability threshold; the caller falls back to the full largest-magnitude sweep (rare, and
+/// exactly the old in-sweep fallback choice).
+fn choose_pivot(
+    rows: &[Vec<(usize, f64)>],
+    row_live: &[bool],
+    stats: &ColStats,
+    row_links: &CountLinks,
+    col_rows: &mut [Vec<usize>],
+    marks: &mut ScanMarks,
+    limit: Option<usize>,
+) -> Option<(usize, usize, f64)> {
+    let m = rows.len();
+    // (score, row, col, value); the tuple order is the pinned tie-break.
+    let mut best: Option<(usize, usize, usize, f64)> = None;
+    let mut examined = 0usize;
+
+    'levels: for k in 1..=m {
+        // Early exit: every unexamined entry has row and column count ≥ k, hence score ≥ (k−1)².
+        if let Some((score, ..)) = best
+            && score < (k - 1) * (k - 1)
+        {
+            break;
+        }
+
+        // --- columns of live count k ---
+        let mut j = stats.links.head[k];
+        while j != NO_LINK {
+            // Compact-and-validate the lazy col→rows adjacency in place (Part 1 keeps it
+            // over-approximate): keep the ids that are live, still hold column `j`, and aren't
+            // duplicates — afterwards the list is exactly the column's live rows, so repeated
+            // scans of a long-lived candidate column don't re-pay for dead garbage.
+            let epoch = marks.begin();
+            let list = &mut col_rows[j];
+            let mut w = 0;
+            let mut pruned_any = false;
+            for r in 0..list.len() {
+                let i = list[r];
+                if !row_live[i] || marks.seen[i] == epoch {
+                    continue;
+                }
+                // Score-prune before the probe: the candidate's score depends only on row/col
+                // counts, so when `(score, i, j)` cannot beat `best` the O(row) holds-`j` probe
+                // is pure waste — measured 65% of the 75.8M greenbea probes. The pruned id is
+                // RETAINED un-validated (the list stays an over-approximation; the next un-pruned
+                // scan re-compacts it) and NOT marked seen (`best` only tightens within a scan,
+                // so a duplicate prunes identically). The pick is unchanged: pruned candidates
+                // lose the `(score, row, col)` tie-break by construction, bit-identical factors
+                // (the debug `assert_exact_pick` below certifies exactly this).
+                if let Some((bs, bi, bj, _)) = best {
+                    let score = rows[i].len().saturating_sub(1) * (k - 1);
+                    if (score, i, j) >= (bs, bi, bj) {
+                        list[w] = i;
+                        w += 1;
+                        pruned_any = true;
+                        continue;
+                    }
+                }
+                let Some(&(_, v)) = rows[i].iter().find(|&&(c, _)| c == j) else {
+                    continue;
+                };
+                marks.seen[i] = epoch;
+                list[w] = i;
+                w += 1;
+                if admissible(v, stats.max[j]) {
+                    let score = rows[i].len().saturating_sub(1) * (k - 1);
+                    if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
+                        best = Some((score, i, j, v));
+                    }
+                }
+            }
+            list.truncate(w);
+            // Exact compaction only holds when nothing was pruned (a pruned id may be stale).
+            debug_assert!(
+                pruned_any || w == stats.cnt[j],
+                "col_rows[{j}] disagrees with the live count"
+            );
+            examined += 1;
+            if let (Some(lim), Some((score, ..))) = (limit, best)
+                && k >= 2
+                && (score == 0 || examined >= lim)
+            {
+                break 'levels;
+            }
+            j = stats.links.next[j];
+        }
+
+        // --- rows of live count k ---
+        let mut i = row_links.head[k];
+        while i != NO_LINK {
+            for &(j2, v) in &rows[i] {
+                // Score first, admissibility second (same `best` updates — the two predicates
+                // commute): most entries cannot beat `best`, so checking the count-only score
+                // first skips the `stats.max[j2]` load + magnitude test on every non-improver
+                // (one random-access load per entry instead of two; 124M entries on greenbea).
+                let score = (k - 1) * stats.cnt[j2].saturating_sub(1);
+                if let Some((bs, bi, bj, _)) = best
+                    && (score, i, j2) >= (bs, bi, bj)
+                {
+                    continue;
+                }
+                if admissible(v, stats.max[j2]) {
+                    best = Some((score, i, j2, v));
+                }
+            }
+            examined += 1;
+            if let (Some(lim), Some((score, ..))) = (limit, best)
+                && k >= 2
+                && (score == 0 || examined >= lim)
+            {
+                break 'levels;
+            }
+            i = row_links.next[i];
+        }
+    }
+
+    best.map(|(_, i, j, v)| (i, j, v))
+}
+
+/// Debug-only #49 validation bar: the exact-mode bucketed pick must be the global argmin of
+/// `(score, row, col)` over the threshold-passing live entries — recomputed here by the very
+/// exhaustive sweep the buckets replaced — proving the `k²` early-exit bound and the bucket
+/// maintenance correct, not just fast (the search-cost twin of [`ColStats::assert_consistent`]).
+#[cfg(debug_assertions)]
+fn assert_exact_pick(
+    picked: Option<(usize, usize, f64)>,
+    rows: &[Vec<(usize, f64)>],
+    row_live: &[bool],
+    stats: &ColStats,
+) {
+    let mut want: Option<(usize, usize, usize, f64)> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if !row_live[i] {
+            continue;
+        }
+        for &(j, v) in row {
+            if !admissible(v, stats.max[j]) {
+                continue;
+            }
+            let score = row.len().saturating_sub(1) * stats.cnt[j].saturating_sub(1);
+            if want.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
+                want = Some((score, i, j, v));
+            }
+        }
+    }
+    match (picked, want) {
+        (None, None) => {}
+        (Some((pi, pj, pv)), Some((_, wi, wj, wv))) => {
+            assert_eq!(
+                (pi, pj),
+                (wi, wj),
+                "bucketed pick is not the pinned min-Markowitz pivot"
+            );
+            assert_eq!(pv.to_bits(), wv.to_bits(), "pivot value mismatch");
+        }
+        (p, w) => panic!("bucketed search found {p:?}, exhaustive reference found {w:?}"),
+    }
+}
+
+impl SparseLu {
+    /// Factor the basis columns using the given Markowitz `search_limit` (`None` = exact). The body of
+    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **#322 exact-retry**:
+    /// the capped (cap8) search can pick a worse pivot order whose fill/cancellation drives entries to
+    /// numerical zero, producing a *false* singular on a basis that has full rank — exact Markowitz
+    /// factors the same basis fine (measured: 25fv47-cap8). So `refactorize` retries here with `None`
+    /// on a capped-mode singular before reporting the basis singular.
+    pub(super) fn factorize_with(
+        &mut self,
+        cols: &dyn BasisColumns,
+        search_limit: Option<usize>,
+    ) -> bool {
+        let m = self.m;
+        debug_assert_eq!(cols.len(), m);
+        self.factorized = false;
+        self.ft_etas.clear();
+        // Reset the U-position → L-step gather (and its inverse) to identity: a fresh factor has
+        // U-step == L-step.
+        for (k, p) in self.u_perm.iter_mut().enumerate() {
+            *p = k;
+        }
+        for (k, p) in self.u_perm_inv.iter_mut().enumerate() {
+            *p = k;
+        }
+        self.piv_row.clear();
+        self.piv_col.clear();
+        self.l_cols.clear();
+        self.u_rows.clear();
+        self.diag.clear();
+        self.u_col_adj.borrow_mut().clear();
+        self.u_col_adj_valid.set(false);
+        self.u_cols.borrow_mut().clear();
+        self.u_cols_valid.set(false); // #663: rebuilt on demand by the first colscatter U-solve
+        self.l_col_adj.clear();
+        if m == 0 {
+            self.factorized = true;
+            return true;
+        }
+
+        // The active submatrix, **authoritative**, as sparse rows: `rows[i]` holds the nonzeros
+        // `(col, val)` of live row `i` in **live columns only**. As columns are pivoted out their
+        // entries are dropped, so a row's length is exactly its live nonzero count and the live
+        // column counts are derived from the rows — there is no separate structure to drift.
+        let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
+        for j in 0..m {
+            cols.column(j, &mut |i, v| {
+                if v != 0.0 {
+                    rows[i].push((j, v));
+                }
+            });
+        }
+
+        let mut row_live = vec![true; m];
+
+        // Per-column live nonzero count and largest magnitude, maintained **incrementally** as
+        // elimination mutates the rows (the from-scratch per-step recompute profiled at ~30% of
+        // refactorize). Exactness is non-negotiable — a stale max could reject every entry of a
+        // column and spuriously flag a nonsingular basis as singular — so `ColStats` keeps a
+        // max-achiever refcount and lazily repairs only columns whose max actually dropped; a
+        // debug-build assert checks it against the fresh recompute at every step.
+        let mut stats = ColStats::new(m);
+        // Column→rows adjacency over the active submatrix, **lazy**: `col_rows[j]` over-approximates
+        // the rows holding a live entry of column `j`. Fill creation pushes; nothing is ever removed
+        // (cancellation and a pivot row's departure leave stale ids, and a re-filled entry can
+        // duplicate one), so a reader validates each id against the authoritative `rows`. Each
+        // column's list is consumed exactly once — at the step where it pivots — so the garbage
+        // costs amortized O(total fill) instead of the full live-row sweep the elimination loop
+        // used to pay per step (profiled at ~27–34% of refactorize; engine-mindset).
+        let mut col_rows: Vec<Vec<usize>> = vec![Vec::new(); m];
+        for (i, row) in rows.iter().enumerate() {
+            for &(j, v) in row {
+                stats.insert(j, v);
+                col_rows[j].push(i);
+            }
+        }
+        // Count buckets over the live rows, keyed by `rows[i].len()` — the row side of the
+        // bucketed pivot search (the column side lives in `stats.links`, keyed by the exact
+        // `cnt[j]`). Relinked at the few places a row's length changes; the pivot row unlinks.
+        let mut row_links = CountLinks::new(m);
+        for (i, row) in rows.iter().enumerate() {
+            row_links.link(i, row.len());
+        }
+        // Epoch-stamped scratch for the search's `col_rows` compaction.
+        let mut marks = ScanMarks::new(m);
+
+        // Dense scratch for spreading the pivot row during elimination.
+        let mut dense = vec![0.0; m];
+        // Per-column "is this column present in the row being eliminated" scratch, cleared each row.
+        let mut in_row = vec![false; m];
+        // Validated `(row, value-at-pivot-col)` pairs for the step's elimination, rebuilt from
+        // `col_rows[pc]` each step; reused so the per-step collection never allocates at steady state.
+        let mut elim: Vec<(usize, f64)> = Vec::new();
+
+        for step in 0..m {
+            #[cfg(debug_assertions)]
+            stats.assert_consistent(&rows, &row_live);
+            #[cfg(debug_assertions)]
+            for (i, row) in rows.iter().enumerate() {
+                if row_live[i] {
+                    debug_assert_eq!(row_links.key[i], row.len(), "row {i} bucket key drifted");
+                } else {
+                    debug_assert_eq!(row_links.key[i], NO_LINK, "dead row {i} still linked");
+                }
+            }
+
+            // --- choose a pivot by Markowitz score with threshold stability ---
+            // Score (r−1)(c−1) estimates the fill; among entries that pass the relative threshold
+            // |a| ≥ τ·col_max[j] (sparsity/stability dial) take the smallest score, found by the
+            // bucketed ascending-count search (`choose_pivot`) instead of a full sweep of the
+            // active submatrix (the sweep was ~94% of refactorize self-time, #49). If *no* entry
+            // passes — a near-singular submatrix where the threshold is too strict — fall back to
+            // the largest-magnitude live entry (pure partial pivoting) so a nonsingular basis
+            // always factors; only a row with no live entry left is truly singular
+            // (numerical-stability). The fallback sweep is the old in-sweep fallback, on demand.
+            if row_links.head[0] != NO_LINK {
+                return false; // empty live row → singular basis (the #322 exact-retry lives in `refactorize`)
+            }
+            let picked = choose_pivot(
+                &rows,
+                &row_live,
+                &stats,
+                &row_links,
+                &mut col_rows,
+                &mut marks,
+                search_limit,
+            );
+            #[cfg(debug_assertions)]
+            if search_limit.is_none() {
+                assert_exact_pick(picked, &rows, &row_live, &stats);
+            }
+            let pivot = picked.or_else(|| {
+                let mut fallback: Option<(usize, usize, f64)> = None; // largest |value| seen
+                let mut fallback_mag = ZERO_PIVOT;
+                for (i, row) in rows.iter().enumerate() {
+                    if !row_live[i] {
+                        continue;
+                    }
+                    for &(j, val) in row {
+                        // `rows` only holds live columns, so no `col_live` check is needed here.
+                        let mag = val.abs();
+                        if mag > fallback_mag {
+                            fallback_mag = mag;
+                            fallback = Some((i, j, val));
+                        }
+                    }
+                }
+                fallback
+            });
+            let Some((pr, pc, pval)) = pivot else {
+                return false; // no nonzero pivot anywhere → singular (#322 exact-retry in `refactorize`)
+            };
+
+            // --- the pivot row becomes a U row; spread it (minus the pivot col) into `dense` ---
+            // U row = the live entries of the pivot row (pivot included). Off-pivot live columns
+            // drive the elimination. Take, don't clone: row `pr` is dead after this step (excluded
+            // by `row_live` everywhere, including the stale ids `col_rows` keeps pointing at it).
+            let u_row: Vec<(usize, f64)> = std::mem::take(&mut rows[pr]);
+            let mut touched: Vec<usize> = Vec::with_capacity(u_row.len());
+            for &(j, v) in &u_row {
+                if j != pc {
+                    dense[j] = v;
+                    touched.push(j);
+                }
+            }
+
+            // --- eliminate column pc from every other live row that has it ---
+            // Those rows come from `col_rows[pc]` instead of a full live-row sweep. The lazy list
+            // over-approximates: validate each id (live, not the pivot row, row really still holds
+            // `pc` — the probe also fetches the value, which the elimination needs anyway), then
+            // sort ascending and drop duplicate ids (a cancelled-then-refilled entry lists its row
+            // twice). Ascending row order is exactly the order the old `for i in 0..m` sweep
+            // visited, so the `l_col` order, the stats insert/remove sequence, and every float op
+            // are unchanged — the factors are bit-identical.
+            elim.clear();
+            for &i in &col_rows[pc] {
+                if !row_live[i] || i == pr {
+                    continue;
+                }
+                if let Some(&(_, v)) = rows[i].iter().find(|&&(c, _)| c == pc) {
+                    elim.push((i, v));
+                }
+            }
+            elim.sort_unstable_by_key(|&(i, _)| i);
+            elim.dedup_by_key(|&mut (i, _)| i);
+            let mut l_col: Vec<(usize, f64)> = Vec::new();
+            for &(i, a_ipc) in &elim {
+                let mult = a_ipc / pval;
+                if mult == 0.0 {
+                    // Degenerate underflow: the entry exists but the multiplier is zero — just
+                    // drop the pivot column from this row, no elimination needed.
+                    rows[i].retain(|&(c, _)| c != pc);
+                    row_links.relink(i, rows[i].len());
+                    continue;
+                }
+                // The multiplier defines an L entry below the pivot (stored by eliminated row id,
+                // remapped to its elimination step after the factorization completes).
+                l_col.push((i, mult));
+
+                // row_i ← row_i − mult·pivot_row, restricted to off-pivot live columns; then drop pc.
+                // `in_row` marks which off-pivot columns the row already has so fill is detected.
+                // Stat updates only fire where a value actually changes (`dense[j] != 0`, i.e. the
+                // pivot row's pattern) — untouched entries cost nothing. The dropped `pc` entries
+                // bypass `stats.remove`; the whole column dies via `kill_col` at the commit.
+                let mut new_row: Vec<(usize, f64)> =
+                    Vec::with_capacity(rows[i].len() + touched.len());
+                for &(j, v) in &rows[i] {
+                    if j == pc {
+                        continue; // eliminated to zero
+                    }
+                    in_row[j] = true;
+                    if dense[j] != 0.0 {
+                        let nv = v - mult * dense[j];
+                        stats.remove(j, v);
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                            stats.insert(j, nv);
+                        }
+                    } else {
+                        new_row.push((j, v));
+                    }
+                }
+                // Fill: pivot-row columns the row lacked. The new entry joins the column's lazy
+                // adjacency too — the one place `col_rows` gains an id after the initial build.
+                for &j in &touched {
+                    if !in_row[j] {
+                        let nv = -mult * dense[j];
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                            stats.insert(j, nv);
+                            col_rows[j].push(i);
+                        }
+                    }
+                }
+                // Clear the per-row scratch.
+                for &(j, _) in &rows[i] {
+                    in_row[j] = false;
+                }
+                row_links.relink(i, new_row.len());
+                rows[i] = new_row;
+            }
+
+            // Clear the dense buffer.
+            for &j in &touched {
+                dense[j] = 0.0;
+            }
+
+            // --- commit the step ---
+            row_live[pr] = false;
+            row_links.unlink(pr);
+            // The pivot row's entries leave their columns with it; the pivot column dies whole.
+            for &(j, v) in &u_row {
+                if j != pc {
+                    stats.remove(j, v);
+                }
+            }
+            stats.kill_col(pc);
+            // Lazily recompute the (rare) columns whose max lost its last achiever, now that the
+            // step's mutations are complete and `row_live` excludes the pivot row.
+            stats.repair(&rows, &row_live);
+            self.piv_row.push(pr);
+            self.piv_col.push(pc);
+            self.row_step[pr] = step;
+            self.col_step[pc] = step;
+            self.diag.push(pval);
+            // Stash the U row + L col; remap original indices to elimination steps afterward.
+            // **#626: the diagonal pivot `(pc, pval)` lives in `diag[k]` ONLY — it is EXCLUDED from the
+            // stored `u_rows[k]`, which now holds strictly off-diagonal entries.** This makes the U-solve
+            // back-loops branchless (no per-element `step != k` test that loads-then-skips the diagonal).
+            // Every `u_rows` consumer already skipped the diagonal, so excluding it is bit-identical.
+            // (Refactorize is the cold path; the small per-pivot filter alloc is immaterial.)
+            let u_row_offdiag: Vec<(usize, f64)> =
+                u_row.iter().copied().filter(|&(j, _)| j != pc).collect();
+            self.u_rows.push_row(&u_row_offdiag);
+            self.l_cols.push_row(&l_col);
+            // Park the taken pivot-row buffer back in its (dead) slot so its allocation is
+            // reclaimed wholesale when `rows` drops, instead of one free per elimination step.
+            // `row_live[pr]` is false: nothing reads `rows[pr]` again.
+            rows[pr] = u_row;
+        }
+
+        // Remap stored original row/col indices to elimination steps for the solve loops.
+        for k in 0..m {
+            for step in self.u_rows.row_idx_mut(k) {
+                *step = self.col_step[*step as usize] as u32;
+            }
+            for step in self.l_cols.row_idx_mut(k) {
+                *step = self.row_step[*step as usize] as u32;
+            }
+        }
+        // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
+        // structure derived from the now-step-indexed row views; the numeric values stay in the row
+        // views. O(nnz(L)+nnz(U)) once per refactorize, off the Markowitz hot loop.
+        self.build_transpose_adj();
+        self.factorized = true;
+        #[cfg(debug_assertions)]
+        self.debug_assert_u_offdiagonal();
+        true
+    }
+
+    /// **#322 basis repair — rank-completion pivot detection.** On a *singular* basis `B`, identify
+    /// the rank-completion pivots `(position, row)`: the **redundant basis-column positions** to evict
+    /// and the **unpivotable rows** whose logical `−e_row` should replace them (rank-completion with
+    /// logicals, [[basis-factorization]]).
+    ///
+    /// Runs a self-contained **exact** Gaussian elimination over the active submatrix (Markowitz
+    /// minimum-degree order, the same relative admissibility test the factorization uses). Each
+    /// successful pivot removes one row *and* one column; on a rank-`m−k` basis exactly `k` rows and
+    /// `k` columns are never pivoted — those leftover **columns** are the redundant basis positions and
+    /// those leftover **rows** are the missing pivots. Pairing them (both ascending) gives `k` repairs
+    /// that are jointly a true rank-`k` completion: drop the `k` redundant columns, add `k` logical
+    /// unit columns at the `k` missing rows.
+    ///
+    /// Determinism comes from the exact order — the failure the first attempt hit
+    /// (`2026-06-12-basis-repair-322` "Mechanism A cascade") was re-factoring under the **capped**
+    /// search, which picks a different pivot order each pass and flags a different row each time. The
+    /// second attempt (evict the *dependent row's own position*) left the basis singular because that
+    /// column was a needed pivot elsewhere; pairing the **redundant column** with the **missing row**
+    /// is the correct completion.
+    ///
+    /// Detection only — builds no `L`/`U`. Called on the rare singular event (off every hot path).
+    /// Returns `(position, row)` pairs, ascending by position; empty means the basis is actually
+    /// full-rank (a false capped-mode singular the exact pass factors fine — no repair needed).
+    ///
+    /// Inherent helper behind the [`Basis::dependent_pivots`] trait forwarder below.
+    pub(super) fn dependent_pivots_impl(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+        let m = self.m;
+        debug_assert_eq!(cols.len(), m);
+        if m == 0 {
+            return Vec::new();
+        }
+
+        // Active submatrix as sparse rows in **original-row** coordinates (rows stay original
+        // throughout, mirroring `factorize_with`), live columns only.
+        let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
+        for j in 0..m {
+            cols.column(j, &mut |i, v| {
+                if v != 0.0 {
+                    rows[i].push((j, v));
+                }
+            });
+        }
+        let mut row_live = vec![true; m];
+        let mut col_live = vec![true; m];
+        // Per-column largest live magnitude, for the relative admissibility test `|a| ≥ τ·max[j]`.
+        let mut col_max = vec![0.0f64; m];
+        for row in &rows {
+            for &(j, v) in row {
+                col_max[j] = col_max[j].max(v.abs());
+            }
+        }
+        let mut dense = vec![0.0f64; m];
+        // Rows that go empty during elimination — they have no pivot, so they are **missing rows** the
+        // rank completion must fill with a logical. Tracked explicitly (NOT via leftover `row_live`):
+        // a dropped row leaves `row_live=false`, so without this it would silently fall out of the
+        // missing set and desync the column/row pairing (the iter-12605 cardinality mismatch).
+        let mut missing_rows: Vec<usize> = Vec::new();
+
+        for _ in 0..m {
+            // --- pick a pivot: exact minimum-degree (Markowitz) over the live submatrix ---
+            // (score, row, col, value) under the pinned `(score, row, col)` tie-break, matching the
+            // factorization's exact order so the dependent set is the one a full exact factor exposes.
+            // A live row that has gone empty has no pivot — record it as a missing row and drop it from
+            // the active set; its column counterpart stays `col_live` as a redundant position.
+            let mut empty_row: Option<usize> = None;
+            for (i, row) in rows.iter().enumerate() {
+                if row_live[i] && row.is_empty() {
+                    empty_row = Some(i);
+                    break;
+                }
+            }
+            if let Some(i) = empty_row {
+                missing_rows.push(i);
+                row_live[i] = false;
+                continue;
+            }
+
+            let mut best: Option<(usize, usize, usize, f64)> = None;
+            for (i, row) in rows.iter().enumerate() {
+                if !row_live[i] {
+                    continue;
+                }
+                let rc = row.len() - 1;
+                for &(j, v) in row {
+                    if !col_live[j] || !admissible(v, col_max[j]) {
+                        continue;
+                    }
+                    let cc = rows
+                        .iter()
+                        .zip(&row_live)
+                        .filter(|&(r, &live)| live && r.iter().any(|&(c, _)| c == j))
+                        .count();
+                    let score = rc * cc.saturating_sub(1);
+                    if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
+                        best = Some((score, i, j, v));
+                    }
+                }
+            }
+
+            let pivot = best.or_else(|| {
+                // No admissible entry anywhere — relax to the largest live magnitude (pure partial
+                // pivoting), exactly as `factorize_with`'s fallback does, so an ill-conditioned but
+                // full-rank submatrix is not wrongly flagged dependent.
+                let mut fb: Option<(usize, usize, usize, f64)> = None;
+                let mut fb_mag = ZERO_PIVOT;
+                for (i, row) in rows.iter().enumerate() {
+                    if !row_live[i] {
+                        continue;
+                    }
+                    for &(j, v) in row {
+                        if col_live[j] && v.abs() > fb_mag {
+                            fb_mag = v.abs();
+                            fb = Some((0, i, j, v));
+                        }
+                    }
+                }
+                fb
+            });
+
+            let Some((_, pr, pc, pval)) = pivot else {
+                // No nonzero pivot among the remaining live rows/columns: they are all redundant.
+                // Leave them flagged live — the post-loop pairing reads the leftover sets directly.
+                break;
+            };
+
+            // --- eliminate the pivot column from the other live rows (dense spread of the U row) ---
+            for &(j, v) in &rows[pr] {
+                if j != pc {
+                    dense[j] = v;
+                }
+            }
+            for i in 0..m {
+                if !row_live[i] || i == pr {
+                    continue;
+                }
+                let Some(&(_, a_ipc)) = rows[i].iter().find(|&&(c, _)| c == pc) else {
+                    continue;
+                };
+                let mult = a_ipc / pval;
+                let mut new_row: Vec<(usize, f64)> = Vec::with_capacity(rows[i].len());
+                for &(j, v) in &rows[i] {
+                    if j == pc {
+                        continue;
+                    }
+                    let nv = if dense[j] != 0.0 {
+                        v - mult * dense[j]
+                    } else {
+                        v
+                    };
+                    if nv != 0.0 {
+                        new_row.push((j, nv));
+                    }
+                }
+                for &(j, _) in &rows[pr] {
+                    if j != pc && !rows[i].iter().any(|&(c, _)| c == j) {
+                        let nv = -mult * dense[j];
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                        }
+                    }
+                }
+                rows[i] = new_row;
+            }
+            for &(j, _) in &rows[pr] {
+                dense[j] = 0.0;
+            }
+
+            // Commit: the pivot row and column leave the active submatrix.
+            row_live[pr] = false;
+            col_live[pc] = false;
+            rows[pr].clear();
+            // Repair the live max of every still-live column (its entries changed under elimination).
+            for j in 0..m {
+                if col_live[j] {
+                    let mut mx = 0.0f64;
+                    for (i, row) in rows.iter().enumerate() {
+                        if row_live[i]
+                            && let Some(&(_, v)) = row.iter().find(|&&(c, _)| c == j)
+                        {
+                            mx = mx.max(v.abs());
+                        }
+                    }
+                    col_max[j] = mx;
+                }
+            }
+        }
+
+        // Pair the leftover redundant **columns** (basis positions never pivoted) with the leftover
+        // missing **rows** (never pivoted), both ascending. Each successful pivot consumed one of each,
+        // so the two leftover sets have equal size `k` (the rank deficiency); the i-th redundant column
+        // is repaired by the logical of the i-th missing row. The pairing order is arbitrary but
+        // deterministic — any bijection completes the rank (a logical `−e_row` is independent of every
+        // surviving column at `row`), and ascending/ascending is stable across runs.
+        let redundant_cols: Vec<usize> = (0..m).filter(|&j| col_live[j]).collect();
+        // The full missing set = rows dropped empty mid-elimination (`missing_rows`) plus any rows
+        // still live at the "no pivot anywhere" break. Sort for a stable ascending pairing.
+        missing_rows.extend((0..m).filter(|&i| row_live[i]));
+        missing_rows.sort_unstable();
+        debug_assert_eq!(
+            redundant_cols.len(),
+            missing_rows.len(),
+            "rank-completion needs one redundant column per missing row"
+        );
+        redundant_cols.into_iter().zip(missing_rows).collect()
+    }
+}

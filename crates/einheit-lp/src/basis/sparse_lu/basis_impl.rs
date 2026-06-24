@@ -1,0 +1,260 @@
+//! The **`Basis` trait implementation** for `SparseLu` (issue #563) — the public seam (ADR
+//! [[0002-pluggable-strategies]]) the simplex driver dispatches through: `refactorize`,
+//! `ftran`/`btran` (+ their hyper-sparse variants), the per-pivot `update` (Forrest–Tomlin),
+//! `dependent_pivots`, and the eta-budget / refactorize-trigger accessors. Thin wiring over the
+//! internal methods carved into the sibling modules (`factorize`, `solve`, `ft_update`), which
+//! are `pub(super)`. Move-only, byte-identical.
+
+use super::*;
+
+impl Basis for SparseLu {
+    fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
+        // #322 exact-retry: factor with the configured Markowitz search; if a **capped** search reports
+        // singular, retry once with **exact** search before believing it — a false singular from the
+        // cap's worse pivot order (fill/cancellation to numerical zero) factors fine under exact (the
+        // basis has full rank). Exact mode singular is a genuine singular basis (no retry).
+        if self.factorize_with(cols, self.search_limit) {
+            return true;
+        }
+        if self.search_limit.is_some() {
+            self.exact_retries += 1;
+            return self.factorize_with(cols, None);
+        }
+        false
+    }
+
+    fn dependent_pivots(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+        self.dependent_pivots_impl(cols)
+    }
+
+    fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
+        debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is
+        // the whole of FTRAN.
+        self.lu_ftran(rhs, out);
+    }
+
+    fn btran(&self, rhs: &[f64], out: &mut [f64]) {
+        debug_assert!(self.factorized, "BTRAN against an unfactorized basis");
+        // `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ` — the FT row etas are applied inside the transposed LU solve.
+        self.lu_btran(rhs, out);
+    }
+
+    fn ftran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
+        debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        out.clear();
+        let m = self.m;
+        if m == 0 {
+            return;
+        }
+        // Adaptive switch (hyper-sparsity): a dense-ish RHS gives a dense-ish result, where the
+        // `0..m` sweep beats the reachability bookkeeping — take the dense path and read the support
+        // out. A sparse RHS (the Devex `e_row` case) takes the Gilbert–Peierls path. The threshold
+        // lives here so the caller never has to choose. (Phase 1 keys the switch off the *input*
+        // density; the Phase-2 refinement is HiGHS's running *result*-density estimate.)
+        //
+        // The sparse path is FT-aware (#164): the LU reachability solve gathers through `u_perm`
+        // and applies the row etas in the same order as the dense path, so an active eta chain no
+        // longer forces the dense fallback (it used to — ~99.7% of Devex pivot-row BTRANs ran
+        // dense). Chained solves are additionally gated on the *result*-density estimator: a long
+        // chain can blow a 1-nnz RHS up to a dense result, where reachability + sorting cost more
+        // than the dense sweep (measured ×1.32 SGM ungated).
+        let predicted_dense =
+            !self.ft_etas.is_empty() && self.ftran_density.get() > super::K_HYPER_FTRAN;
+        if predicted_dense || !rhs.is_sparse(super::K_HYPER_FTRAN) {
+            // Dense fallback. `self.ftran` borrows `self.work` internally, so the output goes to the
+            // independent `sparse_work` scratch, then the support is read out.
+            let mut dense_out = self.sparse_work.borrow_mut();
+            self.ftran(&rhs.values, &mut dense_out);
+            out.scatter_from_dense(&dense_out);
+            Self::observe_density(&self.ftran_density, out.index.len(), m);
+            #[cfg(feature = "ftran-profile")]
+            self.ftran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true, super::K_HYPER_FTRAN);
+            return;
+        }
+        self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
+
+        // --- sparse path: solve the LU part by reachability, then apply the eta file sparsely. ---
+        // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
+        // it with the RHS in step space: y[row_step[r]] = rhs[r]. The seed list and the returned
+        // support are reused scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation
+        // in the m-BTRAN DSE-recompute storm.
+        let mut step_seeds = self.step_seeds_buf.borrow_mut();
+        step_seeds.clear();
+        // #678 τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for &r in &rhs.index {
+            let r = r as usize;
+            let step = self.row_step[r];
+            out.values[step] = rhs.values[r];
+            step_seeds.push(step);
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.tau_share_nanos
+            .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        let mut step_support = self.step_support_buf.borrow_mut();
+        self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+
+        // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
+        // then move it into the dual-form `out` (whose `values` we first zero over the step support).
+        let mut work = self.sparse_work.borrow_mut();
+        for &k in step_support.iter() {
+            work[self.piv_col[k]] = out.values[k];
+            out.values[k] = 0.0;
+        }
+        debug_assert!(out.index.is_empty());
+        for &k in step_support.iter() {
+            let col = self.piv_col[k];
+            out.push(col, work[col]);
+            work[col] = 0.0;
+        }
+        drop(work);
+        Self::observe_density(&self.ftran_density, step_support.len(), m);
+        #[cfg(feature = "ftran-profile")]
+        self.ftran_profile
+            .borrow_mut()
+            .record(step_support.len(), m, false, super::K_HYPER_FTRAN);
+    }
+
+    fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
+        debug_assert!(self.factorized, "BTRAN against an unfactorized basis");
+        out.clear();
+        let m = self.m;
+        if m == 0 {
+            return;
+        }
+        // The sparse path is FT-aware (#164) — see `ftran_sparse`, including the result-density
+        // gate on chained solves.
+        //
+        // Routing: by default the fixed `K_HYPER_BTRAN` density threshold (the shipped carry), whose
+        // FT-chain guard (`predicted_dense` once an eta file is active) blanket-forces dense for a
+        // whole eta-chain stretch — including the near-empty unit-`e_p` DSE-validation BTRANs riding
+        // alongside the genuinely-dense pricing calls (the #430 misroute, greenbea 25.3% of all BTRANs).
+        //
+        // With the #430 STEP-2 routing enabled (`btran_cost_model`, default off, math-gated — see
+        // `btran_route_dense`), a SURGICAL override reroutes ONLY the near-empty class: a 1-nnz seed
+        // takes the sparse reachability path even mid-chain, no matter how high the dense calls dragged
+        // the EWMA. Every other call keeps the carry's exact routing — the first STEP-2 cut replaced
+        // the carry decision wholesale with a per-call input-nnz cost model and regressed 25fv47 1.37×
+        // wall (its dense BTRANs have modest input nnz but ~70%-dense results; the EWMA routes them
+        // dense correctly, the cost model wrongly routed them sparse). The sparse FT-aware path is
+        // already live + validated for low-density chained calls; STEP-2 only widens it to the
+        // near-empty seeds (math sign-off #430: BTRAN reaches over `l_col_adj` + `u_rows` + the eta
+        // walk, none stale through an FT update, so support stays matched mid-chain; the residual is
+        // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
+        // verdict).
+        let predicted_dense =
+            !self.ft_etas.is_empty() && self.btran_density.get() > super::K_HYPER_BTRAN;
+        let carry_dense = predicted_dense || !rhs.is_sparse(super::K_HYPER_BTRAN);
+        let route_dense = if self.btran_cost_model.get() {
+            // #430 STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
+            // it sparse even mid-chain); everything else keeps the carry's exact routing.
+            btran_route_dense(rhs.index.len(), carry_dense, m)
+        } else {
+            carry_dense
+        };
+        if route_dense {
+            let mut dense_out = self.sparse_work.borrow_mut();
+            self.btran(&rhs.values, &mut dense_out);
+            out.scatter_from_dense(&dense_out);
+            Self::observe_density(&self.btran_density, out.index.len(), m);
+            #[cfg(feature = "btran-profile")]
+            self.btran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true, super::K_HYPER_BTRAN);
+            return;
+        }
+        self.sparse_btran_hits.set(self.sparse_btran_hits.get() + 1);
+
+        // --- sparse path: the LU-transpose solve by reachability (FT-aware: the row etas and the
+        // `u_perm` scatter run inside, in dense-path order). Seed it in step space (using
+        // `out.values`): s[col_step[c]] = rhs[c]. The seed list and the returned support are reused
+        // scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation in the m-BTRAN DSE
+        // weight-recompute storm (`recompute_dse_weights` → `btran_leaving_row` ×m). ---
+        let mut step_seeds = self.step_seeds_buf.borrow_mut();
+        step_seeds.clear();
+        for &c in &rhs.index {
+            let c = c as usize;
+            let step = self.col_step[c];
+            out.values[step] = rhs.values[c];
+            step_seeds.push(step);
+        }
+        let mut step_support = self.step_support_buf.borrow_mut();
+        self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+
+        // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
+        // #678 τ-share sizing: time the step→original un-permute — the BTRAN half of the prize (the
+        // FTRAN would consume this step-space `out` directly under a share, skipping this round trip).
+        #[cfg(feature = "ftran-profile")]
+        let unperm_t0 = std::time::Instant::now();
+        let mut work = self.sparse_work.borrow_mut();
+        for &k in step_support.iter() {
+            work[self.piv_row[k]] = out.values[k];
+            out.values[k] = 0.0;
+        }
+        debug_assert!(out.index.is_empty());
+        for &k in step_support.iter() {
+            let row = self.piv_row[k];
+            out.push(row, work[row]);
+            work[row] = 0.0;
+        }
+        drop(work);
+        #[cfg(feature = "ftran-profile")]
+        self.tau_share_nanos
+            .set(self.tau_share_nanos.get() + unperm_t0.elapsed().as_nanos() as u64);
+        Self::observe_density(&self.btran_density, step_support.len(), m);
+        #[cfg(feature = "btran-profile")]
+        self.btran_profile
+            .borrow_mut()
+            .record(step_support.len(), m, false, super::K_HYPER_BTRAN);
+
+        // #430 STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
+        // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify
+        // every such rerouted call against the dense oracle live in the solve — the same support +
+        // 1e-9 scale-relative contract as `tests/sparse_equivalence.rs`, but fired on the actual hard
+        // tier under a long eta chain (the conditioning canary math's #430 sign-off asked for). The
+        // shipped release path is untouched: gated on `debug_assertions` AND `btran_cost_model`.
+        #[cfg(debug_assertions)]
+        if self.btran_cost_model.get() {
+            self.assert_sparse_btran_matches_dense(rhs, out, m);
+        }
+    }
+
+    fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
+        if ftran_col[leaving].abs() <= ZERO_PIVOT {
+            return false;
+        }
+        // #575: time the whole `ft_update` (one per non-refactorize pivot) — the denominator for the
+        // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let ok = self.ft_update(leaving, entering_col);
+        #[cfg(feature = "ftran-profile")]
+        self.ft_update_nanos
+            .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        ok
+    }
+
+    fn needs_refactorize(&self) -> bool {
+        self.ft_etas.len() >= self.eta_budget
+    }
+
+    fn eta_count(&self) -> usize {
+        self.ft_etas.len()
+    }
+
+    fn eta_budget(&self) -> usize {
+        self.eta_budget
+    }
+
+    fn base_lu_nnz(&self) -> usize {
+        SparseLu::base_lu_nnz(self)
+    }
+
+    fn set_u_back_colscatter(&mut self, on: bool) {
+        self.u_back_colscatter = on;
+    }
+}
