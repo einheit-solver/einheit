@@ -441,6 +441,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // primal feasibility, landing the true optimum. With a dual-feasible handoff this is a no-op; the
         // cleanup is bounded by the (small, drift-sized) number of residual violations — *not* the
         // cost-shift path's 1147-violation cascade.
+        // #731: the post-handoff primal-cleanup pre-factor is an *uncategorized* refactorize — count
+        // it so the choke-point total partitions exactly.
+        self.other_refactorizes += 1;
         self.refactorize_basis();
         if self.singular_basis {
             return Status::IterationLimit;
@@ -691,6 +694,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                         // Live cycle: refactorize (clears #14 taboos, re-derives the hash, wipes the
                         // visited set), then taboo row `p` so the very next CHUZR cannot re-take the
                         // cycling pivot. No iteration is consumed — re-pick on the fresh, masked basis.
+                        // #731: an *uncategorized* refactorize (the `dual_cycle_breaks` event counter
+                        // below is a separate metric — it under-counts on the singular early-return, so
+                        // the partition uses `other`, not it). Counted before the call so the singular
+                        // early-return path still attributes the refactorize it triggered.
+                        self.other_refactorizes += 1;
                         self.refactorize_basis();
                         if self.singular_basis {
                             return Status::IterationLimit; // singular refactorize (#210)
@@ -818,6 +826,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // whole leaving/ratio step on exact data. (`refactorize_basis` sets `dual_fresh_factors` and
         // clears taboos.) No iteration is consumed; the next loop turn re-picks row `p` on fresh data.
         if !self.dual_fresh_factors {
+            // #731: uncategorized drift-retry refactorize — count for the choke-point partition.
+            self.other_refactorizes += 1;
             self.refactorize_basis();
             if self.singular_basis {
                 // Singular refactorize (#210): cannot reinvert — the loop will see
@@ -883,6 +893,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // Still infeasible, but no non-tabooed leaving row. If the data may be drifted or taboos are
         // masking the only infeasible rows, a fresh refactorize (which clears taboos) lets us re-pick.
         if !self.dual_fresh_factors {
+            // #731: uncategorized drift/taboo-clear retry refactorize — count for the partition.
+            self.other_refactorizes += 1;
             self.refactorize_basis();
             if self.singular_basis {
                 // Singular refactorize (#210): cannot reinvert — exit gracefully.

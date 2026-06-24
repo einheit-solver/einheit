@@ -64,6 +64,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     // false cap immediately. `cost` is untouched by bound-flip (it only flips bounds,
                     // restored above), so there is no shift/perturbation to strip here.
                     self.iters = 0;
+                    // #731: the #721 fallback reset is an *uncategorized* refactorize (neither
+                    // residual / eta-budget / singular-repair) — count it so the choke-point total
+                    // partitions exactly.
+                    self.other_refactorizes += 1;
                     self.refactorize_basis();
                     assert!(
                         !self.singular_basis,
@@ -176,6 +180,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
+            other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             positive_edge_overrides: 0,
@@ -213,6 +218,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             lu_fill_sum: self.lu_fill_sum,
             xb_resyncs: self.xb_resyncs,
             singular_repairs: self.singular_repairs,
+            other_refactorizes: self.other_refactorizes,
             dse_rechooses: self.dse_rechooses,
             dse_recomputes: self.dse_recomputes,
             positive_edge_overrides: self.positive_edge_overrides,
@@ -819,6 +825,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     lu_fill_sum: self.lu_fill_sum,
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
+                    other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
                     positive_edge_overrides: self.positive_edge_overrides,
@@ -857,6 +864,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                     lu_fill_sum: self.lu_fill_sum,
                     xb_resyncs: self.xb_resyncs,
                     singular_repairs: self.singular_repairs,
+                    other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
                     positive_edge_overrides: self.positive_edge_overrides,

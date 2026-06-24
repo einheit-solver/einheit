@@ -280,6 +280,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
+            other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             positive_edge_overrides: 0,
@@ -695,8 +696,10 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// this is the refactorize frequency Forrest–Tomlin cuts. Diagnostics only.
     eta_budget_refactorizes: u64,
     /// **Total** from-scratch factorizations, incremented inside [`Self::refactorize_basis`] so it
-    /// catches every trigger (startup + residual + eta-budget) at the one choke point. Surfaced on
-    /// [`Solution::refactorizes`]. Diagnostics only.
+    /// catches every trigger at the one choke point. Partitions exactly by trigger: startup +
+    /// residual + eta-budget + [`other`](Self::other_refactorizes) (#731). `singular_repairs` is an
+    /// overlay on those triggers, not a partition member. Surfaced on [`Solution::refactorizes`].
+    /// Diagnostics only.
     refactorizes: u64,
     /// **LU-fill characterization (#495).** Peak `nnz(L) + nnz(U)` of the base factors over every
     /// refactorize this solve — the densest the ordering ever made the factors. With `lu_fill_sum`
@@ -722,6 +725,16 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// gate can assert the repair path demonstrably fired on the `25fv47` dual+cap8 case. 0 on every
     /// solve that never goes singular. Diagnostics only.
     singular_repairs: u64,
+    /// **Other (uncategorized-trigger) refactorizes (#731).** From-scratch rebuilds through the
+    /// [`Self::refactorize_basis`] choke point under none of the named triggers — the dual-loop
+    /// cycle-break, the no-entering / no-leaving drift-retry reinverts, the post-handoff
+    /// primal-cleanup pre-factor, the primal no-progress retry, and the #721 bound-flip→cost-shift
+    /// fallback reset. Bumped at each call site right where `refactorizes` increments (mirroring
+    /// `eta_budget_refactorizes`), it is the fourth trigger that completes the choke-point trigger
+    /// partition `refactorizes == 1 + residual + eta_budget + other`. (`singular_repairs` is an
+    /// overlay on those triggers, not a partition member — see [`Self::refactorizes`].) Surfaced on
+    /// [`Solution::other_refactorizes`]. Diagnostics only.
+    other_refactorizes: u64,
     /// **#334** total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
     /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)): each is one extra
     /// leaving-row BTRAN. Perf's #338 found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
@@ -1061,6 +1074,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
+            other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             last_dse_recompute_iter: 0,

@@ -589,24 +589,44 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
         }
 
         // The total counter (#66) is the single choke-point count, so it must equal the sum of
-        // EVERY per-trigger breakdown plus the one startup factorization at every budget — a drift
-        // in this invariant means a refactorize path stopped going through `refactorize_basis`.
-        // The breakdown is residual + eta_budget + singular_repairs: a singular-basis repair
-        // (#322) routes through the same `refactorize_basis` choke-point, so it bumps the total
-        // AND its own `singular_repairs` counter, but is neither residual nor eta_budget. Omitting
-        // it made this identity pass only by luck on instances that happened to hit 0 repairs; the
-        // #513 positive-edge carry changes greenbea's pivot path so it now hits one at budget 50,
-        // surfacing the gap. (Verified at source: simplex.rs `singular_repairs += 1` is on the
-        // repair path that then increments `refactorizes` at the sole choke-point.)
+        // every per-TRIGGER category plus the one startup factorization at every budget — a drift in
+        // this invariant means a refactorize path stopped going through `refactorize_basis`.
+        // The triggers PARTITION the total: each `refactorize_basis` call has exactly one primary
+        // trigger — startup, residual-drift, eta-budget, or `other` (the uncategorized robustness
+        // rebuilds: dual-loop cycle-break, no-entering / no-leaving drift-retry reinverts, the
+        // post-handoff primal-cleanup pre-factor, the primal no-progress retry, and the #721
+        // bound-flip→cost-shift fallback reset). So:
+        //   refactorizes == 1 (startup) + residual + eta_budget + other.
+        // `singular_repairs` is deliberately NOT in this sum (#731): a #322 basis repair is an
+        // *overlay* on whichever trigger fired (it happens INSIDE `refactorize_basis`, after the
+        // caller already bumped its trigger counter), not a fifth trigger — counting it here would
+        // double-count any refactorize that both fired a trigger and needed a repair (it did, on
+        // greenbea at budget 100000: an `other` cycle-break that also repaired). It is asserted
+        // separately below as a bounded overlay. Before #731 the identity summed `singular_repairs`
+        // *instead* of `other` and passed only by luck — the singular repairs happened to land on the
+        // (then-uncounted) `other` refactorizes, so it proxied their count until a budget-50
+        // cycle-break that did NOT repair broke it (124 vs 125). With the `other` trigger bucket the
+        // partition is exact and the identity holds at every budget.
         assert_eq!(
             sol.refactorizes,
-            1 + sol.residual_refactorizes + sol.eta_budget_refactorizes + sol.singular_repairs,
+            1 + sol.residual_refactorizes + sol.eta_budget_refactorizes + sol.other_refactorizes,
             "greenbea at eta budget {k}: total refactorizes ({}) must equal startup(1) + \
-             residual({}) + eta_budget({}) + singular_repairs({})",
+             residual({}) + eta_budget({}) + other({}) [singular_repairs({}) is an overlay, not a \
+             trigger — see #731]",
             sol.refactorizes,
             sol.residual_refactorizes,
             sol.eta_budget_refactorizes,
+            sol.other_refactorizes,
             sol.singular_repairs,
+        );
+        // `singular_repairs` is a bounded overlay on the trigger partition: every repair happens on
+        // a refactorize that some trigger already counted, so it can never exceed the total (#731).
+        assert!(
+            sol.singular_repairs <= sol.refactorizes,
+            "greenbea at eta budget {k}: singular_repairs ({}) overlays the refactorize triggers, so \
+             it cannot exceed the total ({})",
+            sol.singular_repairs,
+            sol.refactorizes,
         );
 
         // Inverse of the residual story: a SMALL eta budget forces frequent from-scratch rebuilds

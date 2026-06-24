@@ -87,9 +87,15 @@ pub struct Solution {
     /// refactorize **frequency** Forrest–Tomlin cuts (it replaces most of these full rebuilds with
     /// cheap in-place U updates), so it is the FT before/after headline. Diagnostics only.
     pub eta_budget_refactorizes: u64,
-    /// **Total** from-scratch factorizations over the solve, i.e. startup (1) plus
-    /// `residual_refactorizes` plus `eta_budget_refactorizes`. Counted at the single
-    /// `refactorize_basis` choke point, so it is the true total regardless of which trigger fired.
+    /// **Total** from-scratch factorizations over the solve. Counted at the single `refactorize_basis`
+    /// choke point, so it is the true total regardless of which trigger fired, and it **partitions**
+    /// exactly by **trigger**: `refactorizes == 1 (startup) + residual_refactorizes +
+    /// eta_budget_refactorizes + other_refactorizes` — every refactorize has exactly one of those
+    /// primary triggers (issue #731 added the [`other`][Self::other_refactorizes] bucket so the
+    /// partition is complete; the named drift/eta triggers are *not* exhaustive — cycle-breaks and
+    /// drift-retries also rebuild). [`singular_repairs`][Self::singular_repairs] is **not** a member
+    /// of this sum: a #322 repair is an *overlay* on whichever trigger fired (it happens inside
+    /// `refactorize_basis`, after the trigger was counted), so it is orthogonal, not a fifth trigger.
     /// The headline number for refactorize-cost / FT-frequency telemetry. Diagnostics only.
     pub refactorizes: u64,
     /// **Peak** base-factor fill `nnz(L) + nnz(U)` over every refactorize this solve (LU-ordering
@@ -118,6 +124,21 @@ pub struct Solution {
     /// refactorize. Non-zero only on a path-dependent singular basis (e.g. `25fv47` dual+cap8); a
     /// gate asserts it fires there. Diagnostics only.
     pub singular_repairs: u64,
+    /// **Other (uncategorized) refactorizes** — from-scratch rebuilds that pass through the single
+    /// `refactorize_basis` choke point under **none** of the named *triggers* (startup /
+    /// [residual][Self::residual_refactorizes] / [eta-budget][Self::eta_budget_refactorizes]). These
+    /// are the *robustness* rebuilds: the dual-loop **cycle-break** refactorize, the no-entering /
+    /// no-leaving **drift-retry** reinverts, the post-handoff **primal-cleanup** pre-factor, the
+    /// primal no-progress retry, and the #721 bound-flip→cost-shift fallback reset. This is the fourth
+    /// **trigger** category, completing the choke-point trigger partition
+    /// [`refactorizes`][Self::refactorizes] `== 1 (startup) + residual + eta_budget + other`, so the
+    /// accounting identity holds regardless of which path fired (issue #731 — the identity previously
+    /// assumed the named drift/eta triggers were exhaustive, which a `greenbea` budget-50 cycle-break
+    /// falsified). Note [`singular_repairs`][Self::singular_repairs] is *not* a trigger and is **not**
+    /// in this sum — a #322 repair is an overlay on whichever trigger fired (including `other`), so
+    /// counting it here would double-count a refactorize that both triggered and repaired (it does on
+    /// `greenbea` at eta budget 100000). Diagnostics only.
+    pub other_refactorizes: u64,
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,

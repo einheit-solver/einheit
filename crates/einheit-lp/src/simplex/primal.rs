@@ -98,6 +98,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
         // conclusion is drawn on non-fresh factors.
         if self.basis_fact.eta_count() > 0 {
+            // #731: uncategorized primal no-progress drift-retry refactorize — count for the partition.
+            self.other_refactorizes += 1;
             self.refactorize_basis();
             if self.singular_basis {
                 return Some(Status::IterationLimit); // singular refactorize (#210): exit safely

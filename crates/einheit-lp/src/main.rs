@@ -46,6 +46,7 @@
 //! stats.refactorizes=3
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
+//! stats.other_refactorizes=0
 //! stats.xb_resyncs=0
 //! stats.lu_fill_peak=4821
 //! stats.lu_fill_sum=14463
@@ -503,6 +504,7 @@ fn main() -> ExitCode {
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
                 singular_repairs: 0,
+                other_refactorizes: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
                 positive_edge_overrides: 0,
@@ -570,6 +572,9 @@ fn main() -> ExitCode {
             "stats.eta_budget_refactorizes={}",
             sol.eta_budget_refactorizes
         );
+        // #731: the uncategorized-trigger bucket that completes the choke-point trigger partition
+        // (refactorizes == 1 + residual + eta_budget + other; singular_repairs is an overlay).
+        println!("stats.other_refactorizes={}", sol.other_refactorizes);
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
