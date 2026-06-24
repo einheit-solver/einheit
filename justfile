@@ -194,13 +194,15 @@ bench-lp-hard:
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
 
-# ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / carry / HiGHS over the DECISIVE instance
-# subset (a small discriminating slice of the broad 9 that still carries hard-tier signal), printing
-# the within-run B/A SGM verdict. `TIER=full` (or `milestone`) runs the whole broad-9 comprehensive
-# yardstick instead — the factor-3.0 milestone check, NOT the per-lever gate. Examples:
-#   just bench-decisive                  # the fast lever gate (default tier=decisive)
-#   just bench-decisive full             # the full broad-9 milestone yardstick
-#   just bench-decisive decisive 5       # decisive tier, 5 ABBA repeats (default: the tier's budget)
+# ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / carry / HiGHS over the FULL broad-9, printing
+# the within-run B/A SGM verdict. EVERY tier runs the full broad-9; the tier only sets the ABBA cycle
+# count (#727): `decisive` (default) runs more cycles for a tighter SGM in the ≤5-10 min window;
+# `full`/`milestone` reproduce the historical 3-cycle run. It refuses to start if the box is busy
+# (a competing pueue task biases the walls — #695); pass --allow-busy-box to the script to override.
+# Examples:
+#   just bench-decisive                  # the fast lever gate (default tier=decisive, ~2.7 min)
+#   just bench-decisive full             # the legacy 3-cycle broad-9 run
+#   just bench-decisive decisive 12      # decisive tier, 12 cycles (override the tier budget)
 # A false-Infeasible is a FAIL (never a win). Builds release first; run under pueue to serialize
 # against other heavy work. The cache is main-checkout-only, so its absolute path resolves from the
 # shared git dir.
