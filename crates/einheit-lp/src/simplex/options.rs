@@ -157,6 +157,16 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
+    /// **#721 bound-flip post-handoff early-abandon floor override** (test seam, same shape as
+    /// `dual_bland_iters`). `None` (the default) keeps the production floor `HANDOFF_ABANDON_FLOOR`
+    /// (20000) — the budget at which the BoundFlip post-handoff dual loop abandons to the cost-shift
+    /// fallback is `max(ntot, 20000)`, set generously above the broad-9's healthy envelope so it never
+    /// trips on the carry. `Some(n)` lowers the floor to `n`, so the budget becomes `max(ntot, n)`: a
+    /// correctness gate sets it small (e.g. `Some(50)`) to make a tiny degenerate LP's post-handoff
+    /// loop trip the *internal* budget (`c < max_iters`) and exercise the cost-shift fallback path on a
+    /// small instance — which the production floor makes unreachable (`tests/...` the #721 fallback
+    /// gate). Production solves leave it `None`, so the carry is unchanged.
+    pub bound_flip_abandon_floor: Option<u64>,
     /// **#140 bound-flipping ratio test (BFRT).** When `true`, the [`Driver::Dual`] phase-2 ratio test
     /// takes the **long step**: instead of stopping at the first (smallest) breakpoint, it extends the
     /// dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
@@ -327,6 +337,8 @@ impl Default for Options {
             dual_phase1: DualPhase1::BoundFlip,
             dual_perturb: false,
             dual_bland_iters: None,
+            // #721: None = the production HANDOFF_ABANDON_FLOOR (20000); a test seam only.
+            bound_flip_abandon_floor: None,
             // #140/#582 BFRT (long-step bound-flipping dual ratio test) is part of the carry since the
             // #582 promotion: a verified ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9
             // Optimal) on top of the PE+dense-LU-fuse carry. greenbea is the sole regressor (1.22×) but

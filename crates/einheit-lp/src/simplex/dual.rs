@@ -398,7 +398,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // it means the loop is clearly grinding, not converging slowly. (HiGHS itself never reaches
         // this state — its dual is robust on these roots — so the fallback is a buildable analogue of
         // the field's robustness, routed through our own proven cost-shift path.)
-        let abandon_window = (self.ntot as u64).max(HANDOFF_ABANDON_FLOOR);
+        // The floor is `HANDOFF_ABANDON_FLOOR` in production; a correctness gate may lower it via the
+        // `bound_flip_abandon_floor` test seam (#721) to trip the budget on a tiny LP (`max_iters` is
+        // left high, so `c < max_iters` holds and the *internal* abandon — not a genuine cap — fires).
+        let floor = self
+            .opts
+            .bound_flip_abandon_floor
+            .unwrap_or(HANDOFF_ABANDON_FLOOR);
+        let abandon_window = (self.ntot as u64).max(floor);
         self.bound_flip_handoff_cap = Some(
             self.iters
                 .saturating_add(abandon_window)
