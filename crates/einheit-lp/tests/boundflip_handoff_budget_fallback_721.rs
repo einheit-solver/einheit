@@ -137,6 +137,26 @@ fn fallback_is_load_bearing() {
         "bound-flip (via #721 fallback) optimum vs the cost-shift oracle",
     );
     assert_feasible_and_consistent(&lp, &challenger);
+
+    // **Right-reason guard.** Prove the optimum was reached *via the fallback*, not by bound-flip
+    // converging on its own. When the #721 budget trips, the dispatch resets `iters = 0` and re-solves
+    // through cost-shift, so the *final* `iters` reflects only the cost-shift path's work (~`oracle`,
+    // measured 23 vs the oracle's 20) — the abandoned ~55-iter bound-flip post-handoff grind is *not*
+    // in the count. A challenger that instead solved *without* the fallback would carry that grind
+    // (~55 iters). So `iters` well below the grind is direct evidence the fallback fired. This is the
+    // mechanic that makes the gate mutation-RED two ways: revert the #721 fallback → `IterationLimit`
+    // (the status assert above fires); leave the #739 seam at the inert `max(ntot, n)` (pre-#741) →
+    // the budget never trips, bound-flip solves direct, `iters ≈ 55` ≥ this bound (this assert fires).
+    const GRIND_FREE_ITER_BOUND: u64 = 35; // oracle ≈ 20, challenger-via-fallback ≈ 23, grind ≈ 55.
+    assert!(
+        challenger.iters < GRIND_FREE_ITER_BOUND,
+        "bound-flip reached Optimal in {} iters — at or above the post-handoff grind (~55), which \
+         means it did NOT take the #721 fallback (the cost-shift re-solve resets iters and lands \
+         ≈{} like the oracle). The gate would be passing for the wrong reason — check the fallback \
+         actually fired / the abandon-floor seam is the exact-n window (#741), not max(ntot, n).",
+        challenger.iters,
+        oracle.iters,
+    );
 }
 
 /// **Non-vacuity arm.** The gate above only means something if the post-handoff loop genuinely grinds
