@@ -398,14 +398,19 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         // it means the loop is clearly grinding, not converging slowly. (HiGHS itself never reaches
         // this state — its dual is robust on these roots — so the fallback is a buildable analogue of
         // the field's robustness, routed through our own proven cost-shift path.)
-        // The floor is `HANDOFF_ABANDON_FLOOR` in production; a correctness gate may lower it via the
-        // `bound_flip_abandon_floor` test seam (#721) to trip the budget on a tiny LP (`max_iters` is
-        // left high, so `c < max_iters` holds and the *internal* abandon — not a genuine cap — fires).
-        let floor = self
-            .opts
-            .bound_flip_abandon_floor
-            .unwrap_or(HANDOFF_ABANDON_FLOOR);
-        let abandon_window = (self.ntot as u64).max(floor);
+        // In production (`bound_flip_abandon_floor == None`) the window is `max(ntot, HANDOFF_ABANDON_FLOOR)`
+        // — the `ntot` term keeps it proportional for large instances, the floor keeps it above the
+        // broad-9's healthy envelope. A correctness gate sets `Some(n)` to use the window **exactly** `n`
+        // (NOT `max(ntot, n)`): the test needs to trip the budget on a *tiny* LP whose post-handoff loop
+        // grinds only a few dozen iters — far below its own `ntot` — so the override must be able to set
+        // the window *below* `ntot`, which `max(ntot, n)` could never do (#721 seam, tester-found). With
+        // `max_iters` left high, `c < max_iters` holds, so the *internal* abandon — not a genuine cap —
+        // fires. `Some(n)` is test-only (no CLI flag, `None` in `Options::default()`), so production is
+        // unchanged.
+        let abandon_window = match self.opts.bound_flip_abandon_floor {
+            Some(n) => n,
+            None => (self.ntot as u64).max(HANDOFF_ABANDON_FLOOR),
+        };
         self.bound_flip_handoff_cap = Some(
             self.iters
                 .saturating_add(abandon_window)

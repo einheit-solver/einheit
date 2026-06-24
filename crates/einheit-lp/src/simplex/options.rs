@@ -157,15 +157,17 @@ pub struct Options {
     /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
-    /// **#721 bound-flip post-handoff early-abandon floor override** (test seam, same shape as
-    /// `dual_bland_iters`). `None` (the default) keeps the production floor `HANDOFF_ABANDON_FLOOR`
-    /// (20000) — the budget at which the BoundFlip post-handoff dual loop abandons to the cost-shift
-    /// fallback is `max(ntot, 20000)`, set generously above the broad-9's healthy envelope so it never
-    /// trips on the carry. `Some(n)` lowers the floor to `n`, so the budget becomes `max(ntot, n)`: a
-    /// correctness gate sets it small (e.g. `Some(50)`) to make a tiny degenerate LP's post-handoff
-    /// loop trip the *internal* budget (`c < max_iters`) and exercise the cost-shift fallback path on a
-    /// small instance — which the production floor makes unreachable (`tests/...` the #721 fallback
-    /// gate). Production solves leave it `None`, so the carry is unchanged.
+    /// **#721 bound-flip post-handoff early-abandon window override** (test seam, same shape as
+    /// `dual_bland_iters`). `None` (the default) keeps the production window `max(ntot, HANDOFF_ABANDON_FLOOR)`
+    /// (`max(ntot, 20000)`) — the budget at which the BoundFlip post-handoff dual loop abandons to the
+    /// cost-shift fallback, set generously above the broad-9's healthy envelope so it never trips on the
+    /// carry. `Some(n)` sets the window to **exactly `n`** (NOT `max(ntot, n)`): a correctness gate needs
+    /// to trip the budget on a *tiny* degenerate LP whose post-handoff loop grinds only a few dozen iters
+    /// — far below its own `ntot` — so the override must set the window *below* `ntot`, which `max(ntot, n)`
+    /// could never do. With `max_iters` left high (`c < max_iters`), the *internal* abandon — not a genuine
+    /// cap — fires, exercising the cost-shift fallback on a small instance (the production window makes that
+    /// unreachable). `Some(n)` is test-only (no CLI flag); production solves leave it `None`, so the carry
+    /// is unchanged.
     pub bound_flip_abandon_floor: Option<u64>,
     /// **#140 bound-flipping ratio test (BFRT).** When `true`, the [`Driver::Dual`] phase-2 ratio test
     /// takes the **long step**: instead of stopping at the first (smallest) breakpoint, it extends the
