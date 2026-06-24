@@ -185,6 +185,16 @@ const POSITIVE_EDGE_CADENCE: u64 = 100;
 /// `dual_positive_edge: true` alone actually steers (the bit-identical-to-off config is `psi ≥ 1`).
 const POSITIVE_EDGE_DEFAULT_PSI: f64 = 0.5;
 
+/// **#721 bound-flip post-handoff early-abandon floor.** The minimum post-handoff iteration budget
+/// the bound-flip true-bounds `dual_phase2` is given before it abandons to the cost-shifting phase-1
+/// fallback (`dual_phase1_bound_flip` arms `bound_flip_handoff_cap = max(ntot, this)`). Set well above
+/// the entire broad-9's healthy post-handoff convergence envelope (the slowest healthy case is
+/// `80bau3b` at ~6.6k post-handoff iters, [[post-pe-iteration-gap]]) with a wide margin, so a
+/// converging bound-flip run is NEVER abandoned on the carry; only the degenerate-grind pathology
+/// (assignment / QAP roots that run far past it) trips it. Larger instances get the proportional
+/// `ntot` term instead. Tuned once (#721) against the measured grind / healthy split, not per-run.
+const HANDOFF_ABANDON_FLOOR: u64 = 20_000;
+
 /// Solve configuration: the pluggable-strategy selectors and the [`Options`] tunables struct.
 /// Carved into [`options`] (issue #563) — pure config, no solve logic — and re-exported flat so
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
@@ -871,6 +881,17 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     /// phase 1 (#141). `false` on any path that does not hit that pathology — so the bound-flip carry is
     /// unchanged wherever it works.
     bound_flip_phase1_fell_back: bool,
+    /// **#721 bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
+    /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
+    /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`
+    /// (the post-handoff loop). On some severely primal-degenerate LPs (assignment / QAP roots —
+    /// `qap10`, `sct2`, `neos-5107597-kakapo`) the bound-restore injects a large primal infeasibility
+    /// that loop degenerate-grinds without converging, while the robust cost-shifting phase 1 (#141)
+    /// solves the same LP in far fewer iterations. Tripping this budget abandons bound-flip *early*
+    /// (before the user's cap / wall deadline is spent) so the [`run`](Self::run) dispatch can fall
+    /// back to cost-shift with a fair budget. `None` everywhere else (the entire broad-9, where
+    /// bound-flip converges far below the budget), so the carry path is unchanged.
+    bound_flip_handoff_cap: Option<u64>,
     /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
@@ -1089,6 +1110,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             positive_edge_overrides: 0,
             singular_basis: false,
             bound_flip_phase1_fell_back: false,
+            bound_flip_handoff_cap: None,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
             // #343 visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
@@ -1116,12 +1138,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     }
 
     /// True when the solve has exhausted a resource cap: the [`Options::max_iters`] iteration cap
-    /// or the [`Options::time_limit`] wall-clock deadline (#342). Both exit with
-    /// [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The clock is read
-    /// only when a deadline is armed (`None` short-circuits), and only once per simplex iteration
-    /// (the loop tops), so the unlimited path pays one branch.
+    /// or the [`Options::time_limit`] wall-clock deadline (#342), or the internal #721 bound-flip
+    /// post-handoff budget ([`bound_flip_handoff_cap`](Self::bound_flip_handoff_cap)) when armed.
+    /// All exit with [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The
+    /// clock is read only when a deadline is armed (`None` short-circuits), and only once per simplex
+    /// iteration (the loop tops), so the unlimited path pays one branch. The internal budget is `None`
+    /// on every non-fallback path (the entire broad-9), so it costs one extra branch there.
     fn hit_resource_limit(&self) -> bool {
         self.iters >= self.opts.max_iters
+            || self.bound_flip_handoff_cap.is_some_and(|c| self.iters >= c)
             || self
                 .deadline
                 .is_some_and(|d| std::time::Instant::now() >= d)

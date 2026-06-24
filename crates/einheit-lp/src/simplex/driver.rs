@@ -48,12 +48,22 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.phases.phase1 = self.phase_delta(snap);
-                // #16 robustness fallback: if the synthetic-bound subproblem could not establish a
-                // dual-feasible handoff (a degenerate small/boxed pathology — never on the broad-9, see
-                // `dual_phase1_bound_flip`), re-run this solve via the robust cost-shifting phase 1
+                // #16/#721 robustness fallback: bound-flip phase 1 either could not establish a
+                // dual-feasible handoff (the #16 degenerate small/boxed synthetic-stall pathology) or
+                // its post-handoff true-bounds loop degenerate-ground past the #721 early-abandon
+                // budget (assignment / QAP roots) — both never on the broad-9, see
+                // `dual_phase1_bound_flip`. Re-run this solve via the robust cost-shifting phase 1
                 // instead of surfacing a false IterationLimit. Reset the cold all-logical basis
                 // (refactorize + re-seat) so the cost-shift path starts clean, then fall through to it.
                 if self.bound_flip_phase1_fell_back {
+                    // The abandoned bound-flip attempt was a strategy choice, not progress toward the
+                    // answer — the cost-shift retry is a *fresh* solve of the same LP. Reset the
+                    // iteration count so the resource cap (and the Bland trigger) measure the chosen
+                    // strategy's work, not the discarded attempt's (#721): without this the cost-shift
+                    // path would inherit the budget the bound-flip grind already spent and could hit a
+                    // false cap immediately. `cost` is untouched by bound-flip (it only flips bounds,
+                    // restored above), so there is no shift/perturbation to strip here.
+                    self.iters = 0;
                     self.refactorize_basis();
                     assert!(
                         !self.singular_basis,

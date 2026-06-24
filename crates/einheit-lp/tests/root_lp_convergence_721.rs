@@ -1,9 +1,12 @@
 //! Root-LP convergence regression (#721) — the first einheit-vs-field *robustness*
 //! gap surfaced by the node-LP tier ([[node-lp-benchmark]], #695).
 //!
-//! Three MIPLIB-2017 root **LP relaxations** drop out of the node-LP frozen subset
-//! because einheit hits the iteration cap (`Status::IterationLimit`) on them while
-//! HiGHS, GLOP, *and* CBC all solve them to optimality (cross-checked below):
+//! Three MIPLIB-2017 root **LP relaxations** used to drop out of the node-LP frozen
+//! subset because einheit hit the iteration cap (`Status::IterationLimit`) on them
+//! while HiGHS, GLOP, *and* CBC all solved them to optimality (cross-checked below).
+//! The #721 fix (the BoundFlip→CostShift post-handoff early-abandon fallback,
+//! `dual_phase1_bound_flip`) makes einheit reach each instance's optimum too; this
+//! module is the **permanent regression** guarding against re-introduction:
 //!
 //! | instance              | LP-relaxation optimum            | HiGHS / GLOP / CBC |
 //! | --------------------- | -------------------------------- | ------------------ |
@@ -16,14 +19,14 @@
 //! cross_solver_suite.py` `_highs_run` / `_ortools_run`. CBC reports `iters=0`, the
 //! known Clp-via-pywraplp reporting quirk, not a no-op solve.)
 //!
-//! **This is a RED-on-`main` regression test.** Today einheit returns
-//! `IterationLimit` on each of the three (the failure issue #721 fixes); the
-//! `<inst>_root_lp_reaches_known_optimum` tests below therefore FAIL on the current
-//! carry. Once the math fix (#721, task #5) lands, einheit reaches each instance's
-//! published LP optimum and they flip GREEN. To prove the RED is the *expected* failure
-//! and not a parse/load error or a wrong answer, `root_lps_currently_hit_iteration_cap`
-//! documents the present terminal status; it is annotated to be removed (or inverted)
-//! together with the fix so the suite never silently keeps asserting the bug.
+//! **History.** This started as a RED-on-`main` regression: before #721 einheit returned
+//! `IterationLimit` on all three, so the `<inst>_root_lp_reaches_known_optimum` tests
+//! FAILED on the carry, and a companion `root_lps_currently_hit_iteration_cap` witness
+//! pinned the present terminal status (so the RED was provably the convergence gap, not a
+//! parse error or a false Optimal at a wrong objective). With the #721 fix landed the
+//! three tests are GREEN and the witness was **deleted** in the same change (it asserted
+//! the now-fixed bug); the three GREEN tests are the permanent regression that re-fails if
+//! the BoundFlip-handoff degenerate-grind ever returns.
 //!
 //! Correctness, never a specific run (REQ-CORRECT-01/05): we assert only the reported
 //! *objective* is the instance's true LP optimum (a property of the instance, not the
@@ -53,18 +56,8 @@ use einheit_lp::solution::Status;
 /// convergence fix is what flips the test GREEN, not extra iteration headroom.
 const GATE_MAX_ITERS: u64 = 200_000;
 
-/// The gate's per-solve wall cap (`benchmarks/cross_solver_suite.py` `TIME_LIMIT_S`).
-/// Carried in the **bug-witness** so the RED solve **fails fast** instead of grinding:
-/// measured 2026-06-24 on the carry, kakapo and qap10 are stuck in **primal phase-1**
-/// at ~250 iters/s, so the `max_iters` cap alone would take ~13 min each to hit; the
-/// gate's 120 s wall caps it (both surface `Status::IterationLimit` — the #342
-/// "resource cap, no answer" contract returns `IterationLimit` for the time cap too,
-/// never a false Optimal). sct2 instead reaches the 200k iteration cap in ~93 s.
-/// Whichever cap bites first, the terminal status is the same `IterationLimit`.
-const GATE_TIME_LIMIT_S: f64 = 120.0;
-
 /// A **generous** wall cap for the GREEN correctness tests. Larger than the gate's 120 s
-/// (`GATE_TIME_LIMIT_S`) so a correct-but-not-blazing #721 fix still passes — the GREEN
+/// so a correct-but-not-blazing #721 fix still passes — the GREEN
 /// tests gate on *correctness* (Optimal at the known optimum), not on matching the
 /// field's wall; a wall regression is a separate concern (the node-LP standing, #695),
 /// not a reason to keep this regression RED. The field solves all three in ≤ ~32k iters,
@@ -174,35 +167,17 @@ fn sct2_root_lp_reaches_known_optimum() {
 }
 
 // =================================================================================================
-// Current-failure witness — GREEN on `main` today, REMOVE/INVERT with the #721 fix.
+// Current-failure witness — REMOVED with the #721 fix (was: GREEN on `main`, asserting the bug).
 // =================================================================================================
 //
-// These pin the *present* terminal status so the RED above is provably the #721 iteration-cap
-// failure — not a parse error, a panic, or a silently-wrong Optimal at the wrong objective. They
-// pass on the current carry and MUST be deleted (or flipped to `assert_ne!`) in the same change
-// that lands the fix, so the suite never keeps asserting the bug as if it were intended (the
-// "regression test for every bug, removed when the bug is fixed" discipline). The math owner of
-// task #5 and I coordinate the swap: when `*_reaches_known_optimum` goes green, these go away.
-//
-// A no-conclusion cap-hit is the only acceptable current status — never a *false* Optimal at a
-// wrong objective (that would be a soundness bug, REQ-CORRECT-01, far worse than slow). We assert
-// the status is exactly `IterationLimit` for all three.
+// The `root_lps_currently_hit_iteration_cap` witness (asserting all three returned
+// `Status::IterationLimit` on the un-fixed carry) was deleted in the same change that landed the
+// #721 fix, per the tester's annotation and the "remove the bug-witness when the bug is fixed"
+// discipline — the three `*_reaches_known_optimum` GREEN tests above now cover these instances, and
+// keeping a witness that asserts the (now-fixed) iteration-cap behaviour would re-fail or assert a
+// bug the solver no longer has. The fix (the #721 bound-flip→cost-shift early-abandon fallback,
+// `dual_phase1_bound_flip`) makes the carry reach each instance's published LP optimum; that the
+// status is no longer `IterationLimit` is exactly what those GREEN tests assert.
 
-#[test]
-#[ignore = "slow large root LP (#721); run with --run-ignored all. REMOVE with the #721 fix."]
-fn root_lps_currently_hit_iteration_cap() {
-    for fixture_name in [
-        "node-lp-root-neos-5107597-kakapo.mps",
-        "node-lp-root-qap10.mps",
-        "node-lp-root-sct2.mps",
-    ] {
-        let (_lp, sol) = solve_root_lp_carry(fixture_name, GATE_MAX_ITERS, GATE_TIME_LIMIT_S);
-        assert_eq!(
-            sol.status,
-            Status::IterationLimit,
-            "{fixture_name}: documents the #721 failure as a no-conclusion cap-hit (never a false \
-             Optimal at a wrong objective). If this now reports Optimal the #721 fix has landed — \
-             delete this witness and rely on the `*_reaches_known_optimum` GREEN tests.",
-        );
-    }
-}
+// Cap constants retained above (`GATE_MAX_ITERS`) are still used by the GREEN tests; the
+// witness-only `GATE_TIME_LIMIT_S` was removed with the witness.

@@ -383,9 +383,43 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             }
         }
         self.recompute_basic_values();
+        // #721 early-abandon budget. On some severely primal-degenerate roots (assignment / QAP:
+        // `qap10`, `sct2`, `neos-5107597-kakapo`) the true-bounds bound-restore injects a large
+        // primal infeasibility this post-handoff dual loop degenerate-grinds without converging,
+        // while cost-shifting phase 1 (#141) solves the same LP in a fraction of the iterations
+        // (measured: `qap10` 22k vs >285k; `sct2` 7.3k vs >194k; `kakapo` 1.7k vs >58k). Arm an
+        // **internal** budget so the loop abandons *early* — before the user's cap / wall deadline is
+        // spent — and the [`run`](Self::run) dispatch can fall back to cost-shift with a fair budget.
+        // The budget is `max(ntot, HANDOFF_ABANDON_FLOOR)` post-handoff iterations, capped at the
+        // user's `max_iters` (never extends it, only shortens). The floor is set generously above the
+        // entire broad-9's healthy post-handoff convergence envelope (≤ ~7k iters — greenbea 5639,
+        // 80bau3b 6644, [[post-pe-iteration-gap]]) with a wide margin, so the carry path never trips
+        // it; the `ntot` term keeps the budget proportional for genuinely larger instances. Tripping
+        // it means the loop is clearly grinding, not converging slowly. (HiGHS itself never reaches
+        // this state — its dual is robust on these roots — so the fallback is a buildable analogue of
+        // the field's robustness, routed through our own proven cost-shift path.)
+        let abandon_window = (self.ntot as u64).max(HANDOFF_ABANDON_FLOOR);
+        self.bound_flip_handoff_cap = Some(
+            self.iters
+                .saturating_add(abandon_window)
+                .min(self.opts.max_iters),
+        );
         let snap = self.phase_snap();
         let status = self.dual_phase2();
         self.phases.primal2 = self.phase_delta(snap);
+        // #721: if the internal budget tripped (the loop hit the early-abandon cap *before* the user's
+        // real iteration cap), this is the degenerate-grind pathology — abandon bound-flip and signal
+        // the dispatch to retry via the robust cost-shifting phase 1, exactly as the #16 synthetic-stall
+        // fallback does. A *genuine* user-cap exhaustion (the real `max_iters` reached) is NOT this
+        // case — it stands as a true `IterationLimit`. Disarm the internal budget either way.
+        let internal_budget = self.bound_flip_handoff_cap;
+        self.bound_flip_handoff_cap = None;
+        if status == Status::IterationLimit
+            && internal_budget.is_some_and(|c| self.iters >= c && c < self.opts.max_iters)
+        {
+            self.bound_flip_phase1_fell_back = true;
+            return Status::IterationLimit; // sentinel; the dispatch checks the flag, not this status
+        }
         if status != Status::Optimal {
             return status;
         }

@@ -608,9 +608,17 @@ fn main() -> ExitCode {
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
-        // Per-phase breakdown (#274): phase1 = primal phase-1 / dual cost-shift; dual_loop = the
-        // dual phase-2 loop (zeros under the primal driver); primal2 = primal phase 2 (the main
-        // optimization under the primal driver, the post-handoff cleanup under the dual — #267).
+        // Per-phase breakdown (#274). The counter→loop mapping depends on the driver + dual phase-1
+        // mode — read it carefully, it is NOT "primal" under the dual driver (#721 diagnostic trap):
+        //   * Primal driver: phase1 = primal phase 1; dual_loop = 0; primal2 = primal phase 2.
+        //   * Dual + CostShift phase 1: phase1 = the cost-shift setup; dual_loop = the dual phase-2
+        //     loop; primal2 = the short primal phase-2 cleanup after the shift strip.
+        //   * Dual + BoundFlip phase 1 (the carry default): phase1 spans the WHOLE
+        //     `dual_phase1_bound_flip` (so it overlaps the two below); dual_loop = the SYNTHETIC-bounds
+        //     dual phase-2 (the #267 handoff); **primal2 = the TRUE-bounds dual phase-2** (a DUAL loop,
+        //     `dual.rs` `dual_phase2`, NOT primal phase 2) — the primal cleanup it can run afterwards is
+        //     a no-op unless that dual loop reached Optimal. So a stall showing all the work in `primal2`
+        //     with `dual_loop=0` under the carry is the *dual* loop grinding, not a primal phase (#721).
         for (name, ph) in [
             ("phase1", sol.phases.phase1),
             ("dual_loop", sol.phases.dual_loop),
