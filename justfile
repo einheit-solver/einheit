@@ -194,23 +194,29 @@ bench-lp-hard:
         uv run --project benchmarks bench --root benchmarks run \
         --suite hard --repeats 3 --time-limit 120
 
-# Broad-set dual / dual+DSE factor-2 validation (#197) — THE honest scoreboard.
-# ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / HiGHS over the broad 9 Netlib LPs,
-# reporting BOTH wall and iteration SGM per tier, with a false-Infeasible counted as a FAIL
-# (never a win). Builds release, then runs the broad-9 ABBA directly (use pueue to serialize
-# against other heavy work). The dual+DSE arm needs the #139
-# `--edge-weight steepest` flag; the 2x2 presolve mode (`--presolve-matrix`) needs #15's einheit
-# `--presolve` flag — both degrade gracefully until they land. Pass --presolve-matrix or --only via
-# REPEATS-style args by editing the recipe, or call the script directly. The cache is
-# main-checkout-only, so we resolve its absolute path from the shared git dir.
-bench-broad-dual-dse REPEATS="3":
+# ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / carry / HiGHS over the DECISIVE instance
+# subset (a small discriminating slice of the broad 9 that still carries hard-tier signal), printing
+# the within-run B/A SGM verdict. `TIER=full` (or `milestone`) runs the whole broad-9 comprehensive
+# yardstick instead — the factor-3.0 milestone check, NOT the per-lever gate. Examples:
+#   just bench-decisive                  # the fast lever gate (default tier=decisive)
+#   just bench-decisive full             # the full broad-9 milestone yardstick
+#   just bench-decisive decisive 5       # decisive tier, 5 ABBA repeats (default: the tier's budget)
+# A false-Infeasible is a FAIL (never a win). Builds release first; run under pueue to serialize
+# against other heavy work. The cache is main-checkout-only, so its absolute path resolves from the
+# shared git dir.
+# Decisive-tier lever ABBA (#727) — THE routine "is this lever a win?" gate, ≤5-10 min.
+bench-decisive TIER="decisive" REPEATS="":
     cargo build --release -p einheit-lp
     uv run --project benchmarks python \
         benchmarks/broad_dual_dse_sgm.py \
         --bin {{justfile_directory()}}/target/release/einheit-lp \
         --highs "$(command -v highs)" \
         --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
-        --repeats {{REPEATS}}
+        --tier {{TIER}} \
+        {{ if REPEATS != "" { "--repeats " + REPEATS } else { "" } }}
+
+# Back-compat alias (#197/#727): full broad-9 ABBA = `bench-decisive full {{REPEATS}}`.
+bench-broad-dual-dse REPEATS="3": (bench-decisive "full" REPEATS)
 
 # Full benchmark suite.
 bench-full:
