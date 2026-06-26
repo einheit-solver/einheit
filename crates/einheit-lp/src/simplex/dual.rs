@@ -7,7 +7,7 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     /// Dual **phase 1** (#141): make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
     /// (`dual-phase-1`, HiGHS / Koberstein — never big-M). Two cheap structural devices, no separate
@@ -854,7 +854,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let mut e = vec![0.0; self.m];
         e[p] = 1.0;
         let mut ray = vec![0.0; self.m];
-        self.basis_fact.btran(&e, &mut ray);
+        self.orchestrator.btran(&self.basis_fact, &e, &mut ray);
         for yi in &mut ray {
             *yi *= sign;
         }

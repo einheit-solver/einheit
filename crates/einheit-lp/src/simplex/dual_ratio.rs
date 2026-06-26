@@ -6,7 +6,7 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
     /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,
     /// and the reduced costs `d̄_j`, choose the entering variable `q` that bounds the dual step while
@@ -440,7 +440,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
         // One FTRAN: col_BFRT = B⁻¹·rhs, then x_B −= col_BFRT (the basic values absorb the flips).
         let mut col_bfrt = vec![0.0; self.m];
-        self.basis_fact.ftran(&rhs, &mut col_bfrt);
+        self.orchestrator
+            .ftran(&self.basis_fact, &rhs, &mut col_bfrt);
         for (i, &c) in col_bfrt.iter().enumerate() {
             self.x[self.basis[i]] -= c;
         }

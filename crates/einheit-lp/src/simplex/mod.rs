@@ -29,6 +29,7 @@
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::model::{Lp, Sense};
+use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
@@ -247,6 +248,36 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
     })
 }
 
+/// The named structural **approaches** registry (ADR 0007,
+/// `wiki/decisions/0007-structural-approach-seam.md`). Each approach is a whole *composition* over
+/// the factorization (Seam F) and orchestrator (Seam O) seams, selected **once per solve** — a
+/// coarse decision where dynamic dispatch is fine (ADR 0002); the chosen composition is then
+/// statically dispatched on the per-pivot hot path.
+///
+/// This is the **single place** a structural approach is wired: a new approach (HYDRA, CLEAVER, …)
+/// adds one variant here and one arm in [`solve_with_approach`] — never a scatter of ad-hoc flags.
+/// Until an approach **provably beats the carry** on the suites (lever-promotion protocol),
+/// [`Approach::Carry`] is the only one wired and is the compiled default.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Approach {
+    /// The shipped carry: the [`Serial`](crate::orchestrator::Serial) orchestrator over the
+    /// [`SparseLu`] factorization — the byte-identical, zero-overhead default every challenger must
+    /// beat before it promotes.
+    #[default]
+    Carry,
+}
+
+/// Solve `lp` with a named structural [`Approach`] (the ADR 0007 registry dispatch). The
+/// [`Approach::Carry`] arm is byte-identical to [`solve`]; structural approaches are added as new
+/// arms here as they land (default-off until each is measured a win).
+#[must_use]
+pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solution {
+    match approach {
+        Approach::Carry => solve(lp, opts),
+    }
+}
+
 /// Wrap a `solve_fn` with explicit presolve (#27). When `enabled`, run [`DefaultPresolve`], solve the
 /// reduced model, and lift the reduced primal back to the original space via the reduction log so the
 /// returned [`Solution`] is always in original coordinates and its objective is re-reported on the
@@ -324,7 +355,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
 /// same pricing.
 #[must_use]
 pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
-    Solver::new(lp, opts, basis, Devex::new(), Standard).run()
+    Solver::new(lp, opts, basis, Devex::new(), Standard, Serial).run()
 }
 
 /// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002), default [`SparseLu`] /[`Devex`] /
@@ -345,6 +376,7 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
             SparseLu::new(basis_rows),
             Devex::new(),
             Standard,
+            Serial,
         )
         .run()
     })
@@ -387,7 +419,7 @@ pub fn solve_with_pricing<B: Basis, P: Pricing>(
     basis: B,
     pricing: P,
 ) -> Solution {
-    Solver::new(lp, opts, basis, pricing, Standard).run()
+    Solver::new(lp, opts, basis, pricing, Standard, Serial).run()
 }
 
 /// Solve `lp` with an explicit [`Basis`], [`Pricing`], **and** [`RatioTest`] rule — full control
@@ -401,7 +433,7 @@ pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
     pricing: P,
     ratio: R,
 ) -> Solution {
-    Solver::new(lp, opts, basis, pricing, ratio).run()
+    Solver::new(lp, opts, basis, pricing, ratio, Serial).run()
 }
 
 /// **#343 visited-basis taboo — per-column hash.** Mixes a basic column index into a 64-bit value
@@ -606,7 +638,7 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
 /// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
-struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
+struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     lp: &'a Lp,
     opts: &'a Options,
 
@@ -640,6 +672,10 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     pricer: P,
     /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002, ratio-test).
     ratio: R,
+    /// The pluggable **per-pivot solve orchestrator** (ADR 0007, Seam O): how the FTRAN/BTRAN
+    /// solves are dispatched against [`Basis`]. The carry [`Serial`](crate::orchestrator::Serial)
+    /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
+    orchestrator: O,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
     /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed
     /// by variable). Reused to avoid per-iteration allocation.
@@ -971,8 +1007,15 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest> {
     dual_d_valid: bool,
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
-    fn new(lp: &'a Lp, opts: &'a Options, mut basis_fact: B, mut pricer: P, ratio: R) -> Self {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+    fn new(
+        lp: &'a Lp,
+        opts: &'a Options,
+        mut basis_fact: B,
+        mut pricer: P,
+        ratio: R,
+        orchestrator: O,
+    ) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let ntot = n + m;
@@ -1049,6 +1092,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             basis_fact,
             pricer,
             ratio,
+            orchestrator,
             basic_value_buf: vec![0.0; m],
             basic_lower_buf: vec![0.0; m],
             basic_upper_buf: vec![0.0; m],
@@ -1311,7 +1355,7 @@ mod positive_edge_buffer_tests {
     /// Build an armed (dual + positive-edge) `Solver` with a factorized all-logical basis, and pin the
     /// structural reduced costs into the dual-degenerate band so `D` is non-empty (the refresh aggregates
     /// them). Returns a solver on which `positive_edge_refresh()` does real work.
-    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_, SparseLu, Devex, Standard> {
+    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_, SparseLu, Devex, Standard, Serial> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -1326,6 +1370,7 @@ mod positive_edge_buffer_tests {
             SparseLu::new(lp.num_rows()),
             Devex::new(),
             Standard,
+            Serial,
         );
         // Factorize the all-logical B = −I (never singular) so the refresh's FTRAN is valid.
         s.refactorize_basis();

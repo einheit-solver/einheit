@@ -10,7 +10,7 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
     /// in `rho_buf` by the accepting [`btran_leaving_row`](Self::btran_leaving_row) — one extra FTRAN,
     /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight
@@ -20,8 +20,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         if self.dse_weight.is_empty() {
             return;
         }
-        self.basis_fact
-            .ftran_sparse(&self.rho_buf, &mut self.dse_tau);
+        self.orchestrator
+            .ftran_sparse(&self.basis_fact, &self.rho_buf, &mut self.dse_tau);
     }
 
     /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
@@ -163,7 +163,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         }
         // 3. One FTRAN: wDual ← B⁻¹·(A_D·ρ), into the reused `positive_edge_w` result buffer.
         let mut wdual = std::mem::take(&mut self.positive_edge_w);
-        self.basis_fact.ftran(&agg, &mut wdual);
+        self.orchestrator.ftran(&self.basis_fact, &agg, &mut wdual);
         // 4. Per-row compatibility flag from the FTRAN image.
         for (i, flag) in self.positive_edge_compatible.iter_mut().enumerate() {
             *flag = wdual[i].abs() < POSITIVE_EDGE_EPS_COMPAT;

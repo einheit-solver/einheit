@@ -9,7 +9,7 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     /// Drive the solve and package the result in the model's original sense.
     pub(super) fn run(mut self) -> Solution {
         // Trivial model (no rows): the optimum is each variable pushed to its best finite bound.
@@ -285,7 +285,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
                 }
             }
         }
-        self.basis_fact.ftran(&self.rhs_buf, &mut self.out_buf);
+        self.orchestrator
+            .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
         for i in 0..self.m {
             self.x[self.basis[i]] = self.out_buf[i];
         }
@@ -524,7 +525,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
     pub(super) fn btran_leaving_row(&mut self, row: usize) -> f64 {
         self.e_buf.clear();
         self.e_buf.push(row, 1.0);
-        self.basis_fact.btran_sparse(&self.e_buf, &mut self.rho_buf);
+        self.orchestrator
+            .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
         let rho = &self.rho_buf.values;
         let mut rho_sq = 0.0;
         for &i in &self.rho_buf.index {
@@ -716,7 +718,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             a[row] = val;
         }
         let mut out = vec![0.0; self.m];
-        self.basis_fact.ftran(&a, &mut out);
+        self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
         out
     }
 
@@ -781,7 +783,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
             *cbi = cost[self.basis[i]];
         }
         let mut y = vec![0.0; self.m];
-        self.basis_fact.btran(&cb, &mut y);
+        self.orchestrator.btran(&self.basis_fact, &cb, &mut y);
         y
     }
 
@@ -900,7 +902,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
         let mut e = vec![0.0; self.m];
         e[row] = 1.0;
         let mut y = vec![0.0; self.m];
-        self.basis_fact.btran(&e, &mut y);
+        self.orchestrator.btran(&self.basis_fact, &e, &mut y);
         for yi in &mut y {
             *yi *= sign;
         }

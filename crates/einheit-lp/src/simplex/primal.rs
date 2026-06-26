@@ -8,7 +8,7 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest> Solver<'a, B, P, R> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
 
     /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven

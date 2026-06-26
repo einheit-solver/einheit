@@ -1,0 +1,141 @@
+//! Solve orchestration — **Seam O** of the structural-approach framework
+//! (ADR 0007, `wiki/decisions/0007-structural-approach-seam.md`).
+//!
+//! Every simplex pivot solves several linear systems against the basis factorization (the
+//! [`Basis`] seam, ADR 0002): the BTRAN `B⁻ᵀ e_p` that forms the pivot row, the PRICE projection
+//! that follows it, and the **FTRAN trio** — the entering column `B⁻¹ a_q`, the bound-flip
+//! (BFRT) pivotal-column FTRAN, and the DSE-τ FTRAN. *Which* factorization performs a solve is the
+//! [`Basis`] seam (Seam F); ***how* the per-pivot solves are dispatched** — serially, overlapped,
+//! or in parallel — is this seam, **Seam O**.
+//!
+//! The driver is generic over a [`SolveOrchestrator`] and **statically dispatches** through it on
+//! the hot path (ADR 0002: zero-cost), exactly as it already does over [`Pricing`] and
+//! [`RatioTest`]. The **shipped carry** is [`Serial`]: a zero-sized, pass-through orchestrator whose
+//! methods forward straight to the [`Basis`], so the default composition `{Serial + SparseLu}`
+//! monomorphizes to **byte-identical** code — the per-pivot path is the same calls in the same
+//! order it has always made (proven by the #563 `refactor-gate` fingerprint). This module ships
+//! **only** that serial carry: it is the seam the structural approaches (HYDRA, CLEAVER) build into,
+//! not an approach itself.
+//!
+//! ## What a parallel orchestrator will need (not built here)
+//!
+//! - **HYDRA** overlaps the FTRAN trio. The three solves are independent (same immutable `L`/`U`,
+//!   different RHS, different output), so the overlap is **bit-identical** — *but* it has a hard
+//!   precondition: a [`SparseLu`](crate::basis::SparseLu) carries interior-mutable per-solve scratch
+//!   behind `RefCell`, so it is `!Sync` and the trio cannot be spawned against one factorization
+//!   today. The **scratch-hoist** (move the scratch into a per-thread `SolveContext` the orchestrator
+//!   owns N-of) must land first, byte-identical to the serial carry. See ADR 0007 §5.
+//! - **CLEAVER** runs the PRICE projection in parallel over column slices of `A` — a Seam-F
+//!   layout change plus a parallel-PRICE dispatch here.
+//!
+//! Both ride a shared, fabric-budgeted runtime (**SWARM**, a `rayon` resource) owned by the
+//! parallel orchestrator — added when the first parallel approach lands, not in this serial
+//! scaffolding.
+//!
+//! [`Basis`]: crate::basis::Basis
+//! [`Pricing`]: crate::pricing::Pricing
+//! [`RatioTest`]: crate::ratio_test::RatioTest
+
+use crate::basis::{Basis, SparseVec};
+
+/// The per-pivot **solve-orchestration** strategy (ADR 0007, Seam O): how the linear systems of a
+/// pivot are dispatched against the [`Basis`] factorization.
+///
+/// Each method performs one solve *through* the orchestrator instead of calling the [`Basis`]
+/// directly, so an approach can change the dispatch (overlap, parallelize) without the driver
+/// knowing. The methods are **generic over the concrete `B: Basis`** so the seam stays statically
+/// dispatched and fully decoupled from the factorization choice (Seam F) — the carry inlines away
+/// to nothing.
+///
+/// The default method bodies are the **serial pass-through**: they forward to the matching
+/// [`Basis`] solve. The carry [`Serial`] keeps every default, so it is a zero-cost indirection.
+/// A parallel orchestrator overrides the methods (and, for the FTRAN trio, will add a batched entry
+/// point alongside these once the scratch-hoist lands — see the module docs).
+pub trait SolveOrchestrator {
+    /// Dense FTRAN: solve `B x = rhs`, writing `x` into `out`. Serial pass-through by default.
+    #[inline]
+    fn ftran<B: Basis>(&self, basis: &B, rhs: &[f64], out: &mut [f64]) {
+        basis.ftran(rhs, out);
+    }
+
+    /// Dense BTRAN: solve `Bᵀ y = rhs`, writing `y` into `out`. Serial pass-through by default.
+    #[inline]
+    fn btran<B: Basis>(&self, basis: &B, rhs: &[f64], out: &mut [f64]) {
+        basis.btran(rhs, out);
+    }
+
+    /// Hyper-sparse FTRAN (dual-form [`SparseVec`] in/out). Serial pass-through by default.
+    #[inline]
+    fn ftran_sparse<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+        basis.ftran_sparse(rhs, out);
+    }
+
+    /// Hyper-sparse BTRAN (dual-form [`SparseVec`] in/out). Serial pass-through by default.
+    #[inline]
+    fn btran_sparse<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+        basis.btran_sparse(rhs, out);
+    }
+}
+
+/// The **shipped carry** orchestrator (ADR 0007): a zero-sized, serial pass-through. Every method
+/// is the trait default — it forwards each solve straight to the [`Basis`], so the default
+/// composition `{Serial + SparseLu}` is **byte-identical** to calling the factorization directly.
+/// This is the zero-overhead default the structural approaches must provably beat before any of
+/// them promotes (lever-promotion protocol).
+///
+/// [`Basis`]: crate::basis::Basis
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Serial;
+
+impl SolveOrchestrator for Serial {}
+
+// ---------------------------------------------------------------------------------------------
+// SWARM — the runtime-resource seam (ADR 0007). A *resource*, not an algorithm: the worker pool a
+// parallel orchestrator draws its threads from. Defined here as the seam shape; the carry needs
+// none, and no `rayon` dependency is taken until a parallel orchestrator consumes it.
+// ---------------------------------------------------------------------------------------------
+
+/// **SWARM** (ADR 0007): the execution substrate a parallel [`SolveOrchestrator`] draws worker
+/// threads from. It carries **no algorithm and no numerics** — it only decides *where* work runs.
+///
+/// The single primitive is [`join`](Runtime::join) (the `rayon::join` / HiGHS `spawn`+`sync`
+/// shape): run two closures, possibly in parallel, and collect both results. A parallel
+/// orchestrator (HYDRA) will own a `Runtime` and `join` the independent FTRANs of the trio; the
+/// carry [`Serial`] owns none.
+///
+/// The shipped carry needs **zero threads**, so the default runtime [`SerialRuntime`] constructs no
+/// pool and runs `join` **serially** — the single-thread carry path stays thread-free
+/// ([`0004-hot-path-zero-overhead`]). The real `rayon`-backed runtime — **one pool, sized to the
+/// racing fabric's core budget** so `R` racers never multiply by `T` solve-threads — is added with
+/// the first parallel orchestrator, behind a feature flag, by the performance engineer; this trait
+/// is the documented injection point.
+///
+/// [`0004-hot-path-zero-overhead`]: crate
+pub trait Runtime {
+    /// Run `a` and `b` — possibly concurrently — and return both results. The serial runtime runs
+    /// them in order; a parallel runtime may overlap them. Intended for the independent FTRANs of a
+    /// pivot, which read the same immutable factors and write disjoint outputs (so the overlap is
+    /// bit-identical — *given the per-thread scratch-hoist precondition*, ADR 0007 §5).
+    fn join<A, B, RA, RB>(&self, a: A, b: B) -> (RA, RB)
+    where
+        A: FnOnce() -> RA,
+        B: FnOnce() -> RB;
+}
+
+/// The carry runtime: **no pool, no threads**. `join` runs the two closures serially, so the
+/// default composition spawns nothing and the single-thread hot path is unchanged. A parallel,
+/// `rayon`-backed [`Runtime`] replaces it under a parallel orchestrator (perf owns that impl).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SerialRuntime;
+
+impl Runtime for SerialRuntime {
+    #[inline]
+    fn join<A, B, RA, RB>(&self, a: A, b: B) -> (RA, RB)
+    where
+        A: FnOnce() -> RA,
+        B: FnOnce() -> RB,
+    {
+        // Serial: no threads, no `rayon`. Same observable result as a parallel `join`, in order.
+        (a(), b())
+    }
+}
