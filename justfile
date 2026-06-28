@@ -8,8 +8,8 @@
 # Language-specific recipes are prefixed `rust-*` / `python-*`; `spelling` spans both.
 #
 # Toolchain note: the hygiene recipes assume the dev tools CI uses are installed
-# locally (taplo, typos, cargo-nextest, cargo-deny, cargo-machete, and uv for the
-# Python harness). Run `just setup` once to install the git hooks and check for them.
+# locally (taplo, typos, actionlint, cargo-nextest, cargo-deny, cargo-machete, and uv
+# for the Python harness). Run `just setup` once to install the git hooks and check for them.
 
 # Default recipe: list everything.
 default:
@@ -73,6 +73,11 @@ rust-dependencies:
 spelling:
     typos
 
+# CI job "workflow-lint": lint .github/workflows/*.yml (syntax, schema, shellcheck of run: blocks).
+# Mirrored by the prek `actionlint` hook — the primary guard against an unparsable workflow (#787).
+workflow-lint:
+    actionlint
+
 # CI job "python-linting": ruff lint + format check on the benchmark harness (uv).
 python-linting:
     cd benchmarks && uv run ruff check .
@@ -117,7 +122,7 @@ python-wheel:
     cd crates/einheit-py && uv run maturin build --release --features extension-module
 
 # Run the whole Code hygiene pipeline locally, in CI order.
-code-hygiene: rust-formatting rust-linting rust-testing spelling rust-dependencies python-linting python-typing einheit-py-linting einheit-py-typing
+code-hygiene: rust-formatting rust-linting rust-testing spelling workflow-lint rust-dependencies python-linting python-typing einheit-py-linting einheit-py-typing
 
 # --- Docs (outward-facing user docs: mkdocs-material guides + rustdoc API) ---
 #
@@ -260,6 +265,6 @@ setup:
     @command -v prek >/dev/null 2>&1 && prek install || echo "prek not found — install it: https://github.com/j178/prek"
     @bash scripts/install-git-hooks.sh
     @echo "Checking dev tools used by recipes…"
-    @for t in taplo typos cargo-nextest cargo-deny cargo-machete uv; do \
+    @for t in taplo typos actionlint cargo-nextest cargo-deny cargo-machete uv; do \
         command -v $t >/dev/null 2>&1 && echo "  ok   $t" || echo "  MISS $t"; \
     done

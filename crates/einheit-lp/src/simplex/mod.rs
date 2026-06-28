@@ -688,7 +688,7 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002, ratio-test).
     ratio: R,
     /// The pluggable **per-pivot solve orchestrator** (ADR 0007, Seam O): how the FTRAN/BTRAN
-    /// solves are dispatched against [`Basis`]. The carry [`Serial`](crate::orchestrator::Serial)
+    /// solves are dispatched against [`Basis`]. The carry [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
     orchestrator: O,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
