@@ -261,7 +261,7 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Approach {
-    /// The shipped carry: the [`Serial`](crate::orchestrator::Serial) orchestrator over the
+    /// The shipped carry: the [`Serial`] orchestrator over the
     /// [`SparseLu`] factorization — the byte-identical, zero-overhead default every challenger must
     /// beat before it promotes.
     #[default]
