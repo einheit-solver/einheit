@@ -206,6 +206,24 @@ pub struct Solution {
     /// **#140 BFRT** — how many dual pivots took at least one bound flip (a *long* step). The fraction
     /// `bound_flip_steps / iters` is the share of pivots BFRT lengthened. Diagnostics only.
     pub bound_flip_steps: u64,
+    /// **#16/#721/#781 bound-flip → cost-shift fallback** — whether the dual [`DualPhase1::BoundFlip`]
+    /// phase 1 abandoned (a singular synthetic stall, or a degenerate post-handoff grind past the
+    /// [`Phase1Strategy`] window) and re-solved via the robust cost-shifting phase 1. `false` on the
+    /// entire broad-9 where bound-flip converges; `true` only on the degenerate assignment/QAP roots.
+    /// Already-maintained dispatch state surfaced for introspection — never read on the solve path.
+    ///
+    /// [`DualPhase1::BoundFlip`]: crate::simplex::DualPhase1::BoundFlip
+    /// [`Phase1Strategy`]: crate::simplex::Phase1Strategy
+    pub bound_flip_phase1_fell_back: bool,
+    /// **#781 phase-1 handoff observable** — the bound-flip **post-handoff** dual-loop iteration count:
+    /// how many true-bounds dual pivots ran before the loop converged or tripped the early-abandon
+    /// window. When it *abandoned* ([`bound_flip_phase1_fell_back`](Self::bound_flip_phase1_fell_back) is
+    /// `true`) this reads the [`Phase1Strategy`](crate::simplex::Phase1Strategy) abandon window
+    /// (`Adaptive` 5000 / `ntot` vs `Conservative` 20000) — the non-vacuity observable proving the lever
+    /// cut the wasted bound-flip pass; when it converged it reads the convergence count. `0` when
+    /// bound-flip never reached the post-handoff loop (synthetic-only conclusion, the primal driver, a
+    /// warm dual root). Diagnostics / gate observable only.
+    pub bound_flip_handoff_iters: u64,
     /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
     /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the

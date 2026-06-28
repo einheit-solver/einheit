@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
+//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -21,6 +21,10 @@
 //!   driver; defaults to `dantzig`. `steepest` selects dual steepest-edge (DSE) pricing.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
 //!   (#267); defaults to `costshift`. `boundflip` is the synthetic-bound phase 1.
+//! - `--phase1-strategy conservative|adaptive`: how aggressively `boundflip` phase 1 abandons a
+//!   degenerate-grinding post-handoff loop to the cost-shift fallback (#781). `conservative` (default)
+//!   is the carry's `max(ntot, 20000)` window; `adaptive` tightens the floor to `5000` so degenerate
+//!   roots hand off sooner. Ignored unless `--dual-phase1 boundflip`.
 //! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--btran-cost-model`: route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate
@@ -95,6 +99,7 @@ fn main() -> ExitCode {
     let mut driver = defaults.driver;
     let mut edge_weight = defaults.edge_weight;
     let mut dual_phase1 = defaults.dual_phase1;
+    let mut phase1_strategy = defaults.phase1_strategy;
     let mut dual_perturb = defaults.dual_perturb;
     let mut bound_flip_ratio = defaults.bound_flip_ratio;
     let mut scale = defaults.scale; // #103/#672 geometric-mean matrix scaling (default-off, gated)
@@ -192,6 +197,24 @@ fn main() -> ExitCode {
                     other => {
                         eprintln!(
                             "einheit-lp: unknown dual-phase1 '{other}' (want costshift|boundflip)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--phase1-strategy" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit-lp: --phase1-strategy needs a value (conservative|adaptive)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                phase1_strategy = match value.as_str() {
+                    "conservative" => simplex::Phase1Strategy::Conservative,
+                    "adaptive" => simplex::Phase1Strategy::Adaptive,
+                    other => {
+                        eprintln!(
+                            "einheit-lp: unknown phase1-strategy '{other}' (want conservative|adaptive)"
                         );
                         return ExitCode::FAILURE;
                     }
@@ -430,7 +453,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
+            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
         );
         return ExitCode::FAILURE;
     };
@@ -467,6 +490,7 @@ fn main() -> ExitCode {
         driver,
         edge_weight,
         dual_phase1,
+        phase1_strategy,
         dual_perturb,
         bound_flip_ratio,
         u_back_colscatter,
@@ -570,6 +594,8 @@ fn main() -> ExitCode {
                 dual_cycle_breaks: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
+                bound_flip_phase1_fell_back: false,
+                bound_flip_handoff_iters: 0,
                 farkas_ray: None,
                 phases: PhaseBreakdown::default(),
                 // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -662,6 +688,18 @@ fn main() -> ExitCode {
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
+        // #781 phase-1 handoff observables: whether the BoundFlip→CostShift fallback fired, and the
+        // post-handoff iters spent (= the Phase1Strategy abandon window on a degenerate handoff). The
+        // Adaptive-vs-Conservative non-vacuity signal — handoff_iters drops (20000 → 5000/ntot) when
+        // the lever cuts the wasted bound-flip pass.
+        println!(
+            "stats.bound_flip_phase1_fell_back={}",
+            sol.bound_flip_phase1_fell_back
+        );
+        println!(
+            "stats.bound_flip_handoff_iters={}",
+            sol.bound_flip_handoff_iters
+        );
         // Per-phase breakdown (#274). The counter→loop mapping depends on the driver + dual phase-1
         // mode — read it carefully, it is NOT "primal" under the dual driver (#721 diagnostic trap):
         //   * Primal driver: phase1 = primal phase 1; dual_loop = 0; primal2 = primal phase 2.

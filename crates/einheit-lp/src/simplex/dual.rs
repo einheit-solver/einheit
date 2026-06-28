@@ -398,18 +398,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // it means the loop is clearly grinding, not converging slowly. (HiGHS itself never reaches
         // this state — its dual is robust on these roots — so the fallback is a buildable analogue of
         // the field's robustness, routed through our own proven cost-shift path.)
-        // In production (`bound_flip_abandon_floor == None`) the window is `max(ntot, HANDOFF_ABANDON_FLOOR)`
-        // — the `ntot` term keeps it proportional for large instances, the floor keeps it above the
-        // broad-9's healthy envelope. A correctness gate sets `Some(n)` to use the window **exactly** `n`
-        // (NOT `max(ntot, n)`): the test needs to trip the budget on a *tiny* LP whose post-handoff loop
-        // grinds only a few dozen iters — far below its own `ntot` — so the override must be able to set
-        // the window *below* `ntot`, which `max(ntot, n)` could never do (#721 seam, tester-found). With
-        // `max_iters` left high, `c < max_iters` holds, so the *internal* abandon — not a genuine cap —
-        // fires. `Some(n)` is test-only (no CLI flag, `None` in `Options::default()`), so production is
-        // unchanged.
+        // In production (`bound_flip_abandon_floor == None`) the window is the
+        // [`Phase1Strategy`](crate::simplex::Phase1Strategy) policy's `max(ntot, floor)` (#781): the
+        // `ntot` term keeps it proportional for large instances, the floor keeps it above the broad-9's
+        // healthy envelope (carry floor `20000`; the `Adaptive` lever tightens it to `5000` so degenerate
+        // roots hand off to cost-shift sooner). A correctness gate sets `Some(n)` to use the window
+        // **exactly** `n` (NOT `max(ntot, n)`): the test needs to trip the budget on a *tiny* LP whose
+        // post-handoff loop grinds only a few dozen iters — far below its own `ntot` — so the override
+        // must be able to set the window *below* `ntot`, which `max(ntot, n)` could never do (#721 seam,
+        // tester-found). With `max_iters` left high, `c < max_iters` holds, so the *internal* abandon —
+        // not a genuine cap — fires. `Some(n)` is test-only (no CLI flag, `None` in `Options::default()`),
+        // so production is unchanged.
         let abandon_window = match self.opts.bound_flip_abandon_floor {
             Some(n) => n,
-            None => (self.ntot as u64).max(HANDOFF_ABANDON_FLOOR),
+            None => self.opts.phase1_strategy.abandon_window(self.ntot),
         };
         self.bound_flip_handoff_cap = Some(
             self.iters
@@ -419,6 +421,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         let snap = self.phase_snap();
         let status = self.dual_phase2();
         self.phases.primal2 = self.phase_delta(snap);
+        // #781 observable: record the post-handoff iteration count *before* any cost-shift retry below
+        // overwrites `phases.primal2`. On an abandon this reads the [`Phase1Strategy`] window; on a clean
+        // convergence it reads the converged count — the non-vacuity observable proving the lever fired.
+        self.bound_flip_handoff_iters = self.phases.primal2.iters;
         // #721: if the internal budget tripped (the loop hit the early-abandon cap *before* the user's
         // real iteration cap), this is the degenerate-grind pathology — abandon bound-flip and signal
         // the dispatch to retry via the robust cost-shifting phase 1, exactly as the #16 synthetic-stall

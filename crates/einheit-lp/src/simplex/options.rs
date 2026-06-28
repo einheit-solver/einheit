@@ -85,6 +85,57 @@ pub enum DualPhase1 {
     BoundFlip,
 }
 
+/// How aggressively [`DualPhase1::BoundFlip`] abandons its post-handoff true-bounds dual loop to the
+/// cost-shifting fallback (#721/#781) — an ADR 0002 pluggable policy selected on [`Options`], the dual
+/// analogue of [`EdgeWeightMode`] / [`DualPhase1`]. It governs **only** the early-abandon window (the
+/// budget at which a degenerate-grinding bound-flip post-handoff loop hands off to the robust
+/// cost-shift phase 1); it changes **no** answer the loop converges to, only how long it grinds a
+/// non-converging degenerate root before switching strategy. **Ignored** unless `dual_phase1 ==
+/// BoundFlip`, by the primal driver, and by a warm-started dual root (no phase 1 runs).
+///
+/// The window is `max(ntot, floor)`: the `ntot` term keeps the budget proportional so a genuinely
+/// large instance with many *converging* post-handoff pivots is never abandoned; the `floor` is the
+/// small-instance backstop. The two variants differ **only** in that floor.
+///
+/// **Byte-identity (#781).** On the broad-9 (`Flats`) every bound-flip post-handoff loop *converges*
+/// well below either window — the measured max is `greenbea` at 3322 post-handoff iters, and the only
+/// instance whose post-handoff count exceeds its own `ntot` is `25fv47` (2833 > 2392). So any floor
+/// above ~3322 leaves every `Flats` solve abandoning *never* under either variant → the #563
+/// behaviour fingerprint is identical. [`Adaptive`](Phase1Strategy::Adaptive)'s `5000` clears that bar
+/// with ~1.5× margin; only the degenerate roots (which grind *past* both windows) abandon, and they
+/// abandon *earlier* under `Adaptive`, cutting the wasted bound-flip pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase1Strategy {
+    /// **The carry (#721).** Abandon window `max(ntot, HANDOFF_ABANDON_FLOOR=20000)` — set far
+    /// above any healthy post-handoff envelope so a converging bound-flip run is *never* abandoned;
+    /// only an unbounded degenerate grind (assignment / QAP roots) trips it. The compiled default —
+    /// byte-identical to the shipped carry.
+    #[default]
+    Conservative,
+    /// **The #781 ADAPTIVE lever.** Abandon window `max(ntot, ADAPTIVE_ABANDON_FLOOR=5000)` —
+    /// the same shape with a tighter small-instance floor. Every `Flats` post-handoff loop still
+    /// converges below the window (max 3322, byte-identical, §type docs), but a small-`ntot` degenerate
+    /// root (`csched007` `ntot` 2109, `qap10` 5970) hands off to cost-shift *sooner* (window 5000 /
+    /// 5970 vs 20000), recovering the tail of the wasted-pass time. Opt-in (ADR 0002) until a decisive
+    /// ABBA earns it; promoted only on a measured wall win.
+    Adaptive,
+}
+
+impl Phase1Strategy {
+    /// The bound-flip post-handoff early-abandon window for a model with `ntot` total variables — the
+    /// number of post-handoff dual iterations the true-bounds loop may grind before abandoning to the
+    /// cost-shift fallback. `max(ntot, floor)`: the `ntot` term protects a genuinely large *converging*
+    /// instance; the per-variant `floor` is the small-instance backstop (see the type docs). Pure
+    /// policy — no solve state, no allocation.
+    pub(crate) fn abandon_window(self, ntot: usize) -> u64 {
+        let floor = match self {
+            Phase1Strategy::Conservative => HANDOFF_ABANDON_FLOOR,
+            Phase1Strategy::Adaptive => ADAPTIVE_ABANDON_FLOOR,
+        };
+        (ntot as u64).max(floor)
+    }
+}
+
 /// Row threshold for [`PresolveMode::Auto`]: presolve runs when the model has at least this
 /// many rows. Calibrated against the broad-9 (#321): the confirmed non-regressing instances are
 /// `greenbea` (2 392 rows, 1.53× win) and `80bau3b` (2 262 rows, 0.97× neutral) — both above
@@ -143,6 +194,14 @@ pub struct Options {
     /// warm-started dual root (already dual-feasible — no phase 1 runs). Behind this seam (ADR 0002)
     /// until proven a net win on the broad-9.
     pub dual_phase1: DualPhase1,
+    /// How aggressively [`DualPhase1::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
+    /// the cost-shift fallback (#721/#781). Defaults to [`Phase1Strategy::Conservative`] (the carry's
+    /// `max(ntot, 20000)` window — byte-identical to the shipped solver);
+    /// [`Phase1Strategy::Adaptive`] tightens the small-instance floor to `5000` so degenerate roots
+    /// hand off sooner. **Ignored** unless `dual_phase1 == BoundFlip`, by the primal driver, and by a
+    /// warm-started dual root. The [`bound_flip_abandon_floor`](Options::bound_flip_abandon_floor) test
+    /// seam, when `Some`, overrides this policy with an exact window (below).
+    pub phase1_strategy: Phase1Strategy,
     /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
     /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
     /// basis is not already near-optimal** — to break ties/degeneracy that stall the dual on
@@ -158,10 +217,11 @@ pub struct Options {
     /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
     /// **#721 bound-flip post-handoff early-abandon window override** (test seam, same shape as
-    /// `dual_bland_iters`). `None` (the default) keeps the production window `max(ntot, HANDOFF_ABANDON_FLOOR)`
-    /// (`max(ntot, 20000)`) — the budget at which the BoundFlip post-handoff dual loop abandons to the
-    /// cost-shift fallback, set generously above the broad-9's healthy envelope so it never trips on the
-    /// carry. `Some(n)` sets the window to **exactly `n`** (NOT `max(ntot, n)`): a correctness gate needs
+    /// `dual_bland_iters`). `None` (the default) defers to the
+    /// [`phase1_strategy`](Options::phase1_strategy) policy window (`max(ntot, floor)`, the carry floor
+    /// `20000`) — the budget at which the BoundFlip post-handoff dual loop abandons to the cost-shift
+    /// fallback, set generously above the broad-9's healthy envelope so it never trips on the carry.
+    /// `Some(n)` sets the window to **exactly `n`** (NOT `max(ntot, n)`): a correctness gate needs
     /// to trip the budget on a *tiny* degenerate LP whose post-handoff loop grinds only a few dozen iters
     /// — far below its own `ntot` — so the override must set the window *below* `ntot`, which `max(ntot, n)`
     /// could never do. With `max_iters` left high (`c < max_iters`), the *internal* abandon — not a genuine
@@ -359,9 +419,12 @@ impl Default for Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_phase1: DualPhase1::BoundFlip,
+            // #781: Conservative = the carry's max(ntot, 20000) abandon window (byte-identical). The
+            // Adaptive lever (tighter 5000 floor) is opt-in until a decisive ABBA earns it.
+            phase1_strategy: Phase1Strategy::Conservative,
             dual_perturb: false,
             dual_bland_iters: None,
-            // #721: None = the production HANDOFF_ABANDON_FLOOR (20000); a test seam only.
+            // #721: None = defer to phase1_strategy's policy window (carry floor 20000); a test seam only.
             bound_flip_abandon_floor: None,
             // #140/#582 BFRT (long-step bound-flipping dual ratio test) is part of the carry since the
             // #582 promotion: a verified ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9
@@ -390,5 +453,44 @@ impl Default for Options {
             // even though the field scales by default. Flip to `true` only on a verified wall win.
             scale: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **#781 abandon-window policy.** Pins the floor each [`Phase1Strategy`] applies and the
+    /// `max(ntot, floor)` shape — the whole semantic difference between the carry and the lever. A
+    /// silent change to either floor (or to the `max` shape) flips a degenerate root's handoff point
+    /// and is caught here, independent of any solve.
+    #[test]
+    fn abandon_window_floors_and_shape() {
+        // Small instance (`ntot` below both floors): the floor decides — carry 20000, lever 5000.
+        assert_eq!(Phase1Strategy::Conservative.abandon_window(2_109), 20_000); // csched007 ntot
+        assert_eq!(Phase1Strategy::Adaptive.abandon_window(2_109), 5_000);
+        // 25fv47 (the byte-identity binding case): its post-handoff loop converges at 2833, which must
+        // stay *below* the lever window so it never abandons (stays byte-identical to the carry).
+        assert!(Phase1Strategy::Adaptive.abandon_window(2_392) > 2_833);
+        // Large instance (`ntot` above both floors): the `ntot` term dominates, so the two strategies
+        // agree — the lever only ever *lowers* the small-instance floor, never the proportional term.
+        assert_eq!(Phase1Strategy::Conservative.abandon_window(30_000), 30_000);
+        assert_eq!(Phase1Strategy::Adaptive.abandon_window(30_000), 30_000);
+        // sct2 (ntot 8036, between the two floors): the `ntot` term floors the window at 8036 under
+        // BOTH strategies — the lever cannot push sct2's wasted pass below its own `ntot` (the #781
+        // partial-win case that motivates the ② racing escalation).
+        assert_eq!(Phase1Strategy::Conservative.abandon_window(8_036), 20_000);
+        assert_eq!(Phase1Strategy::Adaptive.abandon_window(8_036), 8_036);
+    }
+
+    /// The carry default is [`Phase1Strategy::Conservative`] — flipping it would change the shipped
+    /// solver's handoff behaviour (the [[carry-identity guard]] spirit, #781).
+    #[test]
+    fn default_strategy_is_conservative_carry() {
+        assert_eq!(
+            Options::default().phase1_strategy,
+            Phase1Strategy::Conservative
+        );
+        assert_eq!(Phase1Strategy::default(), Phase1Strategy::Conservative);
     }
 }

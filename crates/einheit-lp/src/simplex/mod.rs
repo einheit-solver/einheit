@@ -196,12 +196,25 @@ const POSITIVE_EDGE_DEFAULT_PSI: f64 = 0.5;
 /// `ntot` term instead. Tuned once (#721) against the measured grind / healthy split, not per-run.
 const HANDOFF_ABANDON_FLOOR: u64 = 20_000;
 
+/// **#781 ADAPTIVE bound-flip abandon floor** — the tighter small-instance floor used by
+/// [`Phase1Strategy::Adaptive`](options::Phase1Strategy::Adaptive) in place of [`HANDOFF_ABANDON_FLOOR`].
+/// Set just above the broad-9's *measured* healthy post-handoff envelope (the slowest healthy case is
+/// `greenbea` at 3322 post-handoff iters; the only case whose post-handoff count exceeds its own `ntot`
+/// is `25fv47`, 2833 > 2392) — so every `Flats` bound-flip post-handoff loop still converges below the
+/// `max(ntot, this)` window and is **never** abandoned (the #563 fingerprint is identical to the
+/// `Conservative` carry), while the small-`ntot` degenerate roots (`csched007` `ntot` 2109, `qap10`
+/// 5970) hand off to cost-shift far sooner than the carry's 20000. The ~1.5× margin over 3322 guards
+/// the byte-identity against carry drift; the fingerprint gate is the hard backstop. Tuned once (#781)
+/// against the measured Flats / degenerate split, not per-run.
+const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
+
 /// Solve configuration: the pluggable-strategy selectors and the [`Options`] tunables struct.
 /// Carved into [`options`] (issue #563) — pure config, no solve logic — and re-exported flat so
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    Driver, DualPhase1, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode,
+    Driver, DualPhase1, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy,
+    PresolveMode,
 };
 
 /// The primal simplex driver — two-phase primal, pricing entry, primal ratio test — carved out of
@@ -328,6 +341,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             dual_cycle_breaks: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
+            bound_flip_phase1_fell_back: false,
+            bound_flip_handoff_iters: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
@@ -930,6 +945,17 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// phase 1 (#141). `false` on any path that does not hit that pathology — so the bound-flip carry is
     /// unchanged wherever it works.
     bound_flip_phase1_fell_back: bool,
+    /// **#781 handoff observable.** The bound-flip **post-handoff** dual-loop iteration count — how many
+    /// true-bounds dual pivots the loop ran before it either converged or tripped the early-abandon
+    /// window. Equal to the abandon window ([`Phase1Strategy::abandon_window`]) when the loop *abandoned*
+    /// (`bound_flip_phase1_fell_back == true`), or to the convergence count when it converged. Recorded
+    /// once, just after the post-handoff loop, **before** any cost-shift retry overwrites
+    /// `phases.primal2`. The [`Phase1Strategy`] non-vacuity observable: on a degenerate root it reads the
+    /// abandon window, so an `Adaptive` solve (5000 / `ntot`) reads strictly below a `Conservative` solve
+    /// (20000), proving the lever cut the wasted bound-flip pass. `0` when bound-flip never reached the
+    /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
+    /// gate observable only — it never changes the solve.
+    bound_flip_handoff_iters: u64,
     /// **#721 bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
     /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
     /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`
@@ -1168,6 +1194,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             positive_edge_overrides: 0,
             singular_basis: false,
             bound_flip_phase1_fell_back: false,
+            bound_flip_handoff_iters: 0,
             bound_flip_handoff_cap: None,
             dual_fresh_factors: false,
             dual_taboo_rows: vec![false; m],
