@@ -102,6 +102,10 @@ fn main() -> ExitCode {
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
+    // #682/#758 csched007 DSE-storm sweep seams (None ⇒ compiled const → byte-identical carry).
+    let mut dual_dse_accept_ratio: Option<f64> = defaults.dual_dse_accept_ratio;
+    let mut dual_dse_divergence_max: Option<f64> = defaults.dual_dse_divergence_max;
+    let mut dual_dse_max_rechoose_per_m: Option<u32> = defaults.dual_dse_max_rechoose_per_m;
     let mut dual_positive_edge = defaults.dual_positive_edge; // #513 positive-edge degeneracy filter (default-off)
     let mut dual_positive_edge_psi = defaults.dual_positive_edge_psi; // #513 PE band factor (None ⇒ armed default)
     // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
@@ -243,6 +247,48 @@ fn main() -> ExitCode {
                 // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
                 // refactorize. The default-off greenbea/25fv47 storm-killer.
                 dual_dse_smart_refresh = true;
+            }
+            // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
+            "--dse-accept-ratio" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit-lp: --dse-accept-ratio needs a value (e.g. 0.1)");
+                    return ExitCode::FAILURE;
+                };
+                dual_dse_accept_ratio = match value.parse::<f64>() {
+                    Ok(r) if r > 0.0 && r.is_finite() => Some(r),
+                    _ => {
+                        eprintln!("einheit-lp: --dse-accept-ratio wants a positive float");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--dse-divergence-max" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit-lp: --dse-divergence-max needs a value (e.g. 25.0)");
+                    return ExitCode::FAILURE;
+                };
+                dual_dse_divergence_max = match value.parse::<f64>() {
+                    Ok(d) if d >= 1.0 && d.is_finite() => Some(d),
+                    _ => {
+                        eprintln!("einheit-lp: --dse-divergence-max wants a float >= 1.0");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--dse-max-rechoose-per-m" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit-lp: --dse-max-rechoose-per-m needs a value (positive integer)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                dual_dse_max_rechoose_per_m = match value.parse::<u32>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        eprintln!("einheit-lp: --dse-max-rechoose-per-m wants a positive integer");
+                        return ExitCode::FAILURE;
+                    }
+                };
             }
             "--dual-positive-edge" => {
                 // #513 positive-edge degeneracy filter on the dual leaving-row choice (default-off).
@@ -427,6 +473,9 @@ fn main() -> ExitCode {
         dual_pivot_growth,
         dual_dse_recompute_interval,
         dual_dse_smart_refresh,
+        dual_dse_accept_ratio,
+        dual_dse_divergence_max,
+        dual_dse_max_rechoose_per_m,
         dual_positive_edge,
         dual_positive_edge_psi,
         scale,

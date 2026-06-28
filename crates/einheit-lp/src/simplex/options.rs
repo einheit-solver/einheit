@@ -233,6 +233,28 @@ pub struct Options {
     /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
+    /// **#682/#758 DSE-constant sweep seam (csched007 storm de-risker).** Override the DSE CHUZR
+    /// accept-threshold `DSE_ACCEPT_RATIO` (`0.25`): a cheap edge weight is accepted iff
+    /// `cheap ≥ ratio · exact`, else it rotted *too small* (looked over-attractive) and the row is
+    /// re-chosen. Lowering is more lenient (fewer re-choices, but accepts more-rotted weights →
+    /// possibly worse pivots); raising is stricter. **Default `None`** (use the compiled const →
+    /// byte-identical carry). Opt-in measurement seam for the #758 storm sweep; not bit-identical when
+    /// set (changes the pivot path). Ignored under Dantzig and the primal driver.
+    pub dual_dse_accept_ratio: Option<f64>,
+    /// **#682/#758 DSE-constant sweep seam.** Override the DSE divergence recompute trigger
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`9.0`): the [`dual_dse_smart_refresh`](Self::dual_dse_smart_refresh)
+    /// guard fires an exact whole-vector weight recompute when the worst per-CHUZR cheap/exact ratio
+    /// exceeds this. Lowering recomputes more aggressively (fresher weights, fewer downstream
+    /// re-choices, but each recompute is an exact `m`-BTRAN pass); raising lets rot accumulate.
+    /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
+    pub dual_dse_divergence_max: Option<f64>,
+    /// **#682/#758 DSE-constant sweep seam.** Override the CHUZR re-choice safety-cap multiple
+    /// `DSE_MAX_RECHOOSE_PER_M` (`2`, i.e. cap = `2·m`). Each write-back raises a rejected row's weight
+    /// to exact, so the loop terminates in `≤ m` re-choices; the cap is a paranoia backstop that should
+    /// not bind. Lowering truncates the correction (accepts a still-rotted row → measured iteration
+    /// blow-ups, e.g. `25fv47` cap-10 → 61 570 iters). **Default `None`** (use the const). Opt-in, not
+    /// bit-identical when set.
+    pub dual_dse_max_rechoose_per_m: Option<u32>,
     /// **#513 dual positive-edge pricing (Omer/Towhidi/Soumis 2015) — ARMED in the carry (default-on,
     /// verified 0.855× broad-9 wall win, lead-authorized 2026-06-19).** When `true`, the
     /// dual leaving-row selection (`dual_choose_leaving`, CHUZR) overlays
@@ -352,6 +374,11 @@ impl Default for Options {
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
+            // #682/#758 DSE-constant sweep seams (csched007 storm de-risker). None ⇒ the compiled
+            // const → byte-identical carry; set only by the #758 sweep CLI flags.
+            dual_dse_accept_ratio: None,
+            dual_dse_divergence_max: None,
+            dual_dse_max_rechoose_per_m: None,
             dual_positive_edge: true,
             // Explicit Some(0.5) (not None→const): the verified band the 0.855× broad-9 win was
             // measured at (#561), and the exact value the carry-identity guard (#558) asserts. A psi

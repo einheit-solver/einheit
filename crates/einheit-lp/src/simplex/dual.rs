@@ -774,7 +774,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     .dual_dse_recompute_interval
                     .is_some_and(|n| n > 0 && it.is_multiple_of(n));
                 let smart_due = self.opts.dual_dse_smart_refresh
-                    && (self.dse_max_divergence > DSE_DIVERGENCE_RATIO_MAX
+                    && (self.dse_max_divergence
+                        > self
+                            .opts
+                            .dual_dse_divergence_max
+                            .unwrap_or(DSE_DIVERGENCE_RATIO_MAX)
                         || it.saturating_sub(self.last_dse_recompute_iter)
                             >= self.dse_recompute_period());
                 if (interval_due || smart_due) && !refactorized {
@@ -1080,7 +1084,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// single `dual_choose_leaving` + the one BTRAN the pivot row needs — identical to before.
     pub(super) fn dual_choose_leaving_validated(&mut self) -> Option<(usize, NonbasicAt, f64)> {
         let dse = !self.dse_weight.is_empty();
-        let max_rechoose = DSE_MAX_RECHOOSE_PER_M * self.m as u32;
+        // #682/#758 sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
+        // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
+        // per-candidate Option branch.
+        let max_rechoose = self
+            .opts
+            .dual_dse_max_rechoose_per_m
+            .unwrap_or(DSE_MAX_RECHOOSE_PER_M)
+            * self.m as u32;
+        let accept_ratio = self.opts.dual_dse_accept_ratio.unwrap_or(DSE_ACCEPT_RATIO);
         let mut rechoices = 0u32;
         // #22 smart trigger: track the worst per-candidate weight divergence this CHUZR. Reset to 1.0
         // (no divergence) and updated below from the same `exact` vs cheap the accept-threshold forms —
@@ -1151,7 +1163,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             }
             // Reject iff the cheap weight rotted *too small* (one-sided: only an under-estimate makes a
             // row spuriously win Δ²/w). Write back the exact weight and re-choose.
-            if self.dse_weight[p] < DSE_ACCEPT_RATIO * exact {
+            if self.dse_weight[p] < accept_ratio * exact {
                 self.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
                 rechoices += 1;
                 self.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
