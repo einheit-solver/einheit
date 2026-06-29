@@ -235,6 +235,70 @@ bench-report FILE:
     uv run --project benchmarks bench report {{FILE}}
 
 
+# --- Cross-section duration-tier suites (one-axis redesign) --------------
+# One axis = duration: the racing ladder Dash ⊂ Stride ⊂ Sprint ⊂ Cruise ⊂ Tempo ⊂ Marathon. Every
+# tier runs the same four coverage legs (sparse / dense / node / degenerate); the committed membership
+# lives in benchmarks/data/suites.toml. Sprint is THE per-lever gate (within-run B/A wall SGM vs the
+# carry); Marathon is the field standing. The decision tree is in wiki/benchmarking/suites.md.
+# These build release first and resolve the (main-checkout-only) cache off the shared git dir, so they
+# work from a worktree. Run under pueue (single slot) so the timing box is clean.
+
+# Cross-section lever gate over a duration tier (dash|stride|sprint|cruise|tempo). A=carry, B=carry +
+# LEVER_ARGS (same binary + flags; for a separate lever BUILD call suite_abba.py with --lever-bin).
+#   just bench-suite sprint                                 # carry-vs-carry self-ABBA (sizes the tier)
+#   just bench-suite sprint "--u-back-colscatter" colscat   # a flag-lever vs the carry on Sprint
+bench-suite TIER="sprint" LEVER_ARGS="" LABEL="lever":
+    cargo build --release -p einheit-lp
+    uv run --project benchmarks python benchmarks/suite_abba.py \
+        --carry-bin {{justfile_directory()}}/target/release/einheit-lp \
+        --lever-bin {{justfile_directory()}}/target/release/einheit-lp \
+        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
+        --tier {{TIER}} --label {{LABEL}} \
+        {{ if LEVER_ARGS != "" { "--lever-args " + quote(LEVER_ARGS) } else { "" } }}
+
+# Thin per-tier aliases (each forwards LEVER_ARGS / LABEL to bench-suite).
+bench-dash   LEVER_ARGS="" LABEL="lever": (bench-suite "dash"   LEVER_ARGS LABEL)
+bench-stride LEVER_ARGS="" LABEL="lever": (bench-suite "stride" LEVER_ARGS LABEL)
+bench-sprint LEVER_ARGS="" LABEL="lever": (bench-suite "sprint" LEVER_ARGS LABEL)
+bench-cruise LEVER_ARGS="" LABEL="lever": (bench-suite "cruise" LEVER_ARGS LABEL)
+bench-tempo  LEVER_ARGS="" LABEL="lever": (bench-suite "tempo"  LEVER_ARGS LABEL)
+
+# Marathon standing — the cross-section field comparison (hours; goal-check windows only).
+bench-marathon REPEATS="3":
+    cargo build --release -p einheit-lp
+    uv run --project benchmarks python benchmarks/suite_standing.py \
+        --bin {{justfile_directory()}}/target/release/einheit-lp \
+        --highs "$(command -v highs)" \
+        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
+        --repeats {{REPEATS}}
+
+# Regenerate the dense (Thicket) cache: strip integrality from the MIPLIB relaxations to pure LP.
+bench-prep-dense:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cache="$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache"
+    names=$(uv run --project benchmarks python -c \
+        "import sys; sys.path.insert(0, 'benchmarks'); import suites_manifest as m; \
+         print(','.join(m.leg_pool(m.load(), 'dense')))")
+    uv run --project benchmarks python benchmarks/strip_integrality.py \
+        "$cache/miplib" "$cache/thicket-stripped" "$names"
+
+# Regenerate the node-LP cache: gate the 240-pool to the frozen subset, then bake per-node LPs.
+bench-prep-node:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cache="$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache"
+    cargo build --release -p einheit-lp
+    bin="{{justfile_directory()}}/target/release/einheit-lp"
+    uv run --project benchmarks python benchmarks/node_lp_gate.py \
+        --pool-file benchmarks/data/miplib2017-benchmark-set.txt --mip-dir "$cache/miplib" \
+        --bin "$bin" --highs "$(command -v highs)" \
+        --work-dir "$cache/node-lp-work" --out "$cache/node-lp/subset.json"
+    uv run --project benchmarks python benchmarks/node_lp_gen.py \
+        --mip-dir "$cache/miplib" --out-dir "$cache/node-lp" \
+        --subset-file "$cache/node-lp/subset.json"
+
+
 # --- Build hygiene -------------------------------------------------------
 
 # Evict einheit-lp from the shared CARGO_TARGET_DIR (both debug + release profiles).
