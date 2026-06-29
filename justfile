@@ -245,8 +245,10 @@ bench-report FILE:
 
 # Cross-section lever gate over a duration tier (dash|stride|sprint|cruise|tempo). A=carry, B=carry +
 # LEVER_ARGS (same binary + flags; for a separate lever BUILD call suite_abba.py with --lever-bin).
-#   just bench-suite sprint                                 # carry-vs-carry self-ABBA (sizes the tier)
-#   just bench-suite sprint "--u-back-colscatter" colscat   # a flag-lever vs the carry on Sprint
+# LEVER_ARGS is forwarded verbatim after a `--` sentinel, so --flag values pass through cleanly.
+#   just bench-suite sprint                                      # carry-vs-carry self-ABBA (sizes the tier)
+#   just bench-suite sprint "--u-back-colscatter" colscat        # a flag-lever vs the carry on Sprint
+#   just bench-suite sprint "--phase1-strategy adaptive" p1adap  # a flag+value lever
 bench-suite TIER="sprint" LEVER_ARGS="" LABEL="lever":
     cargo build --release -p einheit-lp
     uv run --project benchmarks python benchmarks/suite_abba.py \
@@ -254,7 +256,7 @@ bench-suite TIER="sprint" LEVER_ARGS="" LABEL="lever":
         --lever-bin {{justfile_directory()}}/target/release/einheit-lp \
         --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
         --tier {{TIER}} --label {{LABEL}} \
-        {{ if LEVER_ARGS != "" { "--lever-args " + quote(LEVER_ARGS) } else { "" } }}
+        {{ if LEVER_ARGS != "" { "-- " + LEVER_ARGS } else { "" } }}
 
 # Thin per-tier aliases (each forwards LEVER_ARGS / LABEL to bench-suite).
 bench-dash   LEVER_ARGS="" LABEL="lever": (bench-suite "dash"   LEVER_ARGS LABEL)
