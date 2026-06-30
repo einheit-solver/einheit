@@ -22,9 +22,10 @@
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
 //!   (#267); defaults to `costshift`. `boundflip` is the synthetic-bound phase 1.
 //! - `--phase1-strategy conservative|adaptive`: how aggressively `boundflip` phase 1 abandons a
-//!   degenerate-grinding post-handoff loop to the cost-shift fallback (#781). `conservative` (default)
-//!   is the carry's `max(ntot, 20000)` window; `adaptive` tightens the floor to `5000` so degenerate
-//!   roots hand off sooner. Ignored unless `--dual-phase1 boundflip`.
+//!   degenerate-grinding post-handoff loop to the cost-shift fallback (#781/#807). `adaptive`
+//!   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
+//!   pre-#807 behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
+//!   roots. Ignored unless `--dual-phase1 boundflip`.
 //! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--btran-cost-model`: route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate

@@ -106,18 +106,21 @@ pub enum DualPhase1 {
 /// abandon *earlier* under `Adaptive`, cutting the wasted bound-flip pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Phase1Strategy {
-    /// **The carry (#721).** Abandon window `max(ntot, HANDOFF_ABANDON_FLOOR=20000)` — set far
-    /// above any healthy post-handoff envelope so a converging bound-flip run is *never* abandoned;
-    /// only an unbounded degenerate grind (assignment / QAP roots) trips it. The compiled default —
-    /// byte-identical to the shipped carry.
-    #[default]
+    /// **The pre-#807 carry behaviour (#721), now opt-in.** Abandon window
+    /// `max(ntot, HANDOFF_ABANDON_FLOOR=20000)` — set far above any healthy post-handoff envelope so a
+    /// converging bound-flip run is *never* abandoned; only an unbounded degenerate grind (assignment /
+    /// QAP roots) trips it. No longer the compiled default (see [`Adaptive`](Phase1Strategy::Adaptive)),
+    /// but kept selectable via `--phase1-strategy conservative` so the wide window stays available.
     Conservative,
-    /// **The #781 ADAPTIVE lever.** Abandon window `max(ntot, ADAPTIVE_ABANDON_FLOOR=5000)` —
-    /// the same shape with a tighter small-instance floor. Every `Flats` post-handoff loop still
-    /// converges below the window (max 3322, byte-identical, §type docs), but a small-`ntot` degenerate
-    /// root (`csched007` `ntot` 2109, `qap10` 5970) hands off to cost-shift *sooner* (window 5000 /
-    /// 5970 vs 20000), recovering the tail of the wasted-pass time. Opt-in (ADR 0002) until a decisive
-    /// ABBA earns it; promoted only on a measured wall win.
+    /// **The default (#807).** Abandon window `max(ntot, ADAPTIVE_ABANDON_FLOOR=5000)` — the same
+    /// shape with a tighter small-instance floor. Every `Flats` post-handoff loop still converges
+    /// below the window (max 3322, byte-identical, §type docs), so the broad-9 carry is untouched; but
+    /// a small-`ntot` degenerate root (`csched007` `ntot` 2109, `qap10` 5970) hands off to cost-shift
+    /// *sooner* (window 5000 / 5970 vs 20000), recovering the tail of the wasted-pass time. Promoted to
+    /// the default on the #807 Sprint cross-section ABBA (within-run B/A wall SGM 0.8556 — 14.4%
+    /// faster, the win entirely csched007 at 2.26×, every other member byte-identical, all
+    /// same-optimum). Began life as the #781 opt-in lever (ADR 0002).
+    #[default]
     Adaptive,
 }
 
@@ -195,12 +198,13 @@ pub struct Options {
     /// until proven a net win on the broad-9.
     pub dual_phase1: DualPhase1,
     /// How aggressively [`DualPhase1::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
-    /// the cost-shift fallback (#721/#781). Defaults to [`Phase1Strategy::Conservative`] (the carry's
-    /// `max(ntot, 20000)` window — byte-identical to the shipped solver);
-    /// [`Phase1Strategy::Adaptive`] tightens the small-instance floor to `5000` so degenerate roots
-    /// hand off sooner. **Ignored** unless `dual_phase1 == BoundFlip`, by the primal driver, and by a
-    /// warm-started dual root. The [`bound_flip_abandon_floor`](Options::bound_flip_abandon_floor) test
-    /// seam, when `Some`, overrides this policy with an exact window (below).
+    /// the cost-shift fallback (#721/#781/#807). Defaults to [`Phase1Strategy::Adaptive`]
+    /// (`max(ntot, 5000)` window — promoted to the default on the #807 Sprint cross-section ABBA, a
+    /// 14.4% wall win driven by csched007 at zero Flats cost); [`Phase1Strategy::Conservative`]
+    /// (`max(ntot, 20000)`) is the pre-#807 carry behaviour, still selectable. **Ignored** unless
+    /// `dual_phase1 == BoundFlip`, by the primal driver, and by a warm-started dual root. The
+    /// [`bound_flip_abandon_floor`](Options::bound_flip_abandon_floor) test seam, when `Some`,
+    /// overrides this policy with an exact window (below).
     pub phase1_strategy: Phase1Strategy,
     /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
     /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
@@ -218,9 +222,10 @@ pub struct Options {
     pub dual_bland_iters: Option<u64>,
     /// **#721 bound-flip post-handoff early-abandon window override** (test seam, same shape as
     /// `dual_bland_iters`). `None` (the default) defers to the
-    /// [`phase1_strategy`](Options::phase1_strategy) policy window (`max(ntot, floor)`, the carry floor
-    /// `20000`) — the budget at which the BoundFlip post-handoff dual loop abandons to the cost-shift
-    /// fallback, set generously above the broad-9's healthy envelope so it never trips on the carry.
+    /// [`phase1_strategy`](Options::phase1_strategy) policy window (`max(ntot, floor)`, the default
+    /// `Adaptive` floor `5000`) — the budget at which the BoundFlip post-handoff dual loop abandons to
+    /// the cost-shift fallback, set above the broad-9's healthy envelope so it never trips on a Flats
+    /// solve (which stays byte-identical to the wider `Conservative` window).
     /// `Some(n)` sets the window to **exactly `n`** (NOT `max(ntot, n)`): a correctness gate needs
     /// to trip the budget on a *tiny* degenerate LP whose post-handoff loop grinds only a few dozen iters
     /// — far below its own `ntot` — so the override must set the window *below* `ntot`, which `max(ntot, n)`
@@ -419,9 +424,10 @@ impl Default for Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_phase1: DualPhase1::BoundFlip,
-            // #781: Conservative = the carry's max(ntot, 20000) abandon window (byte-identical). The
-            // Adaptive lever (tighter 5000 floor) is opt-in until a decisive ABBA earns it.
-            phase1_strategy: Phase1Strategy::Conservative,
+            // #807: Adaptive (max(ntot, 5000) abandon window) is the default — promoted on the Sprint
+            // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
+            // every Flats member byte-identical). Conservative (max(ntot, 20000)) stays selectable.
+            phase1_strategy: Phase1Strategy::Adaptive,
             dual_perturb: false,
             dual_bland_iters: None,
             // #721: None = defer to phase1_strategy's policy window (carry floor 20000); a test seam only.
@@ -483,14 +489,13 @@ mod tests {
         assert_eq!(Phase1Strategy::Adaptive.abandon_window(8_036), 8_036);
     }
 
-    /// The carry default is [`Phase1Strategy::Conservative`] — flipping it would change the shipped
-    /// solver's handoff behaviour (the [[carry-identity guard]] spirit, #781).
+    /// The default is [`Phase1Strategy::Adaptive`] (#807 — promoted on the Sprint cross-section ABBA).
+    /// This guard keeps protecting the new default: an accidental revert to `Conservative` trips it
+    /// (the [[carry-identity guard]] spirit, #781/#807). Both the `Options` field default and the
+    /// enum's own [`Default`] must agree.
     #[test]
-    fn default_strategy_is_conservative_carry() {
-        assert_eq!(
-            Options::default().phase1_strategy,
-            Phase1Strategy::Conservative
-        );
-        assert_eq!(Phase1Strategy::default(), Phase1Strategy::Conservative);
+    fn default_strategy_is_adaptive() {
+        assert_eq!(Options::default().phase1_strategy, Phase1Strategy::Adaptive);
+        assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
     }
 }
