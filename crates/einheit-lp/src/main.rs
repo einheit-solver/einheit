@@ -286,9 +286,12 @@ fn main() -> ExitCode {
             }
             "--dse-smart-refresh" => {
                 // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
-                // refactorize. The default-off greenbea/25fv47 storm-killer.
+                // refactorize. Carry-ON greenbea/25fv47 storm-killer.
                 dual_dse_smart_refresh = true;
             }
+            // #844 sizing seam: turn the smart guard OFF (weights left to the lazy CHUZR write-back)
+            // to measure the recompute-on-refactorize BTRAN cost vs the storm it prevents.
+            "--no-dse-smart-refresh" => dual_dse_smart_refresh = false,
             // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
             "--dse-accept-ratio" => {
                 let Some(value) = args.next() else {
