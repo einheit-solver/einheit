@@ -1361,17 +1361,27 @@ fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
 
 impl Working {
     fn refresh_singletons(&mut self) {
-        for s in &mut self.row_singleton {
-            *s = None;
-        }
-        for (j, col) in self.cols.iter().enumerate() {
-            if let Some(entries) = col {
-                for &(i, a) in entries {
-                    if self.row_alive[i] && self.row_nnz[i] == 1 {
-                        self.row_singleton[i] = Some((j, a));
-                    }
-                }
-            }
+        // A singleton row (row_nnz == 1) has exactly one live entry. Read it straight from the
+        // maintained row_entries CSR (co-maintained with `cols` at every mutation site) instead
+        // of scanning every column's entries — turning this per-substitution refresh from
+        // O(live nnz) into O(rows) + O(entries of singleton rows only). A substituted column is
+        // set to None without eagerly purging its stale entries from row_entries, so filter by
+        // live column; for a singleton row exactly one entry survives and its recorded
+        // (col, coeff) is unique — bit-identical to the old full column scan. #683 battle-map.
+        for i in 0..self.row_singleton.len() {
+            self.row_singleton[i] = if self.row_alive[i] && self.row_nnz[i] == 1 {
+                let live = self.row_entries[i]
+                    .iter()
+                    .copied()
+                    .find(|&(j, _)| self.cols[j].is_some());
+                debug_assert!(
+                    live.is_some(),
+                    "singleton row {i} has no live entry in row_entries",
+                );
+                live
+            } else {
+                None
+            };
         }
     }
 }
