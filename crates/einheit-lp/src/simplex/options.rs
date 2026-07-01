@@ -489,13 +489,77 @@ mod tests {
         assert_eq!(Phase1Strategy::Adaptive.abandon_window(8_036), 8_036);
     }
 
-    /// The default is [`Phase1Strategy::Adaptive`] (#807 — promoted on the Sprint cross-section ABBA).
-    /// This guard keeps protecting the new default: an accidental revert to `Conservative` trips it
-    /// (the [[carry-identity guard]] spirit, #781/#807). Both the `Options` field default and the
-    /// enum's own [`Default`] must agree.
+    /// **Carry-identity pin — pluggability Phase 0 (#843).** ONE exhaustive assertion that every
+    /// `Options::default()` field resolves to the *shipped carry* — the dual + DSE + bound-flip +
+    /// Adaptive + BFRT + positive-edge arm (#16 / #513 / #582 / #807). It consolidates the scattered
+    /// default tripwires (this replaces the #781/#807 `default_strategy_is_adaptive` guard) into a
+    /// single pin so a silent flip of *any* default is caught here, independent of any solve.
+    ///
+    /// The `Options { .. }` **destructure has no `..`**, so *adding a field to `Options` fails to
+    /// compile here* — the pin stays exhaustive as the struct evolves (the whole point). This is the
+    /// runtime half of the guardrail; when the migration introduces the `LpSolver` types
+    /// ([[2026-07-01-solver-pluggability-architecture-audit]]), it pairs with a compile-time
+    /// `type Carry = …` pin that catches a moved *strategy identity*, while this catches moved
+    /// *Config values*.
     #[test]
-    fn default_strategy_is_adaptive() {
-        assert_eq!(Options::default().phase1_strategy, Phase1Strategy::Adaptive);
+    fn carry_identity_is_pinned() {
+        let Options {
+            feasibility_tol,
+            optimality_tol,
+            max_iters,
+            time_limit,
+            driver,
+            edge_weight,
+            dual_phase1,
+            phase1_strategy,
+            dual_perturb,
+            dual_bland_iters,
+            bound_flip_abandon_floor,
+            bound_flip_ratio,
+            u_back_colscatter,
+            dual_pivot_growth,
+            dual_dse_recompute_interval,
+            dual_dse_smart_refresh,
+            dual_dse_accept_ratio,
+            dual_dse_divergence_max,
+            dual_dse_max_rechoose_per_m,
+            dual_positive_edge,
+            dual_positive_edge_psi,
+            presolve,
+            scale,
+        } = Options::default();
+
+        // Numerics + resource caps.
+        assert_eq!(feasibility_tol, 1e-7);
+        assert_eq!(optimality_tol, 1e-7);
+        assert_eq!(max_iters, 1_000_000);
+        assert_eq!(time_limit, None);
+        // Coarse structural selectors — the dual+DSE+bound-flip+Adaptive carry (#16 / #807).
+        assert_eq!(driver, Driver::Dual);
+        assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
+        assert_eq!(dual_phase1, DualPhase1::BoundFlip);
+        assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
+        // Dual phase-2 policy levers — the shipped arm.
+        assert!(!dual_perturb);
+        assert_eq!(dual_bland_iters, None); // production leaves the test seam off
+        assert_eq!(bound_flip_abandon_floor, None); // production leaves the test seam off
+        assert!(bound_flip_ratio); // #140/#582 BFRT armed
+        assert!(!u_back_colscatter); // #663 opt-in, off
+        assert_eq!(dual_pivot_growth, None);
+        // DSE tuning seams — `None` = the compiled const (production stays compile-time).
+        assert_eq!(dual_dse_recompute_interval, None);
+        assert!(dual_dse_smart_refresh); // #396 cheaper-#22 armed
+        assert_eq!(dual_dse_accept_ratio, None);
+        assert_eq!(dual_dse_divergence_max, None);
+        assert_eq!(dual_dse_max_rechoose_per_m, None);
+        // #513 dual positive edge — armed at the verified psi.
+        assert!(dual_positive_edge);
+        assert_eq!(dual_positive_edge_psi, Some(0.5));
+        // Preprocessing.
+        assert_eq!(presolve, PresolveMode::Auto);
+        assert!(!scale);
+
+        // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
     }
 }
