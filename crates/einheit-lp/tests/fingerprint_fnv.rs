@@ -1,0 +1,95 @@
+//! **Ties the shared fingerprint hashing to the #563 refactor golden.**
+//!
+//! The CLI's `--fingerprint` output (#818) and the in-crate `refactor_behavior_identity` gate
+//! (#563) must hash the final vertex / basis with the *same* FNV-1a, or a cross-binary
+//! byte-identity gate built on the CLI output would be comparing different hashes than the
+//! committed golden. This test proves they agree: it solves the two committed fixtures with the
+//! **carry** config (`Options::default()` — exactly what the refactor gate uses) and asserts
+//! [`einheit_lp::fnv1a_f64s`] / [`einheit_lp::fnv1a_usizes`] reproduce the refactor gate's frozen
+//! golden hashes to the bit.
+//!
+//! If a future measured algorithm change re-captures the refactor golden, the constants below move
+//! with it — copy the new `x_hash` / `bv_hash` from `refactor_behavior_identity`'s `GOLDENS` table
+//! (same solve, same fixtures) and this test re-greens. That coupling is the point: the two gates
+//! share one hashing, so they can never silently drift apart.
+
+use einheit_lp::mps::parse_mps;
+use einheit_lp::simplex::{Options, solve};
+use einheit_lp::{fnv1a_f64s, fnv1a_usizes};
+
+/// One fixture's frozen golden — a subset of the `refactor_behavior_identity::GOLDENS` row, just
+/// the fields this test pins (the FNV hashes, their lengths, and the objective bits).
+struct Golden {
+    name: &'static str,
+    obj_bits: u64,
+    x_fnv: u64,
+    bv_fnv: u64,
+    x_len: usize,
+    bv_len: usize,
+}
+
+/// Copied verbatim from `refactor_behavior_identity::GOLDENS` (the `x_hash` / `bv_hash` fields).
+/// These are the CI-tier committed fixtures — fast, always present.
+const GOLDENS: &[Golden] = &[
+    Golden {
+        name: "afiro.mps",
+        obj_bits: 13870255676800256592,
+        x_fnv: 13176530986989138356,
+        bv_fnv: 5865419329682298179,
+        x_len: 32,
+        bv_len: 27,
+    },
+    Golden {
+        name: "adlittle.mps",
+        obj_bits: 4686987960775506521,
+        x_fnv: 15323161859797856158,
+        bv_fnv: 538457161290829473,
+        x_len: 97,
+        bv_len: 56,
+    },
+];
+
+fn fixture(name: &str) -> einheit_lp::model::Lp {
+    let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.push("tests/fixtures");
+    path.push(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+    parse_mps(&text).unwrap_or_else(|e| panic!("parse {name}: {e:?}"))
+}
+
+/// The shared library hashing reproduces the refactor gate's golden vertex/basis hashes exactly —
+/// so the CLI `--fingerprint` output (which calls the same functions) is directly comparable to the
+/// #563 committed golden.
+#[test]
+fn shared_fnv_reproduces_refactor_golden() {
+    for g in GOLDENS {
+        let sol = solve(&fixture(g.name), &Options::default());
+        assert_eq!(
+            sol.objective.to_bits(),
+            g.obj_bits,
+            "{}: carry objective bits drifted from the #563 golden — the fixtures or the solve \
+             changed, not the hashing",
+            g.name,
+        );
+        assert_eq!(sol.x.len(), g.x_len, "{}: x length", g.name);
+        assert_eq!(
+            sol.basic_vars.len(),
+            g.bv_len,
+            "{}: basic_vars length",
+            g.name
+        );
+        assert_eq!(
+            fnv1a_f64s(&sol.x),
+            g.x_fnv,
+            "{}: shared fnv1a_f64s(x) disagrees with the #563 golden x_hash — the CLI fingerprint \
+             and the in-crate gate would hash the same solve differently",
+            g.name,
+        );
+        assert_eq!(
+            fnv1a_usizes(&sol.basic_vars),
+            g.bv_fnv,
+            "{}: shared fnv1a_usizes(basic_vars) disagrees with the #563 golden bv_hash",
+            g.name,
+        );
+    }
+}

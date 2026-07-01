@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]`.
+//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -73,6 +73,15 @@
 //! stats.presolve.fixed_columns=79
 //! ```
 //!
+//! - `--fingerprint`: after the solve, append the full **#563 behavior fingerprint** — the objective
+//!   pinned to the bit plus FNV-1a hashes of the vertex and basis — as a `fp.*=value` block on
+//!   **stdout** (independent of `--stats`), so the cross-binary campaign gate
+//!   (`benchmarks/campaign_gate.py`, #818) can compare a carry binary against a lever binary
+//!   field-for-field. Keys: `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`,
+//!   `fp.bv_len`. Intended for `--presolve off` (the ABBA engine config): under presolve the
+//!   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
+//!   coherent with presolve off.
+//!
 //! The `stats.presolve.*` keys are only emitted when presolve actually ran (on, or auto and
 //! model rows ≥ threshold); they are absent otherwise. The `stats.eta_budget_refactorizes` value is the refactorize
 //! frequency that Forrest–Tomlin reduces (it measures full from-scratch rebuilds forced by
@@ -86,7 +95,10 @@ use einheit_lp::model::Lp;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use einheit_lp::solution::{PhaseBreakdown, Solution, Status};
-use einheit_lp::{Dantzig, Devex, GeometricMean, SparseLu, VERSION, lp_format, mps, simplex};
+use einheit_lp::{
+    Dantzig, Devex, GeometricMean, Scaler, SparseLu, VERSION, fnv1a_f64s, fnv1a_usizes, lp_format,
+    mps, simplex,
+};
 
 fn main() -> ExitCode {
     let mut path = None;
@@ -133,6 +145,11 @@ fn main() -> ExitCode {
     // Implies the aggregator. Measured against the broad-9 wall before any default flip.
     let mut presolve_fill: Option<(isize, usize)> = None;
     let mut stats = false;
+    // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
+    // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
+    // binary against a lever binary field-for-field. Independent of --stats. Intended for
+    // `--presolve off` (the campaign ABBA engine config); see the flag doc at the top of the file.
+    let mut fingerprint = false;
     // #342 benchmark guard rails: cap iterations / wall time so a non-converging solve fails fast
     // as `Iteration limit` instead of grinding toward the built-in 1M-iteration cap. `None` keeps
     // the library defaults (1M iters, no time limit).
@@ -394,6 +411,7 @@ fn main() -> ExitCode {
                 presolve_aggregator = true;
             }
             "--stats" => stats = true,
+            "--fingerprint" => fingerprint = true, // #818 cross-binary behavior fingerprint
             // #342 guard rails: iteration / wall-time caps. Exceeding either exits with
             // `Model status: Iteration limit` (a resource-cap exit, never a false status).
             "--max-iters" => {
@@ -454,7 +472,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats]"
+            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -633,6 +651,35 @@ fn main() -> ExitCode {
         println!("Objective value: {:.12}", sol.objective);
     }
     println!("Simplex iterations: {}", sol.iters);
+
+    // --fingerprint (#818): the full #563 behavior fingerprint on stdout, so a cross-binary gate
+    // (benchmarks/campaign_gate.py) can compare a carry binary against a lever binary field-for-
+    // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
+    // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
+    // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
+    // the in-crate #563 gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
+    // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
+    // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `--presolve
+    // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is
+    // the reduced basis, so the pair is only coherent with presolve off (the ABBA engine config).
+    if fingerprint {
+        println!("fp.status={status}");
+        println!("fp.obj_bits={}", sol.objective.to_bits());
+        println!("fp.x_fnv={}", fnv1a_f64s(&sol.x));
+        println!("fp.bv_fnv={}", fnv1a_usizes(&sol.basic_vars));
+        println!("fp.x_len={}", sol.x.len());
+        println!("fp.bv_len={}", sol.basic_vars.len());
+        // #818 scaling non-vacuity signal: whether the geometric-mean scaler would FIRE on this
+        // model (a non-identity scaling), so the campaign gate's scaling arm (#682) can prove
+        // `--scale` actually engaged rather than silently no-oping via the no-scale band / the
+        // improvement gate — a silent no-op would trivially "preserve the optimum" and make the
+        // same-optimum pass vacuous. Computed on the model handed to the solve, so it is EXACT
+        // under `--presolve off` (the ABBA engine config); under presolve it is a proxy (scaling
+        // runs on the reduced model). `0` whenever `--scale` is off. Only computed under the flag,
+        // so it costs nothing in a normal solve.
+        let scaling_applied = scale && !GeometricMean.compute(&lp).is_identity();
+        println!("fp.scaling_applied={}", u8::from(scaling_applied));
+    }
 
     // --stats: machine-readable counters on stdout, one key=value per line, appended after the
     // standard report.  The benchmark harness only reads proc.stdout (proc.stderr is captured and
