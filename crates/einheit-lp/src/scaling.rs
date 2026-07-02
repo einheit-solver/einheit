@@ -32,6 +32,20 @@ const NO_SCALE_RANGE: f64 = 5.0;
 /// uses 6 fixed passes with no inter-pass convergence test; geometric-mean converges fast.
 const GEOMETRIC_MEAN_PASSES: usize = 6;
 
+/// **#682 residual-conditioning gate.** Keep a computed scaling only if it lands the scaled
+/// coefficient spread `max|a|/min|a|` at or below this bar. Scaling is a same-optimum pivot-path
+/// change (never bit-identical when it fires); it pays off only when it actually delivers a
+/// well-conditioned matrix. Measured on the Sprint cross-section (presolve on *and* off, identical
+/// residuals): the instances where scaling wins or is neutral land the residual **≤ 23.4**
+/// (csched007 15.75 → ~4× wall win; the node-LP members 4.0–23.4 → neutral, same optimum), while
+/// the instances where scaling only perturbs the path for a still-ill-conditioned residual land
+/// **≥ 268.75** (25fv47 268.75, scfxm2 499, greenbea ~1e3 — the measured wall *losers/flats*). The
+/// bar sits in that 17× gap with ~2.7×/4.2× margin either side, so the gate fires exactly on the
+/// scaling-beneficial class and leaves the rest byte-identical to the unscaled carry. It is a
+/// *conditioning* bar, not a curated instance list — it generalizes to any future matrix by whether
+/// diagonal scaling can well-condition it.
+const WELL_CONDITIONED_RESIDUAL_BAR: f64 = 64.0;
+
 /// Row and column scale factors for an [`Lp`]: `A[i][j] → row[i] · A[i][j] · col[j]`. All strictly
 /// positive; an identity scaling (no-op) has every entry `1.0`.
 #[derive(Debug, Clone)]
@@ -112,9 +126,44 @@ pub trait Scaler {
 /// column) by the reciprocal geometric mean `1/√(max·min)` of its current nonzero magnitudes,
 /// alternating for a fixed number of passes (`GEOMETRIC_MEAN_PASSES`, currently 6); factors are
 /// rounded to powers of two and the whole scaling is discarded if the matrix is already well-balanced
-/// (the no-scale band).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GeometricMean;
+/// (the no-scale band) **or if scaling cannot bring the residual spread below
+/// [`residual_bar`](Self::residual_bar)** (the #682 conditioning gate).
+#[derive(Debug, Clone, Copy)]
+pub struct GeometricMean {
+    /// The #682 residual-conditioning gate: keep the scaling only when it lands the scaled
+    /// coefficient spread at or below this bar (see `WELL_CONDITIONED_RESIDUAL_BAR`). Set to
+    /// [`f64::INFINITY`] via [`GeometricMean::ungated`] to keep any strict narrowing (the raw #672
+    /// substrate — retained for research reproducibility, e.g. re-deriving the greenbea storm).
+    pub residual_bar: f64,
+}
+
+impl Default for GeometricMean {
+    /// The armed scaler: the #682 residual-conditioning gate at `WELL_CONDITIONED_RESIDUAL_BAR`.
+    fn default() -> Self {
+        Self {
+            residual_bar: WELL_CONDITIONED_RESIDUAL_BAR,
+        }
+    }
+}
+
+impl GeometricMean {
+    /// The armed default (residual-gated) scaler — equivalent to [`GeometricMean::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The **ungated** geometric-mean scaler: keep any strict spread narrowing, with no residual
+    /// gate (`residual_bar = ∞`). This is the raw #672 substrate; it fires on every non-balanced
+    /// matrix (including the ones the gate declines as still-ill-conditioned). Kept for research
+    /// reproducibility and A/B characterization — the shipped `--scale` path uses the gated default.
+    #[must_use]
+    pub fn ungated() -> Self {
+        Self {
+            residual_bar: f64::INFINITY,
+        }
+    }
+}
 
 /// Round `f` to the nearest power of two: `2^round(log2 f)`. Multiplying by an exact power of two
 /// only shifts the floating-point exponent, so the scaling introduces **zero** round-off. `f` is
@@ -215,10 +264,16 @@ impl Scaler for GeometricMean {
             }
         }
         let after = smax / smin;
-        // Keep the scaling only on a strict improvement in the coefficient spread; otherwise (no
-        // gain, or a non-finite ratio) discard and solve unscaled. Written as a positive test so the
-        // NaN/equal cases fall through to identity without a negated partial-order compare.
-        if after < before {
+        // #682 residual-conditioning gate: keep the scaling only if it BOTH strictly narrows the
+        // spread AND lands the residual at or below `self.residual_bar` — i.e. scaling ships only
+        // when it actually delivers a well-conditioned matrix. A matrix whose imbalance is not
+        // cleanly row×column separable (e.g. greenbea, whose 10⁷ spread scales down to a still-loose
+        // ~1e3 residual) narrows a lot yet stays ill-conditioned; scaling it only perturbs the pivot
+        // path for a residual that is still bad, a measured net wall loss. Declining it keeps that
+        // solve byte-identical to the unscaled carry, while csched007 (residual 15.75 ≤ bar) keeps
+        // its ~4× win. Written as a positive test so the NaN/equal cases fall through to identity
+        // without a negated partial-order compare.
+        if after < before && after <= self.residual_bar {
             scaling
         } else {
             Scaling::identity(m, n)
@@ -312,7 +367,10 @@ mod tests {
     #[test]
     fn geometric_mean_narrows_a_badly_scaled_matrix() {
         let lp = unbalanced_lp(); // coefficient spread 1e6 / 1e-3 = 1e9
-        let scaling = GeometricMean.compute(&lp);
+        // Ungated: isolate the narrowing MATH from the #682 residual gate (this 2×2 is cleanly
+        // row×column separable, so it also passes the gated default — but the assertion here is
+        // about the scaling itself, not the gate).
+        let scaling = GeometricMean::ungated().compute(&lp);
         assert!(!scaling.is_identity(), "a 1e9-spread matrix must be scaled");
         // Every factor is a power of two (exact, no round-off).
         for &f in scaling.row.iter().chain(&scaling.col) {
@@ -334,10 +392,58 @@ mod tests {
         let mut lp = unbalanced_lp();
         // Replace with a well-balanced matrix (all coefficients in [0.5, 2]).
         lp.val = vec![1.0, 2.0, 0.5, 1.0];
-        let scaling = GeometricMean.compute(&lp);
+        let scaling = GeometricMean::default().compute(&lp);
         assert!(
             scaling.is_identity(),
             "an already-balanced matrix must not be scaled (no-scale band)"
+        );
+    }
+
+    /// **#682 residual-conditioning gate.** The gate keeps a computed scaling only when it lands the
+    /// residual coefficient spread at or below the bar — so a bar *below* the residual the factors
+    /// actually achieve declines (identity → the solve stays byte-identical to the unscaled carry),
+    /// and a bar *above* it keeps the scaling. Self-calibrating: it measures the achieved residual
+    /// from the same factors the gate compares against, then checks the decision on both sides of it
+    /// (no fragile hard-coded expected value). This is the greenbea-vs-csched007 split in miniature —
+    /// scaling that cannot bring the residual under the bar is not worth the pivot-path perturbation,
+    /// while scaling that can is kept.
+    #[test]
+    fn residual_gate_keeps_or_declines_by_the_bar() {
+        let lp = unbalanced_lp(); // a strongly separable 1e9-spread 2×2 — the factors DO narrow it
+        // The ungated scaler keeps any strict narrowing, so it fires and gives us the factors.
+        let factors = GeometricMean::ungated().compute(&lp);
+        assert!(
+            !factors.is_identity(),
+            "the ungated scaler keeps a strict narrowing"
+        );
+        // Measure the residual spread those factors achieve — exactly the `after` the gate compares.
+        let scaled = factors.apply(&lp);
+        let mags: Vec<f64> = scaled
+            .val
+            .iter()
+            .map(|v| v.abs())
+            .filter(|&a| a > 0.0)
+            .collect();
+        let resid = mags.iter().copied().fold(0.0_f64, f64::max)
+            / mags.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            resid > 1.0,
+            "the test matrix must have a nontrivial residual"
+        );
+        // A bar below the achieved residual declines; a bar above keeps it.
+        let below = GeometricMean {
+            residual_bar: resid * 0.5,
+        };
+        let above = GeometricMean {
+            residual_bar: resid * 2.0,
+        };
+        assert!(
+            below.compute(&lp).is_identity(),
+            "a bar below the achieved residual ({resid:e}) must decline (identity)"
+        );
+        assert!(
+            !above.compute(&lp).is_identity(),
+            "a bar above the achieved residual must keep the scaling"
         );
     }
 }

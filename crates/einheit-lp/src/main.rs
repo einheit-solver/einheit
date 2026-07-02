@@ -115,7 +115,7 @@ fn main() -> ExitCode {
     let mut phase1_strategy = defaults.phase1_strategy;
     let mut dual_perturb = defaults.dual_perturb;
     let mut bound_flip_ratio = defaults.bound_flip_ratio;
-    let mut scale = defaults.scale; // #103/#672 geometric-mean matrix scaling (default-off, gated)
+    let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
@@ -558,7 +558,7 @@ fn main() -> ExitCode {
     let solve_fn = |model: &Lp| -> Solution {
         if scale {
             // Borrow `inner_solve` (a fresh `FnOnce` per call) so `solve_fn` stays `Fn`.
-            simplex::solve_scaled(model, &GeometricMean, |m| inner_solve(m))
+            simplex::solve_scaled(model, &GeometricMean::default(), |m| inner_solve(m))
         } else {
             inner_solve(model)
         }
@@ -680,7 +680,7 @@ fn main() -> ExitCode {
         // under `--presolve off` (the ABBA engine config); under presolve it is a proxy (scaling
         // runs on the reduced model). `0` whenever `--scale` is off. Only computed under the flag,
         // so it costs nothing in a normal solve.
-        let scaling_applied = scale && !GeometricMean.compute(&lp).is_identity();
+        let scaling_applied = scale && !GeometricMean::default().compute(&lp).is_identity();
         println!("fp.scaling_applied={}", u8::from(scaling_applied));
     }
 

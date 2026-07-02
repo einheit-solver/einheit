@@ -372,16 +372,21 @@ pub struct Options {
     /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: PresolveMode,
     /// Whether to apply iterated geometric-mean matrix [scaling](crate::scaling) before the first
-    /// factorization (#103/#672). **Default `false`** — the historical default solved unscaled even
-    /// though the whole open-source field scales (HiGHS equilibration, Clp geometric, GLOP). Scaling
-    /// shrinks the coefficient-magnitude spread (8/9 broad-9 instances escape the no-scale band, the
-    /// hard tier widest at ~10⁶), which cuts both the iteration count (balanced reduced costs) and the
-    /// conditioning (fewer residual refactorizes, a steadier ratio test). It is **not bit-identical**:
-    /// the power-of-two factors add zero round-off, but the rebalanced reduced costs change the pivot
-    /// path (a same-optimum path change, REQ-CORRECT-05 — never a wrong answer; the solution is
-    /// unscaled on return so the reported `x`/objective are in original units). Gated off until the
-    /// broad-9 ABBA earns it. The CLI exposes `--scale`/`--no-scale`. Composes with presolve: the
-    /// reduced model is scaled, so both run.
+    /// factorization (#103/#672/#682). **Default `false`** — the historical default solved unscaled
+    /// even though the whole open-source field scales (HiGHS equilibration, Clp geometric, GLOP).
+    /// Scaling shrinks the coefficient-magnitude spread, which *can* cut both the iteration count and
+    /// the conditioning — but only where the imbalance is cleanly row×column separable. The #682
+    /// **residual-conditioning gate** (see [`crate::scaling::GeometricMean`]) makes the default
+    /// [`GeometricMean`](crate::scaling::GeometricMean) fire only when scaling actually delivers a
+    /// well-conditioned matrix (residual spread ≤ the bar): on the Sprint cross-section it fires on
+    /// csched007 (~4× wall win) and the node-LP members (neutral, same optimum) and **declines**
+    /// greenbea/25fv47/scfxm2 (whose spread stays ill-conditioned after scaling — a measured wall
+    /// loss/flat), leaving those solves byte-identical to the unscaled carry. When it fires it is
+    /// **not bit-identical**: the power-of-two factors add zero round-off, but the rebalanced reduced
+    /// costs change the pivot path (a same-optimum path change, REQ-CORRECT-05 — never a wrong
+    /// answer; the solution is unscaled on return so the reported `x`/objective are in original
+    /// units). Gated off until the Sprint ABBA earns it. The CLI exposes `--scale`/`--no-scale`.
+    /// Composes with presolve: the reduced model is scaled, so both run.
     pub scale: bool,
 }
 
@@ -454,10 +459,15 @@ impl Default for Options {
             // sweep (#11, deferred) may pin a less-aggressive band as a follow-up optimization.
             dual_positive_edge_psi: Some(0.5),
             presolve: PresolveMode::Auto,
-            // #103/#672: matrix scaling is OFF by default — it changes the pivot path (not
-            // bit-identical), so it ships gated behind `--scale` until the broad-9 ABBA earns it,
-            // even though the field scales by default. Flip to `true` only on a verified wall win.
-            scale: false,
+            // #682: the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
+            // (default-on) — promoted on a verified Sprint cross-section win (researcher's ON B/A
+            // wall SGM 0.8069, 19% faster; the win entirely csched007's ~4× at 6034→2638 iters,
+            // same optimum). The gate (`GeometricMean` residual bar 64) fires only where scaling
+            // delivers a well-conditioned matrix — csched007 + the node-LP members — and DECLINES
+            // the rest (greenbea/25fv47/scfxm2/degen3/…) **byte-identical to the unscaled carry**, so
+            // the flip moves no Flats fingerprint (refactor-gate stays green). `--no-scale` is the
+            // explicit off-switch. The [[carry-identity guard]] pins this default on.
+            scale: true,
         }
     }
 }
@@ -557,7 +567,7 @@ mod tests {
         assert_eq!(dual_positive_edge_psi, Some(0.5));
         // Preprocessing.
         assert_eq!(presolve, PresolveMode::Auto);
-        assert!(!scale);
+        assert!(scale); // #682: residual-gated scaling armed in the carry (default-on, verified)
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);

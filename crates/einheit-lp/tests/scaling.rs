@@ -73,7 +73,9 @@ fn badly_scaled_lp_reaches_optimum_and_returns_feasible_unscaled_point() {
             (vec![1e-4, 1.0], 0.0, 10.0),
         ],
     );
-    let sol = solve_with_scaler(&lp, &Options::default(), &GeometricMean);
+    // Ungated: this test exercises the scale→unscale round-trip, so it must drive scaling
+    // deterministically regardless of the #682 residual gate's fire/decline decision.
+    let sol = solve_with_scaler(&lp, &Options::default(), &GeometricMean::ungated());
     assert_eq!(sol.status, Status::Optimal);
     assert_close(sol.objective, 1.0, OPT_TOL, "x + y >= 1, min x + y => 1");
     // The returned primal is in ORIGINAL variable coordinates (unscaled): it must satisfy the
@@ -88,7 +90,9 @@ fn badly_scaled_lp_reaches_optimum_and_returns_feasible_unscaled_point() {
 }
 
 /// The `GeometricMean` scaler **engages** on a badly-scaled matrix (returns non-identity factors,
-/// all exact powers of two) and **declines** on an already-balanced one (the no-scale band).
+/// all exact powers of two) and **declines** on an already-balanced one (the no-scale band). Uses
+/// the ungated scaler to isolate the engage-vs-band behavior from the #682 residual gate (covered by
+/// the `scaling` unit tests).
 #[test]
 fn geometric_mean_scaler_engages_only_when_it_helps() {
     let badly_scaled = build(
@@ -97,7 +101,7 @@ fn geometric_mean_scaler_engages_only_when_it_helps() {
         &[(0.0, INF), (0.0, INF)],
         &[(vec![1e6, 1e-3], 1.0, INF)],
     );
-    let s = GeometricMean.compute(&badly_scaled);
+    let s = GeometricMean::ungated().compute(&badly_scaled);
     assert!(!s.is_identity(), "1e9-spread matrix must be scaled");
     for f in s.row.iter().chain(&s.col) {
         assert_eq!(
@@ -114,7 +118,7 @@ fn geometric_mean_scaler_engages_only_when_it_helps() {
         &[(vec![1.0, 2.0], 1.0, INF)],
     );
     assert!(
-        GeometricMean.compute(&balanced).is_identity(),
+        GeometricMean::ungated().compute(&balanced).is_identity(),
         "a balanced matrix must be left unscaled (no-scale band)"
     );
 }
