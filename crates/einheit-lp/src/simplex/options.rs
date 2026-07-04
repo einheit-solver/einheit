@@ -298,6 +298,20 @@ pub struct Options {
     /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
+    /// **#844 sustain — trust the Forrest–Goldfarb recurrence across refactorizes** (the HiGHS
+    /// schedule: exact weights at init only, the rank-1 sweep every pivot, no exact recompute
+    /// mid-solve). When `true`, the [`dual_dse_smart_refresh`](Self::dual_dse_smart_refresh)
+    /// schedule is reshaped: the layer-3 refactorize-tied recompute and the periodic floor are
+    /// **disabled** (only the divergence>9 trigger remains, as the safety net), and the sweep is
+    /// **never skipped** on a refactorized pivot — a drift rebuild re-forms `τ` against the fresh
+    /// factor (one FTRAN; `ρ` is still basis-valid pre-pivot), and a post-pivot eta-budget /
+    /// FT-rejection rebuild sweeps with the healthy pre-rebuild values (those rebuilds are
+    /// representational, not an accuracy diagnosis of the factor that produced `col`/`τ`).
+    /// Write-back-on-select and the accept-reject bar are untouched — pricing quality stays
+    /// per-selection exact, so rot can cost re-choices, never iteration quality. **Default `false`**
+    /// (the carry pays the #22/#396 recompute schedule unchanged). Not bit-identical when set (weight
+    /// FP drift can flip tie-adjacent pivots — Category-B, same-optimum gated). `dse-sustain-844`.
+    pub dual_dse_sustain: bool,
     /// **#682/#758 DSE-constant sweep seam (csched007 storm de-risker).** Override the DSE CHUZR
     /// accept-threshold `DSE_ACCEPT_RATIO` (`0.25`): a cheap edge weight is accepted iff
     /// `cheap ≥ ratio · exact`, else it rotted *too small* (looked over-attractive) and the row is
@@ -448,6 +462,7 @@ impl Default for Options {
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
+            dual_dse_sustain: false,
             // #682/#758 DSE-constant sweep seams (csched007 storm de-risker). None ⇒ the compiled
             // const → byte-identical carry; set only by the #758 sweep CLI flags.
             dual_dse_accept_ratio: None,
@@ -530,6 +545,7 @@ mod tests {
             dual_pivot_growth,
             dual_dse_recompute_interval,
             dual_dse_smart_refresh,
+            dual_dse_sustain,
             dual_dse_accept_ratio,
             dual_dse_divergence_max,
             dual_dse_max_rechoose_per_m,
@@ -559,6 +575,7 @@ mod tests {
         // DSE tuning seams — `None` = the compiled const (production stays compile-time).
         assert_eq!(dual_dse_recompute_interval, None);
         assert!(dual_dse_smart_refresh); // #396 cheaper-#22 armed
+        assert!(!dual_dse_sustain); // #844 sustain is an opt-in challenger, off in the carry
         assert_eq!(dual_dse_accept_ratio, None);
         assert_eq!(dual_dse_divergence_max, None);
         assert_eq!(dual_dse_max_rechoose_per_m, None);

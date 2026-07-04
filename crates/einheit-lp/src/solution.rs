@@ -148,6 +148,11 @@ pub struct Solution {
     /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
     /// Diagnostics only.
     pub dse_recomputes: u64,
+    /// **#844 sustain — sweeps across rebuilds (non-vacuity for sustain change *a*).** How many
+    /// refactorized pivots ran the full Forrest–Goldfarb sweep where the carry's schedule skips it.
+    /// `0` under the carry (and below the sustain m-bar); ≈ the DSE-phase rebuild count when
+    /// `--dse-sustain` is armed. Diagnostics only.
+    pub dse_refactor_sweeps: u64,
     /// **#513 dual positive-edge — override (non-vacuity) counter.** How many committed dual pivots the
     /// positive-edge compatibility filter actually **overrode** the base (DSE) leaving choice — preferred
     /// a *compatible* (non-degenerate-step) row over the plain `Δ²/wᵢ` max. `0` unless

@@ -183,6 +183,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_refactor_sweeps: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
@@ -223,6 +224,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: self.other_refactorizes,
             dse_rechooses: self.dse_rechooses,
             dse_recomputes: self.dse_recomputes,
+            dse_refactor_sweeps: self.dse_refactor_sweeps,
             positive_edge_overrides: self.positive_edge_overrides,
             #[cfg(feature = "stats")]
             validation_btran_count: self.validation_btran_count,
@@ -345,7 +347,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // already paid the from-scratch cost), discarding the Forrest–Goldfarb round-off the recurrence
         // has accumulated. The per-pivot divergence/periodic layers (1,2) live in the dual loop; this is
         // the refactorize layer. `last_dse_recompute_iter` is reset so the periodic floor counts from here.
-        if self.opts.dual_dse_smart_refresh && !self.dse_weight.is_empty() {
+        // #844 sustain: no exact recompute at refactorize — the sustained recurrence (with the
+        // sweep never skipped, see the dual loop) is trusted across rebuilds; the divergence
+        // trigger in the dual loop remains the only reset. `dse-sustain-844`.
+        if self.opts.dual_dse_smart_refresh
+            && !self.dse_sustain_active
+            && !self.dse_weight.is_empty()
+        {
             #[cfg(feature = "ftran-profile")]
             let rc_t0 = std::time::Instant::now();
             self.recompute_dse_weights();
@@ -682,6 +690,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.
                 let updated = self.basis_fact.update(row, col, &self.cols[q]);
+                self.ft_update_rejected = !updated; // #844 sustain reads this at the sweep decision
                 if !updated || self.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
@@ -845,6 +854,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    dse_refactor_sweeps: self.dse_refactor_sweeps,
                     positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,
@@ -886,6 +896,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    dse_refactor_sweeps: self.dse_refactor_sweeps,
                     positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.validation_btran_count,

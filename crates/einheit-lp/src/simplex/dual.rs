@@ -734,6 +734,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
+            // #844 sustain, case A: the drift guard just replaced the factor `τ` was formed under
+            // with a fresh factorization of the SAME basis `B`. `ρ` (rho_buf) is still `B`-valid
+            // pre-pivot, so re-form `τ = B⁻¹ρ` against the fresh factor — one FTRAN — and the
+            // rank-1 sweep below runs with trustworthy inputs instead of being skipped.
+            if self.dse_sustain_active && self.refactorizes != refac_before {
+                self.dse_form_tau();
+            }
             let leaving_var = self.basis[p];
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
@@ -768,7 +775,21 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             // (`τ` may be from a drifted factor) — only `w[p]` is set. No-op under Dantzig.
             if !self.dse_weight.is_empty() {
                 let refactorized = self.refactorizes != refac_before;
-                self.dse_update(p, &col, refactorized);
+                // #844 sustain: don't skip the sweep on benign rebuilds. A pre-pivot drift
+                // rebuild re-formed `τ` above (case A); a post-pivot *eta-budget* rebuild (case B)
+                // is representational — the factor that produced `col`/`τ` was healthy, so the
+                // pre-rebuild values remain the recurrence's correct inputs. A *rejected* FT
+                // update, however, is a numerical red flag on this very pivot (measured: sweeping
+                // across csched007-ON's rejection rebuilds injected garbage weights → a
+                // rebuild/recompute storm), so those keep the carry's skip. `dse-sustain-844`.
+                let skip_sweep =
+                    refactorized && (!self.dse_sustain_active || self.ft_update_rejected);
+                if refactorized && !skip_sweep {
+                    // Sustain change *a* fired: the sweep ran across a rebuild the carry skips —
+                    // the cert's non-vacuity observable for the sweep half of the lever.
+                    self.dse_refactor_sweeps += 1;
+                }
+                self.dse_update(p, &col, skip_sweep);
                 // #22 weight-rot guard. The refactorize layer (3) is handled in `refactorize_basis`; here
                 // we apply the per-pivot layers: the explicit fixed-interval probe
                 // (`dual_dse_recompute_interval`, the measurement seam) and/or the smart trigger
@@ -785,11 +806,16 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                             .opts
                             .dual_dse_divergence_max
                             .unwrap_or(DSE_DIVERGENCE_RATIO_MAX)
-                        || it.saturating_sub(self.last_dse_recompute_iter)
-                            >= self.dse_recompute_period());
-                if (interval_due || smart_due) && !refactorized {
-                    // Skip if a refactorize already fired this pivot — `refactorize_basis` (layer 3)
-                    // refreshed the weights exactly, so an immediate second recompute is wasted work.
+                        // #844 sustain: the periodic floor is off (with layer 3 gone,
+                        // `last_dse_recompute_iter` never advances — the floor would re-instate
+                        // the storm every ~250 pivots); divergence>9 is the only reset.
+                        || (!self.dse_sustain_active
+                            && it.saturating_sub(self.last_dse_recompute_iter)
+                                >= self.dse_recompute_period()));
+                // Skip if a refactorize already fired this pivot — under the carry, layer 3
+                // refreshed the weights exactly there, so a second recompute is wasted work.
+                // Under sustain layer 3 never runs, so the divergence net must fire regardless.
+                if (interval_due || smart_due) && (!refactorized || self.dse_sustain_active) {
                     #[cfg(feature = "ftran-profile")]
                     let rc_t0 = std::time::Instant::now();
                     self.recompute_dse_weights();

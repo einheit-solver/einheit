@@ -85,6 +85,20 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// what storms `greenbea`/`25fv47` (#339/#376). (`dse-weight-refresh`, the #25 trace.)
 const DSE_DIVERGENCE_RATIO_MAX: f64 = 9.0;
 
+/// **#844 sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
+/// removes is the exact recompute's `m` BTRANs per reset, so the prize scales with `m`: below a few
+/// hundred rows the whole carry recompute schedule costs ~nothing (csched007, `m = 347`: 31
+/// recomputes ≈ 10.8k tiny BTRANs) while the risk — path perturbation on a knife-edge degenerate
+/// bound-flip phase 1 (measured: csched007-ON phase-1 2637 → 6685 iters under sustain, the same
+/// lottery every DSE-adjacent lever loses there) — is size-independent. So a small-`m` solve arms
+/// pure risk for no prize; below this bar sustain leaves the solve byte-identical to the carry.
+/// Placed between the largest measured no-prize members (csched007 `m = 347` lottery-loss; neos17
+/// `m = 486` a STABLE +6.3% ABBA regression on a ~3k-BTRAN prize; scfxm2 `m = 542` a wash) and the
+/// smallest measured beneficiary (25fv47 `m = 738`, ABBA 0.823 ON) — margins 58 below / 138 above,
+/// not a knife-edge fit. Static and per-instance provable (the certification's zero-fire guarantee
+/// needs no runtime counterfactual). Re-examine on the longer tiers. `dse-sustain-844`.
+const DSE_SUSTAIN_MIN_ROWS: usize = 600;
+
 /// **#22 DSE weight-rot guard — periodic-reset floor** (a *rare* safety net, **not** the primary cadence).
 /// The divergence trigger ([`DSE_DIVERGENCE_RATIO_MAX`]) is the responsive layer; this periodic floor is
 /// only the backstop against slow, broad rot that never spikes any single candidate past the ratio.
@@ -327,6 +341,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_refactor_sweeps: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
@@ -937,6 +952,25 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// FTRAN can take the hyper-sparse path (its `.values` are dense-readable — `0` off the support —
     /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
     dse_tau: SparseVec,
+    /// **#844 sustain** — did the *most recent* basis-changing pivot's Forrest–Tomlin eta update get
+    /// **rejected** (`SparseLu::update` returned `false` — a numerically unstable spike/pivot), forcing
+    /// the from-scratch rebuild? Written unconditionally at the `apply_step` update site; read by the
+    /// sustain sweep decision: a rejected update is a numerical red flag on exactly the quantities the
+    /// rank-1 sweep would consume (`γ_new = w_p/α_p²` with an ugly pivot injects garbage weights), so
+    /// sustain keeps the carry's sweep-skip for those pivots and sweeps only across *representational*
+    /// (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots, which never reach the sweep.
+    ft_update_rejected: bool,
+    /// **#844 sustain — the armed decision:** [`Options::dual_dse_sustain`] AND `m ≥`
+    /// [`DSE_SUSTAIN_MIN_ROWS`] (the size-scaled economics gate — see the constant). Resolved once at
+    /// construction; every sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses
+    /// this, so a below-bar solve is byte-identical to the carry with the flag on.
+    dse_sustain_active: bool,
+    /// **#844 sustain — sweeps across rebuilds.** How many refactorized pivots ran the full rank-1
+    /// sweep where the carry would have skipped it (sustain change *a*; change *b* is the recompute
+    /// drop, observable on [`Solution::dse_recomputes`]). The cert's non-vacuity observable for the
+    /// sweep half of the lever: `0` under the carry and below the m-bar, ≈ the DSE-phase rebuild
+    /// count when sustain is armed. Surfaced on [`Solution::dse_refactor_sweeps`].
+    dse_refactor_sweeps: u64,
     /// True when a mid-solve `refactorize_basis` call returned `false` (the current basis columns
     /// are linearly dependent — the factorization cannot be rebuilt). Set in `refactorize_basis`,
     /// checked at the top of each simplex loop: a singular mid-solve refactorize is an unrecoverable
@@ -1122,6 +1156,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             hi,
             cols,
             status,
+            dse_sustain_active: opts.dual_dse_sustain && m >= DSE_SUSTAIN_MIN_ROWS,
             basis: (n..ntot).collect(), // start with the all-logical basis
             x: vec![0.0; ntot],
             basis_fact,
@@ -1156,6 +1191,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_refactor_sweeps: 0,
             last_dse_recompute_iter: 0,
             dse_max_divergence: 1.0,
             #[cfg(feature = "stats")]
@@ -1186,6 +1222,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 Vec::new()
             },
             dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
+            ft_update_rejected: false,
             positive_edge_compatible: if positive_edge_enabled {
                 vec![false; m]
             } else {

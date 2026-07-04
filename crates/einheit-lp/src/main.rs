@@ -120,6 +120,7 @@ fn main() -> ExitCode {
     let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
+    let mut dual_dse_sustain = defaults.dual_dse_sustain; // #844 trust-the-recurrence schedule
     // #682/#758 csched007 DSE-storm sweep seams (None ⇒ compiled const → byte-identical carry).
     let mut dual_dse_accept_ratio: Option<f64> = defaults.dual_dse_accept_ratio;
     let mut dual_dse_divergence_max: Option<f64> = defaults.dual_dse_divergence_max;
@@ -292,6 +293,7 @@ fn main() -> ExitCode {
             // #844 sizing seam: turn the smart guard OFF (weights left to the lazy CHUZR write-back)
             // to measure the recompute-on-refactorize BTRAN cost vs the storm it prevents.
             "--no-dse-smart-refresh" => dual_dse_smart_refresh = false,
+            "--dse-sustain" => dual_dse_sustain = true, // #844 trust-the-recurrence schedule
             // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
             "--dse-accept-ratio" => {
                 let Some(value) = args.next() else {
@@ -519,6 +521,7 @@ fn main() -> ExitCode {
         dual_pivot_growth,
         dual_dse_recompute_interval,
         dual_dse_smart_refresh,
+        dual_dse_sustain,
         dual_dse_accept_ratio,
         dual_dse_divergence_max,
         dual_dse_max_rechoose_per_m,
@@ -602,6 +605,7 @@ fn main() -> ExitCode {
                 other_refactorizes: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
+                dse_refactor_sweeps: 0,
                 positive_edge_overrides: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_count: 0,
@@ -707,6 +711,7 @@ fn main() -> ExitCode {
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
+        println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // #844 sustain sweeps across rebuilds
         // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.
         println!(
