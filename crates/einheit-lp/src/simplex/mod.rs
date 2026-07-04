@@ -885,6 +885,15 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// residual wall driver on this instance?". Printed to stderr at solve end.
     #[cfg(feature = "ftran-profile")]
     dse_recompute_nanos: u64,
+    /// **Per-recompute nanos DISTRIBUTION (feature `ftran-profile`).** Each individual
+    /// [`recompute_dse_weights`](Self::recompute_dse_weights) pass's wall, in call order — so a
+    /// per-call histogram (p50/p90/p99/max) can test whether the recompute cost is a FAT TAIL (a few
+    /// late recomputes, on rotted weights → denser ρ → costly `eᵢ` BTRANs, dominate) vs. uniform. The
+    /// #11 sustain lever removes the periodic/refactorize recomputes but keeps the divergence net, so
+    /// "which recomputes does it remove — the cheap ones or the tail?" decides the realized greenbea
+    /// prize. Printed to stderr at solve end alongside the sum.
+    #[cfg(feature = "ftran-profile")]
+    dse_recompute_samples: Vec<u64>,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1210,6 +1219,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             validation_btran_nanos: 0,
             #[cfg(feature = "ftran-profile")]
             dse_recompute_nanos: 0,
+            #[cfg(feature = "ftran-profile")]
+            dse_recompute_samples: Vec::new(),
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,

@@ -821,7 +821,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     self.recompute_dse_weights();
                     #[cfg(feature = "ftran-profile")]
                     {
-                        self.dse_recompute_nanos += rc_t0.elapsed().as_nanos() as u64;
+                        let dt = rc_t0.elapsed().as_nanos() as u64;
+                        self.dse_recompute_nanos += dt;
+                        self.dse_recompute_samples.push(dt);
                     }
                     self.dse_recomputes += 1;
                     self.last_dse_recompute_iter = it;

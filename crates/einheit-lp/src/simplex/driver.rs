@@ -359,7 +359,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             self.recompute_dse_weights();
             #[cfg(feature = "ftran-profile")]
             {
-                self.dse_recompute_nanos += rc_t0.elapsed().as_nanos() as u64;
+                let dt = rc_t0.elapsed().as_nanos() as u64;
+                self.dse_recompute_nanos += dt;
+                self.dse_recompute_samples.push(dt);
             }
             self.dse_recomputes += 1;
             self.last_dse_recompute_iter = self.iters;
@@ -825,6 +827,34 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             "ftran-profile: dse_recompute_nanos={}",
             self.dse_recompute_nanos
         );
+        // Per-recompute distribution: does the recompute cost hide a FAT TAIL (a few late/expensive
+        // recomputes dominate) — the #11-sustain "which recomputes does it drop" question.
+        #[cfg(feature = "ftran-profile")]
+        {
+            let mut s = self.dse_recompute_samples.clone();
+            s.sort_unstable();
+            let n = s.len();
+            let pct = |p: f64| -> u64 {
+                if n == 0 {
+                    0
+                } else {
+                    s[(((n as f64 - 1.0) * p).round() as usize).min(n - 1)]
+                }
+            };
+            eprintln!(
+                "ftran-profile: dse_recompute_count={n} per_call_ns min={} p50={} p90={} p99={} max={}",
+                s.first().copied().unwrap_or(0),
+                pct(0.50),
+                pct(0.90),
+                pct(0.99),
+                s.last().copied().unwrap_or(0),
+            );
+            // The full per-call sequence (call order), so the LATE-vs-early split is visible.
+            eprintln!(
+                "ftran-profile: dse_recompute_seq_ns={:?}",
+                self.dse_recompute_samples
+            );
+        }
         // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
         // dual + steepest (`dse_weight` is empty otherwise), and the final basis. Diagnostics only.
         let dse_weights = if self.dse_weight.is_empty() {
