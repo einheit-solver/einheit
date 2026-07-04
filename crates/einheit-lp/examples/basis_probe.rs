@@ -189,7 +189,9 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
     let mut out_dense = vec![0.0f64; m];
     let ftran_cols: Vec<usize> = (0..n.min(4096)).collect();
     let mut ci = 0usize;
-    let (dense_ftran_ns, _) = time_budget(budget, 2000, &mut checksum, || {
+    #[cfg(feature = "solve-fma-count")]
+    lu.reset_fma_count();
+    let (dense_ftran_ns, dense_ftran_calls) = time_budget(budget, 2000, &mut checksum, || {
         let q = ftran_cols[ci % ftran_cols.len()];
         ci += 1;
         for &(r, v) in &cols[q] {
@@ -201,10 +203,16 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
         }
         out_dense[0]
     });
+    #[cfg(not(feature = "solve-fma-count"))]
+    let _ = dense_ftran_calls;
+    #[cfg(feature = "solve-fma-count")]
+    let dense_ftran_fma = lu.fma_count() as f64 / dense_ftran_calls as f64;
 
     // --- dense BTRAN: RHS = eᵢ (dense unit), rotating over rows. ---
     let mut bi = 0usize;
-    let (dense_btran_ns, _) = time_budget(budget, 2000, &mut checksum, || {
+    #[cfg(feature = "solve-fma-count")]
+    lu.reset_fma_count();
+    let (dense_btran_ns, dense_btran_calls) = time_budget(budget, 2000, &mut checksum, || {
         let i = bi % m;
         bi += 1;
         rhs_dense[i] = 1.0;
@@ -212,12 +220,18 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
         rhs_dense[i] = 0.0;
         out_dense[0]
     });
+    #[cfg(not(feature = "solve-fma-count"))]
+    let _ = dense_btran_calls;
+    #[cfg(feature = "solve-fma-count")]
+    let dense_btran_fma = lu.fma_count() as f64 / dense_btran_calls as f64;
 
     // --- sparse FTRAN (Gilbert–Peierls): RHS = sparse structural column a_q. ---
     let mut sp_rhs = SparseVec::zeros(m);
     let mut sp_out = SparseVec::zeros(m);
     let mut ci2 = 0usize;
     let mut ftran_supp: u64 = 0;
+    #[cfg(feature = "solve-fma-count")]
+    lu.reset_fma_count();
     let (sparse_ftran_ns, ftran_calls) = time_budget(budget, 2000, &mut checksum, || {
         let q = ftran_cols[ci2 % ftran_cols.len()];
         ci2 += 1;
@@ -235,10 +249,14 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
         }
     });
     let ftran_avg_supp = ftran_supp as f64 / ftran_calls as f64;
+    #[cfg(feature = "solve-fma-count")]
+    let sparse_ftran_fma = lu.fma_count() as f64 / ftran_calls as f64;
 
     // --- sparse BTRAN (the per-pivot ρ solve): RHS = eᵢ (single unit), rotating over rows. ---
     let mut bi2 = 0usize;
     let mut btran_supp: u64 = 0;
+    #[cfg(feature = "solve-fma-count")]
+    lu.reset_fma_count();
     let (sparse_btran_ns, btran_calls) = time_budget(budget, 2000, &mut checksum, || {
         let i = bi2 % m;
         bi2 += 1;
@@ -254,11 +272,28 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
         }
     });
     let btran_avg_supp = btran_supp as f64 / btran_calls as f64;
+    #[cfg(feature = "solve-fma-count")]
+    let sparse_btran_fma = lu.fma_count() as f64 / btran_calls as f64;
 
     println!(
         "[{label}] dense_ftran_ns={dense_ftran_ns:.1} dense_btran_ns={dense_btran_ns:.1} \
          sparse_ftran_ns={sparse_ftran_ns:.1} sparse_btran_ns={sparse_btran_ns:.1} \
          ftran_avg_supp={ftran_avg_supp:.1} btran_avg_supp={btran_avg_supp:.1}"
+    );
+    // #830 FMA-gap: avg multiply-adds per solve, DENSE (our routing over all m steps) vs SPARSE
+    // (the hyper-sparse reachable minimum HiGHS's HVector achieves). dense/sparse ≫ 1 ⇒ we
+    // over-process structural zeros the reachability path skips (a routing/kernel-shape lever);
+    // dense/sparse ≈ 1 ⇒ the result is genuinely dense and the per-solve gap is per-FMA speed, not
+    // over-processing. Compare to `base_lu_nnz` (the whole-factor FMA ceiling a dense sweep pays).
+    #[cfg(feature = "solve-fma-count")]
+    println!(
+        "[{label}] fill_nnz_LU={fill} \
+         dense_ftran_fma={dense_ftran_fma:.1} sparse_ftran_fma={sparse_ftran_fma:.1} \
+         ftran_dense_over_sparse={:.2} \
+         dense_btran_fma={dense_btran_fma:.1} sparse_btran_fma={sparse_btran_fma:.1} \
+         btran_dense_over_sparse={:.2}",
+        dense_ftran_fma / sparse_ftran_fma.max(1.0),
+        dense_btran_fma / sparse_btran_fma.max(1.0),
     );
     // Emit the checksum so nothing above is dead code.
     eprintln!("[{label}] checksum={checksum:e}");

@@ -89,6 +89,8 @@ impl SparseLu {
             let yk = out[k];
             if yk != 0.0 {
                 let (ix, vx) = self.l_cols.row(k);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&step, &mult) in ix.iter().zip(vx) {
                     *solve_get_mut(out, step as usize) -= mult * yk;
                 }
@@ -120,6 +122,8 @@ impl SparseLu {
             let target = self.ft_etas.target[e] as usize;
             let mut acc = out[target];
             let (ix, vx) = self.ft_etas.mults.row(e);
+            #[cfg(feature = "solve-fma-count")]
+            self.bump_fma(ix.len());
             for (&src, &f) in ix.iter().zip(vx) {
                 acc -= f * out[src as usize];
             }
@@ -182,6 +186,8 @@ impl SparseLu {
             for k in (0..m).rev() {
                 let mut acc = out[k];
                 let (ix, vx) = self.u_rows.row(k);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
                 for (&step, &val) in ix.iter().zip(vx) {
                     acc -= val * solve_get(out, step as usize);
@@ -246,6 +252,8 @@ impl SparseLu {
                 // entries, contributing to s at later steps `step > k`.
                 // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
                 let (ix, vx) = self.u_rows.row(k);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&step, &val) in ix.iter().zip(vx) {
                     *solve_get_mut(out, step as usize) -= val * sk;
                 }
@@ -263,6 +271,8 @@ impl SparseLu {
             let yt = out[self.ft_etas.target[e] as usize];
             if yt != 0.0 {
                 let (ix, vx) = self.ft_etas.mults.row(e);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&src, &f) in ix.iter().zip(vx) {
                     out[src as usize] -= f * yt;
                 }
@@ -297,6 +307,8 @@ impl SparseLu {
         for k in (0..m).rev() {
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);
+            #[cfg(feature = "solve-fma-count")]
+            self.bump_fma(ix.len());
             for (&step, &mult) in ix.iter().zip(vx) {
                 acc -= mult * solve_get(out, step as usize);
             }
@@ -435,6 +447,8 @@ impl SparseLu {
             let yk = out[k];
             if yk != 0.0 {
                 let (ix, vx) = self.l_cols.row(k);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&step, &mult) in ix.iter().zip(vx) {
                     *solve_get_mut(out, step as usize) -= mult * yk;
                 }
@@ -484,6 +498,8 @@ impl SparseLu {
                     continue;
                 }
                 let mut acc = out[target];
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&src, &f) in ix.iter().zip(vx) {
                     acc -= f * out[src as usize];
                 }
@@ -518,6 +534,8 @@ impl SparseLu {
             let mut acc = out[k];
             // #626: `u_rows[k]` is off-diagonals only → branchless.
             let (ix, vx) = self.u_rows.row(k);
+            #[cfg(feature = "solve-fma-count")]
+            self.bump_fma(ix.len());
             for (&step, &val) in ix.iter().zip(vx) {
                 acc -= val * solve_get(out, step as usize);
             }
@@ -555,6 +573,8 @@ impl SparseLu {
             out[k] = sk;
             if sk != 0.0 {
                 let (ix, vx) = self.u_rows.row(k);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&step, &val) in ix.iter().zip(vx) {
                     *solve_get_mut(out, step as usize) -= val * sk;
                 }
@@ -588,6 +608,8 @@ impl SparseLu {
                     continue; // numerically zero — same skip as the dense path
                 }
                 let (ix, vx) = self.ft_etas.mults.row(e);
+                #[cfg(feature = "solve-fma-count")]
+                self.bump_fma(ix.len());
                 for (&src, &f) in ix.iter().zip(vx) {
                     let src = src as usize;
                     out[src] -= f * yt;
@@ -626,6 +648,8 @@ impl SparseLu {
             let k = reach.topo[idx];
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);
+            #[cfg(feature = "solve-fma-count")]
+            self.bump_fma(ix.len());
             for (&step, &mult) in ix.iter().zip(vx) {
                 acc -= mult * solve_get(out, step as usize);
             }

@@ -418,6 +418,15 @@ pub struct SparseLu {
     /// Same for `btran_sparse` (the Devex pivot-row BTRAN is the dominant consumer).
     sparse_btran_hits: std::cell::Cell<u64>,
 
+    /// **#830 FMA-count probe (feature `solve-fma-count`).** Running count of the multiply-adds the
+    /// triangular solves execute — bumped `+= row.len()` per outer step (exactly the inner
+    /// `acc -= val·x` operations). Reset/read around a single solve by `basis_probe` to compare the
+    /// DENSE sweep's FMAs against the hyper-sparse REACHABLE minimum: the #830 "6× more FMAs" question
+    /// (dense over-processing of structural zeros vs. per-FMA kernel speed). Compiles out of a default
+    /// release build.
+    #[cfg(feature = "solve-fma-count")]
+    fma_count: std::cell::Cell<u64>,
+
     // --- result-density estimators (#164, the comment's "Phase-2 refinement") ---
     /// EWMA of the FTRAN **result** density (`support / m`), updated after every `ftran_sparse`
     /// regardless of path. A long FT chain inflates the result support toward dense even for a
@@ -935,6 +944,8 @@ impl SparseLu {
             solve_support_buf: std::cell::RefCell::new(Vec::new()),
             sparse_ftran_hits: std::cell::Cell::new(0),
             sparse_btran_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "solve-fma-count")]
+            fma_count: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
             #[cfg(feature = "btran-profile")]
@@ -1025,6 +1036,29 @@ impl SparseLu {
     #[must_use]
     pub fn base_lu_nnz(&self) -> usize {
         self.l_cols.total_nnz() + self.u_rows.total_nnz()
+    }
+
+    /// **#830 FMA-count probe (feature `solve-fma-count`).** Read the running solve-FMA counter.
+    /// Measurement tooling for `basis_probe`; compiles out of a default release build.
+    #[cfg(feature = "solve-fma-count")]
+    #[must_use]
+    pub fn fma_count(&self) -> u64 {
+        self.fma_count.get()
+    }
+
+    /// **#830 FMA-count probe (feature `solve-fma-count`).** Zero the solve-FMA counter (call before a
+    /// solve, then read [`fma_count`](Self::fma_count) after to get that solve's FMA count).
+    #[cfg(feature = "solve-fma-count")]
+    pub fn reset_fma_count(&self) {
+        self.fma_count.set(0);
+    }
+
+    /// **#830 FMA-count probe.** Add `n` multiply-adds to the running counter (one per solve inner
+    /// `acc -= val·x`). Called once per outer step with the step's inner-loop length.
+    #[cfg(feature = "solve-fma-count")]
+    #[inline]
+    fn bump_fma(&self, n: usize) {
+        self.fma_count.set(self.fma_count.get() + n as u64);
     }
 
     /// #430 STEP-2 conditioning canary (debug-assertions only). Recomputes the dense `O(m)` BTRAN of
