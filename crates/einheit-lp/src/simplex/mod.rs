@@ -861,6 +861,15 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// whether either is a hyper-sparse-routable vs genuinely-dense cost). Printed at solve end.
     #[cfg(feature = "ftran-profile")]
     validation_btran_nanos: u64,
+    /// **DSE m-BTRAN recompute wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    /// the exact whole-vector [`recompute_dse_weights`](Self::recompute_dse_weights) pass across the
+    /// solve — summed over BOTH trigger sites (the smart/interval trigger in `dual_phase2` and the
+    /// refactorize-tied recompute in `refactorize_basis`). This is the #860 count-storm's DIRECT wall
+    /// size: samply self-time scatters the m near-empty BTRANs into `reach`/`sort`/scatter buckets and
+    /// under-attributes them, so a per-call timer is the only honest sizing of "is the recompute the
+    /// residual wall driver on this instance?". Printed to stderr at solve end.
+    #[cfg(feature = "ftran-profile")]
+    dse_recompute_nanos: u64,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1163,6 +1172,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             tau_ftran_nanos: 0,
             #[cfg(feature = "ftran-profile")]
             validation_btran_nanos: 0,
+            #[cfg(feature = "ftran-profile")]
+            dse_recompute_nanos: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,

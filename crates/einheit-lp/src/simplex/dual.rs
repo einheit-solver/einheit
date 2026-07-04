@@ -790,7 +790,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 if (interval_due || smart_due) && !refactorized {
                     // Skip if a refactorize already fired this pivot — `refactorize_basis` (layer 3)
                     // refreshed the weights exactly, so an immediate second recompute is wasted work.
+                    #[cfg(feature = "ftran-profile")]
+                    let rc_t0 = std::time::Instant::now();
                     self.recompute_dse_weights();
+                    #[cfg(feature = "ftran-profile")]
+                    {
+                        self.dse_recompute_nanos += rc_t0.elapsed().as_nanos() as u64;
+                    }
                     self.dse_recomputes += 1;
                     self.last_dse_recompute_iter = it;
                 }

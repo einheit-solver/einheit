@@ -346,7 +346,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // has accumulated. The per-pivot divergence/periodic layers (1,2) live in the dual loop; this is
         // the refactorize layer. `last_dse_recompute_iter` is reset so the periodic floor counts from here.
         if self.opts.dual_dse_smart_refresh && !self.dse_weight.is_empty() {
+            #[cfg(feature = "ftran-profile")]
+            let rc_t0 = std::time::Instant::now();
             self.recompute_dse_weights();
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.dse_recompute_nanos += rc_t0.elapsed().as_nanos() as u64;
+            }
             self.dse_recomputes += 1;
             self.last_dse_recompute_iter = self.iters;
         }
@@ -804,6 +810,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         eprintln!(
             "ftran-profile: validation_btran_nanos={}",
             self.validation_btran_nanos
+        );
+        #[cfg(feature = "ftran-profile")]
+        eprintln!(
+            "ftran-profile: dse_recompute_nanos={}",
+            self.dse_recompute_nanos
         );
         // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
         // dual + steepest (`dse_weight` is empty otherwise), and the final basis. Diagnostics only.
