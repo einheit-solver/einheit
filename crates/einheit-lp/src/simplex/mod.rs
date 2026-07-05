@@ -894,6 +894,30 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// prize. Printed to stderr at solve end alongside the sum.
     #[cfg(feature = "ftran-profile")]
     dse_recompute_samples: Vec<u64>,
+    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`, #15/#581).**
+    /// Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
+    /// ([`ftran_col`](Self::ftran_col), timed at the dual phase-2 spine call site). This is the genuine
+    /// per-pivot solve the [[greenbea-on-wall-decomposition]] samply attributed ~13% of greenbea's ON
+    /// wall to — direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
+    /// HiGHS's `kSimplexNlaFtran` clock to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    entering_ftran_nanos: u64,
+    /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    entering_ftran_calls: u64,
+    /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature `ftran-profile`,
+    /// #15/#581).** Total nanoseconds spent in the from-scratch LU factorization
+    /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
+    /// [[greenbea-on-wall-decomposition]] samply attributed ~21% of greenbea's ON wall to this fresh,
+    /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
+    /// [`refactorizes`]) to compare to HiGHS's `INVERT` clock. Printed at solve end with the sum and the
+    /// per-rebuild distribution ([`factorize_samples`]).
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    factorize_nanos: u64,
+    /// Per-rebuild factorize nanos in call order (feature `ftran-profile`) — the distribution behind the
+    /// sum, to expose a fat tail (a late expensive rebuild vs uniform per-rebuild cost).
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    factorize_samples: Vec<u64>,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
@@ -1221,6 +1245,14 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             dse_recompute_nanos: 0,
             #[cfg(feature = "ftran-profile")]
             dse_recompute_samples: Vec::new(),
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            entering_ftran_nanos: 0,
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            entering_ftran_calls: 0,
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            factorize_nanos: 0,
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            factorize_samples: Vec::new(),
             bound_flips: 0,
             bound_flip_steps: 0,
             farkas_seed: None,

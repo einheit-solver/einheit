@@ -306,7 +306,18 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             cols: &self.cols,
             basis: &self.basis,
         };
+        #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+        let fac_t0 = std::time::Instant::now();
         let ok = self.basis_fact.refactorize(&view);
+        #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+        {
+            // LANE-2 (#15/#581): direct per-rebuild wall of the from-scratch LU factorize. samply
+            // under-attributes it (scatter across build kernels); this is the only honest per-rebuild
+            // sizing. Records every trigger (startup, residual, eta-budget, singular) — the true total.
+            let dt = fac_t0.elapsed().as_nanos() as u64;
+            self.factorize_nanos += dt;
+            self.factorize_samples.push(dt);
+        }
         if !ok {
             // Mid-solve singular basis (#210): a rank-deficient basis the LU cannot factor. The
             // **#322 exact-retry** lives *inside* `refactorize` (a capped-Markowitz false singular
@@ -853,6 +864,48 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             eprintln!(
                 "ftran-profile: dse_recompute_seq_ns={:?}",
                 self.dse_recompute_samples
+            );
+        }
+        // LANE-2 (#15/#581): entering-column FTRAN wall + per-op cost (÷ calls). The ~13%-of-wall
+        // genuine per-pivot solve — direct-timed so it can be compared per-op to HiGHS `kSimplexNlaFtran`.
+        #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+        {
+            let calls = self.entering_ftran_calls;
+            let per_op = self.entering_ftran_nanos.checked_div(calls).unwrap_or(0);
+            eprintln!(
+                "ftran-profile: entering_ftran_nanos={} calls={calls} per_op_ns={per_op}",
+                self.entering_ftran_nanos
+            );
+        }
+        // LANE-2 (#15/#581): from-scratch LU factorize wall + per-rebuild cost + distribution. The
+        // ~21%-of-wall fresh bucket — direct-timed so the per-rebuild cost can be compared to HiGHS
+        // `INVERT`. `factorize_samples.len()` is the true rebuild count (== `refactorizes`).
+        #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+        {
+            let mut s = self.factorize_samples.clone();
+            s.sort_unstable();
+            let n = s.len();
+            let pct = |p: f64| -> u64 {
+                if n == 0 {
+                    0
+                } else {
+                    s[(((n as f64 - 1.0) * p).round() as usize).min(n - 1)]
+                }
+            };
+            let per_rebuild = self.factorize_nanos.checked_div(n as u64).unwrap_or(0);
+            eprintln!(
+                "ftran-profile: factorize_nanos={} rebuilds={n} per_rebuild_ns={per_rebuild} \
+                 min={} p50={} p90={} p99={} max={}",
+                self.factorize_nanos,
+                s.first().copied().unwrap_or(0),
+                pct(0.50),
+                pct(0.90),
+                pct(0.99),
+                s.last().copied().unwrap_or(0),
+            );
+            eprintln!(
+                "ftran-profile: factorize_seq_ns={:?}",
+                self.factorize_samples
             );
         }
         // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under

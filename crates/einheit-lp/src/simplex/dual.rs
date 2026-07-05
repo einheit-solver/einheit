@@ -729,7 +729,17 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             // refactorize count first: if the FTRAN guard (or the post-pivot eta-budget rebuild) rebuilds
             // the basis, `τ`/ρ become images under the *old* B and must not feed the cheap DSE update.
             let refac_before = self.refactorizes;
+            // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
+            // solve the greenbea ON decomposition put at ~13% of wall. Sized here to compare per-op vs
+            // HiGHS's `kSimplexNlaFtran` clock.
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            let ent_t0 = std::time::Instant::now();
             let col = self.ftran_col(q);
+            #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+            {
+                self.entering_ftran_nanos += ent_t0.elapsed().as_nanos() as u64;
+                self.entering_ftran_calls += 1;
+            }
             let col = self.refactorize_if_drifted(q, col);
             if self.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
