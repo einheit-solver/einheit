@@ -57,7 +57,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // largest-pivot candidate within the relative band `τ·(1+t_min)` that clears the stable-pivot
         // floor `min(0.1·maxα, 1)`. Falls through to the exact single-pass test when no such candidate
         // beats the plain minimum (so it never *weakens* the pick).
-        if let Some(tau) = self.opts.dual_pivot_growth
+        if let Some(tau) = self.opts.dual.ratio.pivot_growth
             && !bland
             && let Some(q) = self.dual_choose_entering_large_alpha(s, alpha, d, tau)
         {
@@ -186,7 +186,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     }
 
     /// **#140 bound-flipping ratio test (BFRT) — the dual long step.** The drop-in replacement for
-    /// [`dual_ratio_test`](Self::dual_ratio_test) when [`Options::bound_flip_ratio`] is on. Same inputs;
+    /// [`dual_ratio_test`](Self::dual_ratio_test) when [`DualRatioConfig::bound_flip`] is on. Same inputs;
     /// returns the entering `(q, dir, t)` **plus a flip set** `(j, new_side)` of *boxed* nonbasics to
     /// move to their opposite bound. On a non-boxed instance the flip set is always empty and the
     /// returned entering variable is **identical** to the standard test (BFRT degrades to it exactly),

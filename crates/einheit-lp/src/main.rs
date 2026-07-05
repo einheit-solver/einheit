@@ -113,20 +113,22 @@ fn main() -> ExitCode {
     let mut edge_weight = defaults.edge_weight;
     let mut dual_phase1 = defaults.dual_phase1;
     let mut phase1_strategy = defaults.phase1_strategy;
-    let mut dual_perturb = defaults.dual_perturb;
-    let mut bound_flip_ratio = defaults.bound_flip_ratio;
+    // Pluggability Phase 1 (#848): the dual levers now default off the nested strategy configs (the
+    // CLI reads the carry value from `defaults.dual.<strategy>.<field>`, then a flag may override it).
+    let mut dual_perturb = defaults.dual.perturb;
+    let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
-    let mut dual_pivot_growth: Option<f64> = defaults.dual_pivot_growth; // #359 largeAlpha Harris band
-    let mut dual_dse_recompute_interval: Option<u64> = defaults.dual_dse_recompute_interval; // #22 probe
-    let mut dual_dse_smart_refresh = defaults.dual_dse_smart_refresh; // #22 productized smart trigger
-    let mut dual_dse_sustain = defaults.dual_dse_sustain; // #844 trust-the-recurrence schedule
+    let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
+    let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // #22 probe
+    let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // #22 productized smart trigger
+    let mut dual_dse_sustain = defaults.dual.dse.sustain; // #844 trust-the-recurrence schedule
     // #682/#758 csched007 DSE-storm sweep seams (None ⇒ compiled const → byte-identical carry).
-    let mut dual_dse_accept_ratio: Option<f64> = defaults.dual_dse_accept_ratio;
-    let mut dual_dse_divergence_max: Option<f64> = defaults.dual_dse_divergence_max;
-    let mut dual_dse_max_rechoose_per_m: Option<u32> = defaults.dual_dse_max_rechoose_per_m;
-    let mut dual_positive_edge = defaults.dual_positive_edge; // #513 positive-edge degeneracy filter (default-off)
-    let mut dual_positive_edge_psi = defaults.dual_positive_edge_psi; // #513 PE band factor (None ⇒ armed default)
+    let mut dual_dse_accept_ratio: Option<f64> = defaults.dual.dse.accept_ratio;
+    let mut dual_dse_divergence_max: Option<f64> = defaults.dual.dse.divergence_max;
+    let mut dual_dse_max_rechoose_per_m: Option<u32> = defaults.dual.dse.max_rechoose_per_m;
+    let mut dual_positive_edge = defaults.dual.positive_edge.enabled; // #513 positive-edge degeneracy filter (default-off)
+    let mut dual_positive_edge_psi = defaults.dual.positive_edge.psi; // #513 PE band factor (None ⇒ armed default)
     // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
     // routes each solve sparse-vs-dense by a per-call cost estimate instead of the fixed
     // `K_HYPER_BTRAN` density threshold. NOT bit-identical — re-routing changes the FP
@@ -516,18 +518,29 @@ fn main() -> ExitCode {
         edge_weight,
         dual_phase1,
         phase1_strategy,
-        dual_perturb,
-        bound_flip_ratio,
+        // Pluggability Phase 1 (#848): the dual tuning levers nest into the dual driver's strategy
+        // configs. The CLI is the runtime facade — it parses the flags into local vars, then composes
+        // them into the typed config here (§4.1 of the pluggability plan).
+        dual: simplex::DualConfig {
+            dse: simplex::DseConfig {
+                recompute_interval: dual_dse_recompute_interval,
+                smart_refresh: dual_dse_smart_refresh,
+                sustain: dual_dse_sustain,
+                accept_ratio: dual_dse_accept_ratio,
+                divergence_max: dual_dse_divergence_max,
+                max_rechoose_per_m: dual_dse_max_rechoose_per_m,
+            },
+            ratio: simplex::DualRatioConfig {
+                bound_flip: bound_flip_ratio,
+                pivot_growth: dual_pivot_growth,
+            },
+            positive_edge: simplex::PositiveEdgeConfig {
+                enabled: dual_positive_edge,
+                psi: dual_positive_edge_psi,
+            },
+            perturb: dual_perturb,
+        },
         u_back_colscatter,
-        dual_pivot_growth,
-        dual_dse_recompute_interval,
-        dual_dse_smart_refresh,
-        dual_dse_sustain,
-        dual_dse_accept_ratio,
-        dual_dse_divergence_max,
-        dual_dse_max_rechoose_per_m,
-        dual_positive_edge,
-        dual_positive_edge_psi,
         scale,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),

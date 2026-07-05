@@ -105,7 +105,7 @@ fn carry_default_is_the_dual_dse_arm() {
          spine",
     );
     assert!(
-        d.dual_dse_smart_refresh,
+        d.dual.dse.smart_refresh,
         "the #16 carry must keep the #22 DSE weight-rot guard ON by default (also pinned by \
          `dse_weight_rot_gate::rot_smart_refresh_is_on_by_default` — pinned here too so the whole carry \
          identity lives in one stamp)",
@@ -114,7 +114,7 @@ fn carry_default_is_the_dual_dse_arm() {
     // wall win). A silent un-arming (revert to false) must fail the carry-identity stamp here — same
     // drift-trap discipline that motivated CARRY-1.
     assert!(
-        d.dual_positive_edge,
+        d.dual.positive_edge.enabled,
         "the carry must keep #513 dual positive-edge ON by default since the #562 promotion — a revert \
          to false silently drops a verified wall win from the shipped solve (default-flip-drift-trap-16)",
     );
@@ -124,7 +124,7 @@ fn carry_default_is_the_dual_dse_arm() {
     // not a prerequisite; if it ever pins a different band, that psi-bump PR updates the default AND this
     // stamp together. Pinning `Some(0.5)` means a silent psi drift off the verified default also fails.
     assert_eq!(
-        d.dual_positive_edge_psi,
+        d.dual.positive_edge.psi,
         Some(0.5),
         "the carry's #513 positive-edge psi must stay at the verified Some(0.5) (CLP's value, the band the \
          0.855× broad-9 win was measured at) — a drift here silently changes the carry's pricing \
@@ -136,7 +136,7 @@ fn carry_default_is_the_dual_dse_arm() {
     // instances). A silent un-arming (revert to false) must fail the carry-identity stamp here, the same
     // drift-trap discipline as the PE assertion above.
     assert!(
-        d.bound_flip_ratio,
+        d.dual.ratio.bound_flip,
         "the carry must keep #140 BFRT (bound-flip long-step ratio test) ON by default since the #582 \
          promotion — a revert to false silently drops a verified ~5.9% wall win from the shipped solve \
          (default-flip-drift-trap-16)",

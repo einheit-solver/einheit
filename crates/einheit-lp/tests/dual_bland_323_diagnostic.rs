@@ -36,7 +36,9 @@ mod common;
 
 use common::fixture;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    DebugSeams, Driver, DualConfig, DualRatioConfig, Options, PresolveMode, solve,
+};
 use einheit_lp::solution::Status;
 
 /// **#323 diagnostic.** Force dual Bland early (`dual_bland_iters = Some(2)`) on 25fv47 — a large,
@@ -67,7 +69,13 @@ fn dual_bland_forced_on_25fv47_terminates_at_optimum() {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: false,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: false,
+                    ..DualRatioConfig::default()
+                },
+                ..DualConfig::default()
+            },
             ..Options::default()
         },
     );
@@ -80,8 +88,17 @@ fn dual_bland_forced_on_25fv47_terminates_at_optimum() {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: false,
-            dual_bland_iters: Some(2),
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: false,
+                    ..DualRatioConfig::default()
+                },
+                ..DualConfig::default()
+            },
+            debug: DebugSeams {
+                dual_bland_iters: Some(2),
+                ..DebugSeams::default()
+            },
             max_iters: 400_000,
             ..Options::default()
         },

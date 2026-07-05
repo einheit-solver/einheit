@@ -143,7 +143,7 @@ pub struct Solution {
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
     /// **#22 DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
-    /// BTRANs), under the smart trigger ([`crate::simplex::Options::dual_dse_smart_refresh`]) or the
+    /// BTRANs), under the smart trigger ([`crate::simplex::DseConfig::smart_refresh`]) or the
     /// fixed-interval probe. Pairs with [`dse_rechooses`](Self::dse_rechooses): the guard trades a few
     /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
     /// Diagnostics only.
@@ -156,7 +156,7 @@ pub struct Solution {
     /// **#513 dual positive-edge — override (non-vacuity) counter.** How many committed dual pivots the
     /// positive-edge compatibility filter actually **overrode** the base (DSE) leaving choice — preferred
     /// a *compatible* (non-degenerate-step) row over the plain `Δ²/wᵢ` max. `0` unless
-    /// [`crate::simplex::Options::dual_positive_edge`] is armed with an effective band factor `psi < 1`
+    /// [`crate::simplex::PositiveEdgeConfig::enabled`] is armed with an effective band factor `psi < 1`
     /// (the lever firing); the #513 same-optimum gate's **non-vacuity arm** asserts this is `> 0` on a
     /// degenerate instance so the oracle gate cannot pass by the filter being a silent no-op. Diagnostics
     /// only — it never changes the optimum, only which equally-valid leaving row CHUZR picks.
@@ -204,7 +204,7 @@ pub struct Solution {
     /// there. Diagnostics only — it never changes the optimum, only whether the loop escapes the cycle.
     pub dual_cycle_breaks: u64,
     /// **#140 BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
-    /// bound during the long-step ratio test). `0` when [`crate::simplex::Options::bound_flip_ratio`] is
+    /// bound during the long-step ratio test). `0` when [`crate::simplex::DualRatioConfig::bound_flip`] is
     /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)
     /// it gives the flips-per-long-step mechanism signal for the boxed-LP iteration win. Diagnostics only.
     pub bound_flips: u64,

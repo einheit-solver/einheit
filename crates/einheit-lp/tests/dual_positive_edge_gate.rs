@@ -60,7 +60,9 @@ use common::{
 };
 use einheit_lp::model::Lp;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    Driver, DualConfig, EdgeWeightMode, Options, PositiveEdgeConfig, PresolveMode, solve,
+};
 use einheit_lp::solution::{Solution, Status};
 
 // NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
@@ -84,8 +86,13 @@ fn carry_positive_edge_armed(lp: &Lp, psi: f64) -> Solution {
     solve(
         lp,
         &Options {
-            dual_positive_edge: true,
-            dual_positive_edge_psi: Some(psi),
+            dual: DualConfig {
+                positive_edge: PositiveEdgeConfig {
+                    enabled: true,
+                    psi: Some(psi),
+                },
+                ..DualConfig::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         },
@@ -105,7 +112,13 @@ fn carry_positive_edge_off(lp: &Lp) -> Solution {
     solve(
         lp,
         &Options {
-            dual_positive_edge: false,
+            dual: DualConfig {
+                positive_edge: PositiveEdgeConfig {
+                    enabled: false,
+                    ..PositiveEdgeConfig::default()
+                },
+                ..DualConfig::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         },
@@ -181,7 +194,7 @@ fn positive_edge_reaches_same_optimum_fast() {
 #[test]
 fn positive_edge_is_on_by_default() {
     assert!(
-        Options::default().dual_positive_edge,
+        Options::default().dual.positive_edge.enabled,
         "#513 dual positive-edge is the COMPILED CARRY since the #562 promotion (verified 0.855× broad-9 \
          wall win, #561) — it must be ON by default; a silent un-arming (revert to false) must fail here"
     );

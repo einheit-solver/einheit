@@ -5,6 +5,16 @@
 //! These are the public API surface a caller composes a solve from (ADR 0002 — every strategy is
 //! selected here, not hard-wired). The driver loop itself lives in the sibling modules of
 //! [`super`]; this module is pure configuration with no solve logic.
+//!
+//! **Pluggability Phase 1 (#848).** The dual carry's tuning levers used to be ~14 flat fields on the
+//! [`Options`] bag (the "ad-hoc flag pile" ADR 0002/0007 diagnosed). Phase 1 of the pluggability
+//! migration ([[2026-07-01-solver-pluggability-architecture-audit]]) relocates each lever into the
+//! `Config` of the strategy that owns it — the dual steepest-edge pricer ([`DseConfig`]), the dual
+//! ratio test ([`DualRatioConfig`]), the positive-edge decorator ([`PositiveEdgeConfig`]) — all
+//! aggregated under [`DualConfig`] on [`Options::dual`]; the test-only budgets move to [`DebugSeams`]
+//! ([`Options::debug`]). This is **pure data relocation**: dispatch is still the runtime selectors on
+//! [`Options`] (typing the seams into `DualSimplex<…>` is Phase 2+), and every config's `Default` is
+//! the shipped carry arm, so `Options::default()` stays byte-identical to the pre-Phase-1 carry.
 
 // The rustdoc intra-doc links in this module's doc comments (`[`SparseLu`]`, `[`Devex`]`,
 // `[`Standard`]`, `[`DefaultPresolve`]`, the `solve*` entry points) resolve against the parent
@@ -168,8 +178,197 @@ pub enum PresolveMode {
     Auto,
 }
 
+/// Weight-maintenance tuning for the **dual steepest-edge** pricer (the DSE half of the dual carry) —
+/// the #22/#396/#758/#844 knobs. Pluggability Phase 1 (#848): these were the flat `dual_dse_*` fields
+/// on the [`Options`] bag; they now live on the pricer's own config, reached via [`DualConfig::dse`].
+/// Read **only** by the [`Driver::Dual`] + [`EdgeWeightMode::DualSteepestEdge`] path (ignored under
+/// Dantzig and the primal driver). [`Default`] is the shipped carry arm.
+#[derive(Debug, Clone)]
+pub struct DseConfig {
+    /// **#22 DSE weight-rot guard — measurement seam (provisional).** When `Some(n)`, the DSE loop does
+    /// an **exact whole-vector recompute** of the reference edge weights (`recompute_dse_weights`)
+    /// every `n` accepted pivots, discarding the round-off the Forrest–Goldfarb recurrence accumulates.
+    /// **Default `None`** (off — the lazy per-row CHUZR write-back is the only drift control). A
+    /// measure-first probe superseded by the divergence-triggered [`smart_refresh`](Self::smart_refresh);
+    /// not bit-identical when set (a recompute changes the pivot sequence).
+    pub recompute_interval: Option<u64>,
+    /// **#22 DSE weight-rot guard — the productized smart trigger.** When `true`, the DSE loop does an
+    /// **exact whole-vector recompute** of the reference edge weights on HiGHS's 3-layer schedule
+    /// (divergence-ratio > `DSE_DIVERGENCE_RATIO_MAX`, a rare periodic floor, and once per from-scratch
+    /// refactorize) instead of the fixed [`recompute_interval`](Self::recompute_interval) cadence. Fires
+    /// mostly on real rot, so a no-storm instance pays little. **Armed in the carry** (`true` —
+    /// promoted to the compiled default 2026-06-19 alongside the dual+DSE driver, #16); bit-identical
+    /// to the pre-#396 lazy write-back only when `false`. `dse-weight-refresh` (#25).
+    pub smart_refresh: bool,
+    /// **#844 sustain — trust the Forrest–Goldfarb recurrence across refactorizes** (the HiGHS
+    /// schedule: exact weights at init only, the rank-1 sweep every pivot, no exact recompute
+    /// mid-solve). When `true` (and `m ≥ DSE_SUSTAIN_MIN_ROWS`), the [`smart_refresh`](Self::smart_refresh)
+    /// schedule is reshaped: the layer-3 refactorize-tied recompute and the periodic floor are
+    /// **disabled** (only the divergence > 9 trigger remains as the safety net) and the sweep is
+    /// **never skipped** on a refactorized pivot. Write-back-on-select and the accept-reject bar are
+    /// untouched — pricing quality stays per-selection exact, so rot can cost re-choices, never
+    /// iteration quality. **Armed in the carry** (`true` — promoted to the compiled default 2026-07-05,
+    /// #899, on the verified Sprint ABBA v2 ON 0.9202; the `m ≥ DSE_SUSTAIN_MIN_ROWS` gate keeps
+    /// smaller solves on the unreshaped #22/#396 schedule). Not bit-identical vs `false` (weight FP
+    /// drift can flip tie-adjacent pivots — Category-B, same-optimum gated). `dse-sustain-844`.
+    pub sustain: bool,
+    /// **#682/#758 DSE-constant sweep seam (csched007 storm de-risker).** Override the DSE CHUZR
+    /// accept-threshold `DSE_ACCEPT_RATIO` (`0.25`): a cheap edge weight is accepted iff
+    /// `cheap ≥ ratio · exact`, else the row is re-chosen. **Default `None`** (use the compiled const →
+    /// byte-identical carry). Opt-in measurement seam for the #758 storm sweep; not bit-identical when
+    /// set (changes the pivot path).
+    pub accept_ratio: Option<f64>,
+    /// **#682/#758 DSE-constant sweep seam.** Override the divergence recompute trigger
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`9.0`): the [`smart_refresh`](Self::smart_refresh) guard fires an
+    /// exact whole-vector weight recompute when the worst per-CHUZR cheap/exact ratio exceeds this.
+    /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
+    pub divergence_max: Option<f64>,
+    /// **#682/#758 DSE-constant sweep seam.** Override the CHUZR re-choice safety-cap multiple
+    /// `DSE_MAX_RECHOOSE_PER_M` (`2`, i.e. cap = `2·m`) — a paranoia backstop that should not bind.
+    /// Lowering truncates the correction (accepts a still-rotted row → measured iteration blow-ups).
+    /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
+    pub max_rechoose_per_m: Option<u32>,
+}
+
+impl Default for DseConfig {
+    fn default() -> Self {
+        // The carry: `smart_refresh` + `sustain` armed (#396/#844); every sweep seam `None` ⇒ the
+        // compiled const, so production tuning stays compile-time and byte-identical.
+        Self {
+            recompute_interval: None,
+            smart_refresh: true,
+            sustain: true,
+            accept_ratio: None,
+            divergence_max: None,
+            max_rechoose_per_m: None,
+        }
+    }
+}
+
+/// The **dual ratio-test** (leaving-step) config — the #140 bound-flipping long-step (BFRT) and the
+/// #359 largeAlpha pivot-growth band. Pluggability Phase 1 (#848): was `bound_flip_ratio` +
+/// `dual_pivot_growth` on the [`Options`] bag; reached via [`DualConfig::ratio`]. Read only by the
+/// [`Driver::Dual`] loop (ignored by the primal driver). [`Default`] is the shipped carry arm.
+#[derive(Debug, Clone)]
+pub struct DualRatioConfig {
+    /// **#140 bound-flipping ratio test (BFRT).** When `true`, the phase-2 ratio test takes the **long
+    /// step**: instead of stopping at the first breakpoint it extends the dual step *through* the
+    /// breakpoints of **boxed** nonbasic variables, flipping each to its opposite bound, until the
+    /// accumulated primal motion covers the leaving variable's full bound-to-bound delta — far fewer
+    /// pivots on boxed LPs; inert on 0 %-boxed instances (`degen3`/`25fv47`). Result value (not vertex)
+    /// matches the standard smallest-ratio test. **Armed in the carry** (`true`, #582 promotion —
+    /// ~5.9% broad-9 wall win); shares the `flipBound` primitive with [`DualPhase1::BoundFlip`].
+    pub bound_flip: bool,
+    /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
+    /// default) keeps the exact smallest-ratio test. When `Some(τ)`, the ratio test runs HiGHS's
+    /// **largeAlpha** two-pass: admit every breakpoint within a relative Harris band `τ·(1 + t_min)` of
+    /// the minimum, then enter the one with the **largest pivot** among those (if it clears HiGHS's
+    /// stable-pivot floor). Fewer, more stable pivots on degenerate rows. **Default `None`** (opt-in,
+    /// ADR 0002). Disabled under Bland and under BFRT. HiGHS `dual_simplex_pivot_growth_tolerance`.
+    pub pivot_growth: Option<f64>,
+}
+
+impl Default for DualRatioConfig {
+    fn default() -> Self {
+        // The carry: BFRT armed (#582); the largeAlpha band off (exact smallest-ratio test).
+        Self {
+            bound_flip: true,
+            pivot_growth: None,
+        }
+    }
+}
+
+/// The **dual positive-edge** pricing decorator config (#513 — Omer/Towhidi/Soumis 2015). It overlays
+/// a *degeneracy compatibility filter* on the base (DSE) leaving-row merit: among the infeasible
+/// candidate rows the base pricer scores within a band of the best, prefer one whose pivot is
+/// **non-degenerate** (positive-length step). Pluggability Phase 1 (#848): was `dual_positive_edge` +
+/// `dual_positive_edge_psi` on the [`Options`] bag; reached via [`DualConfig::positive_edge`]. Read
+/// only by the [`Driver::Dual`] loop. [`Default`] is the shipped (armed) carry arm.
+#[derive(Debug, Clone)]
+pub struct PositiveEdgeConfig {
+    /// **#513 dual positive-edge — ARMED in the carry (default-on, verified 0.855× broad-9 wall win,
+    /// lead-authorized 2026-06-19).** When `true`, the dual leaving-row selection (`dual_choose_leaving`,
+    /// CHUZR) overlays the degeneracy compatibility filter on the base DSE merit (the compatibility
+    /// partition is rebuilt on a cadence, so its FTRAN amortizes; it does **not** replace the DSE
+    /// ranking, only breaks its near-ties toward a productive step). Non-bit-identical → oracle-gated;
+    /// set `false` to recover the pre-#513 #16 carry. Ignored under the primal driver.
+    pub enabled: bool,
+    /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (CLP's "bidimensional factor"). A
+    /// compatible row is preferred whenever its merit clears `psi · best_incompatible` — a *gated
+    /// preference*, not a tie-break: smaller `psi` is more aggressive, and `psi ≥ 1` disables the
+    /// preference (pure DSE — the bit-identical-to-off control the oracle gate relies on). `None` (the
+    /// default) uses the armed default `POSITIVE_EDGE_DEFAULT_PSI` (`0.5`, CLP's value), so
+    /// [`enabled`](Self::enabled)`: true` alone steers. Ignored unless [`enabled`](Self::enabled) is
+    /// `true` and the dual+DSE driver is active.
+    pub psi: Option<f64>,
+}
+
+impl Default for PositiveEdgeConfig {
+    fn default() -> Self {
+        // The carry: PE armed at the verified band `Some(0.5)` (#513/#561) — the exact value the
+        // carry-identity guard (#558) asserts.
+        Self {
+            enabled: true,
+            psi: Some(0.5),
+        }
+    }
+}
+
+/// The **dual driver**'s strategy config — the tuning the [`Driver::Dual`] loop reads, nested by owner
+/// (pluggability Phase 1, #848). It aggregates the dual steepest-edge pricer's [`DseConfig`], the dual
+/// ratio test's [`DualRatioConfig`], the positive-edge decorator's [`PositiveEdgeConfig`], and the
+/// phase-2 cost-perturbation policy. Reached via [`Options::dual`]. Phase 2+ lifts this onto the typed
+/// `DualSimplex<P, H, R, …>` backend; for now it is the runtime facade's data home. [`Default`] is the
+/// shipped carry arm (each sub-config already defaults to its carry value, and `perturb` is `false`).
+#[derive(Debug, Clone, Default)]
+pub struct DualConfig {
+    /// The dual steepest-edge pricer's weight-maintenance tuning (#22/#396/#758/#844).
+    pub dse: DseConfig,
+    /// The dual ratio test's long-step + pivot-growth config (#140/#359).
+    pub ratio: DualRatioConfig,
+    /// The dual positive-edge pricing decorator config (#513).
+    pub positive_edge: PositiveEdgeConfig,
+    /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
+    /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
+    /// basis is not already near-optimal** — to break ties/degeneracy that stall the dual on
+    /// ill-conditioned instances (HiGHS `initialiseCost`). The perturbation is removed at the cleanup /
+    /// declaration boundary, so the returned optimum is at the **true** costs. **Default `false`**
+    /// (opt-in, ADR 0002); ignored by the primal driver and by a warm-started dual root. Uses a fixed
+    /// RNG seed for reproducibility (ADR 0003). Note: DSE turns perturbation on regardless (see
+    /// `effective_dual_perturb`), so under the carry it is effectively armed via the DSE path.
+    pub perturb: bool,
+}
+
+/// Test-only / debug seams — internal budgets a correctness gate overrides on a *tiny* instance to
+/// exercise a fallback the production window makes unreachable; production leaves them `None`.
+/// Pluggability Phase 1 (#848): lifted off the [`Options`] bag (they are not production knobs) into
+/// [`Options::debug`]. Both default `None` (⇒ the production window / trigger — byte-identical carry).
+#[derive(Debug, Clone, Default)]
+pub struct DebugSeams {
+    /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
+    /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast path.
+    /// A correctness gate sets it low to force the lowest-index Bland path on a real instance without a
+    /// fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
+    pub dual_bland_iters: Option<u64>,
+    /// **#721 bound-flip post-handoff early-abandon window override** (test seam, same shape as
+    /// [`dual_bland_iters`](Self::dual_bland_iters)). `None` (the default) defers to the
+    /// [`Options::phase1_strategy`] policy window (`max(ntot, floor)`). `Some(n)` sets the window to
+    /// **exactly `n`** (NOT `max(ntot, n)`): a gate needs to trip the budget on a tiny degenerate LP
+    /// whose post-handoff loop grinds only a few dozen iters — far below its own `ntot` — so the
+    /// override must set the window *below* `ntot`, which `max(ntot, n)` could never do. Test-only (no
+    /// CLI flag); production leaves it `None`, so the carry is unchanged.
+    pub bound_flip_abandon_floor: Option<u64>,
+}
+
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
 /// (`wiki/requirements/correctness.md`) and are documented where chosen.
+///
+/// **Pluggability Phase 1 (#848).** The dual carry's tuning levers live in the strategy configs they
+/// belong to — [`DualConfig`] (on [`dual`](Self::dual)) for the dual pricer / ratio test / positive-edge
+/// / perturbation, and [`DebugSeams`] (on [`debug`](Self::debug)) for the test-only budgets. This bag
+/// now carries only the shared numerics + resource limits, the coarse structural selectors, and those
+/// nested config holders (plus the still-flat `u_back_colscatter` factorization lever, whose Q2 fold
+/// into `SparseLu`'s construction config is a follow-up).
 #[derive(Debug, Clone)]
 pub struct Options {
     /// Primal feasibility tolerance `ε_feas`.
@@ -199,180 +398,30 @@ pub struct Options {
     pub dual_phase1: DualPhase1,
     /// How aggressively [`DualPhase1::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
     /// the cost-shift fallback (#721/#781/#807). Defaults to [`Phase1Strategy::Adaptive`]
-    /// (`max(ntot, 5000)` window — promoted to the default on the #807 Sprint cross-section ABBA, a
-    /// 14.4% wall win driven by csched007 at zero Flats cost); [`Phase1Strategy::Conservative`]
-    /// (`max(ntot, 20000)`) is the pre-#807 carry behaviour, still selectable. **Ignored** unless
-    /// `dual_phase1 == BoundFlip`, by the primal driver, and by a warm-started dual root. The
-    /// [`bound_flip_abandon_floor`](Options::bound_flip_abandon_floor) test seam, when `Some`,
-    /// overrides this policy with an exact window (below).
+    /// (`max(ntot, 5000)` window — promoted to the default on the #807 Sprint cross-section ABBA);
+    /// [`Phase1Strategy::Conservative`] (`max(ntot, 20000)`) is the pre-#807 carry behaviour, still
+    /// selectable. **Ignored** unless `dual_phase1 == BoundFlip`, by the primal driver, and by a
+    /// warm-started dual root. The [`DebugSeams::bound_flip_abandon_floor`] test seam, when `Some`,
+    /// overrides this policy with an exact window.
     pub phase1_strategy: Phase1Strategy,
-    /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
-    /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
-    /// basis is not already near-optimal** — to break ties/degeneracy that stall the dual on
-    /// ill-conditioned instances (HiGHS `initialiseCost`). The perturbation is removed at the cleanup /
-    /// declaration boundary (strip → recompute → re-enter the dual), so the returned optimum is at the
-    /// **true** costs. **Default `false`** (opt-in, ADR 0002): a removal-cost lever paid only when
-    /// degeneracy is a real risk; ignored by the primal driver and by a warm-started dual root. Uses a
-    /// fixed RNG seed for reproducibility (ADR 0003).
-    pub dual_perturb: bool,
-    /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule (#185).
-    /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast
-    /// path. A correctness gate sets it low to force the lowest-index Bland path on a real instance
-    /// without a fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
-    pub dual_bland_iters: Option<u64>,
-    /// **#721 bound-flip post-handoff early-abandon window override** (test seam, same shape as
-    /// `dual_bland_iters`). `None` (the default) defers to the
-    /// [`phase1_strategy`](Options::phase1_strategy) policy window (`max(ntot, floor)`, the default
-    /// `Adaptive` floor `5000`) — the budget at which the BoundFlip post-handoff dual loop abandons to
-    /// the cost-shift fallback, set above the broad-9's healthy envelope so it never trips on a Flats
-    /// solve (which stays byte-identical to the wider `Conservative` window).
-    /// `Some(n)` sets the window to **exactly `n`** (NOT `max(ntot, n)`): a correctness gate needs
-    /// to trip the budget on a *tiny* degenerate LP whose post-handoff loop grinds only a few dozen iters
-    /// — far below its own `ntot` — so the override must set the window *below* `ntot`, which `max(ntot, n)`
-    /// could never do. With `max_iters` left high (`c < max_iters`), the *internal* abandon — not a genuine
-    /// cap — fires, exercising the cost-shift fallback on a small instance (the production window makes that
-    /// unreachable). `Some(n)` is test-only (no CLI flag); production solves leave it `None`, so the carry
-    /// is unchanged.
-    pub bound_flip_abandon_floor: Option<u64>,
-    /// **#140 bound-flipping ratio test (BFRT).** When `true`, the [`Driver::Dual`] phase-2 ratio test
-    /// takes the **long step**: instead of stopping at the first (smallest) breakpoint, it extends the
-    /// dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
-    /// opposite bound, until the accumulated primal motion covers the leaving variable's full
-    /// bound-to-bound delta. One CHUZR + one aggregated flip-FTRAN drives many flips plus the single
-    /// real pivot — far fewer pivots on **boxed** LPs (its reach is the boxed-variable fraction:
-    /// `80bau3b` ~30 %, `ganges` ~24 %, `greenbea` ~5 %; **inert** on the 0 %-boxed instances incl.
-    /// `degen3`/`25fv47`). **Default `false`** (opt-in, ADR 0002): the standard smallest-ratio test
-    /// stays the default until BFRT is proven a net win on the boxed broad-9 instances. Ignored by the
-    /// primal driver. Shares the `flipBound` primitive with [`DualPhase1::BoundFlip`] (#267), so the two
-    /// compose. Result value (not vertex) matches the standard test — a batched efficiency, not a
-    /// different optimum.
-    pub bound_flip_ratio: bool,
+    /// The **dual driver's strategy config** — the dual pricer ([`DseConfig`]), ratio test
+    /// ([`DualRatioConfig`]), positive-edge decorator ([`PositiveEdgeConfig`]), and phase-2
+    /// cost-perturbation. Nested by owner (pluggability Phase 1, #848); read only by the
+    /// [`Driver::Dual`] loop. Defaults to the shipped carry arm ([`DualConfig::default`]).
+    pub dual: DualConfig,
     /// **#663 column-scatter U-back-solve.** When `true`, the dense FTRAN U-back-solve runs as a
-    /// column-elimination scatter (HiGHS `ftranU` shape — independent stores that pipeline) instead of
-    /// the shipped row dot-product (a serial loop-carried reduction). The #657 spike measured the
-    /// reshape at 2.2–3.9× the dot-product isolated (~5–10% broad-9 wall ceiling). **Default `false`**
-    /// (opt-in, ADR 0002): NOT bit-identical — the column-major accumulation reassociates the U-solve
-    /// sum (≤1ulp/step) and can flip a ratio-test tie (a different-but-valid vertex, same optimum;
-    /// REQ-CORRECT-05 / DASA), so it stays a measure-first, oracle-gated, broad-9-ABBA lever until
-    /// proven a net wall win. Affects only [`SparseLu`]; ignored by the dense-inverse oracle.
+    /// column-elimination scatter (HiGHS `ftranU` shape) instead of the shipped row dot-product.
+    /// **Default `false`** (opt-in, ADR 0002): NOT bit-identical — the column-major accumulation
+    /// reassociates the U-solve sum (≤1ulp/step) and can flip a ratio-test tie (a different-but-valid
+    /// vertex, same optimum; REQ-CORRECT-05), so it stays a measure-first, oracle-gated lever until
+    /// proven a net wall win. Affects only [`SparseLu`]; ignored by the dense-inverse oracle. *(Q2
+    /// follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
+    /// not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
     pub u_back_colscatter: bool,
-    /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
-    /// default) keeps the exact smallest-ratio test: the entering variable is the global minimum-ratio
-    /// breakpoint, with the largest-pivot tiebreak confined to a `feasibility_tol` band (~`1e-7`). When
-    /// `Some(τ)`, the [`Driver::Dual`] ratio test instead runs HiGHS's **largeAlpha** two-pass: it
-    /// admits every breakpoint whose ratio is within a **relative Harris band** `τ·(1 + t_min)` of the
-    /// minimum `t_min` (a *bounded* dual-infeasibility), then enters the one with the **largest pivot
-    /// `|α_pj|`** among those — but only if that pivot clears `min(0.1·maxα, 1)`, HiGHS's stable-pivot
-    /// floor. On degenerate rows whose breakpoints cluster at near-zero ratio (greenbea), this lands a
-    /// pivot up to ~10× larger where the exact test takes a tiny, numerically fragile one — fewer, more
-    /// stable pivots. **Default `None`** (opt-in, ADR 0002): a measure-first lever (one tolerance) until
-    /// proven a net iteration win on the broad-9. Ignored by the primal driver; disabled under Bland
-    /// (the lowest-index anti-cycling rule must hold) and under BFRT (which has its own group-largest-α
-    /// pick). HiGHS `dual_simplex_pivot_growth_tolerance` / `chooseFinalLargeAlpha`.
-    pub dual_pivot_growth: Option<f64>,
-    /// **#22 DSE weight-rot guard — measurement seam (provisional).** When `Some(n)`, the [`Driver::Dual`]
-    /// steepest-edge loop does an **exact whole-vector recompute** of the reference edge weights
-    /// (`recompute_dse_weights`) every `n` accepted pivots, discarding the
-    /// round-off the Forrest–Goldfarb recurrence accumulates. **Default `None`** (off — the lazy per-row
-    /// CHUZR write-back is the only drift control, as today). This forced-periodic recompute is a
-    /// *measure-first probe* — does killing the rot reduce the CHUZR re-choose storm (`greenbea` 20.67/iter,
-    /// `25fv47` 12.99/iter)? — to be replaced by a **divergence-triggered** recompute (the smart trigger,
-    /// pending the HiGHS weight-accuracy trace). Ignored under Dantzig and the primal driver. An
-    /// iteration-efficiency lever; not bit-identical (a recompute changes the pivot sequence).
-    pub dual_dse_recompute_interval: Option<u64>,
-    /// **#22 DSE weight-rot guard — the productized smart trigger.** When `true`, the [`Driver::Dual`]
-    /// steepest-edge loop does an **exact whole-vector recompute** of the reference edge weights
-    /// (`recompute_dse_weights`) on HiGHS's 3-layer schedule instead of a
-    /// fixed cadence (the [`dual_dse_recompute_interval`](Self::dual_dse_recompute_interval) probe):
-    /// 1. **divergence** — when the worst per-CHUZR ratio between the cheap (updated) weight and its exact
-    ///    `ρᵀρ` exceeds `DSE_DIVERGENCE_RATIO_MAX` (`9`), catching the *broad* rot that storms CHUZR;
-    /// 2. **periodic** — a *rare* backstop floor every `max(DSE_RECOMPUTE_PERIOD_MIN, m/DSE_RECOMPUTE_PERIOD_DIVISOR)`
-    ///    pivots, set **above** the refactorize cadence so layer 3 is the de-facto periodic reset (#396);
-    /// 3. **refactorize** — once at every from-scratch refactorize (the `m`-BTRAN rebuild already pays).
-    ///
-    /// Unlike the fixed-interval probe this fires **mostly on real rot** (the divergence trigger) plus the
-    /// refactorize cadence — so a no-storm instance (`degen3`, `ganges`) pays little. The periodic floor is
-    /// the cost knob: it was originally `25` pivots (a mistaken mapping of HiGHS's *cheap* Devex framework reset onto
-    /// our *exact* m-BTRAN pass), which made the guard wall-negative (`greenbea` `376` recomputes,
-    /// `4.16→20.98s`); #396 raises it well above the refactorize cadence so the exact recompute is rare.
-    /// **Default `true`** (promoted to the compiled default 2026-06-19, #16, alongside the dual+DSE
-    /// driver itself — this doc comment previously read `false`, the pre-promotion state).
-    /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
-    pub dual_dse_smart_refresh: bool,
-    /// **#844 sustain — trust the Forrest–Goldfarb recurrence across refactorizes** (the HiGHS
-    /// schedule: exact weights at init only, the rank-1 sweep every pivot, no exact recompute
-    /// mid-solve). When `true`, the [`dual_dse_smart_refresh`](Self::dual_dse_smart_refresh)
-    /// schedule is reshaped: the layer-3 refactorize-tied recompute and the periodic floor are
-    /// **disabled** (only the divergence>9 trigger remains, as the safety net), and the sweep is
-    /// **never skipped** on a refactorized pivot — a drift rebuild re-forms `τ` against the fresh
-    /// factor (one FTRAN; `ρ` is still basis-valid pre-pivot), and a post-pivot eta-budget /
-    /// FT-rejection rebuild sweeps with the healthy pre-rebuild values (those rebuilds are
-    /// representational, not an accuracy diagnosis of the factor that produced `col`/`τ`).
-    /// Write-back-on-select and the accept-reject bar are untouched — pricing quality stays
-    /// per-selection exact, so rot can cost re-choices, never iteration quality. **Default `true`**
-    /// (promoted to the compiled default 2026-07-05, #899 — a static `m >= DSE_SUSTAIN_MIN_ROWS`
-    /// gate keeps smaller solves on the unreshaped #22/#396 schedule; this doc comment previously
-    /// read `false`, the pre-promotion state). Not bit-identical when set (weight FP drift can flip
-    /// tie-adjacent pivots — Category-B, same-optimum gated). `dse-sustain-844`.
-    pub dual_dse_sustain: bool,
-    /// **#682/#758 DSE-constant sweep seam (csched007 storm de-risker).** Override the DSE CHUZR
-    /// accept-threshold `DSE_ACCEPT_RATIO` (`0.25`): a cheap edge weight is accepted iff
-    /// `cheap ≥ ratio · exact`, else it rotted *too small* (looked over-attractive) and the row is
-    /// re-chosen. Lowering is more lenient (fewer re-choices, but accepts more-rotted weights →
-    /// possibly worse pivots); raising is stricter. **Default `None`** (use the compiled const →
-    /// byte-identical carry). Opt-in measurement seam for the #758 storm sweep; not bit-identical when
-    /// set (changes the pivot path). Ignored under Dantzig and the primal driver.
-    pub dual_dse_accept_ratio: Option<f64>,
-    /// **#682/#758 DSE-constant sweep seam.** Override the DSE divergence recompute trigger
-    /// `DSE_DIVERGENCE_RATIO_MAX` (`9.0`): the [`dual_dse_smart_refresh`](Self::dual_dse_smart_refresh)
-    /// guard fires an exact whole-vector weight recompute when the worst per-CHUZR cheap/exact ratio
-    /// exceeds this. Lowering recomputes more aggressively (fresher weights, fewer downstream
-    /// re-choices, but each recompute is an exact `m`-BTRAN pass); raising lets rot accumulate.
-    /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
-    pub dual_dse_divergence_max: Option<f64>,
-    /// **#682/#758 DSE-constant sweep seam.** Override the CHUZR re-choice safety-cap multiple
-    /// `DSE_MAX_RECHOOSE_PER_M` (`2`, i.e. cap = `2·m`). Each write-back raises a rejected row's weight
-    /// to exact, so the loop terminates in `≤ m` re-choices; the cap is a paranoia backstop that should
-    /// not bind. Lowering truncates the correction (accepts a still-rotted row → measured iteration
-    /// blow-ups, e.g. `25fv47` cap-10 → 61 570 iters). **Default `None`** (use the const). Opt-in, not
-    /// bit-identical when set.
-    pub dual_dse_max_rechoose_per_m: Option<u32>,
-    /// **#513 dual positive-edge pricing (Omer/Towhidi/Soumis 2015) — ARMED in the carry (default-on,
-    /// verified 0.855× broad-9 wall win, lead-authorized 2026-06-19).** When `true`, the
-    /// dual leaving-row selection (`dual_choose_leaving`, CHUZR) overlays
-    /// a **degeneracy compatibility filter** on the base (DSE) merit: among the infeasible candidate rows
-    /// the base pricer scores within a band of the best, prefer one whose pivot is **non-degenerate**
-    /// (positive-length step). Compatibility is the source-verified dual algorithm (COIN-OR CLP
-    /// `ClpPESimplex`/`ClpPEDualRowSteepest`, Towhidi thesis):
-    ///
-    /// 1. dual-degenerate column set `D = {nonbasic j : |d̄_j| ≤ POSITIVE_EDGE_EPS_DEGEN}`;
-    /// 2. random aggregate `wDual = Σ_{j∈D} ρ_j·A_j` (each degenerate var's **structural** column, a
-    ///    slack contributing its unit column, scaled by a deterministic seeded `ρ_j ∈ [−5e6, 5e6]`);
-    /// 3. **one FTRAN** `wDual ← B⁻¹·wDual` (the whole per-refresh cost — a single triangular solve of
-    ///    the aggregate, *not* a solve per candidate);
-    /// 4. basic row `i` is **compatible** iff `|wDual[i]| < POSITIVE_EDGE_EPS_COMPAT`.
-    ///
-    /// The compatibility partition is rebuilt on a **cadence**
-    /// (`positive_edge_refresh`, ~every `POSITIVE_EDGE_CADENCE` iters,
-    /// jump-reset on refactorize) — *not* per pivot — so the FTRAN amortizes. It does **not** replace the
-    /// DSE ranking; it breaks DSE's near-ties toward a productive step (the [`Self::dual_positive_edge_psi`]
-    /// gated preference), so it composes with exact DSE and #223 perturbation. Non-bit-identical (changes
-    /// the pivot path among DSE near-ties) → oracle-gated. Now the compiled default (the [[carry-identity
-    /// guard]] pins it armed); set `false` to recover the pre-#513 #16 carry. Ignored under the primal
-    /// driver. See `positive-edge-design` + `positive-edge-pricing`.
-    pub dual_positive_edge: bool,
-    /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (CLP's "bidimensional factor"). The
-    /// CHUZR scan tracks the best **incompatible** merit and the best **compatible** merit; a compatible
-    /// row is preferred whenever its merit clears `psi · best_incompatible` — so `psi` is a *gated
-    /// preference*, not a tie-break: smaller `psi` is more aggressive (accept a compatible row whose DSE
-    /// merit is up to `1/psi×` worse than the incompatible best), and `psi ≥ 1` disables the preference
-    /// (pure DSE — the bit-identical-to-off config the oracle gate's control arm relies on).
-    ///
-    /// `None` (the default) uses the armed default `POSITIVE_EDGE_DEFAULT_PSI` (`0.5`, CLP's value),
-    /// so `dual_positive_edge: true` alone steers. Set `Some(1.0)` to arm the machinery but never
-    /// override (observe-only). Ignored unless [`Self::dual_positive_edge`] is `true` and the dual+DSE driver
-    /// is active.
-    pub dual_positive_edge_psi: Option<f64>,
+    /// **Test-only / debug seams** — the dual Bland trigger and the bound-flip abandon-window overrides
+    /// a correctness gate uses to reach a fallback on a tiny instance (pluggability Phase 1, #848).
+    /// Both default `None`; production never sets them, so the carry is unchanged.
+    pub debug: DebugSeams,
     /// Whether and when to run [`DefaultPresolve`] before the solve (#27, #321).
     ///
     /// - [`PresolveMode::Off`] — never presolve (the historical #17/#260 default, now the explicit
@@ -411,33 +460,14 @@ impl Default for Options {
     fn default() -> Self {
         // Defaults match the reference solvers' simplex tolerances (HiGHS/SCIP use 1e-7).
         //
-        // **The carry is the dual + DSE + cheaper-#22 arm (#16, USER-APPROVED 2026-06-19).** The
-        // verified [[2026-06-14-cheaper-dse-22-396]] broad-9 win (within-run B/A 0.918× wall, all-9
-        // Optimal) promoted the dual steepest-edge driver with bound-flip phase-1 and the cheaper-#22
-        // smart weight-rot guard from an opt-in arm to the compiled default, replacing the primal
-        // driver (9.01× HiGHS) → ~6.6× HiGHS. greenbea regresses under DSE (1.42×, the
-        // [[2026-06-10-dse-greenbea-ceiling|weight-accuracy ceiling]]) but the degen3/25fv47 wins
-        // (0.58× each) carry the broad-9 — eating greenbea is the deliberate trade. Each field below
-        // is the arm that ABBA-measured the win; flipping any back to the primal/Dantzig value reverts
-        // toward the old carry. The choice stays pluggable (ADR 0002) — `solve_with*` callers and the
-        // CLI can select any other arm.
-        //
-        // **#513 dual positive-edge is now ARMED in the carry (LEAD-AUTHORIZED 2026-06-19).** The
-        // verified [[2026-06-19-positive-edge-513-broad9-abba]] broad-9 wall win (within-run B/A 0.855×,
-        // PE 14.5% faster, all-9 Optimal at the carry optimum, non-vacuous) promotes the degeneracy
-        // compatibility filter from opt-in to the default. It recovers exactly the greenbea regression
-        // the #16 carry ate: greenbea 0.619× wall (iters 7403→5639, −24%) and degen3 0.700× cash to
-        // wall, outweighing the priced-out 25fv47 1.100× / 80bau3b 1.038× the compatibility preference
-        // costs on the less-degenerate tier. `dual_positive_edge_psi: Some(0.5)` is the verified band
-        // the win was measured at; a future psi sweep (#11, deferred) may pin a less-aggressive band that
-        // claws back the hard-tier regressions. Reverting `dual_positive_edge` to `false` reverts to the
-        // #16 carry (the [[carry-identity guard]] catches a silent revert).
-        //
-        // **#140/#582 BFRT (bound-flip long-step ratio test) is now ARMED in the carry.** A verified
-        // ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9 Optimal) on top of the PE+dense-LU
-        // carry; greenbea the sole regressor (1.22×) but rock-steady. Shipped UNGATED — the
-        // boxed-fraction auto-gate was falsified by measurement (BFRT wins biggest on 0%-boxed
-        // czprob/degen3/25fv47). See the `bound_flip_ratio` field below; the carry guard pins it on.
+        // **The carry is the dual + DSE + cheaper-#22 arm (#16, USER-APPROVED 2026-06-19)**, with #513
+        // positive-edge (LEAD-AUTHORIZED 2026-06-19), #140/#582 BFRT, #807 Adaptive phase-1, #844
+        // sustain, and #682 residual-gated scaling all armed. Pluggability Phase 1 (#848) relocated the
+        // dual tuning levers into [`DualConfig`] (each sub-config's `Default` is the carry arm the ABBA
+        // measured), so the composition below reads as coarse selectors + `DualConfig::default()`; the
+        // full field-by-field carry values are asserted in `carry_identity_is_pinned`. Flipping any
+        // sub-config field off its carry value, or a selector back to the primal/Dantzig arm, reverts
+        // toward the old carry — the choice stays pluggable (ADR 0002).
         Self {
             feasibility_tol: 1e-7,
             optimality_tol: 1e-7,
@@ -450,32 +480,14 @@ impl Default for Options {
             // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
             // every Flats member byte-identical). Conservative (max(ntot, 20000)) stays selectable.
             phase1_strategy: Phase1Strategy::Adaptive,
-            dual_perturb: false,
-            dual_bland_iters: None,
-            // #721: None = defer to phase1_strategy's policy window (carry floor 20000); a test seam only.
-            bound_flip_abandon_floor: None,
-            // #140/#582 BFRT (long-step bound-flipping dual ratio test) is part of the carry since the
-            // #582 promotion: a verified ~5.9% broad-9 wall win (within-run B/A SGM 0.9415, all-9
-            // Optimal) on top of the PE+dense-LU-fuse carry. greenbea is the sole regressor (1.22×) but
-            // rock-steady; it cannot turn BFRT off where it wins biggest (the falsified boxed-fraction
-            // auto-gate). The [[carry-identity guard]] catches a silent revert to `false`.
-            bound_flip_ratio: true,
+            // The dual carry's strategy tuning — DSE smart-refresh + sustain armed (#396/#844), BFRT
+            // armed (#582), positive-edge armed at psi 0.5 (#513); every sweep seam `None` ⇒ the
+            // compiled const (production stays compile-time, byte-identical). See `DualConfig::default`.
+            dual: DualConfig::default(),
             // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
             u_back_colscatter: false,
-            dual_pivot_growth: None,
-            dual_dse_recompute_interval: None,
-            dual_dse_smart_refresh: true,
-            dual_dse_sustain: true,
-            // #682/#758 DSE-constant sweep seams (csched007 storm de-risker). None ⇒ the compiled
-            // const → byte-identical carry; set only by the #758 sweep CLI flags.
-            dual_dse_accept_ratio: None,
-            dual_dse_divergence_max: None,
-            dual_dse_max_rechoose_per_m: None,
-            dual_positive_edge: true,
-            // Explicit Some(0.5) (not None→const): the verified band the 0.855× broad-9 win was
-            // measured at (#561), and the exact value the carry-identity guard (#558) asserts. A psi
-            // sweep (#11, deferred) may pin a less-aggressive band as a follow-up optimization.
-            dual_positive_edge_psi: Some(0.5),
+            // Test-only seams: both `None` in production (the correctness gate sets them per-test).
+            debug: DebugSeams::default(),
             presolve: PresolveMode::Auto,
             // #682: the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
             // (default-on) — promoted on a verified Sprint cross-section win (researcher's ON B/A
@@ -517,18 +529,19 @@ mod tests {
         assert_eq!(Phase1Strategy::Adaptive.abandon_window(8_036), 8_036);
     }
 
-    /// **Carry-identity pin — pluggability Phase 0 (#843).** ONE exhaustive assertion that every
-    /// `Options::default()` field resolves to the *shipped carry* — the dual + DSE + bound-flip +
-    /// Adaptive + BFRT + positive-edge arm (#16 / #513 / #582 / #807). It consolidates the scattered
-    /// default tripwires (this replaces the #781/#807 `default_strategy_is_adaptive` guard) into a
-    /// single pin so a silent flip of *any* default is caught here, independent of any solve.
+    /// **Carry-identity pin — pluggability Phase 0 (#843), updated for Phase 1 (#848).** ONE exhaustive
+    /// assertion that every `Options::default()` field resolves to the *shipped carry* — the
+    /// dual+DSE+bound-flip+Adaptive+BFRT+positive-edge+sustain+scaling arm (#16, #513, #582, #807, #844,
+    /// #682). It consolidates the scattered default tripwires into a single pin so a silent flip of
+    /// *any* default is caught here, independent of any solve.
     ///
-    /// The `Options { .. }` **destructure has no `..`**, so *adding a field to `Options` fails to
-    /// compile here* — the pin stays exhaustive as the struct evolves (the whole point). This is the
-    /// runtime half of the guardrail; when the migration introduces the `LpSolver` types
-    /// ([[2026-07-01-solver-pluggability-architecture-audit]]), it pairs with a compile-time
-    /// `type Carry = …` pin that catches a moved *strategy identity*, while this catches moved
-    /// *Config values*.
+    /// Each destructure **has no `..`** — at *every* level (the outer [`Options`], the nested
+    /// [`DualConfig`] / [`DseConfig`] / [`DualRatioConfig`] / [`PositiveEdgeConfig`] / [`DebugSeams`]) —
+    /// so *adding a field anywhere in the config tree fails to compile here* until the pin covers it
+    /// (the whole point). This is the runtime half of the guardrail; when the migration introduces the
+    /// `LpSolver` types ([[2026-07-01-solver-pluggability-architecture-audit]]), it pairs with a
+    /// compile-time `type Carry = …` pin that catches a moved *strategy identity*, while this catches
+    /// moved *Config values*.
     #[test]
     fn carry_identity_is_pinned() {
         let Options {
@@ -540,20 +553,35 @@ mod tests {
             edge_weight,
             dual_phase1,
             phase1_strategy,
-            dual_perturb,
-            dual_bland_iters,
-            bound_flip_abandon_floor,
-            bound_flip_ratio,
+            dual:
+                DualConfig {
+                    dse:
+                        DseConfig {
+                            recompute_interval,
+                            smart_refresh,
+                            sustain,
+                            accept_ratio,
+                            divergence_max,
+                            max_rechoose_per_m,
+                        },
+                    ratio:
+                        DualRatioConfig {
+                            bound_flip,
+                            pivot_growth,
+                        },
+                    positive_edge:
+                        PositiveEdgeConfig {
+                            enabled: positive_edge_enabled,
+                            psi: positive_edge_psi,
+                        },
+                    perturb,
+                },
             u_back_colscatter,
-            dual_pivot_growth,
-            dual_dse_recompute_interval,
-            dual_dse_smart_refresh,
-            dual_dse_sustain,
-            dual_dse_accept_ratio,
-            dual_dse_divergence_max,
-            dual_dse_max_rechoose_per_m,
-            dual_positive_edge,
-            dual_positive_edge_psi,
+            debug:
+                DebugSeams {
+                    dual_bland_iters,
+                    bound_flip_abandon_floor,
+                },
             presolve,
             scale,
         } = Options::default();
@@ -568,23 +596,27 @@ mod tests {
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
         assert_eq!(dual_phase1, DualPhase1::BoundFlip);
         assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
-        // Dual phase-2 policy levers — the shipped arm.
-        assert!(!dual_perturb);
-        assert_eq!(dual_bland_iters, None); // production leaves the test seam off
-        assert_eq!(bound_flip_abandon_floor, None); // production leaves the test seam off
-        assert!(bound_flip_ratio); // #140/#582 BFRT armed
-        assert!(!u_back_colscatter); // #663 opt-in, off
-        assert_eq!(dual_pivot_growth, None);
-        // DSE tuning seams — `None` = the compiled const (production stays compile-time).
-        assert_eq!(dual_dse_recompute_interval, None);
-        assert!(dual_dse_smart_refresh); // #396 cheaper-#22 armed
-        assert!(dual_dse_sustain); // #844 sustain promoted to the carry (verified Sprint ABBA v2 ON 0.9202)
-        assert_eq!(dual_dse_accept_ratio, None);
-        assert_eq!(dual_dse_divergence_max, None);
-        assert_eq!(dual_dse_max_rechoose_per_m, None);
+        // Dual DSE pricer tuning (#396/#844) — smart-refresh + sustain armed; sweep seams `None` =
+        // the compiled const (production stays compile-time).
+        assert_eq!(recompute_interval, None);
+        assert!(smart_refresh); // #396 cheaper-#22 armed
+        assert!(sustain); // #844 sustain promoted to the carry (verified Sprint ABBA v2 ON 0.9202)
+        assert_eq!(accept_ratio, None);
+        assert_eq!(divergence_max, None);
+        assert_eq!(max_rechoose_per_m, None);
+        // Dual ratio test — BFRT armed (#582), largeAlpha band off.
+        assert!(bound_flip); // #140/#582 BFRT armed
+        assert_eq!(pivot_growth, None);
         // #513 dual positive edge — armed at the verified psi.
-        assert!(dual_positive_edge);
-        assert_eq!(dual_positive_edge_psi, Some(0.5));
+        assert!(positive_edge_enabled);
+        assert_eq!(positive_edge_psi, Some(0.5));
+        // #223 dual phase-2 cost perturbation — opt-in, off (DSE turns it on via the driver path).
+        assert!(!perturb);
+        // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
+        assert!(!u_back_colscatter);
+        // Test-only debug seams — production leaves them off.
+        assert_eq!(dual_bland_iters, None);
+        assert_eq!(bound_flip_abandon_floor, None);
         // Preprocessing.
         assert_eq!(presolve, PresolveMode::Auto);
         assert!(scale); // #682: residual-gated scaling armed in the carry (default-on, verified)

@@ -35,7 +35,9 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use einheit_lp::model::Lp;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
+};
 use einheit_lp::solution::{Solution, Status};
 
 /// Solve `lp` with the dual + DSE carry, presolve pinned off (#27), toggling only `dual_dse_sustain`.
@@ -46,7 +48,13 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
         &Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            dual_dse_sustain: sustain,
+            dual: DualConfig {
+                dse: DseConfig {
+                    sustain,
+                    ..DseConfig::default()
+                },
+                ..DualConfig::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         },
@@ -65,7 +73,7 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
 #[test]
 fn sustain_is_on_by_default() {
     assert!(
-        Options::default().dual_dse_sustain,
+        Options::default().dual.dse.sustain,
         "dual_dse_sustain is part of the compiled carry since the #844 promotion — it must be ON \
          by default (the verified Sprint ABBA win); the pre-#844 schedule stays selectable"
     );

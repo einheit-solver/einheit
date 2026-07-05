@@ -138,7 +138,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     ///
     /// Called on the [`POSITIVE_EDGE_CADENCE`] cadence (and forced after a refactorize via
     /// [`positive_edge_next_refresh`](Self::positive_edge_next_refresh)) — *not* per pivot, so the one
-    /// FTRAN amortizes. No-op (and unallocated) unless [`Options::dual_positive_edge`] is armed. Requires
+    /// FTRAN amortizes. No-op (and unallocated) unless [`PositiveEdgeConfig::enabled`] is armed. Requires
     /// the maintained reduced costs to be valid (the dual loop ensures `dual_d_valid` before calling).
     pub(super) fn positive_edge_refresh(&mut self) {
         if self.positive_edge_compatible.is_empty() {

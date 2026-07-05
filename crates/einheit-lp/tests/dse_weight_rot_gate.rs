@@ -47,7 +47,9 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
+};
 use einheit_lp::solution::{Solution, Status};
 
 // =================================================================================================
@@ -103,7 +105,13 @@ fn dual_dse(lp: &Lp, smart: bool) -> Solution {
         &Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            dual_dse_smart_refresh: smart,
+            dual: DualConfig {
+                dse: DseConfig {
+                    smart_refresh: smart,
+                    ..DseConfig::default()
+                },
+                ..DualConfig::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         },
@@ -250,7 +258,7 @@ fn rot_smart_refresh_reaches_same_optimum_fast() {
 #[test]
 fn rot_smart_refresh_is_on_by_default() {
     assert!(
-        Options::default().dual_dse_smart_refresh,
+        Options::default().dual.dse.smart_refresh,
         "the #22 DSE weight-rot guard (dual_dse_smart_refresh) is part of the compiled carry since \
          #16 — it must be ON by default (the dual+DSE+cheaper-#22 arm, the verified broad-9 win)"
     );

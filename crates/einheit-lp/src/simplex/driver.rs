@@ -352,7 +352,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // DSE weights. A refactorize rebuilds the factorization of the *same* basis `B`, so the absolute
         // norms `wᵢ = ‖B⁻ᵀeᵢ‖²` are mathematically unchanged. By default (lazy write-back only) the
         // weights are left untouched — the per-iteration CHUZR write-back-on-select is the whole drift
-        // control. But under the **#22 smart guard** ([`Options::dual_dse_smart_refresh`]) this is layer 3
+        // control. But under the **#22 smart guard** ([`DseConfig::smart_refresh`]) this is layer 3
         // of HiGHS's weight-accuracy schedule: a from-scratch factor is the cheapest point to refresh the
         // *whole* vector to exact (the fresh factors make each `eᵢ`-BTRAN accurate, and the rebuild
         // already paid the from-scratch cost), discarding the Forrest–Goldfarb round-off the recurrence
@@ -361,7 +361,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // #844 sustain: no exact recompute at refactorize — the sustained recurrence (with the
         // sweep never skipped, see the dual loop) is trusted across rebuilds; the divergence
         // trigger in the dual loop remains the only reset. `dse-sustain-844`.
-        if self.opts.dual_dse_smart_refresh
+        if self.opts.dual.dse.smart_refresh
             && !self.dse_sustain_active
             && !self.dse_weight.is_empty()
         {

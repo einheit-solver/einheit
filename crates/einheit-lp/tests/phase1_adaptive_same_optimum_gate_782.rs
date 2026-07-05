@@ -51,7 +51,8 @@ use common::{
 };
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
-    Driver, DualPhase1, EdgeWeightMode, Options, Phase1Strategy, PresolveMode, solve,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, EdgeWeightMode, Options, Phase1Strategy,
+    PresolveMode, solve,
 };
 use einheit_lp::solution::Solution;
 
@@ -123,7 +124,10 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
         edge_weight: EdgeWeightMode::DualSteepestEdge,
         dual_phase1: DualPhase1::BoundFlip,
         phase1_strategy,
-        bound_flip_abandon_floor: abandon_floor,
+        debug: DebugSeams {
+            bound_flip_abandon_floor: abandon_floor,
+            ..DebugSeams::default()
+        },
         presolve: PresolveMode::Off,
         max_iters: GATE_MAX_ITERS,
         time_limit: Some(GREEN_TIME_LIMIT_S),
@@ -133,7 +137,13 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
         // schedule ground to the abandon (4.13 s → 1.01 s, same optimum; see the dse-sustain-844
         // run pages). Pinning sustain off here keeps the abandon mechanism testable on its
         // original fixtures; the sustain win itself is gated in `dse_sustain_gate.rs`.
-        dual_dse_sustain: false,
+        dual: DualConfig {
+            dse: DseConfig {
+                sustain: false,
+                ..DseConfig::default()
+            },
+            ..DualConfig::default()
+        },
         ..Options::default()
     }
 }

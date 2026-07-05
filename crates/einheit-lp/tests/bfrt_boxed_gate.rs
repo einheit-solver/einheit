@@ -66,7 +66,7 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
+use einheit_lp::simplex::{Driver, DualConfig, DualRatioConfig, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
 
 // =================================================================================================
@@ -122,7 +122,13 @@ fn dual_solve(lp: &Lp, on: bool) -> Solution {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: on,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: on,
+                    ..DualRatioConfig::default()
+                },
+                ..DualConfig::default()
+            },
             ..Options::default()
         },
     )
@@ -318,7 +324,7 @@ fn bfrt_zero_boxed_defers_to_standard_test() {
 #[test]
 fn bfrt_is_on_by_default() {
     assert!(
-        Options::default().bound_flip_ratio,
+        Options::default().dual.ratio.bound_flip,
         "BFRT (bound_flip_ratio) must be ON by default since the #582 promotion — a revert to false \
          silently drops a verified ~4-6% broad-9 wall win from the shipped carry"
     );

@@ -40,7 +40,10 @@ use common::{
 };
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, DualPhase1, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    Driver, DualConfig, DualPhase1, DualRatioConfig, Options, PositiveEdgeConfig, PresolveMode,
+    solve,
+};
 use einheit_lp::solution::{Solution, Status};
 
 // =================================================================================================
@@ -99,7 +102,13 @@ fn carry_solve(lp: &Lp) -> Solution {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: true,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: true,
+                    ..DualRatioConfig::default()
+                },
+                ..DualConfig::default()
+            },
             ..Options::default()
         },
     )
@@ -112,7 +121,13 @@ fn carry_solve_bfrt_off(lp: &Lp) -> Solution {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: false,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: false,
+                    ..DualRatioConfig::default()
+                },
+                ..DualConfig::default()
+            },
             ..Options::default()
         },
     )
@@ -126,8 +141,17 @@ fn carry_solve_pe_off(lp: &Lp) -> Solution {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            bound_flip_ratio: true,
-            dual_positive_edge: false,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: true,
+                    ..DualRatioConfig::default()
+                },
+                positive_edge: PositiveEdgeConfig {
+                    enabled: false,
+                    ..PositiveEdgeConfig::default()
+                },
+                ..DualConfig::default()
+            },
             ..Options::default()
         },
     )

@@ -63,7 +63,8 @@ use einheit_lp::basis::{Basis, BasisColumns, DenseInverse};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
-    Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, farkas_ray_is_valid, solve,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, DualRatioConfig, EdgeWeightMode,
+    Options, PresolveMode, farkas_ray_is_valid, solve,
 };
 use einheit_lp::solution::{Solution, Status};
 
@@ -361,7 +362,13 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
         let natural = dual_solve(
             &lp,
             &Options {
-                bound_flip_ratio: false,
+                dual: DualConfig {
+                    ratio: DualRatioConfig {
+                        bound_flip: false,
+                        ..DualRatioConfig::default()
+                    },
+                    ..DualConfig::default()
+                },
                 ..Options::default()
             },
         );
@@ -375,8 +382,17 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
         let forced = dual_solve(
             &lp,
             &Options {
-                dual_bland_iters: Some(2),
-                bound_flip_ratio: false,
+                debug: DebugSeams {
+                    dual_bland_iters: Some(2),
+                    ..DebugSeams::default()
+                },
+                dual: DualConfig {
+                    ratio: DualRatioConfig {
+                        bound_flip: false,
+                        ..DualRatioConfig::default()
+                    },
+                    ..DualConfig::default()
+                },
                 ..Options::default()
             },
         );
@@ -654,7 +670,13 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
     // still means exactly "startup + safeguard".
     let bare_dual = Options {
         edge_weight: EdgeWeightMode::DualDantzig,
-        dual_dse_smart_refresh: false,
+        dual: DualConfig {
+            dse: DseConfig {
+                smart_refresh: false,
+                ..DseConfig::default()
+            },
+            ..DualConfig::default()
+        },
         dual_phase1: DualPhase1::CostShift,
         ..Options::default()
     };
@@ -1188,7 +1210,10 @@ fn dual_25fv47_bland_no_panic_no_oob() {
     let sol = dual_solve(
         &lp,
         &Options {
-            dual_bland_iters: Some(200),
+            debug: DebugSeams {
+                dual_bland_iters: Some(200),
+                ..DebugSeams::default()
+            },
             max_iters: 50_000,
             ..Options::default()
         },

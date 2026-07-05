@@ -193,8 +193,8 @@ const POSITIVE_EDGE_EPS_COMPAT: f64 = 1e-5;
 /// rebuild (jump-detection — the partition is stale once `B⁻¹` changed wholesale).
 const POSITIVE_EDGE_CADENCE: u64 = 100;
 
-/// **#513 positive-edge — default band/preference factor `psi`** used when [`Options::dual_positive_edge`]
-/// is armed but [`Options::dual_positive_edge_psi`] is `None` (CLP uses ~`0.5`). A compatible row is
+/// **#513 positive-edge — default band/preference factor `psi`** used when [`PositiveEdgeConfig::enabled`]
+/// is armed but [`PositiveEdgeConfig::psi`] is `None` (CLP uses ~`0.5`). A compatible row is
 /// preferred whenever its merit clears `psi · best_incompatible` — so smaller `psi` is more aggressive.
 /// At `psi ≥ 1` the preference is off (pure DSE); the armed default is deliberately `< 1` so that
 /// `dual_positive_edge: true` alone actually steers (the bit-identical-to-off config is `psi ≥ 1`).
@@ -227,8 +227,8 @@ const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    Driver, DualPhase1, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy,
-    PresolveMode,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, DualRatioConfig, EdgeWeightMode,
+    Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
 };
 
 /// The primal simplex driver — two-phase primal, pricing entry, primal ratio test — carved out of
@@ -809,18 +809,18 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// wall-positive) or only fixes the cycle (storm remains ⇒ DSE correct-but-not-winning). 0 off DSE.
     dse_rechooses: u64,
     /// **#22 DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
-    /// BTRANs). Driven by [`Options::dual_dse_recompute_interval`] in the measurement probe; later by the
+    /// BTRANs). Driven by [`DseConfig::recompute_interval`] in the measurement probe; later by the
     /// divergence trigger. `0` unless the guard is armed. Diagnostics only — pairs with
     /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
     dse_recomputes: u64,
     /// **#22 smart trigger** — the iteration index of the last exact weight recompute, for the
     /// periodic-reset layer (`iters - last_dse_recompute_iter ≥ period`). Reset on every recompute and on
-    /// a fresh factorization. `0` unless [`Options::dual_dse_smart_refresh`] is armed.
+    /// a fresh factorization. `0` unless [`DseConfig::smart_refresh`] is armed.
     last_dse_recompute_iter: u64,
     /// **#22 smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
     /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
     /// The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`]; reset to `1.0` at
-    /// the start of each CHUZR. `1.0` (no divergence) unless [`Options::dual_dse_smart_refresh`] is armed.
+    /// the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
     dse_max_divergence: f64,
     /// **#424 per-role density instrumentation (measure-first).** How many DSE leaving-row validation
     /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated))
@@ -920,7 +920,7 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     factorize_samples: Vec<u64>,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
-    /// [`Options::bound_flip_ratio`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
+    /// [`DualRatioConfig::bound_flip`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
     /// [`bound_flip_steps`](Self::bound_flip_steps) it gives the average flips-per-long-step, the
     /// mechanism signal for the iteration win on boxed LPs. Diagnostics only.
     bound_flips: u64,
@@ -939,7 +939,7 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
 
     /// **#223 anti-degeneracy cost perturbation**, length `ntot`, applied to `self.cost` before the
     /// dual phase-2 spine and stripped (`cost −= perturb`) at the cleanup boundary so the optimum is at
-    /// the **true** costs. Empty (never allocated) unless [`Options::dual_perturb`] is on and the basis
+    /// the **true** costs. Empty (never allocated) unless [`DualConfig::perturb`] is on and the basis
     /// was not near-optimal at phase-2 entry. The directed sign (toward each variable's dual-feasible
     /// bound) keeps the perturbed problem dual-feasible while breaking degenerate ties (HiGHS
     /// `initialiseCost`); the strip-before-declare is mandatory (declaring on a perturbed basis is a
@@ -957,7 +957,7 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// last refresh. Read O(1) per candidate by [`dual_choose_leaving`](Solver::dual_choose_leaving).
     /// Rebuilt on the [`POSITIVE_EDGE_CADENCE`] cadence (and on refactorize) by
     /// [`positive_edge_refresh`](Solver::positive_edge_refresh) from the aggregate FTRAN. **Empty unless
-    /// [`Options::dual_positive_edge`] is armed**, so the base solve pays nothing. A stale partition
+    /// [`PositiveEdgeConfig::enabled`] is armed**, so the base solve pays nothing. A stale partition
     /// between refreshes only ever picks a *different equally-valid* leaving row among DSE near-ties —
     /// never a wrong optimum (oracle-gated regardless).
     positive_edge_compatible: Vec<bool>,
@@ -993,7 +993,7 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// sustain keeps the carry's sweep-skip for those pivots and sweeps only across *representational*
     /// (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots, which never reach the sweep.
     ft_update_rejected: bool,
-    /// **#844 sustain — the armed decision:** [`Options::dual_dse_sustain`] AND `m ≥`
+    /// **#844 sustain — the armed decision:** [`DseConfig::sustain`] AND `m ≥`
     /// [`DSE_SUSTAIN_MIN_ROWS`] (the size-scaled economics gate — see the constant). Resolved once at
     /// construction; every sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses
     /// this, so a below-bar solve is byte-identical to the carry with the flag on.
@@ -1133,7 +1133,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             opts.driver == Driver::Dual && opts.edge_weight == EdgeWeightMode::DualSteepestEdge;
         // #513 positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
         // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
-        let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual_positive_edge;
+        let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual.positive_edge.enabled;
 
         // Internal cost: minimize. Flip sign for a maximization model.
         let sign = match lp.sense {
@@ -1189,7 +1189,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             hi,
             cols,
             status,
-            dse_sustain_active: opts.dual_dse_sustain && m >= DSE_SUSTAIN_MIN_ROWS,
+            dse_sustain_active: opts.dual.dse.sustain && m >= DSE_SUSTAIN_MIN_ROWS,
             basis: (n..ntot).collect(), // start with the all-logical basis
             x: vec![0.0; ntot],
             basis_fact,
@@ -1477,8 +1477,13 @@ mod positive_edge_buffer_tests {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            dual_positive_edge: true,
-            dual_positive_edge_psi: Some(0.5),
+            dual: DualConfig {
+                positive_edge: PositiveEdgeConfig {
+                    enabled: true,
+                    psi: Some(0.5),
+                },
+                ..DualConfig::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         }));

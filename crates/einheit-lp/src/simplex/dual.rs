@@ -105,9 +105,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// DSE without perturbation cycles on degenerate instances (degen3: 58 s vs 1.7 s with it, the #329
     /// clamp-removal regression). Under the default Dantzig dual it stays **off** (perturbation is
     /// iter-neutral-to-negative there and does not help — degen3+Dantzig stalls regardless), unless
-    /// explicitly enabled via [`Options::dual_perturb`]. So: on iff `dual_perturb || DSE`.
+    /// explicitly enabled via [`DualConfig::perturb`]. So: on iff `perturb || DSE`.
     fn effective_dual_perturb(&self) -> bool {
-        self.opts.dual_perturb || self.opts.edge_weight == EdgeWeightMode::DualSteepestEdge
+        self.opts.dual.perturb || self.opts.edge_weight == EdgeWeightMode::DualSteepestEdge
     }
 
     /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.
@@ -115,7 +115,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed problem stays
     /// dual-feasible while breaking the degenerate ties that stall the dual on ill-conditioned bases.
     /// The applied vector is stashed in [`perturb`](Self::perturb) for exact removal. No-op (and no
-    /// allocation) when [`dual_perturb`](Options::dual_perturb) is off or the basis is near-optimal
+    /// allocation) when [`perturb`](DualConfig::perturb) is off or the basis is near-optimal
     /// (nothing to break, nothing to pay to remove). Costs are the only thing touched; reduced costs are
     /// recomputed by the caller before phase 2 reads them.
     ///
@@ -511,7 +511,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // tester-found). With `max_iters` left high, `c < max_iters` holds, so the *internal* abandon —
         // not a genuine cap — fires. `Some(n)` is test-only (no CLI flag, `None` in `Options::default()`),
         // so production is unchanged.
-        let abandon_window = match self.opts.bound_flip_abandon_floor {
+        let abandon_window = match self.opts.debug.bound_flip_abandon_floor {
             Some(n) => n,
             None => self.opts.phase1_strategy.abandon_window(self.ntot),
         };
@@ -790,7 +790,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             // **residual** leaving-row motion (the flips have already absorbed part of `infeas`). With
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
-            let entering = if self.opts.bound_flip_ratio {
+            let entering = if self.opts.dual.ratio.bound_flip {
                 self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual_d)
             } else {
                 None
@@ -812,7 +812,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 let signed = residual / -self.alpha_buf[q];
                 let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
                 (q, dir, signed.abs())
-            } else if self.opts.bound_flip_ratio {
+            } else if self.opts.dual.ratio.bound_flip {
                 // BFRT enabled but no eligible entering — the dual no-entering signal (#14).
                 match self.dual_handle_no_entering(p, leave_at) {
                     Some(status) => return status,
@@ -966,19 +966,23 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 self.dse_update(p, &col, skip_sweep);
                 // #22 weight-rot guard. The refactorize layer (3) is handled in `refactorize_basis`; here
                 // we apply the per-pivot layers: the explicit fixed-interval probe
-                // (`dual_dse_recompute_interval`, the measurement seam) and/or the smart trigger
-                // (`dual_dse_smart_refresh` — divergence-ratio>9 OR the periodic floor). A recompute
+                // (`dse.recompute_interval`, the measurement seam) and/or the smart trigger
+                // (`dse.smart_refresh` — divergence-ratio>9 OR the periodic floor). A recompute
                 // discards the Forrest–Goldfarb round-off before it forces the CHUZR re-choose storm.
                 let it = self.iters + 1;
                 let interval_due = self
                     .opts
-                    .dual_dse_recompute_interval
+                    .dual
+                    .dse
+                    .recompute_interval
                     .is_some_and(|n| n > 0 && it.is_multiple_of(n));
-                let smart_due = self.opts.dual_dse_smart_refresh
+                let smart_due = self.opts.dual.dse.smart_refresh
                     && (self.dse_max_divergence
                         > self
                             .opts
-                            .dual_dse_divergence_max
+                            .dual
+                            .dse
+                            .divergence_max
                             .unwrap_or(DSE_DIVERGENCE_RATIO_MAX)
                         // #844 sustain: the periodic floor is off (with layer 3 gone,
                         // `last_dse_recompute_iter` never advances — the floor would re-instate
@@ -1222,7 +1226,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         } else {
             let psi = self
                 .opts
-                .dual_positive_edge_psi
+                .dual
+                .positive_edge
+                .psi
                 .unwrap_or(POSITIVE_EDGE_DEFAULT_PSI);
             (psi < 1.0).then_some(psi)
         };
@@ -1303,10 +1309,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // per-candidate Option branch.
         let max_rechoose = self
             .opts
-            .dual_dse_max_rechoose_per_m
+            .dual
+            .dse
+            .max_rechoose_per_m
             .unwrap_or(DSE_MAX_RECHOOSE_PER_M)
             * self.m as u32;
-        let accept_ratio = self.opts.dual_dse_accept_ratio.unwrap_or(DSE_ACCEPT_RATIO);
+        let accept_ratio = self.opts.dual.dse.accept_ratio.unwrap_or(DSE_ACCEPT_RATIO);
         let mut rechoices = 0u32;
         // #22 smart trigger: track the worst per-candidate weight divergence this CHUZR. Reset to 1.0
         // (no divergence) and updated below from the same `exact` vs cheap the accept-threshold forms —
@@ -1394,11 +1402,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// primal ([`price`](Self::price)): only after enough iterations that a non-degenerate solve would
     /// have finished, so a still-running loop is presumed cycling. Bland then guarantees termination at
     /// the cost of slower (lowest-index) pivots, so it must stay off the fast path until then. The
-    /// trigger is overridable via [`Options::dual_bland_iters`] (default `None` = `ntot·8 + 200`),
+    /// trigger is overridable via [`DebugSeams::dual_bland_iters`] (default `None` = `ntot·8 + 200`),
     /// the seam the anti-cycling gate uses to force the Bland path on a real instance (#185).
     pub(super) fn dual_bland_active(&self) -> bool {
         let trigger = self
             .opts
+            .debug
             .dual_bland_iters
             .unwrap_or((self.ntot as u64) * 8 + 200);
         self.iters > trigger

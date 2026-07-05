@@ -33,7 +33,9 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::model::{Lp, Sense};
-use einheit_lp::simplex::{Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{
+    DebugSeams, Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, solve,
+};
 use einheit_lp::solution::{Solution, Status};
 
 /// Abandon-floor override for the challenger: the post-handoff loop on the fixture grinds well past
@@ -93,7 +95,10 @@ fn dual_solve(lp: &Lp, phase1: DualPhase1, abandon_floor: Option<u64>) -> Soluti
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_phase1: phase1,
-            bound_flip_abandon_floor: abandon_floor,
+            debug: DebugSeams {
+                bound_flip_abandon_floor: abandon_floor,
+                ..DebugSeams::default()
+            },
             presolve: PresolveMode::Off,
             ..Options::default()
         },
