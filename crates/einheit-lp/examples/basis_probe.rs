@@ -184,6 +184,20 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
     let budget = Duration::from_millis(600);
     let mut checksum = 0.0f64;
 
+    // #27 factorize-kernel sizing: time the FROM-SCRATCH factorize at THIS basis. At HiGHS's optimal
+    // basis (arm 1) this factorizes the *exact same matrix* HiGHS's final INVERT does, so the ratio to
+    // HiGHS's INVERT clock isolates the pure kernel constant-factor — presolve-SIZE and pricing
+    // basis-reachability are both controlled (same m, same basis). Comparing arm 1 vs arm 2 (our own
+    // basis) tests whether the factorize cost is basis-independent (kernel) or reachability-driven.
+    // Re-factorize in place each call; `base_lu_nnz` feeds the checksum so the rebuild can't be elided.
+    let mut fac_checksum = 0.0f64;
+    let (factorize_ns, factorize_calls) = time_budget(budget, 50, &mut fac_checksum, || {
+        lu.refactorize(&store);
+        lu.base_lu_nnz() as f64
+    });
+    println!("[{label}] factorize_ns={factorize_ns:.1} factorize_calls={factorize_calls}");
+    eprintln!("[{label}] fac_checksum={fac_checksum:e}");
+
     // --- dense FTRAN: RHS = a structural column a_q (dense), rotating over columns. ---
     let mut rhs_dense = vec![0.0f64; m];
     let mut out_dense = vec![0.0f64; m];
