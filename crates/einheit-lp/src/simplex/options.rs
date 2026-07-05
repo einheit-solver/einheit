@@ -295,7 +295,8 @@ pub struct Options {
     /// the cost knob: it was originally `25` pivots (a mistaken mapping of HiGHS's *cheap* Devex framework reset onto
     /// our *exact* m-BTRAN pass), which made the guard wall-negative (`greenbea` `376` recomputes,
     /// `4.16→20.98s`); #396 raises it well above the refactorize cadence so the exact recompute is rare.
-    /// **Default `false`** (off — bit-identical, the lazy write-back is the only drift control as today).
+    /// **Default `true`** (promoted to the compiled default 2026-06-19, #16, alongside the dual+DSE
+    /// driver itself — this doc comment previously read `false`, the pre-promotion state).
     /// Ignored under Dantzig and the primal driver. `dse-weight-refresh` (the #25 HiGHS trace).
     pub dual_dse_smart_refresh: bool,
     /// **#844 sustain — trust the Forrest–Goldfarb recurrence across refactorizes** (the HiGHS
@@ -308,9 +309,11 @@ pub struct Options {
     /// FT-rejection rebuild sweeps with the healthy pre-rebuild values (those rebuilds are
     /// representational, not an accuracy diagnosis of the factor that produced `col`/`τ`).
     /// Write-back-on-select and the accept-reject bar are untouched — pricing quality stays
-    /// per-selection exact, so rot can cost re-choices, never iteration quality. **Default `false`**
-    /// (the carry pays the #22/#396 recompute schedule unchanged). Not bit-identical when set (weight
-    /// FP drift can flip tie-adjacent pivots — Category-B, same-optimum gated). `dse-sustain-844`.
+    /// per-selection exact, so rot can cost re-choices, never iteration quality. **Default `true`**
+    /// (promoted to the compiled default 2026-07-05, #899 — a static `m >= DSE_SUSTAIN_MIN_ROWS`
+    /// gate keeps smaller solves on the unreshaped #22/#396 schedule; this doc comment previously
+    /// read `false`, the pre-promotion state). Not bit-identical when set (weight FP drift can flip
+    /// tie-adjacent pivots — Category-B, same-optimum gated). `dse-sustain-844`.
     pub dual_dse_sustain: bool,
     /// **#682/#758 DSE-constant sweep seam (csched007 storm de-risker).** Override the DSE CHUZR
     /// accept-threshold `DSE_ACCEPT_RATIO` (`0.25`): a cheap edge weight is accepted iff
