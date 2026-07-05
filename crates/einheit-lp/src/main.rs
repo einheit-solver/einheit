@@ -294,6 +294,7 @@ fn main() -> ExitCode {
             // to measure the recompute-on-refactorize BTRAN cost vs the storm it prevents.
             "--no-dse-smart-refresh" => dual_dse_smart_refresh = false,
             "--dse-sustain" => dual_dse_sustain = true, // #844 trust-the-recurrence schedule
+            "--no-dse-sustain" => dual_dse_sustain = false, // the pre-#844 recompute schedule (A/B seam)
             // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
             "--dse-accept-ratio" => {
                 let Some(value) = args.next() else {

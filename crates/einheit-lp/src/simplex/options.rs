@@ -462,7 +462,7 @@ impl Default for Options {
             dual_pivot_growth: None,
             dual_dse_recompute_interval: None,
             dual_dse_smart_refresh: true,
-            dual_dse_sustain: false,
+            dual_dse_sustain: true,
             // #682/#758 DSE-constant sweep seams (csched007 storm de-risker). None ⇒ the compiled
             // const → byte-identical carry; set only by the #758 sweep CLI flags.
             dual_dse_accept_ratio: None,
@@ -575,7 +575,7 @@ mod tests {
         // DSE tuning seams — `None` = the compiled const (production stays compile-time).
         assert_eq!(dual_dse_recompute_interval, None);
         assert!(dual_dse_smart_refresh); // #396 cheaper-#22 armed
-        assert!(!dual_dse_sustain); // #844 sustain is an opt-in challenger, off in the carry
+        assert!(dual_dse_sustain); // #844 sustain promoted to the carry (verified Sprint ABBA v2 ON 0.9202)
         assert_eq!(dual_dse_accept_ratio, None);
         assert_eq!(dual_dse_divergence_max, None);
         assert_eq!(dual_dse_max_rechoose_per_m, None);

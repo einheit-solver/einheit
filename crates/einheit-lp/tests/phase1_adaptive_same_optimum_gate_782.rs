@@ -127,6 +127,13 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
         presolve: PresolveMode::Off,
         max_iters: GATE_MAX_ITERS,
         time_limit: Some(GREEN_TIME_LIMIT_S),
+        // Control-variable pin: this gate's SUBJECT is the Phase1Strategy abandon window, which
+        // needs the degenerate grind to exist. The #844 sustain schedule (default-on since its
+        // promotion) REMOVES sct2's grind outright — phase-1 converges at 2987 where the pre-#844
+        // schedule ground to the abandon (4.13 s → 1.01 s, same optimum; see the dse-sustain-844
+        // run pages). Pinning sustain off here keeps the abandon mechanism testable on its
+        // original fixtures; the sustain win itself is gated in `dse_sustain_gate.rs`.
+        dual_dse_sustain: false,
         ..Options::default()
     }
 }

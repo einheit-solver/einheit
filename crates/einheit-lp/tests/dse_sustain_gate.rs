@@ -57,13 +57,17 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
 // SUS-1 — default-off.
 // =================================================================================================
 
-/// **SUS-1.** Sustain is an opt-in challenger — the compiled carry keeps the #22/#396 recompute
-/// schedule until the lever-promotion protocol says otherwise.
+/// **SUS-1 (updated by the #844 promotion).** `dual_dse_sustain` is `true` in `Options::default()`:
+/// the verified Sprint ABBA (v2 bar-600, ON B/A 0.9202, all same-optimum, tester-certified) promoted the
+/// trusted-recurrence schedule to the compiled carry. The guard now pins the *intended* default
+/// loudly — a careless flip back to the recompute schedule fails here. The choice stays pluggable
+/// (`--no-dse-sustain` selects the pre-#844 schedule).
 #[test]
-fn sustain_is_off_by_default() {
+fn sustain_is_on_by_default() {
     assert!(
-        !Options::default().dual_dse_sustain,
-        "dual_dse_sustain must be OFF in the carry default — it is an opt-in challenger (#844)"
+        Options::default().dual_dse_sustain,
+        "dual_dse_sustain is part of the compiled carry since the #844 promotion — it must be ON \
+         by default (the verified Sprint ABBA win); the pre-#844 schedule stays selectable"
     );
 }
 
