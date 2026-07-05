@@ -29,6 +29,12 @@ ftran-profile = []
 # inner instrumentation, so their per-op reading is a CLEAN cross-solver comparison (no differential
 # instrumentation overhead). The same code fires under `ftran-profile` too; this gate builds it alone.
 lane2-profile = []
+# Measurement-only (#29): per-phase wall timers inside the presolve fixpoint (`run_default`), printed
+# to stderr at presolve end — sizes WHERE the aggregator candidate-search pass spends its time
+# (substitution scan vs dependent-equation rebuild vs propagate vs dominated) so the #28
+# perf-blocked aggregator can be sped toward HiGHS parity. Presolve runs once (off the simplex hot
+# path), so the timers are negligible; still gated so the default release build is byte-for-byte clean.
+presolve-profile = []
 # Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
 # scan/branch on the hot path (#532). Currently the #424 per-role validation-BTRAN density
 # instrumentation, which flipped from cold to always-on once #16 made dual+DSE the compiled default

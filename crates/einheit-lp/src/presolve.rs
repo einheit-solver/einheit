@@ -449,7 +449,63 @@ struct Working {
     obj_offset: f64,
 }
 
+/// #29 presolve-phase profiling (feature `presolve-profile`): thread-local per-phase wall
+/// accumulators, reset at `run_default` entry and printed at exit. Presolve runs once, off the
+/// simplex hot path, so the timer overhead is negligible; still fully gated so the default release
+/// build compiles it out. Used to size WHERE the aggregator candidate-search pass spends its time.
+#[cfg(feature = "presolve-profile")]
+mod pprof {
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+    thread_local! {
+        static ACC: RefCell<Vec<(&'static str, u128)>> = const { RefCell::new(Vec::new()) };
+        static PASSES: Cell<u64> = const { Cell::new(0) };
+    }
+    pub(super) fn add(key: &'static str, d: Duration) {
+        let ns = d.as_nanos();
+        ACC.with(|a| {
+            let mut a = a.borrow_mut();
+            match a.iter_mut().find(|(k, _)| *k == key) {
+                Some(e) => e.1 += ns,
+                None => a.push((key, ns)),
+            }
+        });
+    }
+    pub(super) fn bump_pass() {
+        PASSES.with(|p| p.set(p.get() + 1));
+    }
+    pub(super) fn reset() {
+        ACC.with(|a| a.borrow_mut().clear());
+        PASSES.with(|p| p.set(0));
+    }
+    pub(super) fn report() {
+        let passes = PASSES.with(|p| p.get());
+        ACC.with(|a| {
+            let mut v = a.borrow().clone();
+            let total: u128 = v.iter().map(|(_, ns)| *ns).sum();
+            v.sort_by_key(|x| std::cmp::Reverse(x.1)); // biggest phase first
+            eprintln!(
+                "presolve-profile: passes={passes} timed_total_ms={:.3}",
+                total as f64 / 1e6
+            );
+            for (k, ns) in v {
+                eprintln!(
+                    "presolve-profile:   {k:14} {:9.3} ms  {:5.1}%",
+                    ns as f64 / 1e6,
+                    if total > 0 {
+                        100.0 * ns as f64 / total as f64
+                    } else {
+                        0.0
+                    }
+                );
+            }
+        });
+    }
+}
+
 fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
+    #[cfg(feature = "presolve-profile")]
+    pprof::reset();
     let n = lp.num_cols();
     let m = lp.num_rows();
 
@@ -489,6 +545,8 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
     let mut steps: Vec<Reduction> = Vec::new();
 
     loop {
+        #[cfg(feature = "presolve-profile")]
+        pprof::bump_pass();
         let mut changed = false;
 
         // (a) Fold singleton rows into column bounds.
@@ -518,7 +576,12 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
         }
 
         // (c) Tighten bounds by constraint propagation.
-        if propagate_bounds(&mut w) == BoundChange::Infeasible {
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        let _pb = propagate_bounds(&mut w);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("c-propagate", _t.elapsed());
+        if _pb == BoundChange::Infeasible {
             return infeasible(n);
         }
 
@@ -542,7 +605,12 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
         // (e) Substitute one variable out via an equality row per outer pass
         //     (doubleton always; longer aggregator/free-column rows only when
         //     opted in; re-enter for fixpoint).
-        match reduce_one_substitution(&mut w, m, aggregator, fill) {
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        let _sub = reduce_one_substitution(&mut w, m, aggregator, fill);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("e-substitute", _t.elapsed());
+        match _sub {
             Err(()) => return infeasible(n),
             Ok(Some(step)) => {
                 steps.push(step);
@@ -552,12 +620,22 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
         }
 
         // (f) Drop dominated constraints.
-        changed |= drop_dominated_constraints(&mut w);
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        let _dd = drop_dominated_constraints(&mut w);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("f-dominated", _t.elapsed());
+        changed |= _dd;
 
         // (g) Dependent-equation removal — drop equality rows that are scalar
         //     multiples of another live equality row (the redundant row adds no
         //     constraint; dropping it shrinks the basis the solver must maintain).
-        match remove_dependent_equations(&mut w) {
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        let _de = remove_dependent_equations(&mut w);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("g-depeq", _t.elapsed());
+        match _de {
             Err(()) => return infeasible(n),
             Ok(dropped) => changed |= dropped,
         }
@@ -565,12 +643,20 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
         // (h) Forcing rows — a row whose activity is pinned to one bound forces
         //     every variable to a bound; fix them and drop the row (HiGHS rule 6,
         //     the #1 missing greenbea reduction). One row per pass; re-enter.
-        changed |= drop_forcing_rows(&mut w, &mut steps);
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        let _fr = drop_forcing_rows(&mut w, &mut steps);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("h-forcing", _t.elapsed());
+        changed |= _fr;
 
         if !changed {
             break;
         }
     }
+
+    #[cfg(feature = "presolve-profile")]
+    pprof::report();
 
     let (model, kept_cols) = emit(lp, &w);
     PresolveResult {
