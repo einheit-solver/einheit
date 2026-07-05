@@ -48,6 +48,13 @@ stats = []
 # dual-feasibility-crash lever (why 2720 greenbea OFF phase-1 pivots vs HiGHS's ~6-infeasibility
 # entry). Behind `#[cfg(feature = "phase1-probe")]`, zero cost when off.
 phase1-probe = []
+# Measurement-only (#24): DSE divergence-trip anatomy. Per trip-level CHUZR observation
+# (ratio > the divergence bar): side/cheap/exact/at-floor + whether the candidate was already
+# repaired (rejected + written back) this CHUZR; and inside each full recompute (which computes
+# every exact weight anyway) a rot-breadth histogram (rows with cheap/exact ratio >2/>9/>100/>1e4,
+# max) — discriminates narrow rot (single-row repair suffices) from broad rot (full refresh
+# justified). Behind `#[cfg(feature = "dse-trip-probe")]`, zero cost when off.
+dse-trip-probe = []
 # Measurement-only (#669): at solve end, dump the FINAL U-factor row-length distribution (a histogram
 # of `nnz(U[k,:])` over all steps k) + the L-factor mirror to stderr — the structural metric that
 # decides whether a loop-shape / constant-factor U-leg lever can bite (long U-rows = serial-reduction

@@ -101,10 +101,44 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         if self.dse_weight.is_empty() {
             return;
         }
+        // #24 rot-breadth census: the recompute pays every exact weight anyway, so the per-row
+        // cheap-vs-exact ratio histogram is free here — it discriminates NARROW rot (a few rows;
+        // a single-row repair would suffice) from BROAD rot (the full refresh is justified).
+        #[cfg(feature = "dse-trip-probe")]
+        let (mut gt2, mut gt9, mut gt100, mut gt1e4, mut maxr, mut at_floor) =
+            (0usize, 0usize, 0usize, 0usize, 1.0f64, 0usize);
         for i in 0..self.m {
             let exact = self.btran_leaving_row(i);
+            #[cfg(feature = "dse-trip-probe")]
+            {
+                let cheap = self.dse_weight[i];
+                if cheap <= DSE_MIN_WEIGHT {
+                    at_floor += 1;
+                }
+                if cheap > 0.0 && exact > 0.0 {
+                    let r = (cheap / exact).max(exact / cheap);
+                    if r > 2.0 {
+                        gt2 += 1;
+                    }
+                    if r > 9.0 {
+                        gt9 += 1;
+                    }
+                    if r > 100.0 {
+                        gt100 += 1;
+                    }
+                    if r > 1e4 {
+                        gt1e4 += 1;
+                    }
+                    maxr = maxr.max(r);
+                }
+            }
             self.dse_weight[i] = exact.max(DSE_MIN_WEIGHT);
         }
+        #[cfg(feature = "dse-trip-probe")]
+        eprintln!(
+            "dse-trip-probe recompute@iter {}: rot rows >2 {gt2} >9 {gt9} >100 {gt100} >1e4 {gt1e4} max {maxr:.3e} at-floor {at_floor} (m {})",
+            self.iters, self.m
+        );
     }
 
     /// **#513 positive-edge — deterministic random weight `ρ_j ∈ [−`[`POSITIVE_EDGE_RHO_SCALE`]`,

@@ -1371,6 +1371,25 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 let cheap = self.dse_weight[p];
                 if cheap > 0.0 && exact > 0.0 {
                     let ratio = (cheap / exact).max(exact / cheap);
+                    // #24 trip anatomy: each trip-level observation, with the side (an "under"
+                    // candidate gets repaired by the write-back below; an "over" one does NOT —
+                    // its exact is in hand but discarded) and whether earlier candidates this
+                    // CHUZR were already repaired (`rechoices > 0`).
+                    #[cfg(feature = "dse-trip-probe")]
+                    if ratio
+                        > self
+                            .opts
+                            .dual
+                            .dse
+                            .divergence_max
+                            .unwrap_or(DSE_DIVERGENCE_RATIO_MAX)
+                    {
+                        eprintln!(
+                            "dse-trip-probe trip@iter {}: row {p} side {} cheap {cheap:.3e} exact {exact:.3e} ratio {ratio:.3e} rechoices {rechoices}",
+                            self.iters,
+                            if cheap > exact { "over" } else { "under" },
+                        );
+                    }
                     if ratio > self.dse_max_divergence {
                         self.dse_max_divergence = ratio;
                     }
