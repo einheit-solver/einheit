@@ -7,6 +7,18 @@
 
 use super::*;
 
+/// #14 LANE-1 probe: degenerate dual-step counter (zero cost when the feature is off — the
+/// counter, its increments, and the prints all compile out).
+#[cfg(feature = "phase1-probe")]
+static PROBE_DEGEN_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// #14 LANE-1 probe: boxed re-seat census (boxed, upper, sum|x|, max|x|, thin-margin-upper).
+#[cfg(feature = "phase1-probe")]
+thread_local! {
+    static PROBE_RESEAT: std::cell::RefCell<(usize, usize, f64, f64, usize)> =
+        const { std::cell::RefCell::new((0, 0, 0.0, 0.0, 0)) };
+}
+
 impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
     /// Dual **phase 1** (#141): make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
@@ -300,22 +312,88 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // re-introduces fewer); past it, fall through to the terminal handling.
         let max_rounds = self.ntot.max(1);
         let mut synth_status = Status::Optimal;
+
+        // #14 LANE-1 probe: the phase-1 ENTRY census — wrong-signed nonbasics by TRUE-bound class.
+        // Sizes the dual-feasibility-crash lever: which class feeds the synthetic subproblem's pivots?
+        #[cfg(feature = "phase1-probe")]
+        {
+            let opt = self.opts.optimality_tol;
+            let y = self.btran(&self.cost.clone());
+            // [class][ok/wrong]: fixed, boxed, lower-only, upper-only, free (by TRUE bounds).
+            let mut census = [[0usize; 2]; 5];
+            for k in 0..self.ntot {
+                let VarStatus::Nonbasic(at) = self.status[k] else {
+                    continue;
+                };
+                let d = self.reduced_cost(k, &self.cost, &y);
+                let wrong = match at {
+                    NonbasicAt::Lower => d < -opt,
+                    NonbasicAt::Upper => d > opt,
+                    NonbasicAt::Zero => d.abs() > opt,
+                };
+                let class = match (true_lo[k].is_finite(), true_hi[k].is_finite()) {
+                    (true, true) if true_lo[k] == true_hi[k] => 0, // fixed
+                    (true, true) => 1,                             // boxed
+                    (true, false) => 2,                            // lower-only
+                    (false, true) => 3,                            // upper-only
+                    (false, false) => 4,                           // free
+                };
+                census[class][usize::from(wrong)] += 1;
+            }
+            eprintln!(
+                "phase1-probe entry: fixed {}/{} boxed {}/{} lower {}/{} upper {}/{} free {}/{} (wrong/total per class)",
+                census[0][1],
+                census[0][0] + census[0][1],
+                census[1][1],
+                census[1][0] + census[1][1],
+                census[2][1],
+                census[2][0] + census[2][1],
+                census[3][1],
+                census[3][0] + census[3][1],
+                census[4][1],
+                census[4][0] + census[4][1],
+            );
+        }
+
+        #[cfg(feature = "phase1-probe")]
+        let mut probe_round = 0usize;
         for _ in 0..max_rounds {
             let flipped = self.bound_flip_correct_dual_infeasibilities();
             if flipped > 0 {
                 // The flips moved nonbasic values; recompute `x_B` so CHUZR sees the new infeasibility.
                 self.recompute_basic_values();
             }
+            #[cfg(feature = "phase1-probe")]
+            let (iters_before, degen_before, bflips_before, bfsteps_before) = (
+                self.iters,
+                PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed),
+                self.bound_flips,
+                self.bound_flip_steps,
+            );
             let snap = self.phase_snap();
             synth_status = self.dual_phase2();
             self.phases.dual_loop = self.phase_delta(snap);
+            #[cfg(feature = "phase1-probe")]
+            {
+                probe_round += 1;
+                eprintln!(
+                    "phase1-probe round {probe_round}: flipped {flipped}, synth iters {}, degen steps {}, bfrt flips {} in {} steps, status {synth_status:?}",
+                    self.iters - iters_before,
+                    PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed) - degen_before,
+                    self.bound_flips - bflips_before,
+                    self.bound_flip_steps - bfsteps_before,
+                );
+            }
             if self.singular_basis || synth_status != Status::Optimal {
                 break; // singular / iteration-limit: terminal, handled below
             }
             // Synthetic-optimal: if no nonbasic is still dual-infeasible at the true costs, the basis is
             // dual-feasible at the true costs — phase 1 is done. Otherwise correct the residuals and
             // re-solve on the next round.
-            if self.bound_flip_count_dual_infeasibilities() == 0 {
+            let residual = self.bound_flip_count_dual_infeasibilities();
+            #[cfg(feature = "phase1-probe")]
+            eprintln!("phase1-probe round {probe_round}: residual dual infeasibilities {residual}");
+            if residual == 0 {
                 break;
             }
         }
@@ -380,8 +458,32 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 };
                 self.status[k] = VarStatus::Nonbasic(at);
                 self.x[k] = self.nonbasic_value(k, at);
+                // #14 LANE-1 probe: census the boxed re-seat — Upper seats are the injection
+                // suspects (value jumps 0→hi through every row the column touches).
+                #[cfg(feature = "phase1-probe")]
+                if lo_fin && hi_fin && self.lo[k] != self.hi[k] {
+                    let up = at == NonbasicAt::Upper;
+                    PROBE_RESEAT.with(|c| {
+                        let mut c = c.borrow_mut();
+                        c.0 += 1; // boxed re-seats
+                        if up {
+                            c.1 += 1; // seated Upper
+                            c.2 += self.x[k].abs(); // sum |x| at Upper seats
+                            c.3 = f64::max(c.3, self.x[k].abs()); // max |x| at an Upper seat
+                            c.4 += usize::from(d.abs() < 10.0 * opt); // thin-margin Upper seats
+                        }
+                    });
+                }
             }
         }
+        #[cfg(feature = "phase1-probe")]
+        PROBE_RESEAT.with(|c| {
+            let c = c.borrow();
+            eprintln!(
+                "phase1-probe reseat: boxed {} upper {} sum|x| {:.4e} max|x| {:.4e} thin-margin-upper {}",
+                c.0, c.1, c.2, c.3, c.4
+            );
+        });
         self.recompute_basic_values();
         // #721 early-abandon budget. On some severely primal-degenerate roots (assignment / QAP:
         // `qap10`, `sct2`, `neos-5107597-kakapo`) the true-bounds bound-restore injects a large
@@ -418,9 +520,65 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 .saturating_add(abandon_window)
                 .min(self.opts.max_iters),
         );
+        // #14 LANE-1 probe: the handoff-basis quality — the objective `c·x` at true-bounds phase-2
+        // entry (HiGHS's `DuPh2` start objective is the comparable), plus phase-2 dynamics.
+        #[cfg(feature = "phase1-probe")]
+        {
+            // Primal infeasibility census at handoff (HiGHS's `Pr: num(sum)` comparable) + the
+            // largest |c·x| objective contributors (who blew the entry objective).
+            let mut pinf_n = 0usize;
+            let mut pinf_sum = 0.0f64;
+            for &k in &self.basis {
+                let v = self.x[k];
+                let viol = (self.lo[k] - v).max(v - self.hi[k]).max(0.0);
+                if viol > self.opts.feasibility_tol {
+                    pinf_n += 1;
+                    pinf_sum += viol;
+                }
+            }
+            let mut top: Vec<(f64, usize)> = (0..self.ntot)
+                .filter(|&k| self.cost[k] != 0.0)
+                .map(|k| (self.cost[k] * self.x[k], k))
+                .collect();
+            top.sort_by(|a, b| a.0.abs().partial_cmp(&b.0.abs()).unwrap().reverse());
+            eprint!("phase1-probe handoff pinf {pinf_n}({pinf_sum:.4e}), top c*x:");
+            for (_cx, k) in top.iter().take(5) {
+                let basic = matches!(self.status[*k], VarStatus::Basic);
+                eprint!(
+                    " [k{k} {}{} c={:.2e} x={:.2e} lo={:.2e} hi={:.2e}]",
+                    if basic { "B" } else { "N" },
+                    if basic { "" } else { "?" },
+                    self.cost[*k],
+                    self.x[*k],
+                    self.lo[*k],
+                    self.hi[*k],
+                );
+            }
+            eprintln!();
+        }
+        #[cfg(feature = "phase1-probe")]
+        let (p2_obj0, p2_degen0, p2_bflips0, p2_bfsteps0, p2_iters0) = (
+            self.cost
+                .iter()
+                .zip(&self.x)
+                .map(|(c, x)| c * x)
+                .sum::<f64>(),
+            PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed),
+            self.bound_flips,
+            self.bound_flip_steps,
+            self.iters,
+        );
         let snap = self.phase_snap();
         let status = self.dual_phase2();
         self.phases.primal2 = self.phase_delta(snap);
+        #[cfg(feature = "phase1-probe")]
+        eprintln!(
+            "phase1-probe handoff: entry obj {p2_obj0:.6e}, phase2 iters {}, degen steps {}, bfrt flips {} in {} steps, status {status:?}",
+            self.iters - p2_iters0,
+            PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed) - p2_degen0,
+            self.bound_flips - p2_bflips0,
+            self.bound_flip_steps - p2_bfsteps0,
+        );
         // #781 observable: record the post-handoff iteration count *before* any cost-shift retry below
         // overwrites `phases.primal2`. On an abandon this reads the [`Phase1Strategy`] window; on a clean
         // convergence it reads the converged count — the non-vacuity observable proving the lever fired.
@@ -752,6 +910,12 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 self.dse_form_tau();
             }
             let leaving_var = self.basis[p];
+            // #14 LANE-1 probe: count degenerate dual steps (zero dual-objective progress) — sizes
+            // how much of the synthetic phase-1 subproblem is a degeneracy grind vs real progress.
+            #[cfg(feature = "phase1-probe")]
+            if t <= 1e-12 {
+                PROBE_DEGEN_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
             }

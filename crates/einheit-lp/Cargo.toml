@@ -36,6 +36,12 @@ lane2-profile = []
 # the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
 # `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
 stats = []
+# Measurement-only (#14 LANE 1): dump the bound-flip phase-1 ENTRY structure (wrong-signed nonbasic
+# counts by true-bound class: fixed/boxed/lower-only/upper-only/free) plus a per-correct-and-resolve-
+# round line (flips, dual_loop iters, residual dual infeasibilities) to stderr — sizes the
+# dual-feasibility-crash lever (why 2720 greenbea OFF phase-1 pivots vs HiGHS's ~6-infeasibility
+# entry). Behind `#[cfg(feature = "phase1-probe")]`, zero cost when off.
+phase1-probe = []
 # Measurement-only (#669): at solve end, dump the FINAL U-factor row-length distribution (a histogram
 # of `nnz(U[k,:])` over all steps k) + the L-factor mirror to stderr — the structural metric that
 # decides whether a loop-shape / constant-factor U-leg lever can bite (long U-rows = serial-reduction
