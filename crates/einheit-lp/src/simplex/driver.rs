@@ -142,7 +142,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
 
     /// No-constraint model: optimize each variable independently within its box.
     fn solve_no_rows(&self) -> Solution {
+        use crate::solution::BasisStatus;
         let mut x = vec![0.0; self.n];
+        // #925: with `m == 0` there is no basis — every variable is nonbasic at the bound the
+        // objective pushes it to (`ntot = n`, zero `Basic` entries).
+        let mut var_status = vec![BasisStatus::NonbasicFree; self.n];
         for j in 0..self.n {
             let c = self.cost[j];
             // Internal sense is minimization.
@@ -151,16 +155,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     return self.unbounded(x);
                 }
                 x[j] = self.lo[j];
+                var_status[j] = BasisStatus::NonbasicLower;
             } else if c < 0.0 {
                 if self.hi[j].is_infinite() {
                     return self.unbounded(x);
                 }
                 x[j] = self.hi[j];
+                var_status[j] = BasisStatus::NonbasicUpper;
             } else {
-                // Zero cost: any feasible value; prefer a finite bound, else 0.
+                // Zero cost: any feasible value; prefer a finite bound, else 0 (`Free`).
                 x[j] = if self.lo[j].is_finite() {
+                    var_status[j] = BasisStatus::NonbasicLower;
                     self.lo[j]
                 } else if self.hi[j].is_finite() {
+                    var_status[j] = BasisStatus::NonbasicUpper;
                     self.hi[j]
                 } else {
                     0.0
@@ -205,6 +213,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
             dse_weights: None,
             basic_vars: Vec::new(),
+            var_status,
         }
     }
 
@@ -246,6 +255,10 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
             dse_weights: None,
             basic_vars: self.basis.clone(),
+            // #925: unbounded was detected mid-scan of the no-rows shortcut — no meaningful
+            // per-variable statement exists (statuses were never assigned). Empty, like a
+            // presolve-proven conclusion.
+            var_status: Vec::new(),
         }
     }
 
@@ -916,6 +929,49 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             Some(self.dse_weight.clone())
         };
         let basic_vars = self.basis.clone();
+        // #925 surface 3: the complete per-variable status — the warm-start state (`basic_vars`
+        // alone loses which bound each nonbasic boxed variable sits at). One O(ntot) map at
+        // termination, never per-iteration.
+        let var_status: Vec<crate::solution::BasisStatus> = self
+            .status
+            .iter()
+            .map(|s| match s {
+                VarStatus::Basic => crate::solution::BasisStatus::Basic,
+                VarStatus::Nonbasic(NonbasicAt::Lower) => {
+                    crate::solution::BasisStatus::NonbasicLower
+                }
+                VarStatus::Nonbasic(NonbasicAt::Upper) => {
+                    crate::solution::BasisStatus::NonbasicUpper
+                }
+                VarStatus::Nonbasic(NonbasicAt::Zero) => crate::solution::BasisStatus::NonbasicFree,
+            })
+            .collect();
+        // #925 surface-3 consistency: `var_status` (the flat per-variable statement) and
+        // `basic_vars` (the ordered row→variable map) are two views of one basis and must agree —
+        // exactly `basic_vars.len()` variables carry `Basic`, and every variable named in
+        // `basic_vars` is one of them. Debug-only: a divergence here is an export desync that would
+        // corrupt a warm-start restore, not a benign numerical drift.
+        #[cfg(debug_assertions)]
+        {
+            use crate::solution::BasisStatus;
+            let basic_count = var_status
+                .iter()
+                .filter(|&&s| s == BasisStatus::Basic)
+                .count();
+            debug_assert_eq!(
+                basic_count,
+                basic_vars.len(),
+                "var_status has {basic_count} Basic entries but basic_vars has {} rows",
+                basic_vars.len()
+            );
+            for (row, &var) in basic_vars.iter().enumerate() {
+                debug_assert_eq!(
+                    var_status[var],
+                    BasisStatus::Basic,
+                    "basic_vars[{row}] = variable {var} is not Basic in var_status"
+                );
+            }
+        }
         match status {
             Status::Optimal => {
                 // One clean resync to remove accumulated round-off before reporting.
@@ -958,6 +1014,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     phases: self.phases,
                     dse_weights,
                     basic_vars,
+                    var_status,
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
@@ -1000,6 +1057,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     phases: self.phases,
                     dse_weights,
                     basic_vars,
+                    var_status,
                 }
             }
         }

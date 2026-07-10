@@ -81,7 +81,7 @@ pub use simplex::{
     farkas_ray_is_valid, solve, solve_with, solve_with_approach, solve_with_presolve,
     solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
 };
-pub use solution::{PhaseBreakdown, PhaseStats, Solution, Status};
+pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status};
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -677,6 +677,7 @@ fn main() -> ExitCode {
                 // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
                 dse_weights: None,
                 basic_vars: Vec::new(),
+                var_status: Vec::new(),
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);

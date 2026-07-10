@@ -363,6 +363,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
             dse_weights: None,
             basic_vars: Vec::new(),
+            var_status: Vec::new(),
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);

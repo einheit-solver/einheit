@@ -31,6 +31,23 @@ impl Status {
     }
 }
 
+/// Per-variable basis status at termination — the complete warm-start state a
+/// [`branch-and-bound`](crate) node needs to restore a parent basis (#925 surface 3, feeding #142).
+/// The portable vertex spec of the LP↔B&B contract (`lp-reopt-contract`): it round-trips
+/// `Solution` → warm-start unchanged. Flat (no nested enums) so the MILP layer can store it
+/// densely (~2 bits/var if it packs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BasisStatus {
+    /// In the basis (its row assignment is in [`Solution::basic_vars`]).
+    Basic,
+    /// Nonbasic at its lower bound.
+    NonbasicLower,
+    /// Nonbasic at its upper bound.
+    NonbasicUpper,
+    /// Nonbasic free variable (both bounds infinite), parked at value 0.
+    NonbasicFree,
+}
+
 /// Telemetry of one solve **phase** (#274): iterations, wall seconds, and from-scratch
 /// refactorizes attributed to that phase. Diagnostics only — the solve is identical whatever
 /// these read; the cost is two counter reads and one `Instant` per phase *boundary* (never
@@ -253,4 +270,15 @@ pub struct Solution {
     /// in row `i`. Lets a test reconstruct `B` (and an oracle `B⁻¹`) to cross-check the maintained
     /// `dse_weights` against a dense `‖B⁻ᵀeᵢ‖²`. Diagnostics / test-introspection only.
     pub basic_vars: Vec<usize>,
+    /// **The complete per-variable basis status** at termination (#925 surface 3) — length
+    /// `ntot = n + m` (structurals then logicals). Together with [`basic_vars`][Self::basic_vars]
+    /// this is the full warm-start state: which variables are basic, and at which bound every
+    /// nonbasic one sits (with boxed variables [`basic_vars`][Self::basic_vars] alone is not
+    /// enough). Meaningful for a *concluded* solve (`Optimal` / `Infeasible` / `Unbounded`, where
+    /// the true boxes are restored); on `IterationLimit` a phase-1 interrupt may leave statuses
+    /// against the synthetic phase-1 bounds. Empty when no simplex ran (presolve-proven
+    /// infeasible). **Reduced space under presolve** (like `basic_vars`): when presolve reduced the
+    /// model, indices refer to the reduced LP's columns — a B&B reoptimization session binds below
+    /// presolve precisely to avoid this mapping.
+    pub var_status: Vec<BasisStatus>,
 }
