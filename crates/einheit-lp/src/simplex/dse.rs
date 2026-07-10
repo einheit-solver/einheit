@@ -101,6 +101,16 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         if self.dse_weight.is_empty() {
             return;
         }
+        // #922: when the batched routing is armed, refresh every exact weight through one blocked
+        // B⁻ᵀ row-norms pass (the factor streamed once per tile) instead of the m sequential
+        // single-RHS BTRANs below. The kernel writes the raw ‖ρ‖²; apply the floor here, matching
+        // the per-row path. Default off → returns false → the carry loop runs unchanged.
+        if self.basis_fact.btran_row_norms(&mut self.dse_weight) {
+            for w in self.dse_weight.iter_mut() {
+                *w = w.max(DSE_MIN_WEIGHT);
+            }
+            return;
+        }
         // #24 rot-breadth census: the recompute pays every exact weight anyway, so the per-row
         // cheap-vs-exact ratio histogram is free here — it discriminates NARROW rot (a few rows;
         // a single-row repair would suffice) from BROAD rot (the full refresh is justified).

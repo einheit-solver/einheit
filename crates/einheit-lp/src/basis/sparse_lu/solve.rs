@@ -333,6 +333,156 @@ impl SparseLu {
         }
     }
 
+    /// **#922 batched DSE-recompute kernel.** Compute all `m` squared row-norms of `B⁻¹`
+    /// (`norms[i] = ‖B⁻ᵀ e_i‖²`, the exact DSE reference weights) in ONE cache-blocked transposed
+    /// solve per tile of [`DSE_BATCH_LANES`] unit RHS — the factor is streamed once per tile instead
+    /// of once per row. Replaces the `m` sequential single-RHS `btran_leaving_row` BTRANs (the
+    /// DSE-recompute storm, ~21–28% of ON wall on the Sprint heavies) with `⌈m/B⌉` passes whose
+    /// `B`-lane inner loops vectorize.
+    ///
+    /// Mechanically the dense [`lu_btran`](Self::lu_btran) run over `B` lanes: `(LU)ᵀ = UᵀLᵀ`,
+    /// forward `Uᵀ s = Qᵀ e_i` then back `Lᵀ w = s`, the FT row etas transposed+reversed and the
+    /// `u_perm` U→base scatter between them. The squared norm is **permutation-invariant**, so the
+    /// pass never un-permutes step→original: `‖ρ‖² = Σ_k block[k][lane]²` over the step-indexed
+    /// solution — cheaper than the per-call carry, which un-permutes every RHS.
+    ///
+    /// **NOT bit-identical to the per-row carry** (default-off, [`SparseLu::set_dse_recompute_batched`]):
+    /// the carry routes each near-empty unit-`e_i` BTRAN via the hyper-sparse Gilbert–Peierls path
+    /// (or dense, per the density EWMA); the blocked pass reassociates every RHS into one dense
+    /// traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign (same class as #430/#856): the weights
+    /// carry a `DSE_MIN_WEIGHT` floor and are recompute-to-exact. Gated same-optimum + Sprint ABBA,
+    /// not the #563 fingerprint. Writes the **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
+    pub(super) fn btran_row_norms_batched(&self, norms: &mut [f64]) {
+        // Dispatch to the const-generic kernel on the runtime tile width (`--dse-batch-tile`,
+        // default [`DSE_BATCH_LANES`]) — the const-generic `B` keeps the inner lane loops on
+        // fixed-size stack arrays that the compiler vectorizes. The branch fires once per recompute
+        // (rare), so it is off the pivot hot path.
+        match self.dse_batch_tile.get() {
+            4 => self.btran_row_norms_batched_impl::<4>(norms),
+            16 => self.btran_row_norms_batched_impl::<16>(norms),
+            32 => self.btran_row_norms_batched_impl::<32>(norms),
+            64 => self.btran_row_norms_batched_impl::<64>(norms),
+            _ => self.btran_row_norms_batched_impl::<DSE_BATCH_LANES>(norms),
+        }
+    }
+
+    /// The const-generic core of [`btran_row_norms_batched`](Self::btran_row_norms_batched): the tile
+    /// width `B` is a compile-time constant so the `B`-lane inner loops run on fixed-size stack
+    /// arrays (`[f64; B]`) the compiler keeps in vector registers.
+    fn btran_row_norms_batched_impl<const B: usize>(&self, norms: &mut [f64]) {
+        let m = self.m;
+        debug_assert_eq!(norms.len(), m, "row-norms output must be length m");
+        if m == 0 {
+            return;
+        }
+        if !self.factorized {
+            // No complete factorization — mirror the dense solves' zero-solution fallback.
+            norms[..m].iter_mut().for_each(|w| *w = 0.0);
+            return;
+        }
+        let has_etas = !self.ft_etas.is_empty();
+        let mut block = self.dse_batch_block.borrow_mut();
+        block.clear();
+        block.resize(m * B, 0.0);
+
+        let mut i0 = 0usize;
+        while i0 < m {
+            let lanes = B.min(m - i0);
+            // Clear the tile (the previous tile left the block dirty), then seed lane `l` with the
+            // unit `e_{i0+l}` in step space: `Qᵀ e_i` puts 1.0 at step `col_step[i0+l]`.
+            block[..m * B].fill(0.0);
+            for l in 0..lanes {
+                let step = self.col_step[i0 + l];
+                block[step * B + l] = 1.0;
+            }
+
+            // --- Forward Uᵀ s = d: sₖ = block[k]/diag[k], scatter −val·sₖ to steps > k. A step
+            // whose whole B-lane row is still zero contributes nothing (0/diag = 0, then −val·0), so
+            // skip it — this is what keeps the pass off an O(m²) division-of-zero floor on a
+            // hyper-sparse solution. Bit-identical to sweeping every step. ---
+            for k in 0..m {
+                let base = k * B;
+                if !block[base..base + B].iter().any(|&x| x != 0.0) {
+                    continue;
+                }
+                let dk = self.diag[k];
+                let mut src = [0.0f64; B];
+                for l in 0..B {
+                    let v = block[base + l] / dk;
+                    block[base + l] = v;
+                    src[l] = v;
+                }
+                let (ix, vx) = self.u_rows.row(k);
+                for (&step, &val) in ix.iter().zip(vx) {
+                    let sb = step as usize * B;
+                    let tgt = &mut block[sb..sb + B];
+                    for l in 0..B {
+                        tgt[l] -= val * src[l];
+                    }
+                }
+            }
+
+            if has_etas {
+                // FT row etas transposed + reversed (`R⁻ᵀ`): block[src] −= f·block[target], in reverse
+                // eta order, capturing block[target] first (mirrors `lu_btran`).
+                for e in (0..self.ft_etas.len()).rev() {
+                    let tb = self.ft_etas.target[e] as usize * B;
+                    let mut tval = [0.0f64; B];
+                    tval.copy_from_slice(&block[tb..tb + B]);
+                    let (ix, vx) = self.ft_etas.mults.row(e);
+                    for (&src, &f) in ix.iter().zip(vx) {
+                        let sb = src as usize * B;
+                        let tgt = &mut block[sb..sb + B];
+                        for l in 0..B {
+                            tgt[l] -= f * tval[l];
+                        }
+                    }
+                }
+                // Scatter U frame → base (L) frame: base step `u_perm[k]` takes U-step k's value
+                // (transpose of FTRAN's gather). Uses a second block-sized scratch; only touched when
+                // an eta file is active (mid-solve recompute) — the layer-3 fresh-factor case skips it.
+                let mut perm = self.dse_batch_perm.borrow_mut();
+                perm.clear();
+                perm.resize(m * B, 0.0);
+                for k in 0..m {
+                    let db = self.u_perm[k] * B;
+                    let sb = k * B;
+                    perm[db..db + B].copy_from_slice(&block[sb..sb + B]);
+                }
+                block[..m * B].copy_from_slice(&perm[..m * B]);
+            }
+
+            // --- Back Lᵀ w = s: acc = block[k]; acc −= mult·block[step] for (step, mult) in
+            // l_cols[k] (step > k, already finalized). Fill propagates step→k, so every step is live;
+            // no skip (mirrors `lu_btran`'s dense back-solve). ---
+            for k in (0..m).rev() {
+                let base = k * B;
+                let mut acc = [0.0f64; B];
+                acc.copy_from_slice(&block[base..base + B]);
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    let sb = step as usize * B;
+                    let src = &block[sb..sb + B];
+                    for l in 0..B {
+                        acc[l] -= mult * src[l];
+                    }
+                }
+                block[base..base + B].copy_from_slice(&acc);
+            }
+
+            // --- Row norm: permutation-invariant, so sum squares of the step-indexed solution
+            // directly (no un-permute to original row indices). ---
+            norms[i0..i0 + lanes].fill(0.0);
+            for k in 0..m {
+                let row = &block[k * B..k * B + B];
+                for l in 0..lanes {
+                    norms[i0 + l] += row[l] * row[l];
+                }
+            }
+            i0 += B;
+        }
+    }
+
     // --- hyper-sparse (Gilbert–Peierls reachability) triangular solves -------------------------
     //
     // The dense `lu_ftran`/`lu_btran` sweep all `m` steps. When the solution touches only `k ≪ m`

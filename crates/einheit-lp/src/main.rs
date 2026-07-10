@@ -135,6 +135,13 @@ fn main() -> ExitCode {
     // reassociation of ‖ρ‖² → DSE accept/reject → pivot order, so it is math-gated (only meaningful
     // under `--edge-weight steepest`, where the DSE validation-BTRAN storm exercises the gate).
     let mut btran_cost_model = false;
+    // #922: route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
+    // stream per tile) instead of m per-row BTRANs. NOT bit-identical (reassociates each ‖ρ‖² by
+    // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`.
+    let mut dse_recompute_batched = false;
+    // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
+    // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
+    let mut dse_batch_tile: Option<usize> = None;
     // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
     // --presolve on|off override the gate; --presolve auto restores it explicitly.
     let mut presolve = PresolveMode::Auto;
@@ -370,6 +377,24 @@ fn main() -> ExitCode {
                 // #430 per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
                 btran_cost_model = true;
             }
+            "--dse-recompute-batched" => {
+                // #922 blocked B⁻ᵀ row-norms DSE recompute (default off, same-optimum-gated).
+                dse_recompute_batched = true;
+            }
+            "--dse-batch-tile" => {
+                // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
+                let Some(value) = args.next() else {
+                    eprintln!("einheit-lp: --dse-batch-tile needs a value (e.g. 8|16|32)");
+                    return ExitCode::FAILURE;
+                };
+                match value.parse::<usize>() {
+                    Ok(n) if n > 0 => dse_batch_tile = Some(n),
+                    _ => {
+                        eprintln!("einheit-lp: --dse-batch-tile needs a positive integer");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--presolve" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit-lp: --presolve needs a value (on|off|auto)");
@@ -568,6 +593,11 @@ fn main() -> ExitCode {
         // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the
         // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
         basis.set_btran_cost_model(btran_cost_model);
+        // #922: opt into the blocked B⁻ᵀ row-norms DSE recompute (default off → per-row BTRAN carry).
+        basis.set_dse_recompute_batched(dse_recompute_batched);
+        if let Some(lanes) = dse_batch_tile {
+            basis.set_dse_batch_tile(lanes);
+        }
         match pricer {
             "dantzig" => simplex::solve_with_pricing(model, &opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &opts, basis, Devex::new()),

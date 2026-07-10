@@ -528,6 +528,23 @@ pub struct SparseLu {
     /// pivot-order impact is handshaked with the math engineer; toggled in tests + the PROVE harness.
     btran_cost_model: std::cell::Cell<bool>,
 
+    /// **#922 batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every
+    /// exact edge weight through the one-pass blocked [`btran_row_norms_batched`](Self::btran_row_norms_batched)
+    /// kernel instead of `m` sequential single-RHS BTRANs. **Default `false`** — the shipped per-row
+    /// path is unchanged. The blocked pass reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is NOT
+    /// bit-identical — gated same-optimum + Sprint ABBA, not the #563 fingerprint.
+    dse_recompute_batched: std::cell::Cell<bool>,
+    /// Reusable `m·`[`DSE_BATCH_LANES`] working block for [`btran_row_norms_batched`](Self::btran_row_norms_batched)
+    /// (allocated on first batched recompute; empty and free when the routing is off).
+    dse_batch_block: std::cell::RefCell<Vec<f64>>,
+    /// Second block-sized scratch for the U→base permutation in the batched kernel — only allocated
+    /// when a mid-solve recompute runs against an active FT eta file.
+    dse_batch_perm: std::cell::RefCell<Vec<f64>>,
+    /// Tile width (unit-RHS lanes per blocked pass) for the #922 batched recompute — the sizing knob
+    /// (`--dse-batch-tile`, default [`DSE_BATCH_LANES`]). Dispatched to a const-generic kernel, so
+    /// only the compiled-in widths are reachable; any other value falls back to the default.
+    dse_batch_tile: std::cell::Cell<usize>,
+
     /// **#322 exact-retry diagnostics.** How many times a **capped** (cap8) Markowitz factorization
     /// reported singular and was re-tried with **exact** search — a false-singular recovered, the basis
     /// having full rank (the cap's worse pivot order drove fill/cancellation to numerical zero). Surfaced
@@ -538,6 +555,20 @@ pub struct SparseLu {
 /// EWMA decay for the result-density estimators: `d ← 0.95·d + 0.05·(support/m)`. A handful of
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
+
+/// **#922 batched DSE-recompute default tile width** — the number of unit-`e_i` RHS solved together
+/// in one cache-blocked transposed pass ([`SparseLu::btran_row_norms_batched`]) when
+/// `--dse-batch-tile` is not overridden. The factor (`L`/`U`/etas) is streamed once per tile instead
+/// of once per row, and the `B`-lane inner loops vectorize. Larger `B` streams the factor fewer times
+/// but grows the working block (`m·B` f64); the sweet spot keeps the block cache-resident. Tuned by
+/// the #922 tile-size sweep; re-measure if the cache changes. The runtime knob dispatches over
+/// {4, 8, 16, 32, 64}; any other value falls back here.
+///
+/// **Tuned to 32** by the sweep (per-call recompute p50, batched ON, the Sprint heavies): 32 cut the
+/// kernel 3.6–5.1× vs the per-row carry and beat 16 and 64 on all three (25fv47 / greenbea / degen3)
+/// — at `m ≈ 1–1.5k` the `m·32` f64 block (~360 KB) stays L2-resident while streaming the factor
+/// ~⌈m/32⌉× instead of `m`×; 64 spills and gives it back.
+const DSE_BATCH_LANES: usize = 32;
 
 /// Near-empty BTRAN input threshold (#430 STEP-2): an `rhs` with `nnz ≤ K_NEAR_EMPTY` is the
 /// unit-`e_p` DSE-validation class the FT-chain blanket-force was wrongly sweeping dense (greenbea:
@@ -977,6 +1008,10 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             tau_share_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
+            dse_recompute_batched: std::cell::Cell::new(false),
+            dse_batch_block: std::cell::RefCell::new(Vec::new()),
+            dse_batch_perm: std::cell::RefCell::new(Vec::new()),
+            dse_batch_tile: std::cell::Cell::new(DSE_BATCH_LANES),
             exact_retries: 0,
         }
     }
@@ -1024,6 +1059,27 @@ impl SparseLu {
     #[must_use]
     pub fn btran_cost_model_enabled(&self) -> bool {
         self.btran_cost_model.get()
+    }
+
+    /// **#922 seam.** Route the DSE-weight recompute through the blocked
+    /// `btran_row_norms_batched` kernel instead of `m` per-row
+    /// BTRANs. **Default off** — the shipped per-row path is unchanged. The blocked pass reassociates
+    /// each RHS's `‖ρ‖²` (≤1 ulp) → NOT bit-identical; stays same-optimum-gated + Sprint-ABBA'd.
+    pub fn set_dse_recompute_batched(&self, on: bool) {
+        self.dse_recompute_batched.set(on);
+    }
+
+    /// Whether the #922 batched DSE-recompute routing is currently enabled (default `false`).
+    #[must_use]
+    pub fn dse_recompute_batched_enabled(&self) -> bool {
+        self.dse_recompute_batched.get()
+    }
+
+    /// **#922 sizing knob.** Set the batched-recompute tile width (unit-RHS lanes per blocked pass).
+    /// Dispatched to a const-generic kernel over {4, 8, 16, 32, 64}; any other value falls back to
+    /// the compiled default (`DSE_BATCH_LANES`). Pure performance — the answer is tile-width-invariant.
+    pub fn set_dse_batch_tile(&self, lanes: usize) {
+        self.dse_batch_tile.set(lanes);
     }
 
     /// Live nonzeros in the **base** triangular factors `L` and `U` of the current factorization

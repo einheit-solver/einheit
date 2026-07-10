@@ -254,6 +254,15 @@ pub trait Basis {
         });
     }
 
+    /// **#922 batched DSE-recompute.** Fill `out[i] = ‖B⁻ᵀ e_i‖²` (the exact squared row-norms of
+    /// `B⁻¹` — the DSE reference weights, unfloored) for all `i` in `0..m` in ONE pass, and return
+    /// `true`. The default returns `false` (no batched kernel) so the caller keeps the per-row BTRAN
+    /// loop; [`SparseLu`] overrides it with a cache-blocked multi-RHS pass — but only when its
+    /// batched routing is armed (default off), so the shipped path is unchanged.
+    fn btran_row_norms(&self, _out: &mut [f64]) -> bool {
+        false
+    }
+
     /// Update the factorization after the basic variable in position `leaving` is replaced by the
     /// entering column. `ftran_col` is the entering column's **pre-pivot FTRAN image** `B⁻¹ a_q`
     /// (so `ftran_col[leaving]` is the pivot); `entering_col` is the **raw** sparse column `a_q`

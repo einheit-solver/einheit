@@ -223,6 +223,15 @@ impl Basis for SparseLu {
         }
     }
 
+    fn btran_row_norms(&self, out: &mut [f64]) -> bool {
+        // #922: armed → the blocked multi-RHS kernel; off → false, caller keeps the per-row carry.
+        if !self.dse_recompute_batched.get() {
+            return false;
+        }
+        self.btran_row_norms_batched(out);
+        true
+    }
+
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
