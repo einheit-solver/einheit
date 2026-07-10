@@ -147,6 +147,7 @@ fn main() -> ExitCode {
     // row_fill))` selects `DefaultPresolve::with_aggregator_fill`; `None` keeps the strict default.
     // Implies the aggregator. Measured against the broad-9 wall before any default flip.
     let mut presolve_fill: Option<(isize, usize)> = None;
+    let mut presolve_multi_sub = false; // #31 multi-substitution-per-pass fixpoint (default off = carry)
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -385,6 +386,10 @@ fn main() -> ExitCode {
                 };
             }
             "--presolve-aggregator" => presolve_aggregator = true,
+            // #31: multi-substitution-per-pass fixpoint — the aggregator pass-count lever. A
+            // same-optimum semantics change when the fill-cap is active (reduction order shifts);
+            // default off = the carry's one-substitution-per-pass fixpoint.
+            "--presolve-multi-sub" => presolve_multi_sub = true,
             // #6 aggregator fill-cap lever. `--presolve-fill-cap N` sets the net fill cap (HiGHS
             // ships 10); `--presolve-row-fill N` the per-row cap (defaults to 4·cap when unset).
             // Either flag implies the aggregator.
@@ -596,7 +601,8 @@ fn main() -> ExitCode {
         (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
         (None, true) => DefaultPresolve::with_aggregator(),
         (None, false) => DefaultPresolve::default(),
-    };
+    }
+    .multi_substitution(presolve_multi_sub);
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution

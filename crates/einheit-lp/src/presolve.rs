@@ -107,6 +107,17 @@ impl Reductions {
             .count()
     }
 
+    /// Number of columns **substituted out via an equality row** — the #31 multi-substitution
+    /// lever's public observable (its status-preservation test asserts the substitutions the
+    /// drain loop is meant to drain actually fired).
+    #[must_use]
+    pub fn substituted_columns(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| matches!(s, Reduction::SubstitutedColumn { .. }))
+            .count()
+    }
+
     /// Map a reduced-model primal point back to the original variable space.
     ///
     /// `reduced_x` must have one entry per surviving column (the reduced model's
@@ -319,6 +330,17 @@ pub struct DefaultPresolve {
     /// ([`FillRules::strict`]); [`with_aggregator_fill`](DefaultPresolve::with_aggregator_fill)
     /// supplies a HiGHS-grade looser cap so the aggregator actually fires.
     fill: FillRules,
+    /// **#31 multi-substitution-per-pass.** When `true`, the substitution phase greedily applies
+    /// **every** currently-eligible equality substitution per outer fixpoint pass (re-scanning
+    /// from row 0 after each, exactly the measured #29 prototype) instead of one per pass. This is
+    /// the pass-count lever: the aggregator's one-per-pass fixpoint explodes 101→470 passes on
+    /// greenbea cap5 and multiplies every per-pass O(m)/O(E) phase ~4.65×; multi-substitution cuts
+    /// it to 6 passes / ~3.5× presolve wall (≈ strict/HiGHS-parity cost). NOT byte-identical when
+    /// the fill-cap is active: admissibility is state-dependent, so the reduction ORDER changes
+    /// and the reduced LP may differ by a reduction or two (measured: same objective bits,
+    /// 1481-vs-1482 rows) — a same-optimum semantics change (Category-B), gated before any
+    /// default. Default `false` (the carry).
+    multi_substitution: bool,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -369,6 +391,7 @@ impl DefaultPresolve {
         Self {
             aggregator: true,
             fill: FillRules::strict(),
+            multi_substitution: false,
         }
     }
 
@@ -383,13 +406,23 @@ impl DefaultPresolve {
         Self {
             aggregator: true,
             fill: FillRules { cap, max_row_fill },
+            multi_substitution: false,
         }
+    }
+
+    /// **#31**: select the multi-substitution-per-pass fixpoint (see the field docs). Builder-style
+    /// so it composes with any constructor: `DefaultPresolve::with_aggregator_fill(5, 20)
+    /// .multi_substitution(true)`.
+    #[must_use]
+    pub fn multi_substitution(mut self, on: bool) -> Self {
+        self.multi_substitution = on;
+        self
     }
 }
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
-        run_default(lp, self.aggregator, self.fill)
+        run_default(lp, self.aggregator, self.fill, self.multi_substitution)
     }
 }
 
@@ -503,7 +536,12 @@ mod pprof {
     }
 }
 
-fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
+fn run_default(
+    lp: &Lp,
+    aggregator: bool,
+    fill: FillRules,
+    multi_substitution: bool,
+) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
     let n = lp.num_cols();
@@ -607,17 +645,25 @@ fn run_default(lp: &Lp, aggregator: bool, fill: FillRules) -> PresolveResult {
         //     opted in; re-enter for fixpoint).
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _sub = reduce_one_substitution(&mut w, m, aggregator, fill);
+        // #31 multi-substitution: greedily drain every currently-eligible substitution in this
+        // pass (each repeat call re-scans from row 0 at the updated working state — exactly the
+        // measured #29 prototype). Single mode (the carry) takes at most one, byte-identically.
+        loop {
+            match reduce_one_substitution(&mut w, m, aggregator, fill) {
+                Err(()) => return infeasible(n),
+                Ok(Some(step)) => {
+                    steps.push(step);
+                    changed = true;
+                    if multi_substitution {
+                        continue;
+                    }
+                }
+                Ok(None) => {}
+            }
+            break;
+        }
         #[cfg(feature = "presolve-profile")]
         pprof::add("e-substitute", _t.elapsed());
-        match _sub {
-            Err(()) => return infeasible(n),
-            Ok(Some(step)) => {
-                steps.push(step);
-                changed = true;
-            }
-            Ok(None) => {}
-        }
 
         // (f) Drop dominated constraints.
         #[cfg(feature = "presolve-profile")]
