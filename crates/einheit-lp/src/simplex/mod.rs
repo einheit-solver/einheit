@@ -1465,6 +1465,7 @@ mod positive_edge_buffer_tests {
             col_upper: vec![f64::INFINITY; 3],
             row_lower: vec![f64::NEG_INFINITY; 2],
             row_upper: vec![4.0, 3.0],
+            col_type: Vec::new(),
             col_names: vec!["x0".into(), "x1".into(), "x2".into()],
             row_names: vec!["c0".into(), "c1".into()],
         }

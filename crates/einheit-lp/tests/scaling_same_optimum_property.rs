@@ -114,6 +114,7 @@ fn random_illconditioned_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Lp {
         col_upper,
         row_lower,
         row_upper,
+        col_type: Vec::new(),
         col_names: (0..n).map(|j| format!("x{j}")).collect(),
         row_names: (0..m).map(|i| format!("c{i}")).collect(),
     }

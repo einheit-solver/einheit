@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Lp, Sense};
+use crate::model::{Lp, Sense, VarType};
 
 /// A problem with the LP-format input. Mirrors [`crate::mps::MpsError`]: a message plus an optional
 /// 1-based source line, so a malformed file fails with a located error, not a silent misread.
@@ -610,6 +610,9 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
+            // Integrality defaults to continuous; the LP-format integer/binary sections (#926) flip
+            // the integer columns.
+            col_type: vec![VarType::Continuous; n],
             col_names,
             row_names,
         })

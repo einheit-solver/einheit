@@ -81,6 +81,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
         col_upper: vec![1.0; cells],
         row_lower: vec![1.0; 2 * n],
         row_upper: vec![1.0; 2 * n],
+        col_type: Vec::new(),
         col_names: (0..cells).map(|k| format!("x{k}")).collect(),
         row_names: (0..2 * n).map(|i| format!("c{i}")).collect(),
     }

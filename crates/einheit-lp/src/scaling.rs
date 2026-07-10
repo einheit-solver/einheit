@@ -284,7 +284,7 @@ impl Scaler for GeometricMean {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Sense;
+    use crate::model::{Sense, VarType};
 
     /// A 2×2 LP with one tiny and one huge coefficient, built directly in CSC, for the apply/unscale
     /// algebra checks. `min x0 + x1` s.t. `[[1e6, 1], [1, 1e-3]] x ∈ [lo, hi]`, box `[0, 10]`.
@@ -302,6 +302,7 @@ mod tests {
             col_upper: vec![10.0, 10.0],
             row_lower: vec![0.0, 0.0],
             row_upper: vec![100.0, 100.0],
+            col_type: vec![VarType::Continuous; 2],
             col_names: vec!["x0".into(), "x1".into()],
             row_names: vec!["c0".into(), "c1".into()],
         }

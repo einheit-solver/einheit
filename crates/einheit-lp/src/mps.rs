@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Lp, Sense};
+use crate::model::{Lp, Sense, VarType};
 
 /// A problem with the MPS input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +569,9 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
+            // Integrality defaults to continuous; the INTORG/INTEND + BV/UI/LI marker pass (#926)
+            // flips the integer columns.
+            col_type: vec![VarType::Continuous; n],
             col_names,
             row_names,
         })

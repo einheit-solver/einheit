@@ -84,6 +84,7 @@ fn build(
         col_upper: col_bounds.iter().map(|b| b.1).collect(),
         row_lower: rows.iter().map(|r| r.1).collect(),
         row_upper: rows.iter().map(|r| r.2).collect(),
+        col_type: Vec::new(),
         col_names: (0..n).map(|j| format!("x{j}")).collect(),
         row_names: (0..m).map(|i| format!("c{i}")).collect(),
     }

@@ -1540,12 +1540,18 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     let mut col_lower = Vec::with_capacity(new_n);
     let mut col_upper = Vec::with_capacity(new_n);
     let mut col_names = Vec::with_capacity(new_n);
+    // Carry each surviving column's declared integrality (#926) through the remap. This is a faithful
+    // label for a 1:1-kept column; note the current presolve is LP-only and NOT integrality-aware
+    // (it may make reductions invalid for a MILP), so a future B&B path must presolve in a restricted
+    // mode rather than trust this on eliminated/substituted integer columns.
+    let mut col_type = Vec::with_capacity(new_n);
 
     for (new_j, &old_j) in kept_cols.iter().enumerate() {
         obj.push(w.col_obj[old_j]); // use adjusted objective coefficient
         col_lower.push(w.col_lower[old_j]);
         col_upper.push(w.col_upper[old_j]);
         col_names.push(orig.col_names[old_j].clone());
+        col_type.push(orig.col_type.get(old_j).copied().unwrap_or_default());
         let entries = w.cols[old_j].as_ref().expect("kept column is live");
         let mut compact: Vec<(usize, f64)> = entries
             .iter()
@@ -1581,6 +1587,7 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
         col_upper,
         row_lower,
         row_upper,
+        col_type,
         col_names,
         row_names,
     };

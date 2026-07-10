@@ -103,6 +103,7 @@ fn dual_phase1_removes_the_shift_and_returns_the_true_optimum() {
         col_upper: vec![3.0, f64::INFINITY],
         row_lower: vec![f64::NEG_INFINITY],
         row_upper: vec![5.0],
+        col_type: Vec::new(),
         col_names: vec!["x0".into(), "x1".into()],
         row_names: vec!["c0".into()],
     };
@@ -137,6 +138,7 @@ fn dual_phase1_infeasible_carries_a_valid_farkas_ray() {
         col_upper: vec![f64::INFINITY, f64::INFINITY],
         row_lower: vec![f64::NEG_INFINITY, f64::NEG_INFINITY],
         row_upper: vec![-5.0, 2.0],
+        col_type: Vec::new(),
         col_names: vec!["x0".into(), "x1".into()],
         row_names: vec!["c0".into(), "c1".into()],
     };
@@ -270,6 +272,7 @@ fn dual_bound_flip_returns_the_true_optimum() {
         col_upper: vec![3.0, f64::INFINITY],
         row_lower: vec![f64::NEG_INFINITY],
         row_upper: vec![5.0],
+        col_type: Vec::new(),
         col_names: vec!["x0".into(), "x1".into()],
         row_names: vec!["c0".into()],
     };
@@ -297,6 +300,7 @@ fn dual_bound_flip_infeasible_is_still_proven() {
         col_upper: vec![f64::INFINITY, f64::INFINITY],
         row_lower: vec![f64::NEG_INFINITY, f64::NEG_INFINITY],
         row_upper: vec![-5.0, 2.0],
+        col_type: Vec::new(),
         col_names: vec!["x0".into(), "x1".into()],
         row_names: vec!["c0".into(), "c1".into()],
     };
@@ -396,6 +400,7 @@ fn dual_perturbation_still_proves_infeasibility() {
         col_upper: vec![f64::INFINITY, f64::INFINITY],
         row_lower: vec![f64::NEG_INFINITY, f64::NEG_INFINITY],
         row_upper: vec![-5.0, 2.0],
+        col_type: Vec::new(),
         col_names: vec!["x0".into(), "x1".into()],
         row_names: vec!["c0".into(), "c1".into()],
     };

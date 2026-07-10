@@ -67,7 +67,7 @@ pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use builder::{BuildError, LpBuilder, VarRef};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
 pub use lp_format::{LpError, parse_lp};
-pub use model::{Lp, Sense};
+pub use model::{Lp, Sense, VarType};
 pub use orchestrator::{Runtime, Serial, SerialRuntime, SolveOrchestrator};
 pub use presolve::{
     DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStats, PresolveStatus, Presolver,

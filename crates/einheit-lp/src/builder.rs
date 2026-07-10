@@ -30,7 +30,7 @@
 //! [`Lp`] data, never the solver. See `wiki/architecture/problem-model.md` and
 //! `wiki/requirements/models.md` (REQ-MODEL-01..04).
 
-use crate::model::Lp;
+use crate::model::{Lp, VarType};
 // Re-exported so a caller can write `use einheit_lp::builder::{LpBuilder, Sense};` without reaching
 // into `model` for the sense enum the builder's own API takes.
 pub use crate::model::Sense;
@@ -296,6 +296,9 @@ impl LpBuilder {
             col_upper,
             row_lower,
             row_upper,
+            // The builder currently produces only continuous variables (integrality is declared by
+            // the MPS/LP parsers, #926); the native integer-modelling API is #12.
+            col_type: vec![VarType::Continuous; n],
             col_names,
             row_names,
         })

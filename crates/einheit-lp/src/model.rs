@@ -19,6 +19,34 @@ pub enum Sense {
     Maximize,
 }
 
+/// The declared **integrality** of a variable (#926). Recorded per column in [`Lp::col_type`].
+///
+/// This is *inert for the LP relaxation*: the continuous simplex reads only the objective, matrix,
+/// and bounds — never the type — so relaxing a model is exactly solving it with every column treated
+/// [`Continuous`](VarType::Continuous). The branch-and-bound layer is the sole consumer: it reads the
+/// type vector to decide which fractional variables to branch on. `Binary` is `Integer` with the
+/// declared box `[0, 1]`; the distinction is preserved because MPS/LP formats and B&B branching both
+/// care about it, but the relaxation treats them identically (the box does the work).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VarType {
+    /// A real-valued variable — the default, and the only kind the relaxation ever sees.
+    #[default]
+    Continuous,
+    /// An integer variable (its box comes from [`Lp::col_lower`]/[`Lp::col_upper`]).
+    Integer,
+    /// A binary variable — integer with the declared box `[0, 1]`.
+    Binary,
+}
+
+impl VarType {
+    /// Whether this type constrains the variable to integer values (`Integer` or `Binary`) — i.e.
+    /// whether branch-and-bound may branch on it. `Continuous` returns `false`.
+    #[must_use]
+    pub fn is_integer(self) -> bool {
+        matches!(self, VarType::Integer | VarType::Binary)
+    }
+}
+
 /// A linear program: `optimize cᵀx + c₀` s.t. `row_lower ≤ Ax ≤ row_upper`,
 /// `col_lower ≤ x ≤ col_upper`.
 ///
@@ -55,6 +83,18 @@ pub struct Lp {
     /// Per-row upper bounds, length `m` (may be [`f64::INFINITY`]).
     pub row_upper: Vec<f64>,
 
+    // --- integrality (#926) ---
+    /// Per-variable declared [`VarType`], index-aligned with [`Self::obj`] and the column bounds.
+    /// **Inert for the LP relaxation** — the simplex never reads it; only the branch-and-bound layer
+    /// does. All-[`Continuous`](VarType::Continuous) means a pure LP.
+    ///
+    /// Invariant: `col_type` is **either empty (every variable continuous) or has length
+    /// [`num_cols()`](Self::num_cols)**. The parsers and [`LpBuilder`](crate::LpBuilder) produce the
+    /// canonical full-length form; a hand-built `Lp` may leave it empty to mean all-continuous. Always
+    /// read it through [`is_integer`](Self::is_integer) (which treats an out-of-range/empty entry as
+    /// continuous) — never index it directly.
+    pub col_type: Vec<VarType>,
+
     // --- names (informational; index-aligned) ---
     /// Variable names, length `n`.
     pub col_names: Vec<String>,
@@ -79,5 +119,30 @@ impl Lp {
     #[must_use]
     pub fn nnz(&self) -> usize {
         self.val.len()
+    }
+
+    /// Whether variable `j` is declared integer or binary (#926) — i.e. a branch-and-bound
+    /// candidate. `false` for a continuous variable. An empty `col_type` (a model built before the
+    /// integrality field was populated) reads every column as continuous.
+    #[must_use]
+    pub fn is_integer(&self, j: usize) -> bool {
+        self.col_type
+            .get(j)
+            .copied()
+            .unwrap_or_default()
+            .is_integer()
+    }
+
+    /// Whether the model declares **any** integer or binary variable — i.e. it is a MILP rather than
+    /// a pure LP. `false` for an all-continuous model (the relaxation and the model then coincide).
+    #[must_use]
+    pub fn has_integer_vars(&self) -> bool {
+        self.col_type.iter().any(|t| t.is_integer())
+    }
+
+    /// How many variables are declared integer or binary (#926).
+    #[must_use]
+    pub fn num_integer_vars(&self) -> usize {
+        self.col_type.iter().filter(|t| t.is_integer()).count()
     }
 }
