@@ -341,6 +341,18 @@ pub struct DefaultPresolve {
     /// 1481-vs-1482 rows) — a same-optimum semantics change (Category-B), gated before any
     /// default. Default `false` (the carry).
     multi_substitution: bool,
+    /// **#30 per-instance aggregator gate.** `Some(threshold)` keeps the aggressive aggregator
+    /// reduction only when the *incremental* row-reduction fraction it buys beyond the carry-strict
+    /// (doubleton-only) baseline — `(rows_after_strict − rows_after_aggregator) / rows_before` — clears
+    /// `threshold`; otherwise it **reverts to the byte-identical carry-strict result**, so a
+    /// low-reduction instance (csched007/degen3, whose substitutions inflate iterations without buying
+    /// enough model shrink) takes zero risk. The gate is **post-hoc**: no static pre-presolve signal
+    /// (`m`, `n`, `n/m`) separates winners from losers (#30), so both presolves run and the *achieved*
+    /// reduction decides — the aggregator's candidate search is unavoidable to know what it would
+    /// eliminate. `None` (the default) leaves the configured aggregator ungated. Only active when
+    /// [`aggregator`](Self::aggregator) is on. See [[greenbea-presolve-951-vs-1851-mining]] /
+    /// `2026-07-05-per-instance-gate-discriminator` (#30) for the calibration.
+    aggregator_row_gate: Option<f64>,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -392,6 +404,7 @@ impl DefaultPresolve {
             aggregator: true,
             fill: FillRules::strict(),
             multi_substitution: false,
+            aggregator_row_gate: None,
         }
     }
 
@@ -407,6 +420,7 @@ impl DefaultPresolve {
             aggregator: true,
             fill: FillRules { cap, max_row_fill },
             multi_substitution: false,
+            aggregator_row_gate: None,
         }
     }
 
@@ -418,11 +432,64 @@ impl DefaultPresolve {
         self.multi_substitution = on;
         self
     }
+
+    /// **#30**: gate the aggregator per-instance on its achieved incremental row-reduction fraction
+    /// (see the [`aggregator_row_gate`](Self::aggregator_row_gate) field docs). Builder-style so it
+    /// composes: `DefaultPresolve::with_aggregator_fill(5, 20).multi_substitution(true)
+    /// .aggregator_row_gate(Some(0.05))`. A `Some` value is only consulted when the aggregator is on.
+    #[must_use]
+    pub fn aggregator_row_gate(mut self, threshold: Option<f64>) -> Self {
+        self.aggregator_row_gate = threshold;
+        self
+    }
 }
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
-        run_default(lp, self.aggregator, self.fill, self.multi_substitution)
+        // Ungated (the common path, incl. the whole shipped carry): the configured reduction, no
+        // second run. The gate only engages when a threshold is set AND the aggregator is on.
+        let Some(threshold) = self.aggregator_row_gate.filter(|_| self.aggregator) else {
+            return run_default(lp, self.aggregator, self.fill, self.multi_substitution);
+        };
+
+        // #30 gate. Run the aggressive aggregator first. If presolve *proved* infeasibility, that is
+        // an authoritative determination about the LP (a valid reduction cannot make a feasible LP
+        // infeasible), so return it directly — no baseline needed.
+        let aggressive = run_default(lp, true, self.fill, self.multi_substitution);
+        if matches!(aggressive.status, PresolveStatus::Infeasible) {
+            return aggressive;
+        }
+
+        // The carry-strict (doubleton-only) baseline — bit-identical to the shipped carry presolve
+        // (`DefaultPresolve::default()` dispatches to exactly `run_default(_, false, strict, false)`).
+        // This is the reduction a gated-out instance reverts to, so a rejected instance takes ZERO
+        // risk versus today's carry.
+        let strict = run_default(lp, false, FillRules::strict(), false);
+        if matches!(strict.status, PresolveStatus::Infeasible) {
+            return strict;
+        }
+
+        // The incremental row reduction the aggregator buys *beyond* doubleton-only, as a fraction of
+        // the original model — the #30 discriminator that ranks win/loss in exact agreement across the
+        // affected Sprint members (greenbea 15.4% → win … csched007 0.6% → loss). `saturating_sub`
+        // guards the (impossible for a superset reduction, but cheap to be safe) case of the
+        // aggressive pass leaving more rows than strict.
+        let rows_before = lp.num_rows();
+        let achieved = if rows_before == 0 {
+            0.0
+        } else {
+            strict
+                .model
+                .num_rows()
+                .saturating_sub(aggressive.model.num_rows()) as f64
+                / rows_before as f64
+        };
+
+        if achieved >= threshold {
+            aggressive
+        } else {
+            strict
+        }
     }
 }
 

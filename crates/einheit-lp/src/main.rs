@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -156,6 +156,11 @@ fn main() -> ExitCode {
     // Implies the aggregator. Measured against the broad-9 wall before any default flip.
     let mut presolve_fill: Option<(isize, usize)> = None;
     let mut presolve_multi_sub = false; // #31 multi-substitution-per-pass fixpoint (default off = carry)
+    // #30 per-instance aggregator gate: keep the aggressive aggregator reduction only where its
+    // achieved incremental row-reduction fraction clears THRESHOLD, else revert to the byte-identical
+    // carry-strict result. Only consulted when the aggregator is on (--presolve-fill-cap /
+    // --presolve-aggregator). Default `None` = ungated (fire the aggregator everywhere it is enabled).
+    let mut presolve_agg_gate: Option<f64> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -419,6 +424,28 @@ fn main() -> ExitCode {
             // same-optimum semantics change when the fill-cap is active (reduction order shifts);
             // default off = the carry's one-substitution-per-pass fixpoint.
             "--presolve-multi-sub" => presolve_multi_sub = true,
+            // #30 per-instance aggregator gate. `--presolve-agg-gate F` keeps the aggregator only
+            // where its incremental row-reduction fraction ≥ F (F in [0, 1], e.g. 0.05); below F the
+            // instance reverts to the carry-strict result. Only active when the aggregator is on.
+            "--presolve-agg-gate" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit-lp: --presolve-agg-gate needs a value (row-reduction fraction in [0, 1])"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(frac) = value.parse::<f64>() else {
+                    eprintln!("einheit-lp: --presolve-agg-gate '{value}' is not a number");
+                    return ExitCode::FAILURE;
+                };
+                if !(0.0..=1.0).contains(&frac) {
+                    eprintln!(
+                        "einheit-lp: --presolve-agg-gate '{value}' out of range (want a fraction in [0, 1])"
+                    );
+                    return ExitCode::FAILURE;
+                }
+                presolve_agg_gate = Some(frac);
+            }
             // #6 aggregator fill-cap lever. `--presolve-fill-cap N` sets the net fill cap (HiGHS
             // ships 10); `--presolve-row-fill N` the per-row cap (defaults to 4·cap when unset).
             // Either flag implies the aggregator.
@@ -514,7 +541,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -637,7 +664,8 @@ fn main() -> ExitCode {
         (None, true) => DefaultPresolve::with_aggregator(),
         (None, false) => DefaultPresolve::default(),
     }
-    .multi_substitution(presolve_multi_sub);
+    .multi_substitution(presolve_multi_sub)
+    .aggregator_row_gate(presolve_agg_gate);
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
