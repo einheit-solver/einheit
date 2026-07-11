@@ -1,0 +1,130 @@
+//! # einheit-mip — the single-racer branch-and-bound core (#928)
+//!
+//! The first working MILP solver: **one racer, no fabric** — a clean correctness baseline before
+//! concurrency lands ([[bnb-search]], `wiki/planning/2026-07-10-bnb-core-build.md`). A node is a
+//! **bound-delta** from its parent, never a model copy; solving a node is the stateless
+//! [`reoptimize`](einheit_lp::reoptimize) dual warm-start on the shared root [`Lp`](einheit_lp::Lp)
+//! (the LP↔B&B contract, [[lp-reopt-contract]] / #925).
+//!
+//! v1 boundaries, deliberate ([[2026-07-10-bnb-core-build]]):
+//! * **Presolve OFF, everything on the original model** — einheit-lp's presolve is not MIP-sound
+//!   (its column substitution eliminates variables B&B must branch on), so `x` is original-space
+//!   throughout and incumbents verify directly against the un-reduced instance.
+//! * **Most-fractional branching**, best-bound + local plunge node selection — both pluggable
+//!   seams (ADR [[0002-pluggable-strategies]], static dispatch), carry defaults only.
+//! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
+//!   never cut the subtree holding the true optimum beyond the documented tolerance band.
+//! * No cuts, no heuristics, no conflict analysis, no racing — each is a later, measurement-pulled
+//!   ingredient ([[2026-07-10-einheit-mip-build-plan]]).
+
+pub mod brancher;
+pub mod driver;
+pub mod incumbent;
+pub mod prune;
+pub mod tree;
+
+pub use brancher::{Brancher, MostFractional};
+pub use driver::{solve_mip, solve_mip_with};
+pub use prune::PruneRule;
+
+use einheit_lp::{Driver, Options, PresolveMode};
+
+/// How a MIP solve ended. The CLI prints the lowercase token (`status=optimal`, ...), which is
+/// exactly what QA's independent gate (`benchmarks/mip_gate.py`) parses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MipStatus {
+    /// Solved to a **proven** optimum within tolerances — the incumbent is verified feasible on
+    /// the original model and no open node can beat it ([[milp-methodology]]: we race to proven,
+    /// gap = 0, never to a default residual gap).
+    Optimal,
+    /// Proven to have no integer-feasible point.
+    Infeasible,
+    /// **Proven** unbounded: the LP relaxation is unbounded AND an integer-feasible point exists
+    /// (established by the zero-objective feasibility probe). An unbounded relaxation alone can
+    /// also mean an integer-infeasible model — that reports [`MipStatus::Infeasible`] (or an
+    /// honest budget stop), never a guessed `Unbounded`; see [`driver`].
+    Unbounded,
+    /// The wall-time limit expired before the proof closed. Not a proof of anything; the best
+    /// verified incumbent + remaining gap are reported honestly.
+    TimeLimit,
+    /// The node limit was hit before the proof closed.
+    NodeLimit,
+    /// A node LP failed to conclude (iteration cap without a time limit) — no trustworthy bound,
+    /// so the search stops rather than risk an unsound prune.
+    Unknown,
+}
+
+impl MipStatus {
+    /// The lowercase stdout token (`status=<this>`), the binding CLI contract with `mip_gate.py`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MipStatus::Optimal => "optimal",
+            MipStatus::Infeasible => "infeasible",
+            MipStatus::Unbounded => "unbounded",
+            MipStatus::TimeLimit => "timelimit",
+            MipStatus::NodeLimit => "nodelimit",
+            MipStatus::Unknown => "unknown",
+        }
+    }
+}
+
+/// Options for a MIP solve. LP-side knobs ride in [`MipOptions::lp`]; the driver forces the two
+/// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
+#[derive(Debug, Clone)]
+pub struct MipOptions {
+    /// Wall-clock budget for the whole solve, seconds. `None` = run to the proof.
+    pub time_limit: Option<f64>,
+    /// Cap on branch-and-bound nodes solved. `None` = unlimited.
+    pub node_limit: Option<u64>,
+    /// A variable within this distance of an integer counts as integral (branching + snapping).
+    pub int_tol: f64,
+    /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
+    /// (bounds and row activities; see [`incumbent`]).
+    pub feas_tol: f64,
+    /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
+    /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs).
+    pub lp: Options,
+}
+
+impl Default for MipOptions {
+    fn default() -> Self {
+        MipOptions {
+            time_limit: None,
+            node_limit: None,
+            int_tol: 1e-6,
+            feas_tol: 1e-6,
+            lp: Options {
+                driver: Driver::Dual,
+                presolve: PresolveMode::Off,
+                ..Options::default()
+            },
+        }
+    }
+}
+
+/// The result of a MIP solve. `objective`, `x`, `dual_bound` are in the model's **original sense
+/// and original space** (v1 never leaves it — presolve is off).
+#[derive(Debug, Clone)]
+pub struct MipSolution {
+    /// How the solve ended.
+    pub status: MipStatus,
+    /// Objective of the best verified incumbent (model sense), recomputed on the ORIGINAL model
+    /// from the snapped point — never the node LP's word for it. `NaN` when no incumbent exists.
+    pub objective: f64,
+    /// The best verified incumbent, integer values snapped exactly. Empty when none exists.
+    pub x: Vec<f64>,
+    /// The proven global bound (model sense): every integer-feasible point is at least this good.
+    /// Equals `objective` (within the prune band) on [`MipStatus::Optimal`].
+    pub dual_bound: f64,
+    /// Relative remaining gap `|objective - dual_bound| / max(1, |objective|)`; `0.0` when
+    /// optimal, `inf` when no incumbent bounds it.
+    pub gap: f64,
+    /// Branch-and-bound nodes solved (root + every reoptimize) — the MIP analogue of iterations;
+    /// a diagnostic, never the verdict ([[milp-methodology]]).
+    pub nodes: u64,
+    /// Total simplex iterations across all node LPs.
+    pub lp_iters: u64,
+    /// Solve wall time, seconds.
+    pub wall_secs: f64,
+}

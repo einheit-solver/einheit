@@ -1,0 +1,23 @@
+[package]
+name = "einheit-mip"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bound core, #928)."
+
+[lib]
+name = "einheit_mip"
+
+[[bin]]
+name = "einheit-mip"
+path = "src/main.rs"
+
+[dependencies]
+# The LP relaxation engine: every node solve is a dual warm-start `reoptimize` on einheit-lp
+# (the LP↔B&B contract, wiki/architecture/einheit-mip/lp-reopt-contract.md).
+einheit-lp = { path = "../einheit-lp" }
+
+[lints]
+workspace = true

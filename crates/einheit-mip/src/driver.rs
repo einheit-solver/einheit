@@ -1,0 +1,434 @@
+//! The single-racer branch-and-bound loop ([[bnb-search]], [[2026-07-10-bnb-core-build]]).
+//!
+//! One racer, no fabric: pop a node (plunge target first, best-bound on backtrack) → prune
+//! against the cached incumbent (the [`PruneRule`] cutoff, never-over-prune) → rebuild the bound
+//! trail → [`reoptimize`] the node LP by dual warm-start → dispatch on the outcome
+//! {Infeasible: prune · integral: verify-then-incumbent · fractional: branch, plunge one child}.
+//! A racer solves every node it picks up **to completion** — no mid-solve polling, no bail
+//! (racer-speed-first; [[method-placement]]).
+//!
+//! **Key space.** All bound/incumbent comparisons run in *minimization key space*:
+//! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
+//! sense-branching on the hot path. Reported values are mapped back to the model's sense.
+
+use crate::brancher::{Brancher, MostFractional};
+use crate::incumbent::{self, Incumbent};
+use crate::prune::PruneRule;
+use crate::tree::{NodeId, Tree};
+use crate::{MipOptions, MipSolution, MipStatus};
+use einheit_lp::solution::BasisStatus;
+use einheit_lp::{
+    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, WarmStart, reoptimize, solve,
+};
+use std::time::Instant;
+
+/// Solve `lp` as a MIP with the carry defaults (most-fractional branching).
+#[must_use]
+pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
+    solve_mip_with(lp, opts, MostFractional)
+}
+
+/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR [[0002-pluggable-strategies]] —
+/// static dispatch; the racing seam for whole search shapes is ADR 0007, not this hook).
+#[must_use]
+pub fn solve_mip_with<Br: Brancher>(lp: &Lp, opts: &MipOptions, brancher: Br) -> MipSolution {
+    Search::new(lp, opts, brancher).run()
+}
+
+/// Why the main loop stopped.
+enum Stop {
+    /// Frontier exhausted — the proof is closed.
+    Proven,
+    Time,
+    Nodes,
+    /// A node LP ended without a conclusion (iteration cap) — no trustworthy bound.
+    Unknown,
+}
+
+struct Search<'a, Br: Brancher> {
+    lp: &'a Lp,
+    opts: &'a MipOptions,
+    brancher: Br,
+    /// Node-LP options: the caller's [`MipOptions::lp`] with the v1 invariants forced.
+    lp_opts: Options,
+    /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
+    dir: f64,
+    rule: PruneRule,
+    start: Instant,
+
+    tree: Tree,
+    /// The plunge target: dive here next, skipping the frontier ([[bnb-search]]).
+    plunge: Option<NodeId>,
+    incumbent: Option<Incumbent>,
+    /// Prune threshold in key space (`+inf` until the first incumbent verifies).
+    cutoff_key: f64,
+
+    nodes: u64,
+    lp_iters: u64,
+    /// Candidates the node LP called integral that FAILED original-model re-verification —
+    /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
+    failed_verifications: u64,
+}
+
+impl<'a, Br: Brancher> Search<'a, Br> {
+    fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br) -> Self {
+        // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
+        // dual simplex (reoptimize's entry requirement) and presolve OFF (the LP presolve is not
+        // MIP-sound — it substitutes away integer columns; [[lp-reopt-contract]]).
+        let lp_opts = Options {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            ..opts.lp.clone()
+        };
+        Search {
+            lp,
+            opts,
+            brancher,
+            lp_opts,
+            dir: match lp.sense {
+                Sense::Minimize => 1.0,
+                Sense::Maximize => -1.0,
+            },
+            rule: PruneRule::for_model(lp),
+            start: Instant::now(),
+            tree: Tree::new(),
+            plunge: None,
+            incumbent: None,
+            cutoff_key: f64::INFINITY,
+            nodes: 0,
+            lp_iters: 0,
+            failed_verifications: 0,
+        }
+    }
+
+    fn key(&self, v: f64) -> f64 {
+        self.dir * v
+    }
+
+    fn elapsed(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    /// Seconds left in the global budget; `None` = no limit. `Some(<=0)` = expired.
+    fn remaining(&self) -> Option<f64> {
+        self.opts.time_limit.map(|t| t - self.elapsed())
+    }
+
+    fn run(mut self) -> MipSolution {
+        // A model with no integer columns IS its relaxation — solve once, report as-is.
+        if !self.lp.has_integer_vars() {
+            return self.solve_as_pure_lp();
+        }
+
+        // Root: a cold solve seeds the first basis ([[2026-07-10-bnb-core-build]]).
+        let root = self.solve_lp(None);
+        self.nodes += 1;
+        self.lp_iters += root.iters;
+        let stop = match root.status {
+            Status::Optimal => {
+                assert_eq!(
+                    root.var_status.len(),
+                    self.lp.num_cols() + self.lp.num_rows(),
+                    "root solve returned no complete basis statement — cannot warm-start children"
+                );
+                match self.process_solved(None, 0, &root) {
+                    Some(stop) => stop,
+                    None => self.main_loop(),
+                }
+            }
+            Status::Infeasible => return self.finish(MipStatus::Infeasible, f64::INFINITY),
+            Status::Unbounded => return self.resolve_unbounded_root(),
+            Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
+        };
+        let dual_key = self.global_dual_key();
+        match stop {
+            Stop::Proven => {
+                // Frontier exhausted: the incumbent is THE optimum (or none exists).
+                match self.incumbent.is_some() {
+                    true => self.finish(MipStatus::Optimal, f64::NAN), // dual = objective below
+                    false => self.finish(MipStatus::Infeasible, f64::INFINITY),
+                }
+            }
+            Stop::Time => self.finish(MipStatus::TimeLimit, dual_key),
+            Stop::Nodes => self.finish(MipStatus::NodeLimit, dual_key),
+            Stop::Unknown => self.finish(MipStatus::Unknown, dual_key),
+        }
+    }
+
+    /// The node loop: plunge target first, best-bound backtrack, prune-at-pop, budget checks.
+    fn main_loop(&mut self) -> Stop {
+        loop {
+            if self.remaining().is_some_and(|r| r <= 0.0) {
+                return Stop::Time;
+            }
+            if self.opts.node_limit.is_some_and(|cap| self.nodes >= cap) {
+                return Stop::Nodes;
+            }
+            let Some(id) = self.plunge.take().or_else(|| self.tree.pop_best()) else {
+                return Stop::Proven; // frontier empty — proof closed
+            };
+            // Prune-at-pop: the cutoff may have tightened since this node was stored.
+            if self.tree.node(id).bound_key >= self.cutoff_key {
+                continue;
+            }
+
+            let trail = self.tree.trail(id);
+            let warm = WarmStart {
+                basis: &self.tree.node(id).basis,
+                bound_changes: &trail,
+            };
+            let sol = {
+                let mut o = self.lp_opts.clone();
+                // Clamp at 0: `remaining()` can go (slightly) negative between the loop's budget
+                // check and here, and einheit-lp converts the limit to a `Duration` (negative
+                // panics). A 0 s budget makes the node LP exit immediately as IterationLimit,
+                // which `Stop::from_inconclusive` reads as the timeout it is.
+                o.time_limit = self.remaining().map(|r| r.max(0.0));
+                reoptimize(self.lp, &warm, &o)
+            };
+            self.nodes += 1;
+            self.lp_iters += sol.iters;
+
+            match sol.status {
+                Status::Optimal => {
+                    let depth = self.tree.node(id).depth;
+                    if let Some(stop) = self.process_solved(Some(id), depth, &sol) {
+                        return stop;
+                    }
+                }
+                // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
+                // ingredient, deliberately unused in v1.)
+                Status::Infeasible => {}
+                Status::Unbounded => {
+                    // Tightening bounds cannot unbound a bounded root relaxation; reaching this
+                    // means something is deeply wrong — stop without a claim rather than guess.
+                    eprintln!(
+                        "einheit-mip: node LP reported Unbounded under a bounded root — stopping"
+                    );
+                    return Stop::Unknown;
+                }
+                Status::IterationLimit => return Stop::from_inconclusive(self.remaining()),
+            }
+        }
+    }
+
+    /// Dispatch one OPTIMAL node LP: prune on bound, else incumbent-or-branch.
+    /// `Some(stop)` bubbles a budget stop discovered here; `None` = keep looping.
+    fn process_solved(&mut self, id: Option<NodeId>, depth: u32, sol: &Solution) -> Option<Stop> {
+        let bound_key = self.key(sol.objective);
+        if bound_key >= self.cutoff_key {
+            return None; // the node's own (tighter) bound is hopeless — prune, don't branch
+        }
+
+        let Some((col, val)) = self.brancher.select(self.lp, &sol.x, self.opts.int_tol) else {
+            // Integral point. Verify against the ORIGINAL model before it may cut anything.
+            match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
+                Some(inc) if self.key(inc.objective) < self.incumbent_key() => {
+                    self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
+                    self.incumbent = Some(inc);
+                }
+                Some(_) => {} // verified but not better — keep the cached incumbent
+                None => {
+                    self.failed_verifications += 1;
+                    eprintln!(
+                        "einheit-mip: node LP claimed an integral point that FAILED \
+                         original-model verification (correctness alarm)"
+                    );
+                }
+            }
+            return None;
+        };
+
+        // Branch col at val: children take the floor/ceil halves of its effective node domain.
+        let (eff_lo, eff_hi) = match id {
+            Some(id) => {
+                self.tree
+                    .effective_bounds(id, col, self.lp.col_lower[col], self.lp.col_upper[col])
+            }
+            None => (self.lp.col_lower[col], self.lp.col_upper[col]),
+        };
+        let (fl, ce) = (val.floor(), val.ceil());
+        debug_assert!(ce > fl, "brancher returned a non-fractional value");
+        let col32 = u32::try_from(col).expect("column index outgrew u32");
+
+        // An empty half is simply not created (its integer domain is empty — nothing to lose).
+        let down_ok = fl >= eff_lo;
+        let up_ok = ce <= eff_hi;
+        // Plunge toward the rounding side of the fractional value (warm-start locality).
+        let down_first = val - fl < 0.5;
+
+        let mut mk = |lo: f64, hi: f64, plunged: bool| {
+            let basis: Box<[BasisStatus]> = sol.var_status.clone().into_boxed_slice();
+            if plunged {
+                let nid = self
+                    .tree
+                    .store(id, col32, lo, hi, bound_key, depth + 1, basis);
+                self.plunge = Some(nid);
+            } else {
+                self.tree
+                    .push(id, col32, lo, hi, bound_key, depth + 1, basis);
+            }
+        };
+        match (down_ok, up_ok) {
+            (true, true) => {
+                // Sibling first so the plunge target is stored (and dived into) second… order is
+                // irrelevant to correctness; ids stay allocation-ordered for determinism.
+                mk(eff_lo, fl, down_first);
+                mk(ce, eff_hi, !down_first);
+            }
+            (true, false) => mk(eff_lo, fl, true),
+            (false, true) => mk(ce, eff_hi, true),
+            // Both halves empty: no integer value exists in the domain — integer-infeasible node.
+            (false, false) => {}
+        }
+        None
+    }
+
+    fn incumbent_key(&self) -> f64 {
+        self.incumbent
+            .as_ref()
+            .map_or(f64::INFINITY, |i| self.key(i.objective))
+    }
+
+    /// The global dual bound in key space at a premature stop: the weakest open promise.
+    fn global_dual_key(&self) -> f64 {
+        let mut k = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
+        if let Some(p) = self.plunge {
+            k = k.min(self.tree.node(p).bound_key);
+        }
+        k.min(self.incumbent_key())
+    }
+
+    /// Root LP unbounded. That alone proves the MIP is **unbounded OR integer-infeasible** —
+    /// never which one: the LP ray need not pass through integer points (max x s.t.
+    /// 2x − 2y = 1, x,y ≥ 0 integer — the relaxation runs to ∞ along x = y + ½, yet no integer
+    /// point satisfies the row, so the MIP is infeasible). Claiming `Unbounded` outright would
+    /// be a wrong status on that class (soul: honest and exact).
+    ///
+    /// Disambiguate with a **zero-objective feasibility probe** under the caller's remaining
+    /// budgets: for rational data, a feasible integer point + an unbounded relaxation proves the
+    /// MIP unbounded (the rational recession ray scales to an integer ray), and a closed empty
+    /// probe proves it infeasible. A budget-stopped probe passes its honest not-proven status
+    /// through — never a guessed claim. (With no budgets set the probe, like the main search,
+    /// runs to its proof; the ray-without-integer-points class can branch unboundedly there —
+    /// the benchmark reality always carries a `time_limit`.)
+    fn resolve_unbounded_root(mut self) -> MipSolution {
+        let mut feas = self.lp.clone();
+        feas.obj.iter_mut().for_each(|c| *c = 0.0);
+        feas.obj_offset = 0.0;
+        let probe_opts = MipOptions {
+            time_limit: self.remaining().map(|r| r.max(0.0)),
+            node_limit: self
+                .opts
+                .node_limit
+                .map(|cap| cap.saturating_sub(self.nodes)),
+            ..self.opts.clone()
+        };
+        let probe = solve_mip(&feas, &probe_opts);
+        self.nodes += probe.nodes;
+        self.lp_iters += probe.lp_iters;
+        let status = match probe.status {
+            // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
+            MipStatus::Optimal => MipStatus::Unbounded,
+            // No integer point anywhere ⇒ the MIP is infeasible; the unbounded ray is irrelevant.
+            MipStatus::Infeasible => MipStatus::Infeasible,
+            // Budget stops pass through honestly — unbounded-or-infeasible stays UNPROVEN.
+            MipStatus::TimeLimit => MipStatus::TimeLimit,
+            MipStatus::NodeLimit => MipStatus::NodeLimit,
+            // A zero objective cannot be unbounded; treat any residual oddity as inconclusive.
+            MipStatus::Unbounded | MipStatus::Unknown => MipStatus::Unknown,
+        };
+        let dual_key = match status {
+            MipStatus::Infeasible => f64::INFINITY,
+            _ => f64::NEG_INFINITY, // unbounded / unresolved: the relaxation's vacuous bound
+        };
+        self.finish(status, dual_key)
+    }
+
+    /// One node, no integers: the model IS its LP relaxation.
+    fn solve_as_pure_lp(mut self) -> MipSolution {
+        let sol = self.solve_lp(None);
+        self.nodes = 1;
+        self.lp_iters = sol.iters;
+        let (status, obj, x) = match sol.status {
+            Status::Optimal => (MipStatus::Optimal, sol.objective, sol.x),
+            Status::Infeasible => (MipStatus::Infeasible, f64::NAN, Vec::new()),
+            Status::Unbounded => (MipStatus::Unbounded, f64::NAN, Vec::new()),
+            Status::IterationLimit => match Stop::from_inconclusive(self.remaining()) {
+                Stop::Time => (MipStatus::TimeLimit, f64::NAN, Vec::new()),
+                _ => (MipStatus::Unknown, f64::NAN, Vec::new()),
+            },
+        };
+        MipSolution {
+            status,
+            objective: obj,
+            x,
+            dual_bound: obj,
+            gap: if status == MipStatus::Optimal {
+                0.0
+            } else {
+                f64::INFINITY
+            },
+            nodes: self.nodes,
+            lp_iters: self.lp_iters,
+            wall_secs: self.elapsed(),
+        }
+    }
+
+    /// A cold LP solve (root / pure-LP path) under the remaining global budget.
+    fn solve_lp(&self, _from: Option<()>) -> Solution {
+        let mut o = self.lp_opts.clone();
+        // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
+        // never as a negative `Duration`.
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        solve(self.lp, &o)
+    }
+
+    /// Assemble the result. `dual_key` is the proven global bound in key space; `NaN` on
+    /// [`MipStatus::Optimal`] (the proof closed — the incumbent IS the bound).
+    fn finish(self, status: MipStatus, dual_key: f64) -> MipSolution {
+        if self.failed_verifications > 0 {
+            eprintln!(
+                "einheit-mip: {} incumbent candidate(s) failed re-verification",
+                self.failed_verifications
+            );
+        }
+        let (objective, x) = match &self.incumbent {
+            Some(i) => (i.objective, i.x.clone()),
+            None => (f64::NAN, Vec::new()),
+        };
+        let (dual_bound, gap) = match status {
+            MipStatus::Optimal => (objective, 0.0),
+            _ => {
+                let db = self.dir * dual_key; // back to model sense
+                let gap = if objective.is_nan() || !db.is_finite() {
+                    f64::INFINITY
+                } else {
+                    (objective - db).abs() / objective.abs().max(1.0)
+                };
+                (db, gap)
+            }
+        };
+        MipSolution {
+            status,
+            objective,
+            x,
+            dual_bound,
+            gap,
+            nodes: self.nodes,
+            lp_iters: self.lp_iters,
+            wall_secs: self.elapsed(),
+        }
+    }
+}
+
+impl Stop {
+    /// Classify an inconclusive node LP (`Status::IterationLimit`): the wall budget expiring is a
+    /// timeout; a genuine iteration-cap exit is `Unknown` (no trustworthy bound — stop honestly).
+    fn from_inconclusive(remaining: Option<f64>) -> Stop {
+        match remaining {
+            Some(r) if r <= 0.0 => Stop::Time,
+            _ => Stop::Unknown,
+        }
+    }
+}

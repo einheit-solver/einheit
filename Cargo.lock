@@ -53,6 +53,13 @@ name = "einheit-lp"
 version = "0.0.0"
 
 [[package]]
+name = "einheit-mip"
+version = "0.0.0"
+dependencies = [
+ "einheit-lp",
+]
+
+[[package]]
 name = "einheit-py"
 version = "0.0.0"
 dependencies = [

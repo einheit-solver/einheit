@@ -1,0 +1,123 @@
+//! `einheit-mip` CLI: parse an MPS or CPLEX LP file, solve it as a MIP, print the pinned contract.
+//!
+//! The output contract is **binding** — QA's independent gate (`benchmarks/mip_gate.py`) parses
+//! exactly this (do not change it without updating the gate in the same PR):
+//!
+//! ```text
+//! status=optimal            # always: optimal|infeasible|unbounded|timelimit|nodelimit|unknown
+//! objective=-8.0            # always: best verified incumbent (model sense), NaN when none
+//! stats.nodes=17            # --stats: B&B nodes solved (root + every reoptimize)
+//! stats.wall_secs=0.004     # --stats
+//! stats.gap=0               # --stats: relative remaining gap (0 on optimal)
+//! stats.lp_iters=245        # --stats: total simplex iterations across node LPs
+//! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
+//! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
+//! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
+//! ```
+//!
+//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] [--stats]
+//! [--solution] [--presolve on|off|default]`.
+//!
+//! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
+//!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
+//!   cap, never a false claim.
+//! - `--presolve on|off|default`: accepted for forward-compatibility and **ignored** — v1 runs the
+//!   whole search on the original model (the LP presolve is not MIP-sound; a MIP-safe presolve
+//!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
+//!   original model regardless.
+//!
+//! The input format is chosen by extension, exactly like `einheit-lp`: `.lp` is read as CPLEX LP
+//! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926).
+
+use einheit_mip::{MipOptions, solve_mip};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("einheit-mip: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let mut path: Option<&str> = None;
+    let mut opts = MipOptions::default();
+    let mut stats = false;
+    let mut solution = false;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--time-limit" => {
+                let v = it.next().ok_or("--time-limit needs a value (seconds)")?;
+                let secs: f64 = v.parse().map_err(|_| format!("bad --time-limit {v:?}"))?;
+                if !secs.is_finite() || secs <= 0.0 {
+                    return Err(format!("--time-limit must be positive, got {v}"));
+                }
+                opts.time_limit = Some(secs);
+            }
+            "--node-limit" => {
+                let v = it.next().ok_or("--node-limit needs a value")?;
+                let n: u64 = v.parse().map_err(|_| format!("bad --node-limit {v:?}"))?;
+                opts.node_limit = Some(n);
+            }
+            "--stats" => stats = true,
+            "--solution" => solution = true,
+            // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
+            // v1 has no MIP presolve, so every mode solves the original model.
+            "--presolve" => {
+                let v = it
+                    .next()
+                    .ok_or("--presolve needs a value (on|off|default)")?;
+                if !matches!(v.as_str(), "on" | "off" | "default") {
+                    return Err(format!("bad --presolve {v:?} (expected on|off|default)"));
+                }
+            }
+            other if other.starts_with('-') => return Err(format!("unknown flag {other:?}")),
+            other => {
+                if path.replace(other).is_some() {
+                    return Err("more than one instance path given".into());
+                }
+            }
+        }
+    }
+    let path = path.ok_or(
+        "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
+         [--stats] [--solution] [--presolve on|off|default]",
+    )?;
+
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let lp = if path.ends_with(".lp") {
+        einheit_lp::parse_lp(&text).map_err(|e| e.to_string())?
+    } else {
+        einheit_lp::mps::parse_mps(&text).map_err(|e| e.to_string())?
+    };
+
+    let sol = solve_mip(&lp, &opts);
+
+    // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
+    println!("status={}", sol.status.as_str());
+    println!("objective={}", sol.objective);
+
+    if stats {
+        println!("stats.nodes={}", sol.nodes);
+        println!("stats.wall_secs={}", sol.wall_secs);
+        println!("stats.gap={}", sol.gap);
+        println!("stats.lp_iters={}", sol.lp_iters);
+        println!("stats.dual_bound={}", sol.dual_bound);
+        // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
+        // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
+        println!("fp.obj_bits={}", sol.objective.to_bits());
+    }
+
+    if solution && !sol.x.is_empty() {
+        for (name, v) in lp.col_names.iter().zip(&sol.x) {
+            println!("sol.{name}={v}");
+        }
+    }
+    Ok(())
+}
