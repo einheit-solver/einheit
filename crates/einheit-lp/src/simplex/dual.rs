@@ -1081,7 +1081,20 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             *yi *= sign;
         }
 
-        let valid = farkas_ray_is_valid(self.lp, &ray, self.opts.feasibility_tol);
+        // Certify against the solver's **working** boxes (`self.lo`/`self.hi`), not `self.lp`'s: on
+        // the #925 warm path the node's tightened bounds live only in the working arrays, and a node
+        // made infeasible by branching alone must certify against *those* bounds — validating against
+        // the immutable root `lp` would reject a genuine node certificate and stall into a false
+        // `IterationLimit`. Cold-path bounds are copied from `lp`, so this is unchanged there.
+        let valid = farkas_ray_certifies(
+            self.lp,
+            &ray,
+            self.opts.feasibility_tol,
+            &self.lo[..self.n],
+            &self.hi[..self.n],
+            &self.lo[self.n..],
+            &self.hi[self.n..],
+        );
         if valid {
             // Verified: the primal genuinely has no feasible point. Declare, seeding the ray for
             // `finish` (which reconstructs it identically — one BTRAN, the lazy #141 path).

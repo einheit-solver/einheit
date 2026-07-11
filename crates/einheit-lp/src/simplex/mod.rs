@@ -254,6 +254,11 @@ mod dse;
 /// through `pub(super)`. Byte-identical move.
 mod driver;
 
+/// The LP<->B&B reoptimization entry (#925 surfaces 1+2, #142): dual warm-start a node relaxation
+/// from a parent's basis statement + node bound overrides.
+mod reopt;
+pub use reopt::{WarmStart, reoptimize};
+
 /// Solve `lp` and return its [`Solution`].
 ///
 /// Uses the default [`SparseLu`] basis factorization, [`Devex`] pricing, and the [`Standard`] ratio
@@ -505,6 +510,36 @@ fn column_hash(col: usize) -> u64 {
 /// guard in `proofOfPrimalInfeasibility`.
 #[must_use]
 pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
+    farkas_ray_certifies(
+        lp,
+        y,
+        feas_tol,
+        &lp.col_lower,
+        &lp.col_upper,
+        &lp.row_lower,
+        &lp.row_upper,
+    )
+}
+
+/// The core of [`farkas_ray_is_valid`] against **explicitly supplied** variable/row boxes instead of
+/// `lp`'s own bounds. The matrix `A` still comes from `lp` — branching only tightens bounds, never
+/// touches `A` — but the boxes are threaded in so a **warm-started node solve** (#925) can certify
+/// infeasibility against its *node* bounds. On the warm path the tightened `(col, lo, hi)` overrides
+/// live in the solver's working arrays (`self.lo`/`self.hi`), while `self.lp` is the immutable,
+/// shared **root** model; validating the ray against the root's looser bounds would fail to certify a
+/// node made infeasible purely by branching, wrongly stalling the dual into `IterationLimit`. For a
+/// cold solve the caller passes `lp`'s own bounds (`self.lo[..n] == lp.col_lower`, etc. — see
+/// `Solver::new`), so this is bit-identical to the pre-#925 behavior.
+#[must_use]
+pub(crate) fn farkas_ray_certifies(
+    lp: &Lp,
+    y: &[f64],
+    feas_tol: f64,
+    col_lower: &[f64],
+    col_upper: &[f64],
+    row_lower: &[f64],
+    row_upper: &[f64],
+) -> bool {
     let n = lp.num_cols();
     let m = lp.num_rows();
     if y.len() != m {
@@ -543,8 +578,8 @@ pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
         (min, max)
     };
 
-    let (zx_min, zx_max) = interval(&z, &lp.col_lower, &lp.col_upper);
-    let (ys_min, ys_max) = interval(y, &lp.row_lower, &lp.row_upper);
+    let (zx_min, zx_max) = interval(&z, col_lower, col_upper);
+    let (ys_min, ys_max) = interval(y, row_lower, row_upper);
 
     // Disjoint reachable intervals ⇒ `z·x = yᵀs` is unsatisfiable ⇒ the ray proves infeasibility.
     // A strict gap past the feasibility tolerance guards against a touching-but-not-crossing pair.

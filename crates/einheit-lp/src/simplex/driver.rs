@@ -141,7 +141,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     }
 
     /// No-constraint model: optimize each variable independently within its box.
-    fn solve_no_rows(&self) -> Solution {
+    pub(super) fn solve_no_rows(&self) -> Solution {
         use crate::solution::BasisStatus;
         let mut x = vec![0.0; self.n];
         // #925: with `m == 0` there is no basis — every variable is nonbasic at the bound the
@@ -835,7 +835,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     // --- Finalization ----------------------------------------------------------------------
 
     /// Package the structural solution and objective in the model's original sense.
-    fn finish(mut self, status: Status) -> Solution {
+    pub(super) fn finish(mut self, status: Status) -> Solution {
         // #581 τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
         // `stats.wall_secs` for the τ-FTRAN's fraction of wall (the prize-size the density profile can't
         // give). Printed alongside the `ftran-profile` histogram; compiles out of a default build.
