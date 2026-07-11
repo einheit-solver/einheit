@@ -49,6 +49,13 @@ pub enum MipStatus {
     TimeLimit,
     /// The node limit was hit before the proof closed.
     NodeLimit,
+    /// The relative gap closed to [`MipOptions::mip_gap`] before the exact proof did: the
+    /// incumbent is verified feasible and proven within that gap of the optimum — and that is
+    /// **all** we claim (soul: "when it cannot prove something, it says so plainly"; #979). The
+    /// field's solvers report a gap-limit stop as "optimal" under their own gap parameter — we
+    /// don't: `optimal` stays reserved for the exact proof, and the benchmark harness maps this
+    /// token to its solved-within-gap bar explicitly.
+    GapLimit,
     /// A node LP failed to conclude (iteration cap without a time limit) — no trustworthy bound,
     /// so the search stops rather than risk an unsound prune.
     Unknown,
@@ -64,6 +71,7 @@ impl MipStatus {
             MipStatus::Unbounded => "unbounded",
             MipStatus::TimeLimit => "timelimit",
             MipStatus::NodeLimit => "nodelimit",
+            MipStatus::GapLimit => "gaplimit",
             MipStatus::Unknown => "unknown",
         }
     }
@@ -77,6 +85,14 @@ pub struct MipOptions {
     pub time_limit: Option<f64>,
     /// Cap on branch-and-bound nodes solved. `None` = unlimited.
     pub node_limit: Option<u64>,
+    /// Relative MIP gap limit: stop as soon as
+    /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
+    /// [`MipStatus::GapLimit`] with the honest residual gap (#979). `0.0` (the default) means
+    /// solve to the **exact** proof — the search behaves exactly as without the parameter. A
+    /// native solver config, mirroring the field's (HiGHS `mip_rel_gap`, SCIP `limits/gap`, CBC
+    /// `RELATIVE_MIP_GAP`), never an external kill (#952). The stop is a *global* check beside
+    /// the time/node budgets; pruning (never-over-prune) is untouched.
+    pub mip_gap: f64,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
@@ -92,6 +108,7 @@ impl Default for MipOptions {
         MipOptions {
             time_limit: None,
             node_limit: None,
+            mip_gap: 0.0,
             int_tol: 1e-6,
             feas_tol: 1e-6,
             lp: Options {
@@ -118,7 +135,7 @@ pub struct MipSolution {
     /// Equals `objective` (within the prune band) on [`MipStatus::Optimal`].
     pub dual_bound: f64,
     /// Relative remaining gap `|objective - dual_bound| / max(1, |objective|)`; `0.0` when
-    /// optimal, `inf` when no incumbent bounds it.
+    /// optimal, ≤ [`MipOptions::mip_gap`] on a gap-limit stop, `inf` when no incumbent bounds it.
     pub gap: f64,
     /// Branch-and-bound nodes solved (root + every reoptimize) — the MIP analogue of iterations;
     /// a diagnostic, never the verdict ([[milp-methodology]]).

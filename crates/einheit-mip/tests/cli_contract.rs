@@ -101,3 +101,43 @@ fn time_limit_flag_reaches_the_solver_config() {
         assert!((obj - (-3.0)).abs() < 1e-9);
     }
 }
+
+#[test]
+fn mip_gap_flag_reaches_the_solver_and_reports_gaplimit_honestly() {
+    // #979: the gap limit is a native solver config. On this instance the exact proof must
+    // branch past an incumbent-with-open-bound state, so a 50% gap stops there; either way the
+    // answer is never wrong and a gaplimit status carries a within-limit residual gap.
+    let kv = run(&["--mip-gap", "0.5", "--stats"]);
+    assert!(
+        kv["status"] == "gaplimit" || kv["status"] == "optimal",
+        "unexpected status {}",
+        kv["status"]
+    );
+    let obj: f64 = kv["objective"].parse().unwrap();
+    // Minimize: the incumbent may sit within the band ABOVE the optimum −3, never below it.
+    assert!(obj >= -3.0 - 1e-9, "impossible: beats the optimum ({obj})");
+    assert!(
+        obj <= -3.0 + 0.5 * 3.0 + 1e-9,
+        "outside the 50% band ({obj})"
+    );
+    if kv["status"] == "gaplimit" {
+        let gap: f64 = kv["stats.gap"].parse().unwrap();
+        assert!(gap > 0.0 && gap <= 0.5 + 1e-12, "dishonest gap {gap}");
+    }
+}
+
+#[test]
+fn mip_gap_flag_rejects_out_of_range_values() {
+    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tiny.mps");
+    std::fs::write(&path, TINY_MPS).unwrap();
+    for bad in ["1.5", "-0.1", "1.0", "nan"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&path)
+            .args(["--mip-gap", bad])
+            .output()
+            .expect("binary runs");
+        assert!(!out.status.success(), "--mip-gap {bad} must be rejected");
+    }
+}

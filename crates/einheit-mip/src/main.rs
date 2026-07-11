@@ -4,7 +4,8 @@
 //! exactly this (do not change it without updating the gate in the same PR):
 //!
 //! ```text
-//! status=optimal            # always: optimal|infeasible|unbounded|timelimit|nodelimit|unknown
+//! status=optimal            # always: optimal|infeasible|unbounded|timelimit|nodelimit|
+//!                           #         gaplimit|unknown
 //! objective=-8.0            # always: best verified incumbent (model sense), NaN when none
 //! stats.nodes=17            # --stats: B&B nodes solved (root + every reoptimize)
 //! stats.wall_secs=0.004     # --stats
@@ -15,12 +16,16 @@
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
-//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] [--stats]
-//! [--solution] [--presolve on|off|default]`.
+//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
+//! [--mip-gap FRAC] [--stats] [--solution] [--presolve on|off|default]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
 //!   cap, never a false claim.
+//! - `--mip-gap FRAC` (#979): stop once the relative gap closes to `FRAC` (e.g. `0.02`), exiting
+//!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
+//!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
+//!   Default `0` = solve to the exact proof.
 //! - `--presolve on|off|default`: accepted for forward-compatibility and **ignored** — v1 runs the
 //!   whole search on the original model (the LP presolve is not MIP-sound; a MIP-safe presolve
 //!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
@@ -65,6 +70,16 @@ fn run(args: &[String]) -> Result<(), String> {
                 let n: u64 = v.parse().map_err(|_| format!("bad --node-limit {v:?}"))?;
                 opts.node_limit = Some(n);
             }
+            "--mip-gap" => {
+                let v = it
+                    .next()
+                    .ok_or("--mip-gap needs a value (relative fraction)")?;
+                let g: f64 = v.parse().map_err(|_| format!("bad --mip-gap {v:?}"))?;
+                if !(0.0..1.0).contains(&g) {
+                    return Err(format!("--mip-gap must be in [0, 1), got {v}"));
+                }
+                opts.mip_gap = g;
+            }
             "--stats" => stats = true,
             "--solution" => solution = true,
             // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
@@ -87,7 +102,7 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let path = path.ok_or(
         "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
-         [--stats] [--solution] [--presolve on|off|default]",
+         [--mip-gap FRAC] [--stats] [--solution] [--presolve on|off|default]",
     )?;
 
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;

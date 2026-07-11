@@ -198,3 +198,68 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
         sol.status
     );
 }
+
+#[test]
+fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
+    // The #979 gap limit. On the knapsack the exact proof must drain the frontier; a 40% gap
+    // stops as soon as a verified incumbent is proven within 40% of the best open bound.
+    let exact = solve_mip(&knapsack(), &MipOptions::default());
+    assert_eq!(exact.status, MipStatus::Optimal);
+
+    let opts = MipOptions {
+        mip_gap: 0.4,
+        ..MipOptions::default()
+    };
+    let sol = solve_mip(&knapsack(), &opts);
+    // Honest status: within-gap is reported as gaplimit, NEVER optimal (soul: says so plainly).
+    assert_eq!(sol.status, MipStatus::GapLimit);
+    // Non-vacuity: the gap stop actually cut work off the exact proof.
+    assert!(
+        sol.nodes < exact.nodes,
+        "gap run took {} nodes, exact took {}",
+        sol.nodes,
+        exact.nodes
+    );
+    // The reported gap is the honest residual: positive (we did NOT close the proof) and within
+    // the configured limit.
+    assert!(
+        sol.gap > 0.0,
+        "gaplimit with a closed gap is an under-claim"
+    );
+    assert!(sol.gap <= 0.4 + 1e-12, "reported gap {} > limit", sol.gap);
+    // Within-gap band of the true optimum — and never BETTER than it (maximize: never above).
+    assert!(
+        sol.objective <= exact.objective + 1e-9,
+        "impossible: beats the optimum"
+    );
+    assert!(
+        (exact.objective - sol.objective).abs() <= 0.4 * exact.objective.abs().max(1.0),
+        "incumbent {} outside the 40% band of {}",
+        sol.objective,
+        exact.objective
+    );
+    // The dual bound is a real bound: at least as good as the incumbent (maximize: above it).
+    assert!(sol.dual_bound >= sol.objective - 1e-9);
+    assert_integral(&sol.x);
+}
+
+#[test]
+fn gap_limit_never_under_claims_a_closed_proof() {
+    // Root LP integral => the proof closes at the root: even a loose gap limit must report the
+    // exact Optimal, never a weaker gaplimit (the stop only fires while open nodes remain).
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 1.0, 0.0, 3.0);
+    b.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 2.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer];
+
+    let opts = MipOptions {
+        mip_gap: 0.5,
+        ..MipOptions::default()
+    };
+    let sol = solve_mip(&lp, &opts);
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!((sol.objective - 2.0).abs() < 1e-9);
+    assert_eq!(sol.gap, 0.0);
+}

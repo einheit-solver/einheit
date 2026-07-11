@@ -41,6 +41,8 @@ enum Stop {
     Proven,
     Time,
     Nodes,
+    /// The global relative gap closed to [`MipOptions::mip_gap`] (#979) — proven within-gap.
+    Gap,
     /// A node LP ended without a conclusion (iteration cap) — no trustworthy bound.
     Unknown,
 }
@@ -151,6 +153,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             }
             Stop::Time => self.finish(MipStatus::TimeLimit, dual_key),
             Stop::Nodes => self.finish(MipStatus::NodeLimit, dual_key),
+            Stop::Gap => self.finish(MipStatus::GapLimit, dual_key),
             Stop::Unknown => self.finish(MipStatus::Unknown, dual_key),
         }
     }
@@ -163,6 +166,13 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             }
             if self.opts.node_limit.is_some_and(|cap| self.nodes >= cap) {
                 return Stop::Nodes;
+            }
+            // Gap limit (#979): a global stop beside the budgets, exactly the field's semantics
+            // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
+            // improved incumbent or a drained frontier brings the proof within `mip_gap`.
+            if self.opts.mip_gap > 0.0 && self.global_gap().is_some_and(|g| g <= self.opts.mip_gap)
+            {
+                return Stop::Gap;
             }
             let Some(id) = self.plunge.take().or_else(|| self.tree.pop_best()) else {
                 return Stop::Proven; // frontier empty — proof closed
@@ -290,6 +300,20 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             .map_or(f64::INFINITY, |i| self.key(i.objective))
     }
 
+    /// The current global relative gap `(incumbent − best open bound) / max(1, |incumbent|)`, in
+    /// key space. `None` when it cannot stop the search: no incumbent, an empty frontier (the
+    /// next pop closes the exact proof — report `Optimal`, not an under-claimed `GapLimit`), or
+    /// a bound already at/above the incumbent (ditto: pruning drains those nodes to `Proven`).
+    fn global_gap(&self) -> Option<f64> {
+        let inc_key = self.key(self.incumbent.as_ref()?.objective);
+        let mut bound = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
+        if let Some(p) = self.plunge {
+            bound = bound.min(self.tree.node(p).bound_key);
+        }
+        let raw = inc_key - bound;
+        (bound.is_finite() && raw > 0.0).then(|| raw / inc_key.abs().max(1.0))
+    }
+
     /// The global dual bound in key space at a premature stop: the weakest open promise.
     fn global_dual_key(&self) -> f64 {
         let mut k = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
@@ -329,7 +353,8 @@ impl<'a, Br: Brancher> Search<'a, Br> {
         self.lp_iters += probe.lp_iters;
         let status = match probe.status {
             // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
-            MipStatus::Optimal => MipStatus::Unbounded,
+            // A gap-limit stop carries a verified incumbent too — feasibility is all we need here.
+            MipStatus::Optimal | MipStatus::GapLimit => MipStatus::Unbounded,
             // No integer point anywhere ⇒ the MIP is infeasible; the unbounded ray is irrelevant.
             MipStatus::Infeasible => MipStatus::Infeasible,
             // Budget stops pass through honestly — unbounded-or-infeasible stays UNPROVEN.
