@@ -7,9 +7,11 @@
 //!
 //! Parsing is **free-form**: every record is split on ASCII whitespace into tokens. This reads
 //! both the column-aligned classics (Netlib `afiro`) and the looser modern exports (MIPLIB) with
-//! one code path. Integer markers (`MARKER INTORG/INTEND`) are recognized so embedded integer
-//! columns parse, but integrality is dropped here — this crate solves the **LP relaxation**, so an
-//! integer column is just a bounded continuous column (REQ-MODEL-02 integrality lives in B&B).
+//! one code path. **Integrality is captured** (#926): a column inside a `MARKER INTORG/INTEND`
+//! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Lp::col_type`] as
+//! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`). This only fills the
+//! type vector — the column's **bounds are unchanged**, so the LP relaxation the simplex solves is
+//! byte-identical; the branch-and-bound layer is the sole consumer of `col_type` (REQ-MODEL-02).
 //!
 //! Implemented by `math-engineer` (issue #4, milestone 1). See
 //! `wiki/architecture/file-formats.md` and `wiki/requirements/models.md`.
@@ -102,6 +104,20 @@ struct ColData {
     upper: Option<f64>,
     /// True once a `BOUNDS` record has touched this column (decides the default lower bound).
     bounded: bool,
+    /// Declared integrality (#926): [`Continuous`](VarType::Continuous) unless an `INTORG`/`INTEND`
+    /// block or a `BV`/`UI`/`LI` bound marks it. `BV` is [`Binary`](VarType::Binary); the rest are
+    /// [`Integer`](VarType::Integer). Only affects the model's type vector — bounds are unchanged.
+    var_type: VarType,
+}
+
+impl ColData {
+    /// Raise the declared integrality to at least [`Integer`](VarType::Integer). A column already
+    /// marked [`Binary`](VarType::Binary) (the stronger, `[0,1]` type) is left untouched.
+    fn mark_integer(&mut self) {
+        if matches!(self.var_type, VarType::Continuous) {
+            self.var_type = VarType::Integer;
+        }
+    }
 }
 
 /// Parse the text of an MPS file into an [`Lp`].
@@ -344,6 +360,11 @@ impl Parser {
         let col_idx = self.ensure_col(col_name);
         self.last_col = Some(col_idx);
 
+        // A column whose COLUMNS record falls inside an `INTORG`/`INTEND` block is integer (#926).
+        if self.in_integer_block {
+            self.cols[col_idx].mark_integer();
+        }
+
         let mut i = 0;
         while i < rest.len() {
             let row_name = rest[i];
@@ -363,9 +384,6 @@ impl Parser {
                 ));
             }
         }
-        // Integrality is intentionally dropped (LP relaxation); `in_integer_block` only gates the
-        // default bounds question, handled at finalize via `bounded`/defaults.
-        let _ = self.in_integer_block;
         Ok(())
     }
 
@@ -482,10 +500,17 @@ impl Parser {
             "BV" => {
                 col.lower = Some(0.0);
                 col.upper = Some(1.0);
+                col.var_type = VarType::Binary;
             }
-            // Integer-typed bounds: same numeric effect for the LP relaxation.
-            "UI" => col.upper = Some(value()?),
-            "LI" => col.lower = Some(value()?),
+            // Integer-typed bounds (#926): mark the column integer; the numeric bound is unchanged.
+            "UI" => {
+                col.upper = Some(value()?);
+                col.mark_integer();
+            }
+            "LI" => {
+                col.lower = Some(value()?);
+                col.mark_integer();
+            }
             other => {
                 return Err(MpsError::at(
                     self.line_no,
@@ -510,6 +535,7 @@ impl Parser {
             lower: None,
             upper: None,
             bounded: false,
+            var_type: VarType::Continuous,
         });
         idx
     }
@@ -539,6 +565,7 @@ impl Parser {
         let mut col_lower = Vec::with_capacity(n);
         let mut col_upper = Vec::with_capacity(n);
         let mut col_names = Vec::with_capacity(n);
+        let mut col_type = Vec::with_capacity(n);
         let mut col_ptr = Vec::with_capacity(n + 1);
         let mut row_idx = Vec::new();
         let mut val = Vec::new();
@@ -550,6 +577,7 @@ impl Parser {
             col_lower.push(lo);
             col_upper.push(hi);
             col_names.push(col.name.clone());
+            col_type.push(col.var_type);
             for &(r, v) in &col.entries {
                 row_idx.push(r);
                 val.push(v);
@@ -569,9 +597,9 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
-            // Integrality defaults to continuous; the INTORG/INTEND + BV/UI/LI marker pass (#926)
-            // flips the integer columns.
-            col_type: vec![VarType::Continuous; n],
+            // Per-column integrality (#926): continuous unless an INTORG/INTEND block or a BV/UI/LI
+            // bound marked it. Bounds are unchanged, so the LP relaxation is byte-identical.
+            col_type,
             col_names,
             row_names,
         })
@@ -816,5 +844,108 @@ ENDATA
 ";
         let err = parse_mps(src).unwrap_err();
         assert!(err.message.contains("NOPE"), "got: {}", err.message);
+    }
+
+    // --- integrality (#926) -----------------------------------------------------------------------
+
+    /// A small MIP: `A` is integer (INTORG/INTEND block), `B` is binary (`BV`), `C` is a general
+    /// integer with an explicit upper bound (`UI`), `Y` is a plain continuous column.
+    const MIP: &str = "\
+NAME          MIP
+ROWS
+ N  OBJ
+ L  CAP
+COLUMNS
+    MARKER1   'MARKER'   'INTORG'
+    A         OBJ            1.0   CAP            1.0
+    MARKER2   'MARKER'   'INTEND'
+    B         OBJ            1.0   CAP            1.0
+    C         OBJ            1.0   CAP            1.0
+    Y         OBJ            1.0   CAP            1.0
+RHS
+    RHS       CAP           10.0
+BOUNDS
+ BV BND       B
+ UI BND       C              7.0
+ENDATA
+";
+
+    #[test]
+    fn intorg_block_marks_integer() {
+        let lp = parse_mps(MIP).expect("parse");
+        // Column order is first-seen: A, B, C, Y.
+        assert_eq!(lp.col_type[0], VarType::Integer); // A: inside INTORG/INTEND
+        assert!(lp.is_integer(0));
+    }
+
+    #[test]
+    fn bv_bound_marks_binary_and_boxes_zero_one() {
+        let lp = parse_mps(MIP).expect("parse");
+        assert_eq!(lp.col_type[1], VarType::Binary); // B: BV
+        assert_eq!((lp.col_lower[1], lp.col_upper[1]), (0.0, 1.0));
+        assert!(lp.is_integer(1));
+    }
+
+    #[test]
+    fn ui_bound_marks_integer_and_keeps_its_bound() {
+        let lp = parse_mps(MIP).expect("parse");
+        assert_eq!(lp.col_type[2], VarType::Integer); // C: UI 7
+        assert_eq!(lp.col_upper[2], 7.0);
+    }
+
+    #[test]
+    fn continuous_column_stays_continuous() {
+        let lp = parse_mps(MIP).expect("parse");
+        assert_eq!(lp.col_type[3], VarType::Continuous); // Y: no marker
+        assert!(!lp.is_integer(3));
+        assert_eq!(lp.num_integer_vars(), 3);
+        assert!(lp.has_integer_vars());
+    }
+
+    #[test]
+    fn pure_lp_is_all_continuous() {
+        let lp = parse_mps(TINY).expect("parse");
+        assert_eq!(lp.col_type, vec![VarType::Continuous; lp.num_cols()]);
+        assert!(!lp.has_integer_vars());
+        assert_eq!(lp.num_integer_vars(), 0);
+    }
+
+    /// The core correctness property (REQ-MODEL-02): marking integrality must NOT move any bound —
+    /// the LP relaxation the simplex solves is byte-identical to the marker-stripped continuous
+    /// model. We compare `MIP` against the same file with the INTORG/INTEND markers removed and the
+    /// `BV` replaced by the equivalent explicit `[0,1]` box (so the continuous model matches).
+    #[test]
+    fn integrality_leaves_the_relaxation_identical() {
+        let mip = parse_mps(MIP).expect("parse mip");
+        let stripped = "\
+NAME          LP
+ROWS
+ N  OBJ
+ L  CAP
+COLUMNS
+    A         OBJ            1.0   CAP            1.0
+    B         OBJ            1.0   CAP            1.0
+    C         OBJ            1.0   CAP            1.0
+    Y         OBJ            1.0   CAP            1.0
+RHS
+    RHS       CAP           10.0
+BOUNDS
+ UP BND       B              1.0
+ UP BND       C              7.0
+ENDATA
+";
+        let lp = parse_mps(stripped).expect("parse lp");
+        // Every relaxation-defining vector is identical; only col_type differs.
+        assert_eq!(mip.obj, lp.obj);
+        assert_eq!(mip.col_lower, lp.col_lower);
+        assert_eq!(mip.col_upper, lp.col_upper);
+        assert_eq!(mip.row_lower, lp.row_lower);
+        assert_eq!(mip.row_upper, lp.row_upper);
+        assert_eq!(mip.col_ptr, lp.col_ptr);
+        assert_eq!(mip.row_idx, lp.row_idx);
+        assert_eq!(mip.val, lp.val);
+        // ...but the MIP carries integrality the stripped LP does not.
+        assert!(mip.has_integer_vars());
+        assert!(!lp.has_integer_vars());
     }
 }

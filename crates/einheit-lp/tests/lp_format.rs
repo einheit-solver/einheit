@@ -16,6 +16,7 @@ mod common;
 
 use common::{assert_close, column, fixture};
 use einheit_lp::lp_format::parse_lp;
+use einheit_lp::model::VarType;
 use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
@@ -106,7 +107,8 @@ fn ranged_rows_and_free_var() {
     assert_eq!(fr.col_upper[xj], INF);
 }
 
-/// `Binary` gives a `[0, 1]` box; `General` is parsed but integrality is dropped (LP relaxation).
+/// `Binary` gives a `[0, 1]` box and `VarType::Binary`; `General` records `VarType::Integer` but
+/// leaves the column's bounds alone (#926) — the LP relaxation stays unchanged.
 #[test]
 fn binary_and_general_sections() {
     let lp = parse_lp(
@@ -115,11 +117,16 @@ fn binary_and_general_sections() {
     .expect("parse");
     let b = lp.col_names.iter().position(|c| c == "b").unwrap();
     let g = lp.col_names.iter().position(|c| c == "g").unwrap();
+    let z = lp.col_names.iter().position(|c| c == "z").unwrap();
     assert_eq!(lp.col_lower[b], 0.0, "binary lower");
     assert_eq!(lp.col_upper[b], 1.0, "binary upper");
-    // General var keeps the default [0, +inf) box (integrality dropped, REQ-MODEL-02).
+    assert_eq!(lp.col_type[b], VarType::Binary);
+    // General var keeps the default [0, +inf) box (bounds unchanged); only its type is recorded.
     assert_eq!(lp.col_lower[g], 0.0);
     assert_eq!(lp.col_upper[g], INF);
+    assert_eq!(lp.col_type[g], VarType::Integer);
+    assert_eq!(lp.col_type[z], VarType::Continuous);
+    assert_eq!(lp.num_integer_vars(), 2);
 }
 
 /// Operator aliases (`=<`, `=>`), `s.t.` section alias, auto-named constraints, and `-inf` bounds.
@@ -215,4 +222,21 @@ End
         "expected 'duplicate' in error, got: {err}"
     );
     assert!(err.line.is_some(), "error should be line-tagged: {err}");
+}
+
+// --- integrality (#926) ---------------------------------------------------------------------------
+
+/// A pure LP (no integrality section) parses to an all-continuous `col_type`.
+#[test]
+fn lp_without_integrality_is_all_continuous() {
+    let text = "\
+Minimize
+ x + y
+Subject To
+ c1: x + y >= 1
+End
+";
+    let lp = parse_lp(text).expect("parse");
+    assert_eq!(lp.col_type, vec![VarType::Continuous; lp.num_cols()]);
+    assert!(!lp.has_integer_vars());
 }

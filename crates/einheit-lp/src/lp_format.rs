@@ -7,10 +7,11 @@
 //! does — two-sided ranged rows, bounded columns, CSC — so the two readers are interchangeable.
 //!
 //! Structure mirrors [`crate::mps`]: a line-tagged [`LpError`], a section state machine, and a
-//! `finish` that assembles the CSC [`Lp`]. Integrality (`General`/`Binary` sections) is parsed and
-//! the markers honored for bounds (a binary is `[0, 1]`), but — like MPS — this crate solves the
-//! [LP relaxation](crate), so an integer column is just a bounded continuous column (REQ-MODEL-02;
-//! integrality lives in B&B).
+//! `finish` that assembles the CSC [`Lp`]. Integrality (`General`/`Binary` sections) is **captured**
+//! into [`Lp::col_type`] (#926) — `Binary` boxes to `[0, 1]`, `General`/`Integer` records
+//! [`Integer`](VarType::Integer) — but the column's bounds are otherwise unchanged, so the simplex
+//! still solves the byte-identical [LP relaxation](crate); branch-and-bound consumes `col_type`
+//! (REQ-MODEL-02).
 //!
 //! Generalist IO (issue #52, part of #12). See `wiki/architecture/file-formats.md`.
 
@@ -100,6 +101,10 @@ struct ColData {
     lower: Option<f64>,
     /// Upper bound; `None` until overridden.
     upper: Option<f64>,
+    /// Declared integrality (#926): [`Continuous`](VarType::Continuous) unless a `General`/`Integer`
+    /// section ([`Integer`](VarType::Integer)) or a `Binary` section ([`Binary`](VarType::Binary))
+    /// marks it. Only fills the type vector — bounds are untouched.
+    var_type: VarType,
 }
 
 /// Parse the text of a CPLEX LP-format file into an [`Lp`].
@@ -285,6 +290,7 @@ impl Parser {
             obj: 0.0,
             lower: None,
             upper: None,
+            var_type: VarType::Continuous,
         });
         j
     }
@@ -475,8 +481,10 @@ impl Parser {
         }
     }
 
-    /// Mark variables in a `General`/`Binary` block. Integrality is dropped (LP relaxation), but a
-    /// binary variable's `[0, 1]` box is applied if the file did not give explicit bounds.
+    /// Mark variables in a `General`/`Binary` block. Records the integrality in the column's
+    /// [`VarType`] (#926) — `Binary` for a `Binary` block, `Integer` for `General`/`Integer` — and,
+    /// for a binary, applies the `[0, 1]` box if the file did not give explicit bounds. Bounds are
+    /// otherwise untouched, so the LP relaxation is unchanged.
     fn mark_integrals(&mut self, block: &[Token], binary: bool) -> Result<(), LpError> {
         for t in block {
             if !is_name(&t.text) {
@@ -487,12 +495,15 @@ impl Parser {
             }
             let j = self.column(&t.text);
             if binary {
+                self.cols[j].var_type = VarType::Binary;
                 if self.cols[j].lower.is_none() {
                     self.cols[j].lower = Some(0.0);
                 }
                 if self.cols[j].upper.is_none() {
                     self.cols[j].upper = Some(1.0);
                 }
+            } else if matches!(self.cols[j].var_type, VarType::Continuous) {
+                self.cols[j].var_type = VarType::Integer;
             }
         }
         Ok(())
@@ -579,6 +590,7 @@ impl Parser {
         let mut col_lower = Vec::with_capacity(n);
         let mut col_upper = Vec::with_capacity(n);
         let mut col_names = Vec::with_capacity(n);
+        let mut col_type = Vec::with_capacity(n);
         let mut col_ptr = Vec::with_capacity(n + 1);
         let mut row_idx = Vec::new();
         let mut val = Vec::new();
@@ -589,6 +601,7 @@ impl Parser {
             col_lower.push(col.lower.unwrap_or(0.0));
             col_upper.push(col.upper.unwrap_or(f64::INFINITY));
             col_names.push(col.name.clone());
+            col_type.push(col.var_type);
             let mut entries = std::mem::take(&mut col_entries[j]);
             entries.sort_unstable_by_key(|&(r, _)| r);
             for (r, v) in entries {
@@ -610,9 +623,9 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
-            // Integrality defaults to continuous; the LP-format integer/binary sections (#926) flip
-            // the integer columns.
-            col_type: vec![VarType::Continuous; n],
+            // Per-column integrality (#926): continuous unless a General/Integer or Binary section
+            // marked it. Bounds are unchanged, so the LP relaxation is byte-identical.
+            col_type,
             col_names,
             row_names,
         })
