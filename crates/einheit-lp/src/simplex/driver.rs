@@ -191,6 +191,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
@@ -233,6 +234,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: self.other_refactorizes,
             dse_rechooses: self.dse_rechooses,
             dse_recomputes: self.dse_recomputes,
+            dse_batched_recomputes: self.dse_batched_recomputes,
             dse_refactor_sweeps: self.dse_refactor_sweeps,
             positive_edge_overrides: self.positive_edge_overrides,
             #[cfg(feature = "stats")]
@@ -380,7 +382,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         {
             #[cfg(feature = "ftran-profile")]
             let rc_t0 = std::time::Instant::now();
-            self.recompute_dse_weights();
+            let batched = self.recompute_dse_weights();
             #[cfg(feature = "ftran-profile")]
             {
                 let dt = rc_t0.elapsed().as_nanos() as u64;
@@ -388,6 +390,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 self.dse_recompute_samples.push(dt);
             }
             self.dse_recomputes += 1;
+            self.dse_batched_recomputes += u64::from(batched);
             self.last_dse_recompute_iter = self.iters;
         }
         // #14 safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
@@ -993,6 +996,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    dse_batched_recomputes: self.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dse_refactor_sweeps,
                     positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]
@@ -1036,6 +1040,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                     other_refactorizes: self.other_refactorizes,
                     dse_rechooses: self.dse_rechooses,
                     dse_recomputes: self.dse_recomputes,
+                    dse_batched_recomputes: self.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dse_refactor_sweeps,
                     positive_edge_overrides: self.positive_edge_overrides,
                     #[cfg(feature = "stats")]

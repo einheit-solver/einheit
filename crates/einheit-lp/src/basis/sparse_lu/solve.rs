@@ -346,7 +346,7 @@ impl SparseLu {
     /// pass never un-permutes step→original: `‖ρ‖² = Σ_k block[k][lane]²` over the step-indexed
     /// solution — cheaper than the per-call carry, which un-permutes every RHS.
     ///
-    /// **NOT bit-identical to the per-row carry** (default-off, [`SparseLu::set_dse_recompute_batched`]):
+    /// **NOT bit-identical to the per-row carry** (the shipped default, [`SparseLu::set_dse_recompute_batched`]):
     /// the carry routes each near-empty unit-`e_i` BTRAN via the hyper-sparse Gilbert–Peierls path
     /// (or dense, per the density EWMA); the blocked pass reassociates every RHS into one dense
     /// traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign (same class as #430/#856): the weights

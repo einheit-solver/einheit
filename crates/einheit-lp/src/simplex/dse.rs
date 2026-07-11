@@ -97,9 +97,15 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// storms (re-choosing ~20×/iter on `greenbea`) — a full refresh resets the rot so subsequent CHUZRs
     /// stop storming (perf #339/#376). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
-    pub(super) fn recompute_dse_weights(&mut self) {
+    ///
+    /// Returns `true` iff the #922 blocked B⁻ᵀ kernel serviced the refresh (`--dse-recompute-batched`);
+    /// the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
+    /// observable the caller folds into [`dse_batched_recomputes`](Self::dse_batched_recomputes) — the
+    /// event counter [`dse_recomputes`](Self::dse_recomputes) bumps for either kernel, so it cannot tell
+    /// the batched path apart (it is a vacuous non-vacuity signal for this lever).
+    pub(super) fn recompute_dse_weights(&mut self) -> bool {
         if self.dse_weight.is_empty() {
-            return;
+            return false;
         }
         // #922: when the batched routing is armed, refresh every exact weight through one blocked
         // B⁻ᵀ row-norms pass (the factor streamed once per tile) instead of the m sequential
@@ -109,7 +115,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             for w in self.dse_weight.iter_mut() {
                 *w = w.max(DSE_MIN_WEIGHT);
             }
-            return;
+            return true;
         }
         // #24 rot-breadth census: the recompute pays every exact weight anyway, so the per-row
         // cheap-vs-exact ratio histogram is free here — it discriminates NARROW rot (a few rows;
@@ -149,6 +155,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             "dse-trip-probe recompute@iter {}: rot rows >2 {gt2} >9 {gt9} >100 {gt100} >1e4 {gt1e4} max {maxr:.3e} at-floor {at_floor} (m {})",
             self.iters, self.m
         );
+        // Reached only via the per-row carry loop above (the batched path returned early).
+        false
     }
 
     /// **#513 positive-edge — deterministic random weight `ρ_j ∈ [−`[`POSITIVE_EDGE_RHO_SCALE`]`,

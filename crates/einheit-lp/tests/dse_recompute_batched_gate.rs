@@ -7,7 +7,8 @@
 //! computes the same quantity, `w_i = ‖B⁻ᵀ e_i‖²` = the squared `i`-th row-norm of `B⁻¹`, exploiting
 //! that the norm is **permutation-invariant** (no un-permute back to original row indices).
 //!
-//! The lever is **default-off** ([`SparseLu::set_dse_recompute_batched`]) and — like #430 — **NOT
+//! The lever is **default-ON** since the Sprint-ON flip (#922, [`SparseLu::set_dse_recompute_batched`]
+//! is the off-switch) and — like #430 — **NOT
 //! bit-identical** to the shipped per-row carry: the carry routes each near-empty unit-`e_i` BTRAN
 //! through the hyper-sparse Gilbert–Peierls path (or dense, per the density EWMA), whereas the
 //! blocked pass reassociates every RHS into one dense traversal → `‖ρ‖²` differs by ≤1 ulp. So the
@@ -126,7 +127,9 @@ fn dense_row_norms(lu: &SparseLu, m: usize) -> Vec<f64> {
 fn assert_batched_matches_oracle(lu: &SparseLu, m: usize, what: &str) {
     let oracle = dense_row_norms(lu, m);
 
-    // Disarmed: the trait declines the batch (the caller keeps the per-row carry).
+    // Disarmed: the trait declines the batch (the caller keeps the per-row carry). Post-#922 a fresh
+    // `SparseLu` is ARMED by default, so disarm explicitly to exercise the carry path.
+    lu.set_dse_recompute_batched(false);
     let mut disarmed = vec![-1.0; m];
     assert!(
         !lu.btran_row_norms(&mut disarmed),

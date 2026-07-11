@@ -165,6 +165,12 @@ pub struct Solution {
     /// `m`-BTRAN recomputes for collapsing the per-pivot re-choose storm. `0` when the guard is off.
     /// Diagnostics only.
     pub dse_recomputes: u64,
+    /// **#922 batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
+    /// above, how many ran through the blocked B⁻ᵀ row-norms kernel (`--dse-recompute-batched`) rather
+    /// than the `m`-BTRAN per-row carry. `0` under the carry, `> 0` only when the batched path fired:
+    /// the discriminating non-vacuity observable for the same-optimum gate + Sprint ABBA (the event
+    /// counter `dse_recomputes` bumps for either kernel, so it can't tell them apart). Diagnostics only.
+    pub dse_batched_recomputes: u64,
     /// **#844 sustain — sweeps across rebuilds (non-vacuity for sustain change *a*).** How many
     /// refactorized pivots ran the full Forrest–Goldfarb sweep where the carry's schedule skips it.
     /// `0` under the carry (and below the sustain m-bar); ≈ the DSE-phase rebuild count when

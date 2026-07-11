@@ -137,8 +137,9 @@ fn main() -> ExitCode {
     let mut btran_cost_model = false;
     // #922: route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
     // stream per tile) instead of m per-row BTRANs. NOT bit-identical (reassociates each ‖ρ‖² by
-    // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`.
-    let mut dse_recompute_batched = false;
+    // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
+    // (Sprint-ON ABBA B/A=0.899, #922); `--no-dse-recompute-batched` restores the per-row carry.
+    let mut dse_recompute_batched = true;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
     let mut dse_batch_tile: Option<usize> = None;
@@ -377,10 +378,13 @@ fn main() -> ExitCode {
                 // #430 per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
                 btran_cost_model = true;
             }
-            "--dse-recompute-batched" => {
-                // #922 blocked B⁻ᵀ row-norms DSE recompute (default off, same-optimum-gated).
-                dse_recompute_batched = true;
-            }
+            // #922 blocked B⁻ᵀ row-norms DSE recompute (default-ON since the Sprint-ON flip). The
+            // explicit `--dse-recompute-batched` re-affirms the default (a no-op that keeps ABBA arms
+            // symmetric); `--no-dse-recompute-batched` is the off-switch to the per-row carry — the
+            // A/B seam a future ratio re-measure needs (default-flip-drift-trap-16: a no-flag binary
+            // IS the new default, so the carry arm MUST pass the explicit off-switch).
+            "--dse-recompute-batched" => dse_recompute_batched = true,
+            "--no-dse-recompute-batched" => dse_recompute_batched = false,
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -593,7 +597,8 @@ fn main() -> ExitCode {
         // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the
         // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
         basis.set_btran_cost_model(btran_cost_model);
-        // #922: opt into the blocked B⁻ᵀ row-norms DSE recompute (default off → per-row BTRAN carry).
+        // #922: the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
+        // `--no-dse-recompute-batched` sets `dse_recompute_batched=false` → the per-row BTRAN carry.
         basis.set_dse_recompute_batched(dse_recompute_batched);
         if let Some(lanes) = dse_batch_tile {
             basis.set_dse_batch_tile(lanes);
@@ -655,6 +660,7 @@ fn main() -> ExitCode {
                 other_refactorizes: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
+                dse_batched_recomputes: 0,
                 dse_refactor_sweeps: 0,
                 positive_edge_overrides: 0,
                 #[cfg(feature = "stats")]
@@ -762,6 +768,10 @@ fn main() -> ExitCode {
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
+        println!(
+            "stats.dse_batched_recomputes={}",
+            sol.dse_batched_recomputes
+        ); // #922 batched-kernel firing (guard-only)
         println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // #844 sustain sweeps across rebuilds
         // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.

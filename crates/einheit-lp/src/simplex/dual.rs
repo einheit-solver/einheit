@@ -996,7 +996,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                 if (interval_due || smart_due) && (!refactorized || self.dse_sustain_active) {
                     #[cfg(feature = "ftran-profile")]
                     let rc_t0 = std::time::Instant::now();
-                    self.recompute_dse_weights();
+                    let batched = self.recompute_dse_weights();
                     #[cfg(feature = "ftran-profile")]
                     {
                         let dt = rc_t0.elapsed().as_nanos() as u64;
@@ -1004,6 +1004,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
                         self.dse_recompute_samples.push(dt);
                     }
                     self.dse_recomputes += 1;
+                    self.dse_batched_recomputes += u64::from(batched);
                     self.last_dse_recompute_iter = it;
                 }
             }

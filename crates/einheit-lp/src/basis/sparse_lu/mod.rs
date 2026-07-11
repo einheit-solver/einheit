@@ -530,9 +530,10 @@ pub struct SparseLu {
 
     /// **#922 batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every
     /// exact edge weight through the one-pass blocked [`btran_row_norms_batched`](Self::btran_row_norms_batched)
-    /// kernel instead of `m` sequential single-RHS BTRANs. **Default `false`** — the shipped per-row
-    /// path is unchanged. The blocked pass reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is NOT
-    /// bit-identical — gated same-optimum + Sprint ABBA, not the #563 fingerprint.
+    /// kernel instead of `m` sequential single-RHS BTRANs. **Default `true`** (the Sprint-ON flip,
+    /// #922) — a raw `SparseLu` is armed; the per-row carry is the explicit opt-out. The blocked pass
+    /// reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is NOT bit-identical — gated same-optimum +
+    /// Sprint ABBA, not the #563 fingerprint.
     dse_recompute_batched: std::cell::Cell<bool>,
     /// Reusable `m·`[`DSE_BATCH_LANES`] working block for [`btran_row_norms_batched`](Self::btran_row_norms_batched)
     /// (allocated on first batched recompute; empty and free when the routing is off).
@@ -1008,7 +1009,7 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             tau_share_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
-            dse_recompute_batched: std::cell::Cell::new(false),
+            dse_recompute_batched: std::cell::Cell::new(true),
             dse_batch_block: std::cell::RefCell::new(Vec::new()),
             dse_batch_perm: std::cell::RefCell::new(Vec::new()),
             dse_batch_tile: std::cell::Cell::new(DSE_BATCH_LANES),

@@ -346,6 +346,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
@@ -849,6 +850,13 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// divergence trigger. `0` unless the guard is armed. Diagnostics only — pairs with
     /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
     dse_recomputes: u64,
+    /// **#922 batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
+    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`--dse-recompute-batched`)
+    /// rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
+    /// batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
+    /// the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
+    /// apart). Decision-point state, kept in release like the other recompute counters.
+    dse_batched_recomputes: u64,
     /// **#22 smart trigger** — the iteration index of the last exact weight recompute, for the
     /// periodic-reset layer (`iters - last_dse_recompute_iter ≥ period`). Reset on every recompute and on
     /// a fresh factorization. `0` unless [`DseConfig::smart_refresh`] is armed.
@@ -1260,6 +1268,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             other_refactorizes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
+            dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             last_dse_recompute_iter: 0,
             dse_max_divergence: 1.0,
