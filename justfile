@@ -10,6 +10,10 @@
 # Toolchain note: the hygiene recipes assume the dev tools CI uses are installed
 # locally (taplo, typos, actionlint, cargo-nextest, cargo-deny, cargo-machete, and uv
 # for the Python harness). Run `just setup` once to install the git hooks and check for them.
+# `sccache` (prebuilt binary, e.g. `brew install sccache`) is also required — rust-build/
+# rust-linting/rust-testing wrap their workspace compiles in it (#953) to share dependency-crate
+# object code across the team's parallel `.claude/worktrees/*`; not required for CI (untouched)
+# or for the `-p einheit-lp --release` bench-* recipes (nothing there to cache).
 
 # Default recipe: list everything.
 default:
@@ -24,8 +28,15 @@ default:
 # makes PyO3 leave libpython unresolved (correct for maturin wheel builds, which pass
 # `-undefined dynamic_lookup`; fatal for a bare `cargo build` on macOS arm64 — #403).
 # We enumerate the one workspace feature that matters instead.
+#
+# RUSTC_WRAPPER=sccache (#953) is scoped to THIS recipe and rust-linting/rust-testing below —
+# never to the `-p einheit-lp --release` bench-* recipes further down. einheit-lp itself has zero
+# external deps (nothing to cache), so wrapping its ABBA build would only add overhead and risk
+# benchmark-provenance noise. The workspace build's ~20 dependency crates (pyo3, good_lp, microlp,
+# …) are what a fresh worktree actually pays to recompile, and what sccache caches across them —
+# measured ~9-12% faster cold on a shared-cache worktree (see wiki/log/).
 rust-build:
-    cargo build --workspace -F einheit-good-lp/good_lp
+    RUSTC_WRAPPER=sccache cargo build --workspace -F einheit-good-lp/good_lp
 
 # Run the einheit binary (none yet — added with the CLI). Forwards ARGS.
 rust-run *ARGS:
@@ -47,13 +58,16 @@ rust-formatting:
 # Run through pueue (8 GB box) so the three compiles don't overlap another worktree's
 # build — see CLAUDE.md / the /pueue skill.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
+# RUSTC_WRAPPER=sccache scoping — see rust-build comment above (#953). `cargo machete` doesn't
+# invoke rustc, so it's left unwrapped.
 rust-linting:
-    cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
+    RUSTC_WRAPPER=sccache cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTC_WRAPPER=sccache RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
 
 # CI job "rust-testing": tests and doctests. Run through pueue for serialization.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
+# RUSTC_WRAPPER=sccache scoping — see rust-build comment above (#953).
 rust-testing:
-    cargo nextest run --workspace -F einheit-good-lp/good_lp && cargo test --doc --workspace -F einheit-good-lp/good_lp
+    RUSTC_WRAPPER=sccache cargo nextest run --workspace -F einheit-good-lp/good_lp && RUSTC_WRAPPER=sccache cargo test --doc --workspace -F einheit-good-lp/good_lp
 
 # The #563 refactor behavior-identity gate (`refactor_behavior_identity.rs`). Runs the FULL
 # fingerprint check — CI tier + the slow hard tier (degen3/25fv47/80bau3b/greenbea) + the
@@ -331,6 +345,6 @@ setup:
     @command -v prek >/dev/null 2>&1 && prek install || echo "prek not found — install it: https://github.com/j178/prek"
     @bash scripts/install-git-hooks.sh
     @echo "Checking dev tools used by recipes…"
-    @for t in taplo typos actionlint cargo-nextest cargo-deny cargo-machete uv; do \
+    @for t in taplo typos actionlint cargo-nextest cargo-deny cargo-machete uv sccache; do \
         command -v $t >/dev/null 2>&1 && echo "  ok   $t" || echo "  MISS $t"; \
     done
