@@ -342,16 +342,19 @@ pub struct DefaultPresolve {
     /// default. Default `false` (the carry).
     multi_substitution: bool,
     /// **#30 per-instance aggregator gate.** `Some(threshold)` keeps the aggressive aggregator
-    /// reduction only when the *incremental* row-reduction fraction it buys beyond the carry-strict
-    /// (doubleton-only) baseline — `(rows_after_strict − rows_after_aggregator) / rows_before` — clears
-    /// `threshold`; otherwise it **reverts to the byte-identical carry-strict result**, so a
-    /// low-reduction instance (csched007/degen3, whose substitutions inflate iterations without buying
-    /// enough model shrink) takes zero risk. The gate is **post-hoc**: no static pre-presolve signal
-    /// (`m`, `n`, `n/m`) separates winners from losers (#30), so both presolves run and the *achieved*
-    /// reduction decides — the aggregator's candidate search is unavoidable to know what it would
-    /// eliminate. `None` (the default) leaves the configured aggregator ungated. Only active when
-    /// [`aggregator`](Self::aggregator) is on. See [[greenbea-presolve-951-vs-1851-mining]] /
-    /// `2026-07-05-per-instance-gate-discriminator` (#30) for the calibration.
+    /// reduction only when its **total** row-reduction fraction — `(rows_before − rows_after_aggregator)
+    /// / rows_before` — clears `threshold`; otherwise it **reverts to the byte-identical carry-strict
+    /// result**, so a low-reduction instance (csched007/degen3, whose substitutions inflate iterations
+    /// without buying enough model shrink) takes zero risk. The gate is **post-hoc**: no static
+    /// pre-presolve signal (`m`, `n`, `n/m`) separates winners from losers (#30), so it runs the
+    /// aggressive presolve and gates on the *achieved* reduction. It reads that reduction off the
+    /// **aggressive pass alone** — deliberately NOT the theoretically sharper *incremental*
+    /// (aggressive-vs-doubleton) discriminator, whose doubleton baseline needs a second strict presolve
+    /// that costs more than the win it protects (#12); total reduction ranks identically across the
+    /// affected Sprint members (greenbea 38% > scfxm2 25% > 25fv47 13% > degen3 2.3% > csched007 1.7%),
+    /// so a KEEP instance cashes its full win with no redundant pass. `None` (the default) leaves the
+    /// configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on. See
+    /// [[greenbea-presolve-951-vs-1851-mining]] / `2026-07-05-per-instance-gate-discriminator` (#30).
     aggregator_row_gate: Option<f64>,
 }
 
@@ -452,44 +455,39 @@ impl Presolver for DefaultPresolve {
             return run_default(lp, self.aggregator, self.fill, self.multi_substitution);
         };
 
-        // #30 gate. Run the aggressive aggregator first. If presolve *proved* infeasibility, that is
-        // an authoritative determination about the LP (a valid reduction cannot make a feasible LP
-        // infeasible), so return it directly — no baseline needed.
+        // #30 gate (single-pass on KEEP). Run the aggressive aggregator ONCE — this IS the winning
+        // reduction — then decide KEEP/REVERT from its OWN total row reduction (`rows_before` →
+        // aggressive rows). Gating on the aggressive pass alone is deliberate: the theoretically
+        // sharper *incremental* discriminator (aggressive-vs-doubleton) needs a SECOND, strict
+        // presolve to establish the doubleton baseline, and that pass costs MORE than the win it is
+        // meant to protect — on greenbea a full strict presolve (~0.12s) erases its ~14% solve-loop
+        // win, netting a wash (#12). Total row reduction ranks IDENTICALLY to the incremental
+        // discriminator across the affected Sprint members (greenbea 38% > scfxm2 25% > 25fv47 13% >
+        // degen3 2.3% > csched007 1.7% — the same win/loss order it produced beyond doubleton), so a
+        // KEEP instance cashes its full win with NO redundant pass, and only the small, cheap-to-
+        // presolve losers ever pay a second pass. If presolve *proved* infeasibility, that is an
+        // authoritative determination about the LP (a valid reduction cannot make a feasible LP
+        // infeasible), so return it directly.
         let aggressive = run_default(lp, true, self.fill, self.multi_substitution);
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
         }
-
-        // The carry-strict (doubleton-only) baseline — bit-identical to the shipped carry presolve
-        // (`DefaultPresolve::default()` dispatches to exactly `run_default(_, false, strict, false)`).
-        // This is the reduction a gated-out instance reverts to, so a rejected instance takes ZERO
-        // risk versus today's carry.
-        let strict = run_default(lp, false, FillRules::strict(), false);
-        if matches!(strict.status, PresolveStatus::Infeasible) {
-            return strict;
-        }
-
-        // The incremental row reduction the aggregator buys *beyond* doubleton-only, as a fraction of
-        // the original model — the #30 discriminator that ranks win/loss in exact agreement across the
-        // affected Sprint members (greenbea 15.4% → win … csched007 0.6% → loss). `saturating_sub`
-        // guards the (impossible for a superset reduction, but cheap to be safe) case of the
-        // aggressive pass leaving more rows than strict.
         let rows_before = lp.num_rows();
         let achieved = if rows_before == 0 {
             0.0
         } else {
-            strict
-                .model
-                .num_rows()
-                .saturating_sub(aggressive.model.num_rows()) as f64
-                / rows_before as f64
+            rows_before.saturating_sub(aggressive.model.num_rows()) as f64 / rows_before as f64
         };
-
         if achieved >= threshold {
-            aggressive
-        } else {
-            strict
+            return aggressive; // KEEP: one pass, cash the win.
         }
+
+        // REVERT: the aggressive reduction is too small to amortize its solve-loop cost on this
+        // instance (csched007/degen3). Fall back to the byte-identical carry-strict result
+        // (doubleton-only — `DefaultPresolve::default()` dispatches to exactly this), so a rejected
+        // instance takes ZERO risk versus today's carry. A strict-phase infeasibility is likewise
+        // authoritative.
+        run_default(lp, false, FillRules::strict(), false)
     }
 }
 

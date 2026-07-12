@@ -1,7 +1,8 @@
 //! **#30 per-instance aggregator gate — correctness gate.** The gate
 //! ([`DefaultPresolve::aggregator_row_gate`]) keeps the aggressive aggregator reduction only where
-//! its *incremental* row-reduction fraction beyond the doubleton-only carry clears a threshold, and
-//! otherwise **reverts to the carry-strict result** so a low-reduction instance takes zero risk. It
+//! its **total** row-reduction fraction (`(rows_before − aggressive_rows) / rows_before`, read off the
+//! aggressive pass alone — #12) clears a threshold, and otherwise **reverts to the carry-strict
+//! result** so a low-reduction instance takes zero risk. It
 //! changes *which reduced model the solver sees* per instance — a semantics choice, not a
 //! bit-identical edit — so it earns the two-arm lever gate:
 //!
@@ -14,8 +15,9 @@
 //!   below the achieved reduction KEEPS the aggressive model (fewer rows), one above it REVERTS to a
 //!   reduced model byte-identical to the carry's. A vacuous fixture (aggregator inert) fails loudly.
 //!
-//! The threshold itself (3–7% range, #30) is calibrated by the decisive Sprint ABBA, not here; this
-//! gate pins the *mechanics* — keep/revert/same-optimum — on a deterministic CI-fast fixture.
+//! The threshold itself (total-reduction, pre-registered T≈0.20, #30/#12) is calibrated by the
+//! decisive Sprint ABBA, not here; this gate pins the *mechanics* — keep/revert/same-optimum — on a
+//! deterministic CI-fast fixture.
 
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -135,7 +137,10 @@ fn gate_keeps_above_threshold_reverts_below_and_stays_same_optimum() {
     );
 
     let rows_before = lp.num_rows();
-    let achieved = (carry_rows - agg_rows) as f64 / rows_before as f64;
+    // The gate's TOTAL row-reduction discriminator (read off the aggressive pass alone — #12), NOT
+    // the incremental `(carry_rows − agg_rows)`: the sharper incremental signal needs a second strict
+    // presolve whose cost erases the win it protects (#12), and total ranks identically on Sprint.
+    let achieved = (rows_before - agg_rows) as f64 / rows_before as f64;
     assert!(achieved > 0.0, "achieved reduction must be positive");
 
     // KEEP: a threshold just below the achieved fraction → the gated model IS the aggressive model.

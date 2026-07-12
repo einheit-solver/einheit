@@ -425,8 +425,9 @@ fn main() -> ExitCode {
             // default off = the carry's one-substitution-per-pass fixpoint.
             "--presolve-multi-sub" => presolve_multi_sub = true,
             // #30 per-instance aggregator gate. `--presolve-agg-gate F` keeps the aggregator only
-            // where its incremental row-reduction fraction ≥ F (F in [0, 1], e.g. 0.05); below F the
-            // instance reverts to the carry-strict result. Only active when the aggregator is on.
+            // where its TOTAL row-reduction fraction ≥ F (F in [0, 1], e.g. 0.20); below F the
+            // instance reverts to the carry-strict result. Read off the aggressive pass alone so a
+            // KEEP cashes its full win with no second presolve (#12). Only active with the aggregator.
             "--presolve-agg-gate" => {
                 let Some(value) = args.next() else {
                     eprintln!(
