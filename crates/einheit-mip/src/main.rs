@@ -18,7 +18,8 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] [--presolve on|off|default]`.
+//! [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] [--presolve on|off|default]
+//! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -34,6 +35,11 @@
 //! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
+//! - `--output silent|familiar|fancy` (#1011): the human solve log, on **stderr** (stdout stays
+//!   reserved for this machine contract in every mode). `silent` — the default and the bench
+//!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
+//!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (nps as the frame rate) for
+//!   understanding, not production.
 //! - `--presolve on|off|default`: accepted for forward-compatibility and **ignored** — v1 runs the
 //!   whole search on the original model (the LP presolve is not MIP-sound; a MIP-safe presolve
 //!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
@@ -42,8 +48,18 @@
 //! The input format is chosen by extension, exactly like `einheit-lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926).
 
-use einheit_mip::{MipOptions, solve_mip};
+use einheit_mip::{
+    Familiar, Fancy, MipOptions, MostFractional, Reporter, solve_mip, solve_mip_reported,
+};
 use std::process::ExitCode;
+
+/// The `--output` mode (#1011): which [`Reporter`] the solve is monomorphized with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Silent,
+    Familiar,
+    Fancy,
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +77,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut opts = MipOptions::default();
     let mut stats = false;
     let mut solution = false;
+    let mut output = Output::Silent;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -90,6 +107,21 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            "--output" => {
+                let v = it
+                    .next()
+                    .ok_or("--output needs a value (silent|familiar|fancy)")?;
+                output = match v.as_str() {
+                    "silent" => Output::Silent,
+                    "familiar" => Output::Familiar,
+                    "fancy" => Output::Fancy,
+                    _ => {
+                        return Err(format!(
+                            "bad --output {v:?} (expected silent|familiar|fancy)"
+                        ));
+                    }
+                };
+            }
             "--stats" => stats = true,
             "--solution" => solution = true,
             // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
@@ -113,7 +145,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let path = path.ok_or(
         "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
          [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] \
-         [--presolve on|off|default]",
+         [--presolve on|off|default] [--output silent|familiar|fancy]",
     )?;
 
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -123,7 +155,24 @@ fn run(args: &[String]) -> Result<(), String> {
         einheit_lp::mps::parse_mps(&text).map_err(|e| e.to_string())?
     };
 
-    let sol = solve_mip(&lp, &opts);
+    // Mode dispatch (#1011): each arm monomorphizes its own solve — `silent` IS the plain
+    // `solve_mip` path (zero reporting cycles), the other two ride `solve_mip_reported` and get
+    // their `on_done` called here (the driver never owns the reporter's end-of-life).
+    let sol = match output {
+        Output::Silent => solve_mip(&lp, &opts),
+        Output::Familiar => {
+            let mut rep = Familiar::new(&lp, path);
+            let sol = solve_mip_reported(&lp, &opts, MostFractional, &mut rep);
+            rep.on_done(&sol);
+            sol
+        }
+        Output::Fancy => {
+            let mut rep = Fancy::new();
+            let sol = solve_mip_reported(&lp, &opts, MostFractional, &mut rep);
+            rep.on_done(&sol);
+            sol
+        }
+    };
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
     println!("status={}", sol.status.as_str());

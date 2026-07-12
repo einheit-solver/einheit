@@ -16,6 +16,7 @@ use crate::dive;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
+use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::tree::{NodeId, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::solution::BasisStatus;
@@ -34,7 +35,21 @@ pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
 /// static dispatch; the racing seam for whole search shapes is ADR 0007, not this hook).
 #[must_use]
 pub fn solve_mip_with<Br: Brancher>(lp: &Lp, opts: &MipOptions, brancher: Br) -> MipSolution {
-    Search::new(lp, opts, brancher).run()
+    solve_mip_reported(lp, opts, brancher, &mut Silent)
+}
+
+/// Solve with a caller-chosen [`Brancher`] AND [`Reporter`] (#1011). Both are monomorphized in;
+/// [`Silent`] (`ACTIVE = false`) makes every reporting site statically dead — `solve_mip` /
+/// `solve_mip_with` ARE this function under `Silent`, cycle-identical to a build without the
+/// seam. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
+#[must_use]
+pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &MipOptions,
+    brancher: Br,
+    rep: &mut R,
+) -> MipSolution {
+    Search::new(lp, opts, brancher, rep).run()
 }
 
 /// Why the main loop stopped.
@@ -49,8 +64,11 @@ enum Stop {
     Unknown,
 }
 
-struct Search<'a, Br: Brancher> {
+struct Search<'a, Br: Brancher, R: Reporter> {
     lp: &'a Lp,
+    /// The output seam (#1011): every use sits behind `if R::ACTIVE` — statically dead under
+    /// [`Silent`].
+    rep: &'a mut R,
     opts: &'a MipOptions,
     brancher: Br,
     /// Node-LP options: the caller's [`MipOptions::lp`] with the v1 invariants forced.
@@ -87,8 +105,8 @@ struct Search<'a, Br: Brancher> {
 /// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
 const DIVE_RETRY_NODES: u64 = 5_000;
 
-impl<'a, Br: Brancher> Search<'a, Br> {
-    fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br) -> Self {
+impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
+    fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br, rep: &'a mut R) -> Self {
         // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
         // dual simplex (reoptimize's entry requirement) and presolve OFF (the LP presolve is not
         // MIP-sound — it substitutes away integer columns; [[lp-reopt-contract]]).
@@ -99,6 +117,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
         };
         Search {
             lp,
+            rep,
             opts,
             brancher,
             lp_opts,
@@ -154,6 +173,10 @@ impl<'a, Br: Brancher> Search<'a, Br> {
                 match self.process_solved(None, 0, &root) {
                     Some(stop) => stop,
                     None => {
+                        if R::ACTIVE {
+                            let e = self.event();
+                            self.rep.on_root(&e);
+                        }
                         // #998/#1002: with a fractional root and NO incumbent the cutoff is
                         // +inf and nothing can prune — the root heuristics fire here, before the
                         // tree walk, each behind its own flag: the feasibility pump first (the
@@ -252,6 +275,12 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             };
             self.nodes += 1;
             self.lp_iters += sol.iters;
+            // Output tick (#1011): rate-limit FIRST (a cheap time compare), only then assemble
+            // the event snapshot. Statically dead under `Silent`.
+            if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
+                let e = self.event();
+                self.rep.on_progress(&e);
+            }
 
             match sol.status {
                 Status::Optimal => {
@@ -360,6 +389,25 @@ impl<'a, Br: Brancher> Search<'a, Br> {
         if self.key(inc.objective) < self.incumbent_key() {
             self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
             self.incumbent = Some(inc);
+            if R::ACTIVE {
+                let e = self.event();
+                self.rep.on_incumbent(&e);
+            }
+        }
+    }
+
+    /// Snapshot the search for the reporter (model sense; only built when a hook will consume
+    /// it — every call site is `R::ACTIVE`-gated).
+    fn event(&self) -> SearchEvent {
+        let dual_key = self.global_dual_key();
+        SearchEvent {
+            nodes: self.nodes,
+            frontier: self.tree.open_len(),
+            incumbent: self.incumbent.as_ref().map(|i| i.objective),
+            dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
+            gap: self.global_gap(),
+            lp_iters: self.lp_iters,
+            elapsed: self.elapsed(),
         }
     }
 

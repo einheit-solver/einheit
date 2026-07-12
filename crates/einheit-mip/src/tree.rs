@@ -186,6 +186,13 @@ impl Tree {
     pub fn stored(&self) -> usize {
         self.arena.len()
     }
+
+    /// Open nodes currently on the frontier (the reporter's queue-depth readout; the plunge
+    /// target lives outside the heap and is not counted).
+    #[must_use]
+    pub fn open_len(&self) -> usize {
+        self.open.len()
+    }
 }
 
 impl Default for Tree {
