@@ -28,6 +28,7 @@
 //! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
+use crate::dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
 use crate::model::{Lp, Sense};
 use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -386,13 +387,45 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     }
 }
 
+/// **#819 Phase 2 — the runtime→type erase boundary for the dual pricer.** Resolve the runtime
+/// [`EdgeWeightMode`] selector into the compile-time [`DualPricer`] type, then construct and run the
+/// monomorphized [`Solver`]. This is the *single* place the dual pricer's identity crosses from a
+/// runtime value into compile-time-specialized code (the dual analogue of how the primal pricer flows
+/// in as a `P` type parameter via [`solve_with_pricing`]), so every caller keeps passing
+/// `opts.edge_weight` and the hot loop stays branch-free. Each arm is byte-identical to the pre-#819
+/// `Solver::new(..).run()` under the matching `edge_weight`.
+fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>(
+    lp: &'a Lp,
+    opts: &'a Options,
+    basis: B,
+    pricing: P,
+    ratio: R,
+    orchestrator: O,
+) -> Solution {
+    match opts.edge_weight {
+        EdgeWeightMode::DualSteepestEdge => Solver::new(
+            lp,
+            opts,
+            basis,
+            pricing,
+            ratio,
+            orchestrator,
+            DualSteepestEdge,
+        )
+        .run(),
+        EdgeWeightMode::DualDantzig => {
+            Solver::new(lp, opts, basis, pricing, ratio, orchestrator, DualDantzig).run()
+        }
+    }
+}
+
 /// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
 /// ratio test, **no scaling**). The factorization is rebuilt from the starting basis before the
 /// first solve, so it may be passed in fresh. Used to cross-check basis implementations against the
 /// same pricing.
 #[must_use]
 pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
-    Solver::new(lp, opts, basis, Devex::new(), Standard, Serial).run()
+    run_dual_erased(lp, opts, basis, Devex::new(), Standard, Serial)
 }
 
 /// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002), default [`SparseLu`] /[`Devex`] /
@@ -407,7 +440,7 @@ pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
 pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution {
     let basis_rows = lp.num_rows();
     solve_scaled(lp, scaler, |scaled| {
-        Solver::new(
+        run_dual_erased(
             scaled,
             opts,
             SparseLu::new(basis_rows),
@@ -415,7 +448,6 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
             Standard,
             Serial,
         )
-        .run()
     })
 }
 
@@ -456,7 +488,7 @@ pub fn solve_with_pricing<B: Basis, P: Pricing>(
     basis: B,
     pricing: P,
 ) -> Solution {
-    Solver::new(lp, opts, basis, pricing, Standard, Serial).run()
+    run_dual_erased(lp, opts, basis, pricing, Standard, Serial)
 }
 
 /// Solve `lp` with an explicit [`Basis`], [`Pricing`], **and** [`RatioTest`] rule — full control
@@ -470,7 +502,7 @@ pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
     pricing: P,
     ratio: R,
 ) -> Solution {
-    Solver::new(lp, opts, basis, pricing, ratio, Serial).run()
+    run_dual_erased(lp, opts, basis, pricing, ratio, Serial)
 }
 
 /// **#343 visited-basis taboo — per-column hash.** Mixes a basic column index into a 64-bit value
@@ -705,7 +737,7 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
 /// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
-struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
+struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer> {
     lp: &'a Lp,
     opts: &'a Options,
 
@@ -743,6 +775,18 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     /// solves are dispatched against [`Basis`]. The carry [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
     orchestrator: O,
+    /// The pluggable **dual leaving-row (edge-weight) rule** ([`DualPricer`], #819 Phase 2): the dual
+    /// counterpart to [`pricer`](Self::pricer). Today a zero-sized marker
+    /// ([`DualSteepestEdge`] for the carry, [`DualDantzig`] for the oracle) that carries only the rule's
+    /// *identity*: the DSE weight state (`dse_weight`/`dse_tau`/…) still lives on this struct, gated by
+    /// the monomorphized [`DualPricer::USES_STEEPEST_EDGE`] const instead of the old runtime
+    /// `edge_weight` enum. It becomes the *stateful* owner of those weights in a later phase, once the
+    /// `SimplexCore<F, O>` view is carved (plan Part 2/6) — hence the field is stored (not
+    /// `PhantomData`) even though this phase reads only the type-level const, never the value.
+    // Phase 2 reads only `DP::USES_STEEPEST_EDGE` (a type-level const); the stored ZST becomes the
+    // stateful pricer whose weights are read each pivot in Phase 2b/Phase 4.
+    #[allow(dead_code)]
+    dual_pricer: DP,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
     /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed
     /// by variable). Reused to avoid per-iteration allocation.
@@ -1153,7 +1197,9 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> {
     dual_d_valid: bool,
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
+    Solver<'a, B, P, R, O, DP>
+{
     fn new(
         lp: &'a Lp,
         opts: &'a Options,
@@ -1161,6 +1207,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         mut pricer: P,
         ratio: R,
         orchestrator: O,
+        dual_pricer: DP,
     ) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
@@ -1173,8 +1220,13 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)
         // carries no DSE state and pays neither the storage nor the extra per-pivot FTRAN.
-        let dse_enabled =
-            opts.driver == Driver::Dual && opts.edge_weight == EdgeWeightMode::DualSteepestEdge;
+        //
+        // #819 Phase 2: the steepest-edge identity is now the type parameter `DP`, so the gate reads
+        // the monomorphized `DP::USES_STEEPEST_EDGE` const rather than the runtime `edge_weight` enum
+        // (the CLI/bindings selector erases to `DP` at the `Solver::new` construction boundary). Same
+        // value in the same context, so the allocation decision — and thus every downstream
+        // `!dse_weight.is_empty()` dispatch — is byte-identical to the enum path it replaces.
+        let dse_enabled = opts.driver == Driver::Dual && DP::USES_STEEPEST_EDGE;
         // #513 positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
         // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
         let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual.positive_edge.enabled;
@@ -1240,6 +1292,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
             pricer,
             ratio,
             orchestrator,
+            dual_pricer,
             basic_value_buf: vec![0.0; m],
             basic_lower_buf: vec![0.0; m],
             basic_upper_buf: vec![0.0; m],
@@ -1519,7 +1572,9 @@ mod positive_edge_buffer_tests {
     /// Build an armed (dual + positive-edge) `Solver` with a factorized all-logical basis, and pin the
     /// structural reduced costs into the dual-degenerate band so `D` is non-empty (the refresh aggregates
     /// them). Returns a solver on which `positive_edge_refresh()` does real work.
-    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_, SparseLu, Devex, Standard, Serial> {
+    fn armed_solver_at_refreshable_state(
+        lp: &Lp,
+    ) -> Solver<'_, SparseLu, Devex, Standard, Serial, DualSteepestEdge> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -1540,6 +1595,7 @@ mod positive_edge_buffer_tests {
             Devex::new(),
             Standard,
             Serial,
+            DualSteepestEdge,
         );
         // Factorize the all-logical B = −I (never singular) so the refresh's FTRAN is valid.
         s.refactorize_basis();

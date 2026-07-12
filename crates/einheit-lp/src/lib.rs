@@ -51,6 +51,7 @@
 
 pub mod basis;
 pub mod builder;
+pub mod dual_pricing;
 pub mod fingerprint;
 pub mod lp_format;
 pub mod model;
@@ -65,6 +66,7 @@ pub mod solution;
 
 pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use builder::{BuildError, LpBuilder, VarRef};
+pub use dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
 pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense, VarType};

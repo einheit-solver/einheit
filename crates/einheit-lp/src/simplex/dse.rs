@@ -10,7 +10,9 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
+    Solver<'a, B, P, R, O, DP>
+{
     /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
     /// in `rho_buf` by the accepting [`btran_leaving_row`](Self::btran_leaving_row) — one extra FTRAN,
     /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight

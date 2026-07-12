@@ -54,18 +54,37 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
          dual-feasible parent basis (opts.driver must be Driver::Dual)"
     );
-    Solver::new(
-        lp,
-        opts,
-        SparseLu::new(lp.num_rows()),
-        Devex::new(),
-        Standard,
-        Serial,
-    )
-    .warm_run(warm)
+    // #819 Phase 2: erase the runtime `edge_weight` selector to the compile-time `DualPricer` type,
+    // mirroring `run_dual_erased` (the warm path runs `.warm_run` rather than `.run`, so the erase is
+    // spelled out here). Byte-identical to the pre-#819 single `Solver::new(..).warm_run(warm)` under
+    // the matching `edge_weight`.
+    match opts.edge_weight {
+        EdgeWeightMode::DualSteepestEdge => Solver::new(
+            lp,
+            opts,
+            SparseLu::new(lp.num_rows()),
+            Devex::new(),
+            Standard,
+            Serial,
+            DualSteepestEdge,
+        )
+        .warm_run(warm),
+        EdgeWeightMode::DualDantzig => Solver::new(
+            lp,
+            opts,
+            SparseLu::new(lp.num_rows()),
+            Devex::new(),
+            Standard,
+            Serial,
+            DualDantzig,
+        )
+        .warm_run(warm),
+    }
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
+    Solver<'a, B, P, R, O, DP>
+{
     /// Drive a warm-started dual solve: restore `warm`'s statuses and node bounds over the cold
     /// constructor state, factorize the restored basis, and run the cost-shift dual path (phase 1
     /// a no-op when the parent basis is dual-feasible). See the module docs for the recipe.

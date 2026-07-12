@@ -19,7 +19,9 @@ thread_local! {
         const { std::cell::RefCell::new((0, 0, 0.0, 0.0, 0)) };
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
+    Solver<'a, B, P, R, O, DP>
+{
     /// Dual **phase 1** (#141): make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
     /// (`dual-phase-1`, HiGHS / Koberstein — never big-M). Two cheap structural devices, no separate
@@ -107,7 +109,9 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B,
     /// iter-neutral-to-negative there and does not help — degen3+Dantzig stalls regardless), unless
     /// explicitly enabled via [`DualConfig::perturb`]. So: on iff `perturb || DSE`.
     fn effective_dual_perturb(&self) -> bool {
-        self.opts.dual.perturb || self.opts.edge_weight == EdgeWeightMode::DualSteepestEdge
+        // #819 Phase 2: the steepest-edge identity is the monomorphized `DP::USES_STEEPEST_EDGE`
+        // const, not the runtime `edge_weight` enum — same value, byte-identical decision.
+        self.opts.dual.perturb || DP::USES_STEEPEST_EDGE
     }
 
     /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.

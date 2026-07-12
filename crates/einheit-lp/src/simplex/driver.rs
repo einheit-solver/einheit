@@ -9,7 +9,9 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator> Solver<'a, B, P, R, O> {
+impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
+    Solver<'a, B, P, R, O, DP>
+{
     /// Drive the solve and package the result in the model's original sense.
     pub(super) fn run(mut self) -> Solution {
         // Trivial model (no rows): the optimum is each variable pushed to its best finite bound.
