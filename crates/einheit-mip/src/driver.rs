@@ -12,6 +12,7 @@
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
 use crate::brancher::{Brancher, MostFractional};
+use crate::dive;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
 use crate::tree::{NodeId, Tree};
@@ -67,10 +68,19 @@ struct Search<'a, Br: Brancher> {
 
     nodes: u64,
     lp_iters: u64,
+    /// LP reoptimizations spent by the rounding dive (#1002) — the lever's public non-vacuity
+    /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
+    dive_solves: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
 }
+
+/// While no incumbent exists, re-dive every this-many tree nodes (#1002) — the root dive is the
+/// main weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to
+/// re-fire within the Sprint cap even at slow-node rates, large enough to stay noise on fast-node
+/// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
+const DIVE_RETRY_NODES: u64 = 5_000;
 
 impl<'a, Br: Brancher> Search<'a, Br> {
     fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br) -> Self {
@@ -99,6 +109,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             cutoff_key: f64::INFINITY,
             nodes: 0,
             lp_iters: 0,
+            dive_solves: 0,
             failed_verifications: 0,
         }
     }
@@ -135,7 +146,15 @@ impl<'a, Br: Brancher> Search<'a, Br> {
                 );
                 match self.process_solved(None, 0, &root) {
                     Some(stop) => stop,
-                    None => self.main_loop(),
+                    None => {
+                        // Root dive (#1002, opt-in): if the root stayed fractional, one bounded
+                        // rounding dive can seed the first incumbent BEFORE the tree starts — the
+                        // cutoff is +inf until then and nothing prunes.
+                        if self.opts.dive && self.incumbent.is_none() {
+                            self.try_dive(&[], &root.var_status, &root.x);
+                        }
+                        self.main_loop()
+                    }
                 }
             }
             Status::Infeasible => return self.finish(MipStatus::Infeasible, f64::INFINITY),
@@ -205,6 +224,15 @@ impl<'a, Br: Brancher> Search<'a, Br> {
                     if let Some(stop) = self.process_solved(Some(id), depth, &sol) {
                         return stop;
                     }
+                    // Periodic dive retry (#1002, opt-in): only while NO incumbent exists — the
+                    // zero-pruning pathology this heuristic targets. The node's trail + basis are
+                    // already in hand; the dive is a probe, its fixings never enter the tree.
+                    if self.opts.dive
+                        && self.incumbent.is_none()
+                        && self.nodes.is_multiple_of(DIVE_RETRY_NODES)
+                    {
+                        self.try_dive(&trail, &sol.var_status, &sol.x);
+                    }
                 }
                 // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
                 // ingredient, deliberately unused in v1.)
@@ -233,11 +261,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
         let Some((col, val)) = self.brancher.select(self.lp, &sol.x, self.opts.int_tol) else {
             // Integral point. Verify against the ORIGINAL model before it may cut anything.
             match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
-                Some(inc) if self.key(inc.objective) < self.incumbent_key() => {
-                    self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
-                    self.incumbent = Some(inc);
-                }
-                Some(_) => {} // verified but not better — keep the cached incumbent
+                Some(inc) => self.offer_incumbent(inc),
                 None => {
                     self.failed_verifications += 1;
                     eprintln!(
@@ -292,6 +316,35 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             (false, false) => {}
         }
         None
+    }
+
+    /// Install a VERIFIED candidate if it beats the cached incumbent (key space); tightens the
+    /// prune cutoff with it. The single incumbent gate — leaves and dives both land here, so a
+    /// heuristic can never install anything a leaf couldn't.
+    fn offer_incumbent(&mut self, inc: Incumbent) {
+        if self.key(inc.objective) < self.incumbent_key() {
+            self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
+            self.incumbent = Some(inc);
+        }
+    }
+
+    /// Run one bounded rounding dive (#1002) from a solved fractional point and account its work.
+    fn try_dive(&mut self, base_trail: &[(usize, f64, f64)], basis: &[BasisStatus], x: &[f64]) {
+        let out = dive::rounding_dive(
+            self.lp,
+            &self.lp_opts,
+            base_trail,
+            basis,
+            x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            self.remaining(),
+        );
+        self.dive_solves += out.lp_solves;
+        self.lp_iters += out.lp_iters;
+        if let Some(inc) = out.incumbent {
+            self.offer_incumbent(inc);
+        }
     }
 
     fn incumbent_key(&self) -> f64 {
@@ -396,6 +449,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             },
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
         }
     }
@@ -442,6 +496,7 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             gap,
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
         }
     }

@@ -18,6 +18,7 @@
 //!   ingredient ([[2026-07-10-einheit-mip-build-plan]]).
 
 pub mod brancher;
+mod dive;
 pub mod driver;
 pub mod incumbent;
 pub mod prune;
@@ -98,6 +99,12 @@ pub struct MipOptions {
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
     /// (bounds and row activities; see [`incumbent`]).
     pub feas_tol: f64,
+    /// Enable the inline rounding dive (#1002) — the first primal heuristic, DEFAULT OFF (the
+    /// carry is untouched until the lever wins its gate). While no incumbent exists, a bounded
+    /// most-roundable fixing walk probes for one from the root (and periodically thereafter), so
+    /// pruning can start before the tree happens to bottom out integral on its own. Candidates go
+    /// through the same original-model verification as any leaf.
+    pub dive: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs).
     pub lp: Options,
@@ -111,6 +118,7 @@ impl Default for MipOptions {
             mip_gap: 0.0,
             int_tol: 1e-6,
             feas_tol: 1e-6,
+            dive: false,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -142,6 +150,10 @@ pub struct MipSolution {
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
     pub lp_iters: u64,
+    /// LP reoptimizations spent by the rounding dive (#1002); `0` when the dive is off (or never
+    /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
+    /// tree-size diagnostic (a dive is a probe, not search).
+    pub dive_solves: u64,
     /// Solve wall time, seconds.
     pub wall_secs: f64,
 }

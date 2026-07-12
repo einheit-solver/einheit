@@ -11,13 +11,14 @@
 //! stats.wall_secs=0.004     # --stats
 //! stats.gap=0               # --stats: relative remaining gap (0 on optimal)
 //! stats.lp_iters=245        # --stats: total simplex iterations across node LPs
+//! stats.dive_solves=0       # --stats: LP solves spent by the rounding dive (#1002; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--stats] [--solution] [--presolve on|off|default]`.
+//! [--mip-gap FRAC] [--dive] [--stats] [--solution] [--presolve on|off|default]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -26,6 +27,9 @@
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
 //!   Default `0` = solve to the exact proof.
+//! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
+//!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
+//!   LP solves it spent — the non-vacuity observable.
 //! - `--presolve on|off|default`: accepted for forward-compatibility and **ignored** — v1 runs the
 //!   whole search on the original model (the LP presolve is not MIP-sound; a MIP-safe presolve
 //!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
@@ -80,6 +84,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
                 opts.mip_gap = g;
             }
+            "--dive" => opts.dive = true,
             "--stats" => stats = true,
             "--solution" => solution = true,
             // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
@@ -102,7 +107,7 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let path = path.ok_or(
         "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
-         [--mip-gap FRAC] [--stats] [--solution] [--presolve on|off|default]",
+         [--mip-gap FRAC] [--dive] [--stats] [--solution] [--presolve on|off|default]",
     )?;
 
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -123,6 +128,7 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("stats.wall_secs={}", sol.wall_secs);
         println!("stats.gap={}", sol.gap);
         println!("stats.lp_iters={}", sol.lp_iters);
+        println!("stats.dive_solves={}", sol.dive_solves);
         println!("stats.dual_bound={}", sol.dual_bound);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
