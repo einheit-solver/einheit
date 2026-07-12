@@ -12,7 +12,7 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
@@ -143,9 +143,13 @@ fn main() -> ExitCode {
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
     let mut dse_batch_tile: Option<usize> = None;
-    // Default auto (#321): presolve runs only when model rows >= PRESOLVE_AUTO_ROWS_THRESHOLD.
-    // --presolve on|off override the gate; --presolve auto restores it explicitly.
-    let mut presolve = PresolveMode::Auto;
+    // #24 / ADR 0011: default flipped Auto@2000 → On (the #321 revisit — the reduction set changed,
+    // the medium-tier presolve regression is gone). --presolve off|auto restore the old behaviours;
+    // with no presolve-config flags the presolver is `DefaultPresolve::shipped()` (aggressive + gate).
+    let mut presolve = PresolveMode::On;
+    // Force the strict doubleton-only presolve (the pre-#24 carry) even under the new On default —
+    // the escape for A/B and benchmark baselines. Overrides the shipped aggressive default.
+    let mut presolve_strict = false;
     // Measurement seam for #283: select the longer aggregator / free-column equality substitution
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
     // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
@@ -420,6 +424,7 @@ fn main() -> ExitCode {
                 };
             }
             "--presolve-aggregator" => presolve_aggregator = true,
+            "--presolve-strict" => presolve_strict = true,
             // #31: multi-substitution-per-pass fixpoint — the aggregator pass-count lever. A
             // same-optimum semantics change when the fill-cap is active (reduction order shifts);
             // default off = the carry's one-substitution-per-pass fixpoint.
@@ -542,7 +547,7 @@ fn main() -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -660,13 +665,27 @@ fn main() -> ExitCode {
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
-    let presolver = match (presolve_fill, presolve_aggregator) {
-        (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
-        (None, true) => DefaultPresolve::with_aggregator(),
-        (None, false) => DefaultPresolve::default(),
-    }
-    .multi_substitution(presolve_multi_sub)
-    .aggregator_row_gate(presolve_agg_gate);
+    // #24 / ADR 0011: with NO presolve-config flags the default presolver is the shipped aggressive
+    // config (`DefaultPresolve::shipped()` — fill 5/20 + multi-sub + gate 0.20, the #24 ABBA's B arm,
+    // identical to `solve_with_presolve`'s library default). `--presolve-strict` forces the pre-#24
+    // doubleton-only carry; any explicit aggressor flag builds from the given values.
+    let no_config_flags = presolve_fill.is_none()
+        && !presolve_aggregator
+        && !presolve_multi_sub
+        && presolve_agg_gate.is_none();
+    let presolver = if presolve_strict {
+        DefaultPresolve::default()
+    } else if no_config_flags {
+        DefaultPresolve::shipped()
+    } else {
+        match (presolve_fill, presolve_aggregator) {
+            (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
+            (None, true) => DefaultPresolve::with_aggregator(),
+            (None, false) => DefaultPresolve::default(),
+        }
+        .multi_substitution(presolve_multi_sub)
+        .aggregator_row_gate(presolve_agg_gate)
+    };
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution

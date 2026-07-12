@@ -8,7 +8,7 @@
 mod common;
 
 use einheit_lp::model::{Lp, Sense};
-use einheit_lp::simplex::{Options, solve};
+use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
 const INF: f64 = f64::INFINITY;
@@ -154,6 +154,10 @@ fn exhausted_time_limit_exits_iteration_limit() {
         &lp,
         &Options {
             time_limit: Some(f64::MIN_POSITIVE),
+            // #24 / ADR 0011: the default is now presolve-ON, which solves this trivial
+            // single-variable LP structurally (no simplex, no cap ever bites → Optimal). This test
+            // exercises the SIMPLEX resource-cap exit, so pin presolve OFF to force the simplex path.
+            presolve: PresolveMode::Off,
             ..Options::default()
         },
     );

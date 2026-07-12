@@ -329,7 +329,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     if !enabled {
         return solve_fn(lp);
     }
-    let result = DefaultPresolve::default().presolve(lp);
+    let result = DefaultPresolve::shipped().presolve(lp);
     match result.status {
         // Presolve proved infeasibility structurally — no solve needed.
         PresolveStatus::Infeasible => Solution {

@@ -445,6 +445,21 @@ impl DefaultPresolve {
         self.aggregator_row_gate = threshold;
         self
     }
+
+    /// **The shipped default presolve config (#24, ADR [[0011-presolve-regime-default]]).** The
+    /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on, and the
+    /// per-instance **total** row-reduction gate at 0.20 — the exact config the #24 regime ABBA
+    /// measured (Sprint B/A 0.8625 vs the old `auto` default). It is what `solve_with_presolve` and
+    /// the CLI run by default; the gate reverts to the byte-identical [`default`](Self::default)
+    /// doubleton-only result on the instances the aggressor does not help (csched007/degen3), so a
+    /// non-winner takes zero risk. [`default`](Self::default) stays strict for tests and the gate's own
+    /// carry baseline.
+    #[must_use]
+    pub fn shipped() -> Self {
+        Self::with_aggregator_fill(5, 20)
+            .multi_substitution(true)
+            .aggregator_row_gate(Some(0.20))
+    }
 }
 
 impl Presolver for DefaultPresolve {
@@ -1664,5 +1679,37 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         status: PresolveStatus::Infeasible,
         model: Lp::default(),
         reductions: Reductions::identity(orig_num_cols),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **#24 / ADR 0011 faithfulness pin.** The shipped compiled default presolver
+    /// ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `--presolve on`)
+    /// MUST equal the exact config the regime ABBA's B arm measured and the perf-log booked —
+    /// `--presolve on --presolve-fill-cap 5 --presolve-multi-sub --presolve-agg-gate 0.20`, i.e.
+    /// aggregator on, net-fill cap 5, per-row fill 5·4 = 20, multi-substitution on, total-reduction
+    /// gate 0.20. If any field drifts, the compiled default no longer matches the number we ship and
+    /// report — the whole point of pinning the standing to the default (ADR 0011).
+    #[test]
+    fn shipped_default_matches_measured_b_arm() {
+        let s = DefaultPresolve::shipped();
+        assert!(s.aggregator, "shipped default must enable the aggregator");
+        assert_eq!(s.fill.cap, 5, "net-fill cap = --presolve-fill-cap 5");
+        assert_eq!(
+            s.fill.max_row_fill, 20,
+            "per-row fill = --presolve-fill-cap 5 → 5*4 (main.rs default when --presolve-row-fill unset)"
+        );
+        assert!(
+            s.multi_substitution,
+            "multi-substitution on (--presolve-multi-sub)"
+        );
+        assert_eq!(
+            s.aggregator_row_gate,
+            Some(0.20),
+            "total-reduction gate (--presolve-agg-gate 0.20)"
+        );
     }
 }

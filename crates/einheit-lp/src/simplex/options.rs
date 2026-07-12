@@ -488,7 +488,10 @@ impl Default for Options {
             u_back_colscatter: false,
             // Test-only seams: both `None` in production (the correctness gate sets them per-test).
             debug: DebugSeams::default(),
-            presolve: PresolveMode::Auto,
+            // #24 / ADR 0011: presolve default flipped Auto@2000 → On (the #321-sanctioned revisit —
+            // the reduction set changed materially, the medium-tier regression is gone). The default
+            // presolver is `DefaultPresolve::shipped()` (aggressive + gate), see `solve_with_presolve`.
+            presolve: PresolveMode::On,
             // #682: the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
             // (default-on) — promoted on a verified Sprint cross-section win (researcher's ON B/A
             // wall SGM 0.8069, 19% faster; the win entirely csched007's ~4× at 6034→2638 iters,
@@ -617,8 +620,10 @@ mod tests {
         // Test-only debug seams — production leaves them off.
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);
-        // Preprocessing.
-        assert_eq!(presolve, PresolveMode::Auto);
+        // Preprocessing — #24 / ADR 0011: the compiled default flipped `Auto@2000` → `On`, so the
+        // pinned carry is presolve-ON (the presolver is `DefaultPresolve::shipped()`, asserted
+        // field-by-field in `shipped_default_matches_measured_b_arm`).
+        assert_eq!(presolve, PresolveMode::On);
         assert!(scale); // #682: residual-gated scaling armed in the carry (default-on, verified)
 
         // The enum's own `Default` must agree with the field default (both are the carry).
