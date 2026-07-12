@@ -18,7 +18,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--dive] [--stats] [--solution] [--presolve on|off|default]`.
+//! [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] [--presolve on|off|default]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -27,6 +27,10 @@
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
 //!   Default `0` = solve to the exact proof.
+//! - `--heur-fp` (#998): run the root feasibility pump when the root LP is fractional and no
+//!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
+//!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
+//!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -84,6 +88,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
                 opts.mip_gap = g;
             }
+            "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
             "--stats" => stats = true,
             "--solution" => solution = true,
@@ -107,7 +112,8 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let path = path.ok_or(
         "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
-         [--mip-gap FRAC] [--dive] [--stats] [--solution] [--presolve on|off|default]",
+         [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] \
+         [--presolve on|off|default]",
     )?;
 
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -130,6 +136,8 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("stats.lp_iters={}", sol.lp_iters);
         println!("stats.dive_solves={}", sol.dive_solves);
         println!("stats.dual_bound={}", sol.dual_bound);
+        println!("stats.heur_incumbents={}", sol.heur_incumbents);
+        println!("stats.fp_pumps={}", sol.fp_pumps);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

@@ -13,6 +13,7 @@
 
 use crate::brancher::{Brancher, MostFractional};
 use crate::dive;
+use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
 use crate::tree::{NodeId, Tree};
@@ -74,6 +75,10 @@ struct Search<'a, Br: Brancher> {
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
+    /// Incumbents installed by a primal heuristic (#998) — the lever's non-vacuity observable.
+    heur_incumbents: u64,
+    /// Feasibility-pump counters (pump LP count + found flag), reported under `--stats`.
+    fp_stats: fp::FpStats,
 }
 
 /// While no incumbent exists, re-dive every this-many tree nodes (#1002) — the root dive is the
@@ -111,6 +116,8 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             lp_iters: 0,
             dive_solves: 0,
             failed_verifications: 0,
+            heur_incumbents: 0,
+            fp_stats: fp::FpStats::default(),
         }
     }
 
@@ -147,9 +154,14 @@ impl<'a, Br: Brancher> Search<'a, Br> {
                 match self.process_solved(None, 0, &root) {
                     Some(stop) => stop,
                     None => {
-                        // Root dive (#1002, opt-in): if the root stayed fractional, one bounded
-                        // rounding dive can seed the first incumbent BEFORE the tree starts — the
-                        // cutoff is +inf until then and nothing prunes.
+                        // #998/#1002: with a fractional root and NO incumbent the cutoff is
+                        // +inf and nothing can prune — the root heuristics fire here, before the
+                        // tree walk, each behind its own flag: the feasibility pump first (the
+                        // measured converter on binkar-class instances), then one bounded
+                        // rounding dive if there is STILL no incumbent. Every candidate goes
+                        // through the same original-model verification and only tightens the
+                        // cutoff.
+                        self.maybe_pump_root(&root.x);
                         if self.opts.dive && self.incumbent.is_none() {
                             self.try_dive(&[], &root.var_status, &root.x);
                         }
@@ -174,6 +186,29 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             Stop::Nodes => self.finish(MipStatus::NodeLimit, dual_key),
             Stop::Gap => self.finish(MipStatus::GapLimit, dual_key),
             Stop::Unknown => self.finish(MipStatus::Unknown, dual_key),
+        }
+    }
+
+    /// Root feasibility pump (#998): fires only when enabled AND no incumbent exists yet. The
+    /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
+    /// through the same better-than-cached comparison as a node incumbent.
+    fn maybe_pump_root(&mut self, root_x: &[f64]) {
+        if !self.opts.heur_fp || self.incumbent.is_some() {
+            return;
+        }
+        let (start, time_limit) = (self.start, self.opts.time_limit);
+        let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
+        if let Some(inc) = fp::feasibility_pump(
+            self.lp,
+            root_x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            remaining,
+            &mut self.fp_stats,
+        ) {
+            // No incumbent existed (guard above), so the offer always installs.
+            self.offer_incumbent(inc);
+            self.heur_incumbents += 1;
         }
     }
 
@@ -449,6 +484,8 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             },
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            heur_incumbents: self.heur_incumbents,
+            fp_pumps: self.fp_stats.pumps,
             dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
         }
@@ -496,6 +533,8 @@ impl<'a, Br: Brancher> Search<'a, Br> {
             gap,
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            heur_incumbents: self.heur_incumbents,
+            fp_pumps: self.fp_stats.pumps,
             dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
         }

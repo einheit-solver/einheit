@@ -20,6 +20,7 @@
 pub mod brancher;
 mod dive;
 pub mod driver;
+pub mod fp;
 pub mod incumbent;
 pub mod prune;
 pub mod tree;
@@ -94,6 +95,12 @@ pub struct MipOptions {
     /// `RELATIVE_MIP_GAP`), never an external kill (#952). The stop is a *global* check beside
     /// the time/node budgets; pruning (never-over-prune) is untouched.
     pub mip_gap: f64,
+    /// Run the root **feasibility pump** ([`fp`], #998) when the root LP is fractional and no
+    /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
+    /// nothing prunes). Default **off** (lever-promotion protocol: default-off until the
+    /// ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
+    /// any other; it can only tighten the cutoff, never change the answer.
+    pub heur_fp: bool,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
@@ -116,6 +123,7 @@ impl Default for MipOptions {
             time_limit: None,
             node_limit: None,
             mip_gap: 0.0,
+            heur_fp: false,
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
@@ -150,6 +158,11 @@ pub struct MipSolution {
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
     pub lp_iters: u64,
+    /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
+    /// node LP — the non-vacuity observable for #998; `0` on a heuristics-off run.
+    pub heur_incumbents: u64,
+    /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
+    pub fp_pumps: u64,
     /// LP reoptimizations spent by the rounding dive (#1002); `0` when the dive is off (or never
     /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
     /// tree-size diagnostic (a dive is a probe, not search).
