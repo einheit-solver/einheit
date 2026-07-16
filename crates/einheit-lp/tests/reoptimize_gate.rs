@@ -9,7 +9,7 @@
 //! bound (floor/ceil of its fractional value), warm-start the child from the parent's
 //! `var_status`, recurse.
 
-use einheit_lp::simplex::DualPhase1;
+use einheit_lp::simplex::DualPhase1Mode;
 use einheit_lp::{
     BasisStatus, Driver, Lp, LpBuilder, Options, Sense, Solution, Status, WarmStart, reoptimize,
     solve,
@@ -243,14 +243,14 @@ fn rank_deficient_restore_is_logical_patched() {
     assert!((sol.objective - cold.objective).abs() < 1e-9);
 }
 
-/// The `DualPhase1` selection in `opts` must not matter for the warm entry (it enters through the
+/// The `DualPhase1Mode` selection in `opts` must not matter for the warm entry (it enters through the
 /// cost-shift path regardless) — same answer under both selections.
 #[test]
 fn phase1_selection_is_irrelevant_on_warm_path() {
     let lp = branching_lp();
     let root = solve(&lp, &dual_opts());
     let bounds = [(1usize, 0.0, 1.0)];
-    for phase1 in [DualPhase1::BoundFlip, DualPhase1::CostShift] {
+    for phase1 in [DualPhase1Mode::BoundFlip, DualPhase1Mode::CostShift] {
         let opts = Options {
             driver: Driver::Dual,
             dual_phase1: phase1,

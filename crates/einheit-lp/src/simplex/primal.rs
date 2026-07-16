@@ -8,8 +8,16 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
 

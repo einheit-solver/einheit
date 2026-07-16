@@ -10,8 +10,16 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
     /// in `rho_buf` by the accepting [`btran_leaving_row`](Self::btran_leaving_row) — one extra FTRAN,

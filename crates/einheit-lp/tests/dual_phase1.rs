@@ -214,7 +214,7 @@ fn dual_phase1_solves_the_cold_hard_tier_to_known_optima() {
 
 // --- Bound-flip dual phase 1 (#267) ---------------------------------------------------------
 
-use einheit_lp::simplex::DualPhase1;
+use einheit_lp::simplex::DualPhase1Mode;
 
 /// Solve `lp` with the dual driver using the **bound-flip** phase 1 (#267) — the synthetic-bound
 /// subproblem at the true costs, no cost shift, no post-handoff primal cleanup.
@@ -223,7 +223,7 @@ fn dual_bf(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
         lp,
         &Options {
             driver: Driver::Dual,
-            dual_phase1: DualPhase1::BoundFlip,
+            dual_phase1: DualPhase1Mode::BoundFlip,
             presolve: PresolveMode::Off,
             ..Options::default()
         },

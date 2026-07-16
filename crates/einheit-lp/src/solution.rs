@@ -234,13 +234,13 @@ pub struct Solution {
     /// **#140 BFRT** — how many dual pivots took at least one bound flip (a *long* step). The fraction
     /// `bound_flip_steps / iters` is the share of pivots BFRT lengthened. Diagnostics only.
     pub bound_flip_steps: u64,
-    /// **#16/#721/#781 bound-flip → cost-shift fallback** — whether the dual [`DualPhase1::BoundFlip`]
+    /// **#16/#721/#781 bound-flip → cost-shift fallback** — whether the dual [`DualPhase1Mode::BoundFlip`]
     /// phase 1 abandoned (a singular synthetic stall, or a degenerate post-handoff grind past the
     /// [`Phase1Strategy`] window) and re-solved via the robust cost-shifting phase 1. `false` on the
     /// entire broad-9 where bound-flip converges; `true` only on the degenerate assignment/QAP roots.
     /// Already-maintained dispatch state surfaced for introspection — never read on the solve path.
     ///
-    /// [`DualPhase1::BoundFlip`]: crate::simplex::DualPhase1::BoundFlip
+    /// [`DualPhase1Mode::BoundFlip`]: crate::simplex::DualPhase1Mode::BoundFlip
     /// [`Phase1Strategy`]: crate::simplex::Phase1Strategy
     pub bound_flip_phase1_fell_back: bool,
     /// **#781 phase-1 handoff observable** — the bound-flip **post-handoff** dual-loop iteration count:

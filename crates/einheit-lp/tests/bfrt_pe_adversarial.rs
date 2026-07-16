@@ -41,7 +41,7 @@ use common::{
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
-    Driver, DualConfig, DualPhase1, DualRatioConfig, Options, PositiveEdgeConfig, PresolveMode,
+    Driver, DualConfig, DualPhase1Mode, DualRatioConfig, Options, PositiveEdgeConfig, PresolveMode,
     solve,
 };
 use einheit_lp::solution::{Solution, Status};
@@ -396,7 +396,7 @@ fn boundflip_singular_handoff_composes_with_dse_pe_carry() {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            dual_phase1: DualPhase1::CostShift,
+            dual_phase1: DualPhase1Mode::CostShift,
             ..Options::default()
         },
     );
@@ -412,7 +412,7 @@ fn boundflip_singular_handoff_composes_with_dse_pe_carry() {
         &Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            dual_phase1: DualPhase1::BoundFlip,
+            dual_phase1: DualPhase1Mode::BoundFlip,
             ..Options::default()
         },
     );

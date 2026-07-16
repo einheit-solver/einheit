@@ -26,7 +26,7 @@ mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
 
 /// The trusted oracle: the **primal driver** with presolve off — the compiled default before #16.
 fn primal_oracle(lp: &einheit_lp::model::Lp) -> einheit_lp::solution::Solution {
@@ -100,7 +100,7 @@ fn carry_default_is_the_dual_dse_arm() {
     );
     assert_eq!(
         d.dual_phase1,
-        DualPhase1::BoundFlip,
+        DualPhase1Mode::BoundFlip,
         "the #16 carry must use BOUND-FLIP dual phase-1 by default (#267) — CostShift is the pre-#16 \
          spine",
     );

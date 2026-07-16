@@ -34,7 +34,7 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
-    DebugSeams, Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, solve,
+    DebugSeams, Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
 
@@ -89,7 +89,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
 
 /// Solve under the dual driver with a chosen phase-1 and abandon-floor override. Presolve off (the raw
 /// model — presolve would reshape the degeneracy the fixture relies on). Every other knob is the carry.
-fn dual_solve(lp: &Lp, phase1: DualPhase1, abandon_floor: Option<u64>) -> Solution {
+fn dual_solve(lp: &Lp, phase1: DualPhase1Mode, abandon_floor: Option<u64>) -> Solution {
     solve(
         lp,
         &Options {
@@ -116,14 +116,14 @@ fn dual_solve(lp: &Lp, phase1: DualPhase1, abandon_floor: Option<u64>) -> Soluti
 fn fallback_is_load_bearing() {
     let lp = boxed_degenerate_transportation(10);
 
-    let oracle = dual_solve(&lp, DualPhase1::CostShift, None);
+    let oracle = dual_solve(&lp, DualPhase1Mode::CostShift, None);
     assert_eq!(
         oracle.status,
         Status::Optimal,
         "cost-shifting phase 1 (the oracle) must solve this LP Optimal",
     );
 
-    let challenger = dual_solve(&lp, DualPhase1::BoundFlip, Some(SMALL_FLOOR));
+    let challenger = dual_solve(&lp, DualPhase1Mode::BoundFlip, Some(SMALL_FLOOR));
     assert_eq!(
         challenger.status,
         Status::Optimal,
@@ -176,7 +176,7 @@ fn fallback_is_load_bearing() {
 #[test]
 fn bound_flip_grinds_past_the_floor() {
     let lp = boxed_degenerate_transportation(10);
-    let production = dual_solve(&lp, DualPhase1::BoundFlip, None);
+    let production = dual_solve(&lp, DualPhase1Mode::BoundFlip, None);
     assert_eq!(
         production.status,
         Status::Optimal,

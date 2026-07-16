@@ -16,7 +16,7 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::model::{Lp, Sense};
-use einheit_lp::simplex::{Driver, DualPhase1, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
 /// The exact reduced LP from `presolve_property` trial 306 (LCG seed `0x9E50_1E50_0609_2026`), the
@@ -42,7 +42,7 @@ fn trial_306_reduced() -> Lp {
     }
 }
 
-fn dual_solve(lp: &Lp, phase1: DualPhase1) -> einheit_lp::solution::Solution {
+fn dual_solve(lp: &Lp, phase1: DualPhase1Mode) -> einheit_lp::solution::Solution {
     solve(
         lp,
         &Options {
@@ -62,14 +62,14 @@ fn dual_solve(lp: &Lp, phase1: DualPhase1) -> einheit_lp::solution::Solution {
 fn boundflip_phase1_solves_singular_synthetic_via_fallback() {
     let lp = trial_306_reduced();
 
-    let costshift = dual_solve(&lp, DualPhase1::CostShift);
+    let costshift = dual_solve(&lp, DualPhase1Mode::CostShift);
     assert_eq!(
         costshift.status,
         Status::Optimal,
         "cost-shifting phase 1 (the oracle) must solve this LP Optimal"
     );
 
-    let boundflip = dual_solve(&lp, DualPhase1::BoundFlip);
+    let boundflip = dual_solve(&lp, DualPhase1Mode::BoundFlip);
     assert_eq!(
         boundflip.status,
         Status::Optimal,

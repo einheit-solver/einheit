@@ -231,8 +231,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 dual_phase1 = match value.as_str() {
-                    "costshift" | "cost-shift" => simplex::DualPhase1::CostShift,
-                    "boundflip" | "bound-flip" => simplex::DualPhase1::BoundFlip,
+                    "costshift" | "cost-shift" => simplex::DualPhase1Mode::CostShift,
+                    "boundflip" | "bound-flip" => simplex::DualPhase1Mode::BoundFlip,
                     other => {
                         eprintln!(
                             "einheit-lp: unknown dual-phase1 '{other}' (want costshift|boundflip)"

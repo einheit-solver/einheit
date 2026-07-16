@@ -1,5 +1,5 @@
 //! Solve **configuration types** for the simplex driver: the pluggable-strategy selectors
-//! ([`Driver`], [`EdgeWeightMode`], [`DualPhase1`], [`PresolveMode`]) and the [`Options`] tunables
+//! ([`Driver`], [`EdgeWeightMode`], [`DualPhase1Mode`], [`PresolveMode`]) and the [`Options`] tunables
 //! struct with its carry defaults.
 //!
 //! These are the public API surface a caller composes a solve from (ADR 0002 — every strategy is
@@ -74,18 +74,18 @@ pub enum EdgeWeightMode {
 /// Both land a dual-feasible basis at the **true** costs before the phase-2 spine; they differ in
 /// *how*, and that difference is the whole [[2026-06-12-dual-handoff-cleanup-rootcause|#267]] story.
 ///
-/// [`CostShift`](DualPhase1::CostShift) is the #141 spine: shift the wrong-signed nonbasic costs to
+/// [`CostShift`](DualPhase1Mode::CostShift) is the #141 spine: shift the wrong-signed nonbasic costs to
 /// zero their reduced cost, reach the *shifted* optimum, then unshift and run a primal cleanup. The
 /// unshift cascades when a shifted column went basic (greenbea: 2 shifts → 1147 dual violations → an
-/// 8130-pivot primal cleanup, ~44% of the dual wall). [`BoundFlip`](DualPhase1::BoundFlip) is the
+/// 8130-pivot primal cleanup, ~44% of the dual wall). [`BoundFlip`](DualPhase1Mode::BoundFlip) is the
 /// #267 structural fix: run the dual simplex itself on a **synthetic-bound subproblem** at the true
 /// costs so it reaches dual feasibility with its own feasibility-maintaining pivots — no shift to
 /// unwind, no handoff, the cleanup gone structurally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DualPhase1 {
+pub enum DualPhase1Mode {
     /// **Cost-shifting** phase 1 (#141): shift wrong-signed nonbasic reduced costs to zero, then a
     /// post-phase-2 unshift + primal cleanup re-optimizes under the true costs. The compiled default
-    /// until [`BoundFlip`](DualPhase1::BoundFlip) is proven a net win on the broad-9.
+    /// until [`BoundFlip`](DualPhase1Mode::BoundFlip) is proven a net win on the broad-9.
     #[default]
     CostShift,
     /// **Bound-flipping** phase 1 (#267): replace the primal bounds with a synthetic box per the sign
@@ -95,9 +95,9 @@ pub enum DualPhase1 {
     BoundFlip,
 }
 
-/// How aggressively [`DualPhase1::BoundFlip`] abandons its post-handoff true-bounds dual loop to the
+/// How aggressively [`DualPhase1Mode::BoundFlip`] abandons its post-handoff true-bounds dual loop to the
 /// cost-shifting fallback (#721/#781) — an ADR 0002 pluggable policy selected on [`Options`], the dual
-/// analogue of [`EdgeWeightMode`] / [`DualPhase1`]. It governs **only** the early-abandon window (the
+/// analogue of [`EdgeWeightMode`] / [`DualPhase1Mode`]. It governs **only** the early-abandon window (the
 /// budget at which a degenerate-grinding bound-flip post-handoff loop hands off to the robust
 /// cost-shift phase 1); it changes **no** answer the loop converges to, only how long it grinds a
 /// non-converging degenerate root before switching strategy. **Ignored** unless `dual_phase1 ==
@@ -257,7 +257,7 @@ pub struct DualRatioConfig {
     /// accumulated primal motion covers the leaving variable's full bound-to-bound delta — far fewer
     /// pivots on boxed LPs; inert on 0 %-boxed instances (`degen3`/`25fv47`). Result value (not vertex)
     /// matches the standard smallest-ratio test. **Armed in the carry** (`true`, #582 promotion —
-    /// ~5.9% broad-9 wall win); shares the `flipBound` primitive with [`DualPhase1::BoundFlip`].
+    /// ~5.9% broad-9 wall win); shares the `flipBound` primitive with [`DualPhase1Mode::BoundFlip`].
     pub bound_flip: bool,
     /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
     /// default) keeps the exact smallest-ratio test. When `Some(τ)`, the ratio test runs HiGHS's
@@ -391,12 +391,12 @@ pub struct Options {
     /// is the #139 lever. **Ignored by the primal driver** (ADR 0002, behind the dual's own seam).
     pub edge_weight: EdgeWeightMode,
     /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
-    /// [`DualPhase1::CostShift`] (the #141 spine); [`DualPhase1::BoundFlip`] is the #267 structural
+    /// [`DualPhase1Mode::CostShift`] (the #141 spine); [`DualPhase1Mode::BoundFlip`] is the #267 structural
     /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
     /// warm-started dual root (already dual-feasible — no phase 1 runs). Behind this seam (ADR 0002)
     /// until proven a net win on the broad-9.
-    pub dual_phase1: DualPhase1,
-    /// How aggressively [`DualPhase1::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
+    pub dual_phase1: DualPhase1Mode,
+    /// How aggressively [`DualPhase1Mode::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
     /// the cost-shift fallback (#721/#781/#807). Defaults to [`Phase1Strategy::Adaptive`]
     /// (`max(ntot, 5000)` window — promoted to the default on the #807 Sprint cross-section ABBA);
     /// [`Phase1Strategy::Conservative`] (`max(ntot, 20000)`) is the pre-#807 carry behaviour, still
@@ -475,7 +475,7 @@ impl Default for Options {
             time_limit: None,
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            dual_phase1: DualPhase1::BoundFlip,
+            dual_phase1: DualPhase1Mode::BoundFlip,
             // #807: Adaptive (max(ntot, 5000) abandon window) is the default — promoted on the Sprint
             // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
             // every Flats member byte-identical). Conservative (max(ntot, 20000)) stays selectable.
@@ -597,7 +597,7 @@ mod tests {
         // Coarse structural selectors — the dual+DSE+bound-flip+Adaptive carry (#16 / #807).
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
-        assert_eq!(dual_phase1, DualPhase1::BoundFlip);
+        assert_eq!(dual_phase1, DualPhase1Mode::BoundFlip);
         assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
         // Dual DSE pricer tuning (#396/#844) — smart-refresh + sustain armed; sweep seams `None` =
         // the compiled const (production stays compile-time).

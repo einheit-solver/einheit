@@ -19,8 +19,16 @@ thread_local! {
         const { std::cell::RefCell::new((0, 0, 0.0, 0.0, 0)) };
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// Dual **phase 1** (#141): make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
@@ -236,7 +244,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
     /// of the [`dual_phase1`](Self::dual_phase1) cost-shift that strands the basis and pays a primal
     /// cleanup ([[2026-06-12-dual-handoff-cleanup-rootcause|#267 root cause]]).
     ///
-    /// Opt-in behind [`DualPhase1::BoundFlip`] (default [`DualPhase1::CostShift`]). Correct on the full
+    /// Opt-in behind [`DualPhase1Mode::BoundFlip`] (default [`DualPhase1Mode::CostShift`]). Correct on the full
     /// broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s,
     /// [[2026-06-12-bound-flip-phase1-greenbea-win]]). The bound swap **alone** does nothing — at the raw
     /// synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
@@ -794,7 +802,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
             // **residual** leaving-row motion (the flips have already absorbed part of `infeas`). With
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
-            let entering = if self.opts.dual.ratio.bound_flip {
+            let entering = if DR::USES_BOUND_FLIP {
                 self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual_d)
             } else {
                 None
@@ -816,7 +824,7 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
                 let signed = residual / -self.alpha_buf[q];
                 let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
                 (q, dir, signed.abs())
-            } else if self.opts.dual.ratio.bound_flip {
+            } else if DR::USES_BOUND_FLIP {
                 // BFRT enabled but no eligible entering — the dual no-entering signal (#14).
                 match self.dual_handle_no_entering(p, leave_at) {
                     Some(status) => return status,

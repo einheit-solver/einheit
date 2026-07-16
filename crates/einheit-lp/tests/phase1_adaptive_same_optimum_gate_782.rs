@@ -51,8 +51,8 @@ use common::{
 };
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
-    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, EdgeWeightMode, Options, Phase1Strategy,
-    PresolveMode, solve,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode, EdgeWeightMode, Options,
+    Phase1Strategy, PresolveMode, solve,
 };
 use einheit_lp::solution::Solution;
 
@@ -122,7 +122,7 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
     Options {
         driver: Driver::Dual,
         edge_weight: EdgeWeightMode::DualSteepestEdge,
-        dual_phase1: DualPhase1::BoundFlip,
+        dual_phase1: DualPhase1Mode::BoundFlip,
         phase1_strategy,
         debug: DebugSeams {
             bound_flip_abandon_floor: abandon_floor,

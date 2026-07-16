@@ -6,8 +6,16 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
     /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,

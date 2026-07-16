@@ -28,7 +28,9 @@
 //! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
+use crate::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
 use crate::dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
+use crate::dual_ratio_test::{DualBfrtRatio, DualRatioTest, DualTextbookRatio};
 use crate::model::{Lp, Sense};
 use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -228,7 +230,7 @@ const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, DualRatioConfig, EdgeWeightMode,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode, DualRatioConfig, EdgeWeightMode,
     Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
 };
 
@@ -387,13 +389,15 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     }
 }
 
-/// **#819 Phase 2 — the runtime→type erase boundary for the dual pricer.** Resolve the runtime
-/// [`EdgeWeightMode`] selector into the compile-time [`DualPricer`] type, then construct and run the
-/// monomorphized [`Solver`]. This is the *single* place the dual pricer's identity crosses from a
-/// runtime value into compile-time-specialized code (the dual analogue of how the primal pricer flows
-/// in as a `P` type parameter via [`solve_with_pricing`]), so every caller keeps passing
-/// `opts.edge_weight` and the hot loop stays branch-free. Each arm is byte-identical to the pre-#819
-/// `Solver::new(..).run()` under the matching `edge_weight`.
+/// **#819 Phase 2/3 — the runtime→type erase boundary for the dual composition.** Resolve the three
+/// runtime dual selectors — [`EdgeWeightMode`] → [`DualPricer`], `opts.dual.ratio.bound_flip` →
+/// [`DualRatioTest`], [`DualPhase1Mode`] → [`DualPhase1`] — into their compile-time types, then
+/// construct and run the monomorphized [`Solver`]. This is the *single* ADR-0007 registry point where
+/// the dual composition crosses from runtime values into compile-time-specialized code (the dual
+/// analogue of how the primal pricer flows in via [`solve_with_pricing`]), so every caller keeps
+/// passing `opts` and the hot loop stays branch-free. The `2×2×2` arms are the bounded, auditable set
+/// of runtime-reachable dual compositions; each is byte-identical to the pre-#819
+/// `Solver::new(..).run()` under the matching selectors.
 fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>(
     lp: &'a Lp,
     opts: &'a Options,
@@ -402,20 +406,28 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     ratio: R,
     orchestrator: O,
 ) -> Solution {
-    match opts.edge_weight {
-        EdgeWeightMode::DualSteepestEdge => Solver::new(
-            lp,
-            opts,
-            basis,
-            pricing,
-            ratio,
-            orchestrator,
-            DualSteepestEdge,
-        )
-        .run(),
-        EdgeWeightMode::DualDantzig => {
-            Solver::new(lp, opts, basis, pricing, ratio, orchestrator, DualDantzig).run()
-        }
+    // One construct-and-run per composition; only the matched arm executes, so the single move of
+    // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
+    macro_rules! run {
+        ($dp:expr, $dr:expr, $h:expr) => {
+            Solver::new(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h).run()
+        };
+    }
+    use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
+    use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
+    match (
+        opts.edge_weight,
+        opts.dual.ratio.bound_flip,
+        opts.dual_phase1,
+    ) {
+        (EwDse, true, PhBoundFlip) => run!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
+        (EwDse, true, PhCostShift) => run!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
+        (EwDse, false, PhBoundFlip) => run!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1),
+        (EwDse, false, PhCostShift) => run!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1),
+        (EwDantzig, true, PhBoundFlip) => run!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
+        (EwDantzig, true, PhCostShift) => run!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
+        (EwDantzig, false, PhBoundFlip) => run!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
+        (EwDantzig, false, PhCostShift) => run!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
     }
 }
 
@@ -737,7 +749,16 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
 /// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
-struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer> {
+struct Solver<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> {
     lp: &'a Lp,
     opts: &'a Options,
 
@@ -787,6 +808,20 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: 
     // stateful pricer whose weights are read each pivot in Phase 2b/Phase 4.
     #[allow(dead_code)]
     dual_pricer: DP,
+    /// The pluggable **dual leaving-step (CHUZC) rule** ([`DualRatioTest`], #819 Phase 3): the dual
+    /// counterpart to [`ratio`](Self::ratio). A zero-sized marker ([`DualBfrtRatio`] for the carry,
+    /// [`DualTextbookRatio`] for the exact-ratio oracle) carrying only the rule's *identity* — the
+    /// BFRT/textbook methods stay on this struct, gated by the monomorphized
+    /// [`DualRatioTest::USES_BOUND_FLIP`] const instead of the old `opts.dual.ratio.bound_flip` bool
+    /// (Phase 3 reads only the const, never the value; the state relocates in Phase 4).
+    #[allow(dead_code)]
+    dual_ratio: DR,
+    /// The pluggable **dual phase-1 rule** ([`DualPhase1`], #819 Phase 3): a zero-sized marker
+    /// ([`BoundFlipPhase1`] for the carry, [`CostShiftPhase1`] for the #141 spine). A **cold** seam —
+    /// the `run()` dispatch reads the monomorphized [`DualPhase1::USES_BOUND_FLIP`] const once per
+    /// solve (plan §3.2: type-for-identity, cold-dispatch-for-execution), not a hot-loop parameter.
+    #[allow(dead_code)]
+    dual_phase1: H,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
     /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed
     /// by variable). Reused to avoid per-iteration allocation.
@@ -1197,9 +1232,18 @@ struct Solver<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: 
     dual_d_valid: bool,
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         lp: &'a Lp,
         opts: &'a Options,
@@ -1208,6 +1252,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
         ratio: R,
         orchestrator: O,
         dual_pricer: DP,
+        dual_ratio: DR,
+        dual_phase1: H,
     ) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
@@ -1293,6 +1339,8 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
             ratio,
             orchestrator,
             dual_pricer,
+            dual_ratio,
+            dual_phase1,
             basic_value_buf: vec![0.0; m],
             basic_lower_buf: vec![0.0; m],
             basic_upper_buf: vec![0.0; m],
@@ -1574,7 +1622,16 @@ mod positive_edge_buffer_tests {
     /// them). Returns a solver on which `positive_edge_refresh()` does real work.
     fn armed_solver_at_refreshable_state(
         lp: &Lp,
-    ) -> Solver<'_, SparseLu, Devex, Standard, Serial, DualSteepestEdge> {
+    ) -> Solver<
+        '_,
+        SparseLu,
+        Devex,
+        Standard,
+        Serial,
+        DualSteepestEdge,
+        DualBfrtRatio,
+        BoundFlipPhase1,
+    > {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -1596,6 +1653,8 @@ mod positive_edge_buffer_tests {
             Standard,
             Serial,
             DualSteepestEdge,
+            DualBfrtRatio,
+            BoundFlipPhase1,
         );
         // Factorize the all-logical B = −I (never singular) so the refresh's FTRAN is valid.
         s.refactorize_basis();

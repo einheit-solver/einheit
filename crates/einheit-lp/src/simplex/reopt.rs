@@ -54,36 +54,54 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
          dual-feasible parent basis (opts.driver must be Driver::Dual)"
     );
-    // #819 Phase 2: erase the runtime `edge_weight` selector to the compile-time `DualPricer` type,
-    // mirroring `run_dual_erased` (the warm path runs `.warm_run` rather than `.run`, so the erase is
-    // spelled out here). Byte-identical to the pre-#819 single `Solver::new(..).warm_run(warm)` under
-    // the matching `edge_weight`.
-    match opts.edge_weight {
-        EdgeWeightMode::DualSteepestEdge => Solver::new(
-            lp,
-            opts,
-            SparseLu::new(lp.num_rows()),
-            Devex::new(),
-            Standard,
-            Serial,
-            DualSteepestEdge,
-        )
-        .warm_run(warm),
-        EdgeWeightMode::DualDantzig => Solver::new(
-            lp,
-            opts,
-            SparseLu::new(lp.num_rows()),
-            Devex::new(),
-            Standard,
-            Serial,
-            DualDantzig,
-        )
-        .warm_run(warm),
+    // #819 Phase 2/3: erase the three runtime dual selectors (edge_weight × bound_flip × dual_phase1)
+    // to their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
+    // rather than `.run`, so the erase is spelled out here. Byte-identical to the pre-#819 single
+    // `Solver::new(..).warm_run(warm)` under the matching selectors.
+    macro_rules! warm {
+        ($dp:expr, $dr:expr, $h:expr) => {
+            Solver::new(
+                lp,
+                opts,
+                SparseLu::new(lp.num_rows()),
+                Devex::new(),
+                Standard,
+                Serial,
+                $dp,
+                $dr,
+                $h,
+            )
+            .warm_run(warm)
+        };
+    }
+    use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
+    use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
+    match (
+        opts.edge_weight,
+        opts.dual.ratio.bound_flip,
+        opts.dual_phase1,
+    ) {
+        (EwDse, true, PhBoundFlip) => warm!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
+        (EwDse, true, PhCostShift) => warm!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
+        (EwDse, false, PhBoundFlip) => warm!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1),
+        (EwDse, false, PhCostShift) => warm!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1),
+        (EwDantzig, true, PhBoundFlip) => warm!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
+        (EwDantzig, true, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
+        (EwDantzig, false, PhBoundFlip) => warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
+        (EwDantzig, false, PhCostShift) => warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
     }
 }
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// Drive a warm-started dual solve: restore `warm`'s statuses and node bounds over the cold
     /// constructor state, factorize the restored basis, and run the cost-shift dual path (phase 1

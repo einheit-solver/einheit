@@ -9,8 +9,16 @@
 
 use super::*;
 
-impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPricer>
-    Solver<'a, B, P, R, O, DP>
+impl<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+> Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// Drive the solve and package the result in the model's original sense.
     pub(super) fn run(mut self) -> Solution {
@@ -46,7 +54,11 @@ impl<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator, DP: DualPrice
             // subproblem with its own pivots — no cost shift, so no post-handoff primal cleanup. It
             // runs the phase-2 spine internally (on the synthetic problem) before restoring the true
             // bounds and returns the *true-problem* status directly.
-            if self.opts.dual_phase1 == DualPhase1::BoundFlip {
+            // #819 Phase 3: the phase-1 identity is the monomorphized `H::USES_BOUND_FLIP` const, not
+            // the runtime `dual_phase1` enum — same value, byte-identical decision. Kept a COLD branch
+            // (once per solve, plan §3.2): `H` names the strategy but does not stamp out extra copies
+            // of the phase-2 hot loop.
+            if H::USES_BOUND_FLIP {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.phases.phase1 = self.phase_delta(snap);

@@ -63,7 +63,7 @@ use einheit_lp::basis::{Basis, BasisColumns, DenseInverse};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
-    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1, DualRatioConfig, EdgeWeightMode,
+    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode, DualRatioConfig, EdgeWeightMode,
     Options, PresolveMode, farkas_ray_is_valid, solve,
 };
 use einheit_lp::solution::{Solution, Status};
@@ -678,7 +678,7 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
             },
             ..DualConfig::default()
         },
-        dual_phase1: DualPhase1::CostShift,
+        dual_phase1: DualPhase1Mode::CostShift,
         ..Options::default()
     };
     let infeasible = dual_solve(&contradictory, &bare_dual);
