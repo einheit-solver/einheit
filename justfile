@@ -79,6 +79,17 @@ rust-testing:
 refactor-gate:
     cargo nextest run -p einheit-lp --run-ignored all -E 'test(behavior_identical) | test(goldens_match_published)'
 
+# The non-vacuity Miri gate (`scripts/miri-gate.sh`). Wraps `cargo +nightly miri test` and FAILS
+# loudly unless the run actually EXECUTED tests clean under the interpreter: exit 0 + no compile/arg
+# error + >= --min-tests libtest passes + zero failures + no `Undefined Behavior`. This is the UB
+# arm of the #1023 unchecked-index conversion gate — it closes the "green-by-not-running" hole that
+# let two vacuous Miri runs (a bash -c quote-eat no-op; a missing `--` arg error) pass as Success.
+# ALWAYS pass an explicit `--min-tests N` matching the tests the invocation should run, so a
+# mis-invoked Miri fails the floor instead of passing empty. Heavy — run THROUGH pueue.
+# Usage: just miri-gate --min-tests N -- <cargo miri test args (with the inner `--` before filters)>
+miri-gate *ARGS:
+    scripts/miri-gate.sh {{ARGS}}
+
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
     cargo deny check
