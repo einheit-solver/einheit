@@ -562,3 +562,122 @@ fn candidate_limited_search_factors_correctly() {
         }
     }
 }
+
+/// A **near-rank-deficient** (near-singular) basis: a well-conditioned diagonally
+/// dominant start with ONE row overwritten as a near-linear-combination of two
+/// *other* rows plus a tiny `eps` perturbation. Row `k` then sits within `eps` of
+/// the span of rows `p`, `q`, so the smallest singular value collapses to ~`eps`
+/// and the condition number climbs to ~`1/eps`. Distinct from
+/// [`threshold_pivoting_keeps_ill_conditioned_solve_accurate`], which stresses
+/// ill-*scaling* (entries spanning many orders of magnitude): this basis is
+/// well-*scaled* but nearly *rank-deficient*, the regime where a small pivot forces
+/// large multipliers and elimination *growth* — the exact place a factorize-kernel
+/// rewrite can silently trade accuracy for speed. Returns the basis and its `eps`.
+fn near_singular_basis(rng: &mut Rng, m: usize) -> (DenseBasis, f64) {
+    debug_assert!(m >= 3, "need three distinct rows for a near-dependency");
+    let mut b = random_basis(rng, m); // well-conditioned, diagonally dominant
+    // Victim row k and two distinct source rows p, q (all < m).
+    let k = rng.below(m as u64) as usize;
+    let mut p = rng.below(m as u64) as usize;
+    while p == k {
+        p = rng.below(m as u64) as usize;
+    }
+    let mut q = rng.below(m as u64) as usize;
+    while q == k || q == p {
+        q = rng.below(m as u64) as usize;
+    }
+    // eps spans singular (rejected by refactorize) to merely ill-conditioned — the
+    // survivors of `refactorize` are the near-singular-but-usable draws we gate.
+    let eps = 10f64.powf(rng.uniform(-11.0, -4.0));
+    let cp = rng.uniform(-2.0, 2.0);
+    let cq = rng.uniform(-2.0, 2.0);
+    for j in 0..m {
+        let v = cp * b.at(p, j) + cq * b.at(q, j) + eps * rng.uniform(-1.0, 1.0);
+        b.set(k, j, v);
+    }
+    (b, eps)
+}
+
+/// **Near-singular residual property gate** (the #912/#1027 factorize-kernel rewrite
+/// pre-req). On many random near-rank-deficient bases (κ ~ 1/eps), the LU FTRAN and
+/// BTRAN must keep a small *scaled* residual — the backward-stability invariant that
+/// any correct factorization satisfies, whatever its pivot order (REQ-CORRECT-05).
+/// At κ this large the *solution* `x` is legitimately inaccurate (forward error ~
+/// κ·ε), so we assert only that `B x ≈ a` / `Bᵀ y ≈ c` in the scaled (backward) sense
+/// — the property a stable solve holds and a growth-blowing pivot choice violates.
+/// This catches a rewrite that sails past the well-conditioned draws + the fixed
+/// ill-conditioned cases but loses digits on a tiny pivot.
+///
+/// Two self-guards keep the gate honest: enough draws must survive `refactorize`
+/// (else a pivot-tolerance drift silently empties the test), and at least one draw
+/// must be *genuinely* near-singular (a large FTRAN amplification `‖x‖/‖a‖`) so we
+/// are not vacuously testing benign matrices.
+#[test]
+fn near_singular_lu_keeps_a_small_scaled_residual() {
+    // Backward-stable bar: a correct LU keeps the scaled residual near machine
+    // epsilon regardless of κ. The bound catches a *wrong* solve (digit loss), not
+    // a tolerance edge — the carry lands orders of magnitude inside it (see the
+    // `worst_*` diagnostic printed under `--nocapture`). Calibrated on the carry
+    // (400 draws, κ up to ~1e12): worst FTRAN 4.6e-15, worst BTRAN 5.7e-14 — so
+    // `1e-10` sits ~1700x above the observed worst (robust to cross-seed/platform
+    // FP drift) yet ~4 orders under the 1e-6+ a growth-blowing pivot would produce.
+    // Matches the sibling `threshold_pivoting_…` scaled-residual bound.
+    const SCALED_RESID_TOL: f64 = 1e-10;
+    let mut rng = Rng(0x_9EA5_0912_0607_2026);
+    let mut checked = 0u32;
+    let (mut worst_ftran, mut worst_btran, mut worst_amp) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for _ in 0..400u32 {
+        let m = 3 + rng.below(20) as usize; // 3..=22
+        let (b, _eps) = near_singular_basis(&mut rng, m);
+
+        let mut lu = SparseLu::new(m);
+        if !lu.refactorize(&b) {
+            continue; // too near-singular for the kernel's pivot tolerance — skip
+        }
+        let norm_b = norm_inf(&b.a); // max |entry|, the scaling the residual is measured against
+
+        // FTRAN: B x = a. Scaled residual ‖B x − a‖∞ / (‖B‖·‖x‖ + ‖a‖).
+        let a: Vec<f64> = (0..m).map(|_| rng.uniform(-5.0, 5.0)).collect();
+        let mut x = vec![0.0; m];
+        lu.ftran(&a, &mut x);
+        let rf = max_abs_diff(&b.mul_vec(&x), &a);
+        let sf = rf / (norm_b * norm_inf(&x) + norm_inf(&a) + f64::MIN_POSITIVE);
+
+        // BTRAN: Bᵀ y = c. Scaled residual ‖Bᵀ y − c‖∞ / (‖B‖·‖y‖ + ‖c‖).
+        let c: Vec<f64> = (0..m).map(|_| rng.uniform(-5.0, 5.0)).collect();
+        let mut y = vec![0.0; m];
+        lu.btran(&c, &mut y);
+        let rb = max_abs_diff(&b.transpose_mul_vec(&y), &c);
+        let sb = rb / (norm_b * norm_inf(&y) + norm_inf(&c) + f64::MIN_POSITIVE);
+
+        // Amplification ‖x‖/‖a‖ is the conditioning proxy: large ⇒ genuinely near-singular.
+        let amp = norm_inf(&x) / (norm_inf(&a) + f64::MIN_POSITIVE);
+        worst_ftran = worst_ftran.max(sf);
+        worst_btran = worst_btran.max(sb);
+        worst_amp = worst_amp.max(amp);
+
+        assert!(
+            sf <= SCALED_RESID_TOL,
+            "near-singular FTRAN scaled residual {sf:e} (raw {rf:e}, m = {m}, amp {amp:e})"
+        );
+        assert!(
+            sb <= SCALED_RESID_TOL,
+            "near-singular BTRAN scaled residual {sb:e} (raw {rb:e}, m = {m}, amp {amp:e})"
+        );
+        checked += 1;
+    }
+    eprintln!(
+        "near_singular_lu: checked={checked} worst_ftran={worst_ftran:e} \
+         worst_btran={worst_btran:e} worst_amp={worst_amp:e}"
+    );
+    assert!(
+        checked >= 50,
+        "only {checked} near-singular draws survived refactorize — pivot-tolerance drift \
+         has emptied the gate; widen the eps range or lower the singular cutoff"
+    );
+    assert!(
+        worst_amp >= 1.0e3,
+        "no genuinely near-singular draw exercised (worst amplification {worst_amp:e}) — \
+         the generator is producing benign matrices and the gate is vacuous"
+    );
+}
