@@ -63,6 +63,7 @@ pub mod ratio_test;
 pub mod scaling;
 pub mod simplex;
 pub mod solution;
+pub mod unchecked;
 
 pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use builder::{BuildError, LpBuilder, VarRef};
@@ -84,6 +85,7 @@ pub use simplex::{
     solve_with_presolve, solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
 };
 pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status};
+pub use unchecked::IndexUnchecked;
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

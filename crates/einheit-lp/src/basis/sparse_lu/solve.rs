@@ -9,6 +9,7 @@
 //! See [[basis-factorization]], [[hyper-sparsity]], [[dse-hyper-sparse-solves]].
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
 
 /// **#696 hot-path bounds-check elision (ADR 0004).** Read `solution[i]` with the bounds check
 /// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
@@ -28,16 +29,11 @@ use super::*;
 /// on the writer-side invariant; ADR 0004 records the contract.)
 #[inline(always)]
 fn solve_get(solution: &[f64], i: usize) -> f64 {
-    #[cfg(debug_assertions)]
-    {
-        solution[i]
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`
-        // (see the doc-comment invariant; re-checked in debug builds).
-        unsafe { *solution.get_unchecked(i) }
-    }
+    // #1023: route the #696 accessor through the crate-wide `IndexUnchecked` trait — byte-identical
+    // in release (`*get_unchecked(i)`), `debug_assert!(i < len)` in debug (same panic-on-OOB guard).
+    // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`
+    // (see the doc-comment invariant; re-checked in debug builds).
+    solution.iget(i)
 }
 
 /// **#696** mutable sibling of [`solve_get`] for the read-modify-write solve sites
@@ -47,15 +43,10 @@ fn solve_get(solution: &[f64], i: usize) -> f64 {
 /// `i` MUST be `< solution.len()` — see [`solve_get`] for the factorization invariant.
 #[inline(always)]
 fn solve_get_mut(solution: &mut [f64], i: usize) -> &mut f64 {
-    #[cfg(debug_assertions)]
-    {
-        &mut solution[i]
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`.
-        unsafe { solution.get_unchecked_mut(i) }
-    }
+    // #1023: same generalization as [`solve_get`] — `iget_mut` is byte-identical in release
+    // (`get_unchecked_mut(i)`) and debug-checked (`debug_assert!(i < len)`).
+    // SAFETY: `i` is a factor step in `0..m` by construction and `solution.len() == m`.
+    solution.iget_mut(i)
 }
 
 impl SparseLu {
