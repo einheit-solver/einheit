@@ -25,6 +25,7 @@ use super::{K_HYPER_BTRAN, K_HYPER_FTRAN, SparseVec};
 /// From-scratch LU factorization — the bucketed Markowitz pivot search + the `factorize_with` /
 /// `dependent_pivots_impl` driver methods, carved out of `SparseLu` (issue #563). Byte-identical move.
 mod factorize;
+use factorize::{InvertKernel, MarkowitzInvert};
 
 /// Forrest–Tomlin update + factor-structure rebuilds (`ft_update`, `build_transpose_adj`,
 /// `rebuild_u_col_adj`/`rebuild_u_cols`, the #626 off-diagonal invariant), carved out of `SparseLu`
@@ -384,6 +385,13 @@ pub struct SparseLu {
     /// #49 cap, opt-in via [`with_search_limit`](Self::with_search_limit) until the #241-class
     /// fix lands).
     search_limit: Option<usize>,
+    /// The pluggable **from-scratch INVERT kernel** (#1027 Phase 0, ADR 0002). Default
+    /// [`MarkowitzInvert`](factorize::MarkowitzInvert) — the shipped carry. A **cold** seam:
+    /// `refactorize` dispatches through it once per rebuild, filling the elimination-order factor
+    /// arrays; the FTRAN/BTRAN hot path never touches the kernel, so the trait object costs nothing
+    /// where it matters ([`InvertKernel`](factorize::InvertKernel); byte-identical by the
+    /// factorize-byte-identity contract). `+ Send` so a factored basis can still move between workers.
+    kernel: Box<dyn InvertKernel + Send>,
 
     // --- scratch buffers, reused across solves to avoid hot-path allocation ---
     /// Dense work vector for the triangular solves, length `m`.
@@ -968,6 +976,7 @@ impl SparseLu {
             ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
             search_limit: None,
+            kernel: Box::new(MarkowitzInvert),
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
             reach: std::cell::RefCell::new(Reach::new(m)),

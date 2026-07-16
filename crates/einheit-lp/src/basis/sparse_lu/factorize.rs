@@ -448,44 +448,78 @@ fn assert_exact_pick(
     }
 }
 
-impl SparseLu {
-    /// Factor the basis columns using the given Markowitz `search_limit` (`None` = exact). The body of
-    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **#322 exact-retry**:
-    /// the capped (cap8) search can pick a worse pivot order whose fill/cancellation drives entries to
-    /// numerical zero, producing a *false* singular on a basis that has full rank — exact Markowitz
-    /// factors the same basis fine (measured: 25fv47-cap8). So `refactorize` retries here with `None`
-    /// on a capped-mode singular before reporting the basis singular.
-    pub(super) fn factorize_with(
+/// The from-scratch LU **factor arrays**, in elimination order (step `k = 0..m`) — the output an
+/// [`InvertKernel`] fills. A **borrowed view** over [`SparseLu`]'s own storage (not owned buffers),
+/// so a kernel writes the very arrays the solves already read with zero copy or extra allocation; the
+/// solve-side state (`u_perm`, the transpose adjacency, the eta file) stays on `SparseLu`. The caller
+/// hands the kernel these arrays **pre-cleared** (`piv_row`/`piv_col`/`l_cols`/`u_rows`/`diag` empty;
+/// `row_step`/`col_step` sized `m`, overwritten in full).
+///
+/// Byte-identity across kernels is byte-identity *here*: same pivot sequence + same elimination
+/// arithmetic + the #626 off-diagonal `u_rows`/`diag` split ⇒ bit-identical arrays (the
+/// [[factorize-byte-identity-contract|byte-identity contract]]).
+pub(super) struct FactorArrays<'a> {
+    /// Original basis row chosen as pivot at step `k`.
+    pub(super) piv_row: &'a mut Vec<usize>,
+    /// Original basis column chosen as pivot at step `k`.
+    pub(super) piv_col: &'a mut Vec<usize>,
+    /// `row_step[orig_row] = k` — the step at which `orig_row` was the pivot row.
+    pub(super) row_step: &'a mut Vec<usize>,
+    /// `col_step[orig_col] = k` — the step at which `orig_col` was the pivot col.
+    pub(super) col_step: &'a mut Vec<usize>,
+    /// L multipliers below the pivot at step `k` (step-indexed after the final remap).
+    pub(super) l_cols: &'a mut FlatRows,
+    /// U pivot row at step `k`, **off-diagonal only** (the pivot lives in `diag[k]`, #626).
+    pub(super) u_rows: &'a mut FlatRows,
+    /// Diagonal pivot value at step `k`.
+    pub(super) diag: &'a mut Vec<f64>,
+}
+
+/// The pluggable **from-scratch INVERT kernel** (ADR 0002 static seam, #1027 Phase 0): factor the `m`
+/// basis columns into `L`/`U` in elimination order, writing the [`FactorArrays`]. Everything around
+/// it — FTRAN/BTRAN, the Forrest–Tomlin update, the transpose adjacency, `u_perm` — stays on
+/// [`SparseLu`] and reads the arrays this produces, so a challenger kernel is a **drop-in factorize
+/// backend that never touches the solves**.
+///
+/// **Cold seam.** `invert` runs once per refactorize, never on the FTRAN/BTRAN hot path, so the
+/// backend is selected through a trait object at **zero hot-path cost** (the hot path never dispatches
+/// through it) — the [[0004-hot-path-zero-overhead|hot-path-zero-overhead]] bar holds by construction.
+/// The shipped default is [`MarkowitzInvert`]; the #1027 flat-CSC INVERT plugs in default-off,
+/// byte-identical by the [[factorize-byte-identity-contract|byte-identity contract]].
+pub(super) trait InvertKernel {
+    /// Factor `cols` (the `m` basis columns) into the pre-cleared `out`, using the Markowitz
+    /// `search_limit` (`None` = exact bucketed — the shipped carry). Returns `false` on a **singular**
+    /// basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the #322
+    /// exact-retry / repair. The kernel owns its working submatrix and scratch; it writes only `out`.
+    fn invert(
         &mut self,
+        m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
+        out: &mut FactorArrays<'_>,
+    ) -> bool;
+}
+
+/// The incumbent **bucketed-Markowitz** INVERT — the shipped carry (exact `search_limit = None` by
+/// default). A zero-sized marker: it owns no persistent state, allocating its working submatrix per
+/// call exactly as the pre-seam `factorize_with` did (byte-identical). The #1027 flat-CSC kernel is
+/// where the persistent row/column store + cache layout live (perf, Phase 1).
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct MarkowitzInvert;
+
+impl InvertKernel for MarkowitzInvert {
+    fn invert(
+        &mut self,
+        m: usize,
+        cols: &dyn BasisColumns,
+        search_limit: Option<usize>,
+        out: &mut FactorArrays<'_>,
     ) -> bool {
-        let m = self.m;
         debug_assert_eq!(cols.len(), m);
-        self.factorized = false;
-        self.ft_etas.clear();
-        // Reset the U-position → L-step gather (and its inverse) to identity: a fresh factor has
-        // U-step == L-step.
-        for (k, p) in self.u_perm.iter_mut().enumerate() {
-            *p = k;
-        }
-        for (k, p) in self.u_perm_inv.iter_mut().enumerate() {
-            *p = k;
-        }
-        self.piv_row.clear();
-        self.piv_col.clear();
-        self.l_cols.clear();
-        self.u_rows.clear();
-        self.diag.clear();
-        self.u_col_adj.borrow_mut().clear();
-        self.u_col_adj_valid.set(false);
-        self.u_cols.borrow_mut().clear();
-        self.u_cols_valid.set(false); // #663: rebuilt on demand by the first colscatter U-solve
-        self.l_col_adj.clear();
-        if m == 0 {
-            self.factorized = true;
-            return true;
-        }
+        debug_assert!(
+            out.piv_row.is_empty() && out.diag.is_empty(),
+            "invert wants pre-cleared output arrays"
+        );
 
         // The active submatrix, **authoritative**, as sparse rows: `rows[i]` holds the nonzeros
         // `(col, val)` of live row `i` in **live columns only**. As columns are pivoted out their
@@ -707,11 +741,11 @@ impl SparseLu {
             // Lazily recompute the (rare) columns whose max lost its last achiever, now that the
             // step's mutations are complete and `row_live` excludes the pivot row.
             stats.repair(&rows, &row_live);
-            self.piv_row.push(pr);
-            self.piv_col.push(pc);
-            self.row_step[pr] = step;
-            self.col_step[pc] = step;
-            self.diag.push(pval);
+            out.piv_row.push(pr);
+            out.piv_col.push(pc);
+            out.row_step[pr] = step;
+            out.col_step[pc] = step;
+            out.diag.push(pval);
             // Stash the U row + L col; remap original indices to elimination steps afterward.
             // **#626: the diagonal pivot `(pc, pval)` lives in `diag[k]` ONLY — it is EXCLUDED from the
             // stored `u_rows[k]`, which now holds strictly off-diagonal entries.** This makes the U-solve
@@ -720,8 +754,8 @@ impl SparseLu {
             // (Refactorize is the cold path; the small per-pivot filter alloc is immaterial.)
             let u_row_offdiag: Vec<(usize, f64)> =
                 u_row.iter().copied().filter(|&(j, _)| j != pc).collect();
-            self.u_rows.push_row(&u_row_offdiag);
-            self.l_cols.push_row(&l_col);
+            out.u_rows.push_row(&u_row_offdiag);
+            out.l_cols.push_row(&l_col);
             // Park the taken pivot-row buffer back in its (dead) slot so its allocation is
             // reclaimed wholesale when `rows` drops, instead of one free per elimination step.
             // `row_live[pr]` is false: nothing reads `rows[pr]` again.
@@ -730,12 +764,72 @@ impl SparseLu {
 
         // Remap stored original row/col indices to elimination steps for the solve loops.
         for k in 0..m {
-            for step in self.u_rows.row_idx_mut(k) {
-                *step = self.col_step[*step as usize] as u32;
+            for step in out.u_rows.row_idx_mut(k) {
+                *step = out.col_step[*step as usize] as u32;
             }
-            for step in self.l_cols.row_idx_mut(k) {
-                *step = self.row_step[*step as usize] as u32;
+            for step in out.l_cols.row_idx_mut(k) {
+                *step = out.row_step[*step as usize] as u32;
             }
+        }
+        true
+    }
+}
+
+impl SparseLu {
+    /// Factor the basis columns using the given Markowitz `search_limit` (`None` = exact). The body of
+    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **#322 exact-retry**:
+    /// the capped (cap8) search can pick a worse pivot order whose fill/cancellation drives entries to
+    /// numerical zero, producing a *false* singular on a basis that has full rank — exact Markowitz
+    /// factors the same basis fine (measured: 25fv47-cap8). So `refactorize` retries here with `None`
+    /// on a capped-mode singular before reporting the basis singular.
+    pub(super) fn factorize_with(
+        &mut self,
+        cols: &dyn BasisColumns,
+        search_limit: Option<usize>,
+    ) -> bool {
+        let m = self.m;
+        debug_assert_eq!(cols.len(), m);
+        self.factorized = false;
+        self.ft_etas.clear();
+        // Reset the U-position → L-step gather (and its inverse) to identity: a fresh factor has
+        // U-step == L-step.
+        for (k, p) in self.u_perm.iter_mut().enumerate() {
+            *p = k;
+        }
+        for (k, p) in self.u_perm_inv.iter_mut().enumerate() {
+            *p = k;
+        }
+        self.piv_row.clear();
+        self.piv_col.clear();
+        self.l_cols.clear();
+        self.u_rows.clear();
+        self.diag.clear();
+        self.u_col_adj.borrow_mut().clear();
+        self.u_col_adj_valid.set(false);
+        self.u_cols.borrow_mut().clear();
+        self.u_cols_valid.set(false); // #663: rebuilt on demand by the first colscatter U-solve
+        self.l_col_adj.clear();
+        if m == 0 {
+            self.factorized = true;
+            return true;
+        }
+        // #1027 Phase 0: run the from-scratch INVERT through the pluggable `InvertKernel` seam. The
+        // kernel fills the pre-cleared factor arrays (the `FactorArrays` view over our own storage);
+        // the solves, the Forrest–Tomlin update, and the transpose adjacency below all stay here
+        // and read what it produces. The shipped default is `MarkowitzInvert`; a challenger backend
+        // (#1027 Phase 1 flat-CSC) plugs in default-off, byte-identical by the byte-identity contract.
+        // The factor arrays were cleared in the preamble above; the kernel fills them.
+        let mut out = FactorArrays {
+            piv_row: &mut self.piv_row,
+            piv_col: &mut self.piv_col,
+            row_step: &mut self.row_step,
+            col_step: &mut self.col_step,
+            l_cols: &mut self.l_cols,
+            u_rows: &mut self.u_rows,
+            diag: &mut self.diag,
+        };
+        if !self.kernel.invert(m, cols, search_limit, &mut out) {
+            return false; // singular basis (the #322 exact-retry lives in `refactorize`)
         }
         // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
         // structure derived from the now-step-indexed row views; the numeric values stay in the row
