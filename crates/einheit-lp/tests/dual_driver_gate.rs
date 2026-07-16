@@ -1278,7 +1278,7 @@ const GREENBEA_OPTIMUM: f64 = -72_555_248.129_846;
 /// ~8130 presolve-on) — so when the shrink-half activates, use the target measured **in this gate's
 /// presolve-off config**, not the presolve-on number, or the bar won't line up. The #267 milestone
 /// fix brings this down; the activated threshold is math's measured presolve-off target
-/// (see the `TODO(#267)` in the gate body).
+/// (see the `TODO(#1047)` in the gate body).
 const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
 
 /// **#267 acceptance gate — greenbea correctness floor (live) + handoff-cleanup shrink (staged).**
@@ -1287,9 +1287,9 @@ const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
 /// and is the primary deliverable**: #267's shrink is deferred to a milestone rework, but the floor
 /// independently guards the invariant the naive #267 patch violated (it shrank the cleanup onto a
 /// *wrong* optimum — math caught it). The cleanup-shrink assertion (`phases.primal2.iters` materially
-/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO(#267)` until the
+/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO(#1047)` until the
 /// milestone fix publishes the target. Activating it is a one-line edit: replace the
-/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO(#267)`.
+/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO(#1047)`.
 ///
 /// `#[ignore]`d for speed (greenbea is a large Netlib LP); run with `--run-ignored`.
 #[test]
@@ -1323,7 +1323,7 @@ fn gate267_greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
         "greenbea dual must run a non-empty primal-cleanup phase (primal2.iters > 0) — got 0, the \
          #267 gate's cleanup phase is not being exercised (telemetry wiring changed?)",
     );
-    // TODO(#267): once math lands the handoff-cleanup shrink and publishes the before/after, replace
+    // TODO(#1047): once math lands the handoff-cleanup shrink and publishes the before/after, replace
     // this baseline-anchored placeholder with the MEASURED target, e.g.
     //   assert!(dual.phases.primal2.iters < <MEASURED_267_TARGET>, ...);
     // Until then, assert only that the cleanup did not REGRESS past the pre-#267 baseline — a
