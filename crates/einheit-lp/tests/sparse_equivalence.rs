@@ -696,19 +696,6 @@ fn diagonal_basis_unit_rhs_keeps_support_exact() {
 ///      fallback. This is the property #164 must deliver: today the FT chain forces the dense
 ///      fallback (`sparse_lu.rs` `ft_etas` guard), so the sparse path engaging at all is the win.
 ///
-/// **STAGED `#[ignore]`d** until #164 lands the two things it needs:
-///   * FT-aware reachability so `ftran_sparse`/`btran_sparse` no longer fall back to dense while
-///     `ft_etas` is non-empty (the behavior under test); and
-///   * an **observable** for which path a solve took — a sparse-vs-dense-fallback counter on
-///     `SparseLu` (asked of perf; shape TBD, e.g. `sparse_ftran_count()` / a `PathStats` snapshot).
-///     The activation half is unbuildable without it: no current API distinguishes the two paths
-///     (both produce the same support), so a today-only version would be a tautology.
-///
-/// The body below is the **equivalence half**, written against current API so the gate is real, not
-/// hollow: it drives the FT chain and cross-checks the sparse solves against the from-scratch oracle
-/// — which TODAY passes via the dense fallback, and POST-#164 passes via the sparse FT path. When
-/// perf's path observable lands, wire the activation assertion at the marked TODO and drop `#[ignore]`.
-///
 /// **ACTIVE since #164**: the sparse solves are FT-aware (incremental `u_col_adj` patch,
 /// `u_perm`/`u_perm_inv` frame moves, in-dense-order eta application) and `SparseLu` exposes the
 /// `sparse_ftran_count` / `sparse_btran_count` path observables — both halves below are armed.

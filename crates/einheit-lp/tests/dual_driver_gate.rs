@@ -1277,7 +1277,8 @@ const GREENBEA_OPTIMUM: f64 = -72_555_248.129_846;
 /// **presolve ON** the same solve runs **~8159** cleanup pivots (math's #267 measurement reports
 /// ~8130 presolve-on) — so when the shrink-half activates, use the target measured **in this gate's
 /// presolve-off config**, not the presolve-on number, or the bar won't line up. The #267 milestone
-/// fix brings this down; the activated threshold is math's measured presolve-off target (see TODO).
+/// fix brings this down; the activated threshold is math's measured presolve-off target
+/// (see the `TODO(#267)` in the gate body).
 const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
 
 /// **#267 acceptance gate — greenbea correctness floor (live) + handoff-cleanup shrink (staged).**
@@ -1286,9 +1287,9 @@ const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
 /// and is the primary deliverable**: #267's shrink is deferred to a milestone rework, but the floor
 /// independently guards the invariant the naive #267 patch violated (it shrank the cleanup onto a
 /// *wrong* optimum — math caught it). The cleanup-shrink assertion (`phases.primal2.iters` materially
-/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO` until the
+/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO(#267)` until the
 /// milestone fix publishes the target. Activating it is a one-line edit: replace the
-/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO`.
+/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO(#267)`.
 ///
 /// `#[ignore]`d for speed (greenbea is a large Netlib LP); run with `--run-ignored`.
 #[test]
