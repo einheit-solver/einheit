@@ -11,13 +11,13 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::brancher::{Brancher, MostFractional};
+use crate::brancher::{BranchDir, Brancher, MostFractional};
 use crate::dive;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
 use crate::reporter::{Reporter, SearchEvent, Silent};
-use crate::tree::{NodeId, Tree};
+use crate::tree::{BranchStep, NodeId, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
@@ -284,7 +284,23 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
 
             match sol.status {
                 Status::Optimal => {
-                    let depth = self.tree.node(id).depth;
+                    let (depth, ncol, nstep, nbound) = {
+                        let n = self.tree.node(id);
+                        (n.depth, n.col, n.step, n.bound_key)
+                    };
+                    // Pseudocost learning signal (#1001): credit the realized LP-bound rise of
+                    // this branch to its column/side. A no-op (inlined away) for stateless
+                    // branchers like the most-fractional carry.
+                    self.brancher.observe(
+                        ncol as usize,
+                        if nstep.up {
+                            BranchDir::Up
+                        } else {
+                            BranchDir::Down
+                        },
+                        f64::from(nstep.frac_dist),
+                        (self.key(sol.objective) - nbound).max(0.0),
+                    );
                     if let Some(stop) = self.process_solved(Some(id), depth, &sol) {
                         return stop;
                     }
@@ -355,27 +371,36 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         // Plunge toward the rounding side of the fractional value (warm-start locality).
         let down_first = val - fl < 0.5;
 
-        let mut mk = |lo: f64, hi: f64, plunged: bool| {
+        // The branch signals for pseudocost learning (#1001): rounding distance each side moves.
+        let down_step = BranchStep {
+            up: false,
+            frac_dist: (val - fl) as f32,
+        };
+        let up_step = BranchStep {
+            up: true,
+            frac_dist: (ce - val) as f32,
+        };
+        let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
             let basis: Box<[BasisStatus]> = sol.var_status.clone().into_boxed_slice();
             if plunged {
                 let nid = self
                     .tree
-                    .store(id, col32, lo, hi, bound_key, depth + 1, basis);
+                    .store(id, col32, lo, hi, step, bound_key, depth + 1, basis);
                 self.plunge = Some(nid);
             } else {
                 self.tree
-                    .push(id, col32, lo, hi, bound_key, depth + 1, basis);
+                    .push(id, col32, lo, hi, step, bound_key, depth + 1, basis);
             }
         };
         match (down_ok, up_ok) {
             (true, true) => {
                 // Sibling first so the plunge target is stored (and dived into) second… order is
                 // irrelevant to correctness; ids stay allocation-ordered for determinism.
-                mk(eff_lo, fl, down_first);
-                mk(ce, eff_hi, !down_first);
+                mk(eff_lo, fl, down_step, down_first);
+                mk(ce, eff_hi, up_step, !down_first);
             }
-            (true, false) => mk(eff_lo, fl, true),
-            (false, true) => mk(ce, eff_hi, true),
+            (true, false) => mk(eff_lo, fl, down_step, true),
+            (false, true) => mk(ce, eff_hi, up_step, true),
             // Both halves empty: no integer value exists in the domain — integer-infeasible node.
             (false, false) => {}
         }

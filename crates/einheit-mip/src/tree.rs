@@ -18,6 +18,17 @@ pub type NodeId = u32;
 /// Sentinel parent for the two root children (their trail is just their own delta).
 const NO_PARENT: NodeId = NodeId::MAX;
 
+/// What the branch imposed on this child — the brancher's pseudocost learning signal (#1001):
+/// which side it took and the rounding distance it moved (down: `f⁻`, up: `1−f⁻` of the parent's
+/// fractional value). Inert to the search itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BranchStep {
+    /// `true` = the ceiling child.
+    pub up: bool,
+    /// Rounding distance in `[0, 1]` (f32 — a learning signal, not an arithmetic input).
+    pub frac_dist: f32,
+}
+
 /// One open subproblem: a single bound-delta from `parent`, plus what the racer needs to pick it
 /// up cold — the inherited dual bound (in **minimization key space**, see [`crate::driver`]), the
 /// depth, and the parent's optimal basis to warm-start from.
@@ -28,6 +39,8 @@ pub struct Node {
     pub col: u32,
     pub lo: f64,
     pub hi: f64,
+    /// The branch signal for pseudocost learning (#1001).
+    pub step: BranchStep,
     /// Parent's LP objective in key space — a valid lower bound on everything below this node.
     pub bound_key: f64,
     pub depth: u32,
@@ -90,6 +103,7 @@ impl Tree {
         col: u32,
         lo: f64,
         hi: f64,
+        step: BranchStep,
         bound_key: f64,
         depth: u32,
         basis: Box<[BasisStatus]>,
@@ -100,6 +114,7 @@ impl Tree {
             col,
             lo,
             hi,
+            step,
             bound_key,
             depth,
             basis,
@@ -115,11 +130,12 @@ impl Tree {
         col: u32,
         lo: f64,
         hi: f64,
+        step: BranchStep,
         bound_key: f64,
         depth: u32,
         basis: Box<[BasisStatus]>,
     ) -> NodeId {
-        let id = self.store(parent, col, lo, hi, bound_key, depth, basis);
+        let id = self.store(parent, col, lo, hi, step, bound_key, depth, basis);
         self.open.push(OpenEntry { bound_key, id });
         id
     }
@@ -212,9 +228,36 @@ mod tests {
     #[test]
     fn best_bound_pops_smallest_then_oldest() {
         let mut t = Tree::new();
-        let a = t.push(None, 0, 0.0, 1.0, 5.0, 1, leaf_basis());
-        let b = t.push(None, 1, 0.0, 1.0, 3.0, 1, leaf_basis());
-        let c = t.push(None, 2, 0.0, 1.0, 3.0, 1, leaf_basis());
+        let a = t.push(
+            None,
+            0,
+            0.0,
+            1.0,
+            BranchStep::default(),
+            5.0,
+            1,
+            leaf_basis(),
+        );
+        let b = t.push(
+            None,
+            1,
+            0.0,
+            1.0,
+            BranchStep::default(),
+            3.0,
+            1,
+            leaf_basis(),
+        );
+        let c = t.push(
+            None,
+            2,
+            0.0,
+            1.0,
+            BranchStep::default(),
+            3.0,
+            1,
+            leaf_basis(),
+        );
         assert_eq!(t.pop_best(), Some(b), "smallest bound first");
         assert_eq!(t.pop_best(), Some(c), "tie broken by oldest id");
         assert_eq!(t.pop_best(), Some(a));
@@ -226,9 +269,36 @@ mod tests {
         let mut t = Tree::new();
         // Branch col 7 twice down a path: the trail must list the shallower delta first so the
         // deeper (tighter) one wins under reoptimize's in-order replay.
-        let top = t.push(None, 7, 0.0, 3.0, 1.0, 1, leaf_basis());
-        let mid = t.push(Some(top), 2, 1.0, 1.0, 1.5, 2, leaf_basis());
-        let leaf = t.push(Some(mid), 7, 0.0, 1.0, 2.0, 3, leaf_basis());
+        let top = t.push(
+            None,
+            7,
+            0.0,
+            3.0,
+            BranchStep::default(),
+            1.0,
+            1,
+            leaf_basis(),
+        );
+        let mid = t.push(
+            Some(top),
+            2,
+            1.0,
+            1.0,
+            BranchStep::default(),
+            1.5,
+            2,
+            leaf_basis(),
+        );
+        let leaf = t.push(
+            Some(mid),
+            7,
+            0.0,
+            1.0,
+            BranchStep::default(),
+            2.0,
+            3,
+            leaf_basis(),
+        );
         assert_eq!(
             t.trail(leaf),
             vec![(7, 0.0, 3.0), (2, 1.0, 1.0), (7, 0.0, 1.0)]

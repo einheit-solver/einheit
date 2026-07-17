@@ -18,8 +18,8 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] [--presolve on|off|default]
-//! [--output silent|familiar|fancy]`.
+//! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] [--stats]
+//! [--solution] [--presolve on|off|default] [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -32,6 +32,10 @@
 //!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
+//! - `--brancher most-fractional|pseudocost` (#1001): the branching rule. Default
+//!   `most-fractional` (the carry — lever-promotion protocol); `pseudocost` learns per-column
+//!   per-side LP-bound degradations from every solved child and ranks candidates by the
+//!   product rule (average-pseudocost init, no strong-branching warmup in v1).
 //! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -49,7 +53,8 @@
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926).
 
 use einheit_mip::{
-    Familiar, Fancy, MipOptions, MostFractional, Reporter, solve_mip, solve_mip_reported,
+    Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reporter, solve_mip_reported,
+    solve_mip_with,
 };
 use std::process::ExitCode;
 
@@ -77,6 +82,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut opts = MipOptions::default();
     let mut stats = false;
     let mut solution = false;
+    let mut pseudocost = false;
     let mut output = Output::Silent;
 
     let mut it = args.iter();
@@ -107,6 +113,20 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            "--brancher" => {
+                let v = it
+                    .next()
+                    .ok_or("--brancher needs a value (most-fractional|pseudocost)")?;
+                pseudocost = match v.as_str() {
+                    "most-fractional" => false,
+                    "pseudocost" => true,
+                    _ => {
+                        return Err(format!(
+                            "bad --brancher {v:?} (expected most-fractional|pseudocost)"
+                        ));
+                    }
+                };
+            }
             "--output" => {
                 let v = it
                     .next()
@@ -144,8 +164,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let path = path.ok_or(
         "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
-         [--mip-gap FRAC] [--heur-fp] [--dive] [--stats] [--solution] \
-         [--presolve on|off|default] [--output silent|familiar|fancy]",
+         [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] \
+         [--stats] [--solution] [--presolve on|off|default] \
+         [--output silent|familiar|fancy]",
     )?;
 
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -155,23 +176,37 @@ fn run(args: &[String]) -> Result<(), String> {
         einheit_lp::mps::parse_mps(&text).map_err(|e| e.to_string())?
     };
 
-    // Mode dispatch (#1011): each arm monomorphizes its own solve — `silent` IS the plain
-    // `solve_mip` path (zero reporting cycles), the other two ride `solve_mip_reported` and get
-    // their `on_done` called here (the driver never owns the reporter's end-of-life).
-    let sol = match output {
-        Output::Silent => solve_mip(&lp, &opts),
-        Output::Familiar => {
-            let mut rep = Familiar::new(&lp, path);
-            let sol = solve_mip_reported(&lp, &opts, MostFractional, &mut rep);
-            rep.on_done(&sol);
-            sol
+    // Dispatch (#1001 × #1011): brancher AND reporter are both monomorphized in — six paths
+    // through one helper. `silent` stays the zero-reporting path (`solve_mip_with`); the other
+    // two ride `solve_mip_reported` and get their `on_done` here (the driver never owns the
+    // reporter's end-of-life).
+    fn dispatch<Br: einheit_mip::Brancher>(
+        lp: &einheit_lp::Lp,
+        opts: &MipOptions,
+        brancher: Br,
+        output: Output,
+        path: &str,
+    ) -> einheit_mip::MipSolution {
+        match output {
+            Output::Silent => solve_mip_with(lp, opts, brancher),
+            Output::Familiar => {
+                let mut rep = Familiar::new(lp, path);
+                let sol = solve_mip_reported(lp, opts, brancher, &mut rep);
+                rep.on_done(&sol);
+                sol
+            }
+            Output::Fancy => {
+                let mut rep = Fancy::new();
+                let sol = solve_mip_reported(lp, opts, brancher, &mut rep);
+                rep.on_done(&sol);
+                sol
+            }
         }
-        Output::Fancy => {
-            let mut rep = Fancy::new();
-            let sol = solve_mip_reported(&lp, &opts, MostFractional, &mut rep);
-            rep.on_done(&sol);
-            sol
-        }
+    }
+    let sol = if pseudocost {
+        dispatch(&lp, &opts, Pseudocost::default(), output, path)
+    } else {
+        dispatch(&lp, &opts, MostFractional, output, path)
     };
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).

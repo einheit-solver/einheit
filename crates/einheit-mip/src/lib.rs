@@ -26,7 +26,7 @@ pub mod prune;
 pub mod reporter;
 pub mod tree;
 
-pub use brancher::{Brancher, MostFractional};
+pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
 pub use driver::{solve_mip, solve_mip_reported, solve_mip_with};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, SearchEvent, Silent};
