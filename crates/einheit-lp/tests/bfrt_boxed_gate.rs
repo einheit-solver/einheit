@@ -135,6 +135,30 @@ fn dual_solve(lp: &Lp, on: bool) -> Solution {
     )
 }
 
+/// Solve `lp` with the **dual** driver, presolve off, **BFRT off**, and the **#359 largeAlpha**
+/// pivot-quality band armed (`pivot_growth = Some(tau)`). BFRT-off is required — `pivot_growth` is
+/// disabled under BFRT — so this is the *only* configuration that routes CHUZC through
+/// `dual_choose_entering_large_alpha`. `dual_ratio_test` calls that function every CHUZC while the
+/// band is armed (whether it returns a pick or defers), so this config guarantees its converted
+/// #1023 `iget` sites execute — the coverage no BFRT/standard test provides.
+fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
+    solve(
+        lp,
+        &Options {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            dual: DualConfig {
+                ratio: DualRatioConfig {
+                    bound_flip: false,
+                    pivot_growth: Some(tau),
+                },
+                ..DualConfig::default()
+            },
+            ..Options::default()
+        },
+    )
+}
+
 // =================================================================================================
 // Fixtures.
 // =================================================================================================
@@ -267,6 +291,51 @@ fn bfrt_boxed_flip_reaches_same_optimum() {
         "BFRT-on optimum vs primal oracle (cross-check)",
     );
     assert_feasible_and_consistent(&lp, &on);
+}
+
+// =================================================================================================
+// #359/#1023 — the largeAlpha pivot-quality path (BFRT-off + pivot_growth) reaches the same optimum
+// AND covers its converted `iget` sites (the coverage fixture the ratio-test iget batch requires).
+// =================================================================================================
+
+/// **#359/#1023.** With BFRT off and `pivot_growth` armed, CHUZC routes through
+/// `dual_choose_entering_large_alpha` (the Harris band + stable-pivot floor). This is the **only**
+/// configuration that executes that function's #1023 converted unchecked indices — so it is the
+/// coverage fixture the ratio-test iget batch's Miri set requires (qa gate). The band is a
+/// pivot-quality *relaxation* — it never changes the optimum — so the value must match both the exact
+/// standard test (BFRT off, `pivot_growth` off) and the primal oracle.
+#[test]
+fn large_alpha_pivot_growth_reaches_same_optimum() {
+    let (lp, opt) = boxed_flip_min();
+
+    let large_alpha = dual_solve_large_alpha(&lp, 1e-7);
+    let standard = dual_solve(&lp, false); // BFRT off + pivot_growth off — the exact smallest-ratio test
+    let primal = solve(&lp, &Options::default());
+
+    assert_eq!(
+        large_alpha.status,
+        Status::Optimal,
+        "largeAlpha (pivot_growth) path must reach Optimal",
+    );
+    assert_close(
+        large_alpha.objective,
+        opt,
+        OPT_TOL,
+        "largeAlpha optimum vs known",
+    );
+    assert_close(
+        large_alpha.objective,
+        standard.objective,
+        OPT_TOL,
+        "largeAlpha is a pivot-quality relaxation — same optimum as the exact standard test",
+    );
+    assert_close(
+        large_alpha.objective,
+        primal.objective,
+        OPT_TOL,
+        "largeAlpha optimum vs primal oracle (cross-check)",
+    );
+    assert_feasible_and_consistent(&lp, &large_alpha);
 }
 
 // =================================================================================================

@@ -3,8 +3,14 @@
 //! step, plus the boxed-flip helpers the BFRT drives. Additional `impl Solver` methods, moved
 //! verbatim; the dual driver in [`super::dual`] calls the ratio tests through `pub(super)`.
 //! See [[ratio-test]], [[dual-bfrt]].
+//!
+//! #1023: the per-CHUZC hot loops here index `alpha`/`d`/`status`/`x`/`lo`/`hi` through the
+//! debug-checked [`IndexUnchecked`] accessors — every index is in range by construction (a nonbasic
+//! variable id `< ntot`, a basis row `< m`, a pivot-row support entry, a breakpoint slot `< len`),
+//! so the release build drops the per-element bounds check while debug/CI keeps the `debug_assert`.
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
 
 impl<
     'a,
@@ -71,7 +77,7 @@ impl<
             && !bland
             && let Some(q) = self.dual_choose_entering_large_alpha(s, alpha, d, tau)
         {
-            let signed = delta_p / -alpha[q];
+            let signed = delta_p / -alpha.iget(q);
             let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
             return Some((q, dir, signed.abs()));
         }
@@ -95,7 +101,16 @@ impl<
         if sparse_alpha {
             for &j in &self.alpha_touched {
                 let j = j as usize;
-                dual_consider_entering(&self.status, d, feas, s, bland, j, alpha[j], &mut best);
+                dual_consider_entering(
+                    &self.status,
+                    d,
+                    feas,
+                    s,
+                    bland,
+                    j,
+                    alpha.iget(j),
+                    &mut best,
+                );
             }
         } else {
             // Dense pivot row (or fat scatter support): sweep all ntot.
@@ -108,7 +123,7 @@ impl<
         // Primal step: x_p must move by delta_p, and x_B[p] changes by −dir·α_pq·t under a step of
         // length t in direction dir of the entering variable. So dir·t = delta_p / (−α_pq); split
         // into a non-negative length and a sign.
-        let signed = delta_p / -alpha[q];
+        let signed = delta_p / -alpha.iget(q);
         let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
         let t = signed.abs();
         Some((q, dir, t))
@@ -143,7 +158,7 @@ impl<
         let mut t_min = f64::INFINITY;
         let mut max_alpha = 0.0_f64;
         let mut push = |j: usize, a: f64| {
-            let VarStatus::Nonbasic(at) = self.status[j] else {
+            let VarStatus::Nonbasic(at) = self.status.iget(j) else {
                 return;
             };
             if a.abs() <= feas {
@@ -158,7 +173,7 @@ impl<
             if !eligible {
                 return;
             }
-            let ratio = (d[j] / sa).abs().max(0.0);
+            let ratio = (d.iget(j) / sa).abs().max(0.0);
             let pivot = a.abs();
             t_min = t_min.min(ratio);
             max_alpha = max_alpha.max(pivot);
@@ -167,7 +182,7 @@ impl<
         let sparse_alpha = !self.alpha_dense && self.alpha_touched.len() * 4 <= self.ntot;
         if sparse_alpha {
             for &j in &self.alpha_touched {
-                push(j as usize, alpha[j as usize]);
+                push(j as usize, alpha.iget(j as usize));
             }
         } else {
             for (j, &a) in alpha.iter().enumerate() {
@@ -253,7 +268,7 @@ impl<
         let total_delta = delta_p.abs();
         let mut breakpoints: Vec<(usize, f64, f64)> = Vec::new(); // (j, ratio, |α_pj|)
         let mut collect = |j: usize, a: f64| {
-            let VarStatus::Nonbasic(at) = self.status[j] else {
+            let VarStatus::Nonbasic(at) = self.status.iget(j) else {
                 return;
             };
             if a.abs() <= feas {
@@ -268,14 +283,14 @@ impl<
             if !eligible {
                 return;
             }
-            let ratio = (d[j] / sa).abs().max(0.0);
+            let ratio = (d.iget(j) / sa).abs().max(0.0);
             breakpoints.push((j, ratio, a.abs()));
         };
         let sparse_alpha = !self.alpha_dense && self.alpha_touched.len() * 4 <= self.ntot;
         if sparse_alpha {
             for &j in &self.alpha_touched {
                 let j = j as usize;
-                collect(j, alpha[j]);
+                collect(j, alpha.iget(j));
             }
         } else {
             for (j, &a) in alpha.iter().enumerate() {
@@ -299,7 +314,7 @@ impl<
         while idx < breakpoints.len() {
             // The stopping group: all breakpoints whose ratio ties this one (relative band). The
             // entering variable, if the walk stops in this group, is its largest-|α| member.
-            let group_ratio = breakpoints[idx].1;
+            let group_ratio = breakpoints.iget(idx).1;
             let band = feas * (1.0 + group_ratio);
             let group_end = breakpoints[idx..]
                 .iter()
@@ -336,7 +351,7 @@ impl<
             for &(j, _, _) in &breakpoints[idx..group_end] {
                 if let Some(new_at) = self.boxed_flip_side(j) {
                     flips.push((j, new_at));
-                    absorbed += alpha[j].abs() * self.box_width(j);
+                    absorbed += alpha.iget(j).abs() * self.box_width(j);
                 }
             }
             idx = group_end;
@@ -394,10 +409,13 @@ impl<
     /// nonbasic at its lower bound flips to upper and vice versa; the flip changes its primal value by
     /// `±(hi − lo)` while it stays nonbasic.
     fn boxed_flip_side(&self, k: usize) -> Option<NonbasicAt> {
-        if !(self.lo[k].is_finite() && self.hi[k].is_finite() && self.lo[k] < self.hi[k]) {
+        if !(self.lo.iget(k).is_finite()
+            && self.hi.iget(k).is_finite()
+            && self.lo.iget(k) < self.hi.iget(k))
+        {
             return None; // not boxed — cannot flip
         }
-        match self.status[k] {
+        match self.status.iget(k) {
             VarStatus::Nonbasic(NonbasicAt::Lower) => Some(NonbasicAt::Upper),
             VarStatus::Nonbasic(NonbasicAt::Upper) => Some(NonbasicAt::Lower),
             _ => None, // a free `Zero` seat or a basic var never flips in BFRT
@@ -407,8 +425,8 @@ impl<
     /// **#140.** The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
     /// a single bound flip of `k` injects into the leaving row is `α_pk · width`.
     fn box_width(&self, k: usize) -> f64 {
-        if self.lo[k].is_finite() && self.hi[k].is_finite() {
-            (self.hi[k] - self.lo[k]).max(0.0)
+        if self.lo.iget(k).is_finite() && self.hi.iget(k).is_finite() {
+            (self.hi.iget(k) - self.lo.iget(k)).max(0.0)
         } else {
             0.0
         }
@@ -436,12 +454,12 @@ impl<
             if !new_val.is_finite() {
                 return false; // guard: never flip onto an infinite bound
             }
-            let dx = new_val - self.x[j];
+            let dx = new_val - self.x.iget(j);
             if dx == 0.0 {
                 continue; // already on that side (degenerate) — nothing to inject
             }
-            for &(row, val) in &self.cols[j] {
-                rhs[row] += val * dx;
+            for &(row, val) in self.cols.iref(j) {
+                *rhs.iget_mut(row) += val * dx;
             }
             deltas.push((j, new_at, new_val));
         }
@@ -453,12 +471,12 @@ impl<
         self.orchestrator
             .ftran(&self.basis_fact, &rhs, &mut col_bfrt);
         for (i, &c) in col_bfrt.iter().enumerate() {
-            self.x[self.basis[i]] -= c;
+            *self.x.iget_mut(self.basis.iget(i)) -= c;
         }
         // Commit the nonbasic flips (value + side) now that x_B reflects them.
         for &(j, new_at, new_val) in &deltas {
-            self.status[j] = VarStatus::Nonbasic(new_at);
-            self.x[j] = new_val;
+            self.status.iset(j, VarStatus::Nonbasic(new_at));
+            self.x.iset(j, new_val);
         }
         true
     }
