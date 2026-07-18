@@ -6,7 +6,7 @@
 //! primal oracle and the known optimum, so the loop PR is green on its own. It exercises every status
 //! branch the spine owns (Optimal off the slack basis, boxed variables, and the dual-unbounded ⇒
 //! primal-infeasible path), with a dual-feasible start (the spine assumes one; dual phase 1 is a
-//! later sub-issue). See `wiki/architecture/einheit-lp/dual-driver-design.md`.
+//! later sub-issue). See `wiki/architecture/einheit-lp/dual-simplex/dual-driver-design.md`.
 
 mod common;
 
@@ -199,7 +199,7 @@ fn dual_detects_primal_infeasible_via_an_unbounded_dual_step() {
 // greenbea) became a FALSE Infeasible. The fix never declares from the inner pivot signal alone: it
 // refactorizes and retries on exact data, then gates on a VERIFIED Farkas ray (`farkas_ray_is_valid`,
 // our analog of HiGHS `proofOfPrimalInfeasibility`) — a bogus ray taboos the row and the solve
-// continues. See `wiki/architecture/einheit-lp/dual-infeasibility-declaration.md`.
+// continues. See `wiki/architecture/einheit-lp/dual-simplex/dual-infeasibility-declaration.md`.
 //
 // COVERAGE BOUNDARY (honest, per the session's #1 process lesson). The PROVEN end-to-end repro is
 // `greenbea --driver dual --edge-weight steepest` declaring Infeasible@8311 on a bogus ray — but

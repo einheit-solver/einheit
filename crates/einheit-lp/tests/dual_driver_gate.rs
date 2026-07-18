@@ -1,7 +1,7 @@
 //! **The dual-driver correctness gate.**
 //!
 //! Implements the observable correctness-gate spec
-//! (`wiki/architecture/einheit-lp/dual-driver-validation-gate.md`, #136) for the dual simplex
+//! (`wiki/architecture/einheit-lp/dual-simplex/dual-driver-validation-gate.md`, #136) for the dual simplex
 //! driver (#131), staged **ahead** of math's phase-2 — the way the FT validation gate
 //! (`tests/sparse_equivalence.rs`) was ready before the FT merge and the EXPAND gate
 //! (`tests/expand_ratio_test_gate.rs`) before EXPAND. Every assertion is **observable** (solve
