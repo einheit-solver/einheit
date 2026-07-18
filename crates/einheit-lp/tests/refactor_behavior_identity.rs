@@ -564,15 +564,27 @@ fn ship08l_behavior_identical() {
 // ============================================================================================
 // Known-optimum anchor — the golden objective is pinned to the BIT above, but the golden itself
 // must agree with the instance's *published* optimum, else the gate would happily freeze a wrong
-// answer. This ties the small-fixture goldens to Hager's high-precision reference so a future
-// re-capture can't silently bless a drifted optimum. (REQ-CORRECT-01.)
+// answer. This ties the goldens to high-precision reference optima so a future re-capture can't
+// silently bless a drifted optimum. (REQ-CORRECT-01.)
+//
+// Two tolerance regimes, by objective magnitude:
+//   * CI tier (afiro/adlittle, |obj| ≲ 2e5) — an ABSOLUTE `OPT_TOL` (1e-6) against the Netlib
+//     README optima; simple and ample at this scale.
+//   * Hard tier + czprob (|obj| up to ~7e7) — a RELATIVE tolerance. An absolute 1e-6 is
+//     meaningless against greenbea at −72.5M: the Netlib README optimum there is only ~10 sig
+//     figs (|Δ| ≈ 1.5e-4 absolute against the true value), so a naive absolute anchor would
+//     false-alarm. These anchor to Hager-grade high-precision references within
+//     `REL_TOL·|published|`. The published literals differ from the frozen obj_bits by 1–2 ULP
+//     (our carry's vertex vs the true optimum) — measured worst-case relative drift is ~1.3e-14
+//     (25fv47) — so `REL_TOL = 1e-9` clears legitimate drift by ~10⁴× yet still fails any
+//     genuinely wrong optimum (which differs well beyond the 9th significant figure).
 // ============================================================================================
 
 #[test]
 fn goldens_match_published_optima() {
-    // afiro −464.7531428571, adlittle 225494.96316238036 — published Netlib optima. The golden
-    // obj_bits must round-trip to within OPT_TOL of these (they are the same solve, so equality
-    // is to the bit, but we assert through the published value to anchor the *meaning*).
+    // CI tier — absolute anchor against the published Netlib README optima. The golden obj_bits
+    // round-trips to within OPT_TOL of these (same solve, so agreement is really to the bit, but
+    // we assert through the published value to anchor the *meaning*).
     for (name, published) in [
         ("afiro.mps", -464.7531428571),
         ("adlittle.mps", 225_494.963_162_380_36),
@@ -583,6 +595,28 @@ fn goldens_match_published_optima() {
             diff <= OPT_TOL,
             "{name}: golden objective {obj} disagrees with the published optimum {published} \
              (|Δ| = {diff:e} > {OPT_TOL:e}) — the frozen fingerprint encodes a WRONG answer",
+        );
+    }
+
+    // Hard tier + czprob — relative anchor to high-precision (Hager-grade) reference optima, since
+    // the absolute OPT_TOL is too tight against these large-magnitude objectives. A hand-edited
+    // wrong obj_bits diverges from these independent literals far beyond REL_TOL and fails.
+    const REL_TOL: f64 = 1e-9;
+    for (name, published) in [
+        ("25fv47.mps", 5_501.845_888_286_836),
+        ("80bau3b.mps", 987_224.192_409_090_8),
+        ("degen3.mps", -987.294_000_000_000_3),
+        ("greenbea.mps", -72_555_248.129_846_02),
+        ("czprob.mps", 2_185_196.698_856_577_3),
+    ] {
+        let obj = f64::from_bits(golden(name).obj_bits);
+        let diff = (obj - published).abs();
+        let bound = REL_TOL * published.abs();
+        assert!(
+            diff <= bound,
+            "{name}: golden objective {obj} disagrees with the published optimum {published} \
+             (|Δ| = {diff:e} > REL_TOL·|opt| = {bound:e}) — the frozen fingerprint encodes a \
+             WRONG answer",
         );
     }
 }
