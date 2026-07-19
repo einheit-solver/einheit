@@ -79,6 +79,28 @@ rust-testing:
 refactor-gate:
     cargo nextest run -p einheit-lp --run-ignored all -E 'test(behavior_identical) | test(goldens_match_published)'
 
+# The SAME gate in CERT mode — what you run to SIGN a branch, not merely to check it. Two gaps in
+# `refactor-gate` make it unsafe as a cert, both found the hard way on the #1027 flat-CSC cert:
+#
+#   1. A cache-only instance it cannot find is SKIPPED and the run still reports PASS — a vacuous
+#      green wearing the same colour as a real one (cert 279 skipped 5 of 12 that way).
+#      `EINHEIT_GATE_REQUIRE_INSTANCES=1` makes each skip a hard failure, so "the cache wasn't
+#      there" fails instead of passing. The gate also now finds the MAIN checkout's cache from
+#      inside a worktree by itself — no symlink needed; `EINHEIT_BENCH_CACHE=/abs/instances/dir`
+#      overrides the discovery.
+#   2. Behavior-identity says nothing about the CI gates. Cert 279 green-lit a branch that was
+#      failing `rust-linting` (a clippy `-D warnings` error) and would have reddened main. So this
+#      recipe runs fmt + clippy TOO: a green here attests behavior-identical AND CI-clean.
+#
+# Still your job, because no recipe can check it: compare the log's `N tests run` against what you
+# expected. A filter that matches zero tests is also a green (cert 272 died that way — an
+# `-E test(refactor_behavior)` that matched nothing; the real names end `_behavior_identical`).
+#
+# Heavy: run THROUGH pueue. Note pueue re-shells its joined argv, so a `-E 'test(a) | test(b)'`
+# filter loses its quotes and dies on the parens — put the invocation in a script file.
+refactor-gate-cert: rust-formatting rust-linting
+    EINHEIT_GATE_REQUIRE_INSTANCES=1 cargo nextest run -p einheit-lp --run-ignored all -E 'test(behavior_identical) | test(goldens_match_published)'
+
 # The non-vacuity Miri gate (`scripts/miri-gate.sh`). Wraps `cargo +nightly miri test` and FAILS
 # loudly unless the run actually EXECUTED tests clean under the interpreter: exit 0 + no compile/arg
 # error + >= --min-tests libtest passes + zero failures + no `Undefined Behavior`. This is the UB

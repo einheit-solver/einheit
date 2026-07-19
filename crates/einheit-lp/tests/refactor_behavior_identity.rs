@@ -385,20 +385,141 @@ enum Source {
     Missing,
 }
 
+/// Env var naming an explicit instances directory, overriding discovery. Absolute path to a
+/// `benchmarks/cache/instances`-shaped dir.
+const CACHE_DIR_ENV: &str = "EINHEIT_BENCH_CACHE";
+
+/// Env var demanding FULL coverage: a cache-only instance that cannot be found becomes a hard
+/// failure instead of a skip. Set it whenever the run is a **cert** (see [`check`]).
+const REQUIRE_INSTANCES_ENV: &str = "EINHEIT_GATE_REQUIRE_INSTANCES";
+
+fn require_instances() -> bool {
+    matches!(
+        std::env::var(REQUIRE_INSTANCES_ENV).as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
+
+/// The main checkout's root, when we are running inside a linked worktree.
+///
+/// Worktrees live under the main checkout but do NOT carry its gitignored
+/// `benchmarks/cache/` — so the naive `<crate>/../../benchmarks/cache` probe misses in every
+/// worktree, which is where all our work happens. A linked worktree's `.git` is a *file* reading
+/// `gitdir: <main>/.git/worktrees/<name>`; strip the `worktrees/<name>` tail and the parent of
+/// `.git` is the main checkout. Pure filesystem, no subprocess.
+fn main_checkout_root(worktree_root: &Path) -> Option<PathBuf> {
+    let dotgit = worktree_root.join(".git");
+    if !dotgit.is_file() {
+        return None; // a normal checkout (`.git` is a dir), or no repo at all
+    }
+    let text = std::fs::read_to_string(&dotgit).ok()?;
+    let gitdir = Path::new(text.strip_prefix("gitdir:")?.trim());
+    // <main>/.git/worktrees/<name> -> <main>/.git -> <main>
+    let common = gitdir.parent()?.parent()?;
+    Some(common.parent()?.to_path_buf())
+}
+
+/// Every directory that may hold the cache-only instances, most explicit first.
+fn cache_dirs(crate_manifest: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(explicit) = std::env::var_os(CACHE_DIR_ENV) {
+        dirs.push(PathBuf::from(explicit));
+    }
+    // <repo>/benchmarks/cache/instances — `CARGO_MANIFEST_DIR` is <repo>/crates/einheit-lp.
+    let repo_root = crate_manifest.join("../..");
+    dirs.push(repo_root.join("benchmarks/cache/instances"));
+    // …and the MAIN checkout's cache when this repo root is a linked worktree.
+    if let Some(main_root) = main_checkout_root(&repo_root) {
+        dirs.push(main_root.join("benchmarks/cache/instances"));
+    }
+    dirs
+}
+
 fn locate(name: &str) -> Source {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture = manifest.join("tests/fixtures").join(name);
     if fixture.exists() {
         return Source::Fixture(fixture);
     }
-    // The cache sits at <repo>/benchmarks/cache/instances. `CARGO_MANIFEST_DIR` is
-    // <repo>/crates/einheit-lp, so climb two levels. In a worktree this resolves inside the
-    // worktree (where the gitignored cache is absent) — that is the Missing case we skip.
-    let cache = manifest.join("../../benchmarks/cache/instances").join(name);
-    if cache.exists() {
-        return Source::Cache(cache);
+    for dir in cache_dirs(&manifest) {
+        let candidate = dir.join(name);
+        if candidate.exists() {
+            return Source::Cache(candidate);
+        }
     }
     Source::Missing
+}
+
+// ============================================================================================
+// Self-tests for the instance resolution itself — the gate's own preconditions.
+// ============================================================================================
+
+/// `main_checkout_root` must recover the main checkout from a linked worktree's `.git` FILE,
+/// and must decline a normal checkout (where `.git` is a directory). If this regresses, every
+/// cache-only instance silently falls back to a skip in every worktree — the exact
+/// vacuous-coverage failure the `EINHEIT_GATE_REQUIRE_INSTANCES` arm exists to catch.
+#[test]
+fn main_checkout_root_resolves_a_linked_worktree() {
+    let scratch = std::env::temp_dir().join(format!(
+        "einheit-gate-selftest-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id(),
+    ));
+    let main_root = scratch.join("einheit");
+    let worktree = main_root.join(".claude/worktrees/some-branch");
+    std::fs::create_dir_all(&worktree).expect("create scratch worktree");
+    std::fs::create_dir_all(main_root.join(".git")).expect("create scratch .git");
+    std::fs::write(
+        worktree.join(".git"),
+        format!(
+            "gitdir: {}/.git/worktrees/some-branch\n",
+            main_root.display()
+        ),
+    )
+    .expect("write worktree .git file");
+
+    assert_eq!(
+        main_checkout_root(&worktree).as_deref(),
+        Some(main_root.as_path()),
+        "a linked worktree's .git file must resolve back to the main checkout",
+    );
+    assert_eq!(
+        main_checkout_root(&main_root),
+        None,
+        "a normal checkout (.git is a directory) has no separate main checkout to find",
+    );
+
+    std::fs::remove_dir_all(&scratch).ok();
+}
+
+/// **The fail-on-skip arm's own non-vacuity proof.** Under a coverage demand, an instance that
+/// cannot be resolved MUST abort the test — never return quietly and let libtest print `ok`.
+/// Without this, the strict mode could rot into a no-op and nobody would notice, because a
+/// broken fail-on-skip and a working one look identical on a box where every instance is present.
+#[test]
+#[should_panic(expected = "MISSING INSTANCE")]
+fn require_instances_turns_a_missing_instance_into_a_failure() {
+    check_with("definitely-not-a-real-instance-9d3f.mps", true);
+}
+
+/// The complement: with no coverage demand the same missing instance is a quiet skip, so PR CI
+/// on a clean checkout (no gitignored cache) stays green rather than flaking.
+#[test]
+fn without_the_demand_a_missing_instance_is_a_quiet_skip() {
+    check_with("definitely-not-a-real-instance-9d3f.mps", false);
+}
+
+/// The probe order is load-bearing: an explicit `EINHEIT_BENCH_CACHE` must win, and the repo's
+/// own `benchmarks/cache/instances` must always be a candidate.
+#[test]
+fn cache_dirs_always_offers_the_repo_cache() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dirs = cache_dirs(&manifest);
+    assert!(
+        dirs.iter()
+            .any(|d| d.ends_with("benchmarks/cache/instances")),
+        "cache_dirs must probe the repo's benchmarks/cache/instances; got {dirs:?}",
+    );
 }
 
 fn load(path: &Path) -> einheit_lp::model::Lp {
@@ -463,18 +584,46 @@ fn assert_behavior_identical(name: &str, sol: &Solution) {
     eq!(bv_hash, bv_hash(&sol.basic_vars));
 }
 
-/// Solve `name` with the carry config and run the full fingerprint gate. Cache-only instances
-/// that are absent (clean checkout) skip with a printed note rather than failing — the gate
-/// must never flake on the absence of gitignored data.
+/// Solve `name` with the carry config and run the full fingerprint gate.
+///
+/// **Coverage is assertable, because a skip that passes is a vacuous green.** A cache-only
+/// instance we cannot find is skipped by default — PR CI runs on a clean checkout with no
+/// gitignored cache, and the gate must not flake there. But a *cert* is exactly the run where
+/// "5 of 12 instances quietly did nothing" must be a failure, not a pass, so setting
+/// `EINHEIT_GATE_REQUIRE_INSTANCES=1` turns every skip into a hard failure. Certs set it (see
+/// `just refactor-gate-cert`); ordinary runs don't.
+///
+/// This is the same discipline as `scripts/miri-gate.sh --min-tests`, one level deeper: that
+/// gate catches a run that never *executed* the tests, this one catches a test that executed
+/// and asserted nothing. Neither is visible in an exit code.
 fn check(name: &str) {
+    check_with(name, require_instances());
+}
+
+/// [`check`] with the coverage demand passed explicitly, so the fail-on-skip arm is itself
+/// testable (`std::env::set_var` is unsafe and racy under a threaded runner).
+fn check_with(name: &str, require_instances: bool) {
     let lp = match locate(name) {
         Source::Fixture(p) | Source::Cache(p) => load(&p),
         Source::Missing => {
             // The known fingerprint still exists; we just can't reproduce it without the cache.
-            eprintln!(
-                "refactor_behavior_identity: SKIP {name} — not a fixture and benchmark cache absent \
-                 (run from the main checkout, or vendor it as a fixture, to cover this instance)"
+            let note = format!(
+                "{name} — not a fixture and benchmark cache absent (looked in: {}). Point \
+                 {CACHE_DIR_ENV} at a benchmarks/cache/instances dir, run from the main \
+                 checkout, or vendor it as a fixture, to cover this instance",
+                cache_dirs(&PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             );
+            assert!(
+                !require_instances,
+                "refactor_behavior_identity: MISSING INSTANCE under \
+                 {REQUIRE_INSTANCES_ENV} — this run demanded full coverage and got a silent \
+                 skip, which would have reported PASS while asserting nothing: {note}"
+            );
+            eprintln!("refactor_behavior_identity: SKIP {note}");
             return;
         }
     };
