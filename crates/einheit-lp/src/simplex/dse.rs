@@ -7,8 +7,22 @@
 //!   recompute, and the periodic-reset cadence (`dual-driver-design`, the DSE recurrence).
 //! - Positive-edge: the seeded random `ρ_j` and the per-row compatibility-partition refresh
 //!   (`positive-edge-design`).
+//!
+//! This module indexes its row-space and per-variable vectors through the debug-checked
+//! [`IndexUnchecked`] accessors (#1023): every index is in range by construction.
+//! - **DSE recurrence** (`dse_update`, `recompute_dse_weights`): the leaving row `p` and the
+//!   entering-column FTRAN image `col` (`= B⁻¹a_q`, `vec![0.0; m]`), the reference weights
+//!   `dse_weight` (`vec![1.0; m]`), and `dse_tau.values` (`SparseVec::zeros(m)`) are all length `m`,
+//!   and the sweep counter runs `0..col.len() == m`.
+//! - **#513 positive-edge** (`positive_edge_refresh`): `status`/`dual_d` are the per-variable vectors
+//!   (length `ntot`) indexed over the `0..ntot` loop; `cols` (length `ntot`) likewise; the row-space
+//!   `positive_edge_agg`/`positive_edge_w` (`vec![…; m]`) are indexed by a stored CSC row id
+//!   (`row < m`, model-validated at load) and the `0..positive_edge_compatible.len() == m` loop.
+//!
+//! `unchecked-indexing`.
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
 
 impl<
     'a,
@@ -61,8 +75,8 @@ impl<
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
-        let alpha_p = col[p];
-        let w_p_in = self.dse_weight[p]; // already CHUZR-validated against the exact ρᵀρ
+        let alpha_p = col.iget(p);
+        let w_p_in = self.dse_weight.iget(p); // already CHUZR-validated against the exact ρᵀρ
         // A near-zero pivot would have refactorized in `apply_step`; guard anyway so the recurrence is
         // always well-posed.
         if refactorized || alpha_p == 0.0 {
@@ -71,7 +85,7 @@ impl<
             } else {
                 w_p_in / (alpha_p * alpha_p)
             };
-            self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+            self.dse_weight.iset(p, gamma_new.max(DSE_MIN_WEIGHT));
             return;
         }
 
@@ -92,11 +106,13 @@ impl<
             // rows score `viol²/∞ = 0`, go invisible to CHUZR, and the dual stalls (greenbea). The
             // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already present),
             // which recomputes the leaving-row weight exactly and re-chooses — not a per-row clamp.
-            let w = self.dse_weight[i] + alpha_i * kai * tau[i] + gamma_new * alpha_i * alpha_i;
-            self.dse_weight[i] = w.max(DSE_MIN_WEIGHT);
+            let w = self.dse_weight.iget(i)
+                + alpha_i * kai * tau.iget(i)
+                + gamma_new * alpha_i * alpha_i;
+            self.dse_weight.iset(i, w.max(DSE_MIN_WEIGHT));
         }
         // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
-        self.dse_weight[p] = gamma_new.max(DSE_MIN_WEIGHT);
+        self.dse_weight.iset(p, gamma_new.max(DSE_MIN_WEIGHT));
     }
 
     /// **#22 DSE weight-rot guard — exact whole-vector recompute.** Refresh every reference edge weight
@@ -158,7 +174,7 @@ impl<
                     maxr = maxr.max(r);
                 }
             }
-            self.dse_weight[i] = exact.max(DSE_MIN_WEIGHT);
+            self.dse_weight.iset(i, exact.max(DSE_MIN_WEIGHT));
         }
         #[cfg(feature = "dse-trip-probe")]
         eprintln!(
@@ -213,14 +229,14 @@ impl<
         for j in 0..self.ntot {
             // D is over nonbasic, dual-degenerate columns only. (Basic columns carry a pinned d̄ = 0
             // and are not where dual degeneracy lives, so they must be excluded.)
-            if !matches!(self.status[j], VarStatus::Nonbasic(_))
-                || self.dual_d[j].abs() > POSITIVE_EDGE_EPS_DEGEN
+            if !matches!(self.status.iget(j), VarStatus::Nonbasic(_))
+                || self.dual_d.iget(j).abs() > POSITIVE_EDGE_EPS_DEGEN
             {
                 continue;
             }
             let rho = Self::positive_edge_rho(j);
-            for &(row, val) in &self.cols[j] {
-                agg[row] += rho * val;
+            for &(row, val) in self.cols.iref(j) {
+                *agg.iget_mut(row) += rho * val;
             }
         }
         // 3. One FTRAN: wDual ← B⁻¹·(A_D·ρ), into the reused `positive_edge_w` result buffer.
