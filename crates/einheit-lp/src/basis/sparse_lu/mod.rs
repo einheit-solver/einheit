@@ -25,7 +25,8 @@ use super::{K_HYPER_BTRAN, K_HYPER_FTRAN, SparseVec};
 /// From-scratch LU factorization — the bucketed Markowitz pivot search + the `factorize_with` /
 /// `dependent_pivots_impl` driver methods, carved out of `SparseLu` (issue #563). Byte-identical move.
 mod factorize;
-use factorize::{InvertKernel, MarkowitzInvert};
+mod flat_csc;
+use factorize::InvertKernel;
 
 /// Forrest–Tomlin update + factor-structure rebuilds (`ft_update`, `build_transpose_adj`,
 /// `rebuild_u_col_adj`/`rebuild_u_cols`, the #626 off-diagonal invariant), carved out of `SparseLu`
@@ -278,6 +279,47 @@ impl FlatRows {
         self.off[dest] = self.off[src];
         self.len[dest] = self.len[src];
         self.cap[dest] = self.cap[src];
+    }
+
+    /// An **empty** arena pre-sized for `lens.len()` rows, row `k` reserving `lens[k]` slots at a
+    /// contiguous offset (so a two-pass CSR build — count nonzeros, then scatter — fills each row
+    /// with [`append_entry`](Self::append_entry) at zero relocation). Every row starts `len = 0`;
+    /// the payload arena is sized to `Σ lens` and zero-initialized. The #1027 flat-CSC INVERT builds
+    /// its active submatrix this way, so a row's entries land in the column-ascending order the
+    /// scatter visits them (byte-identical to the incumbent's `Vec<Vec>` build).
+    fn with_row_lens(lens: &[usize]) -> Self {
+        let m = lens.len();
+        let total: usize = lens.iter().sum();
+        let mut off = Vec::with_capacity(m);
+        let mut acc = 0u32;
+        for &l in lens {
+            off.push(acc);
+            acc += l as u32;
+        }
+        Self {
+            idx: vec![0; total],
+            val: vec![0.0; total],
+            off,
+            len: vec![0; m],
+            cap: lens.iter().map(|&l| l as u32).collect(),
+        }
+    }
+
+    /// The live entry count of row `k` (its `len` descriptor).
+    #[inline]
+    fn row_len(&self, k: usize) -> usize {
+        self.len[k] as usize
+    }
+
+    /// The value of row `k`'s entry in column `col`, or `None` if the row holds no live entry there.
+    /// A linear probe over the row's contiguous payload (the flat-CSC replacement for the incumbent's
+    /// `rows[i].iter().find(c == col)` pointer-chased scan); rows carry distinct columns, so the first
+    /// match is the only one.
+    #[inline]
+    fn get(&self, k: usize, col: usize) -> Option<f64> {
+        let (ix, vx) = self.row(k);
+        let col = col as u32;
+        ix.iter().position(|&c| c == col).map(|p| vx[p])
     }
 }
 
@@ -976,7 +1018,7 @@ impl SparseLu {
             ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
             search_limit: None,
-            kernel: Box::new(MarkowitzInvert),
+            kernel: flat_csc::select_invert_kernel(),
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
             reach: std::cell::RefCell::new(Reach::new(m)),
