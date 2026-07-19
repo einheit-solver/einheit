@@ -18,7 +18,7 @@
 //!
 //! ## Phase 2 shape — identity as a type, state still on the driver
 //!
-//! This is the first step of the [[2026-07-01-solver-pluggability-architecture-audit|#819 Phase 2]]
+//! This is the first step of the #819 Phase 2
 //! lift. Today the DSE-vs-Dantzig choice is a construction-time flag
 //! (`opts.driver == Dual && opts.edge_weight == DualSteepestEdge`) that decides whether the row-weight
 //! `Vec` is allocated; the dual hot loop then dispatches on `!dse_weight.is_empty()`. This trait makes
@@ -27,12 +27,15 @@
 //! nameable type (`DualSteepestEdge`) instead of an enum value.
 //!
 //! The DSE numeric **state** (`dse_weight`, `dse_tau`, the rank-1 sweep, the recompute, positive-edge)
-//! and its per-pivot behaviour stay on the driver for now — they are threaded through the shared
-//! `btran_leaving_row`/factorization plumbing and the CHUZR sweep's taboo + positive-edge state, so
-//! relocating them into the pricer wants the `SimplexCore<F, O>` view that arrives with the Phase 4
-//! backend carve. The behavioural seam (`choose_leaving` / `on_pivot` / the #22 `validate_weights`
-//! rot-guard) grows onto this trait then; keeping it identity-only here keeps Phase 2 byte-identical
-//! by construction (zero float operations move — only the dispatch predicate turns compile-time).
+//! now lives on [`DualSimplex`](crate::simplex) alongside this marker, since the #1034 Phase-4 carve;
+//! its per-pivot **behaviour** still sits on sibling `impl Solver` blocks and reaches that state
+//! through `self.dual`. Growing the behavioural seam (`choose_leaving` / `on_pivot` / the #22
+//! `validate_weights` rot-guard) onto this trait needs those methods to take a borrowed
+//! `SimplexCore<F, O>` instead of `&mut self`-over-everything, which in turn needs the shared
+//! plumbing that still touches DSE state (`refactorize_basis`, `apply_step`) split into a core
+//! operation plus a driver hook. Keeping the trait identity-only until then is what makes each step
+//! byte-identical by construction — zero float operations move, only the dispatch predicate turns
+//! compile-time.
 //!
 //! ## Semantics, not policy
 //!
@@ -48,9 +51,10 @@ use crate::simplex::DseConfig;
 ///
 /// Phase 2 (#819) exposes the rule's **identity** — its associated tuning [`Config`](Self::Config)
 /// and the monomorphized [`USES_STEEPEST_EDGE`](Self::USES_STEEPEST_EDGE) discriminant the driver
-/// gates on. The behavioural methods (leaving-row selection, the post-pivot weight update, the #22
-/// weight-rot recompute) move onto this trait in a later phase, once the shared factorization view is
-/// carved so the pricer can own its weight state without fighting the borrow checker.
+/// gates on — the weight state it governs sits on `DualSimplex` beside it (#1034 Phase 4). The
+/// behavioural methods (leaving-row selection, the post-pivot weight update, the #22 weight-rot
+/// recompute) move onto this trait once the driver methods take a borrowed `SimplexCore` rather than
+/// `&mut self` over everything; see the module docs for what that is waiting on.
 pub trait DualPricer {
     /// The rule's compile-time tuning, defaulting field-by-field to the carry's `const`s so an unset
     /// config is byte-identical to the shipped default ([`DseConfig`] for steepest-edge; `()` for

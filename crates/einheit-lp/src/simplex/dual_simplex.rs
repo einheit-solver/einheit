@@ -1,0 +1,337 @@
+//! The **dual simplex backend** — the dual driver's own strategies and state (#819 Phase 4).
+//!
+//! [`DualSimplex`] is the half of a dual pivot that the [`SimplexCore`] deliberately does not know
+//! about. Its three strategies are type parameters, statically dispatched and monomorphized
+//! ([[0002-pluggable-strategies]], [[0004-hot-path-zero-overhead]]):
+//! [`DualPricer`] (the leaving-row / edge-weight rule — [`DualSteepestEdge`] for the carry),
+//! [`DualRatioTest`] (the CHUZC leaving step — [`DualBfrtRatio`] for the carry), and
+//! [`DualPhase1`] (how dual feasibility is reached — [`BoundFlipPhase1`] for the carry). So
+//! `DualSimplex<DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1>` *is* the shipped dual
+//! composition, named as one type.
+//!
+//! Alongside them sits the state those strategies maintain and nothing else reads: the steepest-edge
+//! reference weights and their refresh schedule, the #513 positive-edge compatibility partition, the
+//! #223 cost perturbation, the #50 maintained reduced costs, the #14/#343 infeasibility-proof and
+//! visited-basis taboos, and the #267 bound-flip phase-1 bookkeeping.
+//!
+//! ## The core is borrowed, not owned
+//!
+//! The backend does **not** own its [`SimplexCore`]. A single solve can hand off between drivers
+//! mid-flight — the #267 bound-flip dual phase 1 finishes on a primal cleanup over the *same* basis —
+//! so both backends must pivot against one shared core. Ownership would force a move (or a copy) of
+//! the basis statement at every handoff; borrowing keeps the handoff free and keeps the invariant
+//! obvious: there is exactly one basis, and the drivers take turns on it.
+//!
+//! ## This phase: state, not behaviour
+//!
+//! The dual driver's methods still live on `impl Solver` (`dual.rs`, `dual_ratio.rs`, `dse.rs`) and
+//! reach this state through `self.dual`, so no floating-point operation moves and the split is
+//! byte-identical by construction (#563 refactor-gate).
+
+use super::*;
+
+/// The dual driver's three pluggable strategies and the state they maintain — everything a dual
+/// pivot needs that is not in the shared [`SimplexCore`]. See the [module docs](self).
+pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> {
+    /// The pluggable **dual leaving-row (edge-weight) rule** ([`DualPricer`], #819 Phase 2): the dual
+    /// counterpart to [`pricer`](PrimalSimplex::pricer). Today a zero-sized marker
+    /// ([`DualSteepestEdge`] for the carry, [`DualDantzig`] for the oracle) that carries only the rule's
+    /// *identity*: the DSE weight state (`dse_weight`/`dse_tau`/…) sits beside it on this struct and is
+    /// gated by the monomorphized [`DualPricer::USES_STEEPEST_EDGE`] const rather than the old runtime
+    /// `edge_weight` enum. The marker becomes the *stateful* owner of those weights once the driver
+    /// methods take a borrowed [`SimplexCore`] instead of `&mut self` over everything — hence the field
+    /// is stored (not `PhantomData`) even though today only the type-level const is read.
+    #[allow(dead_code)]
+    pub(super) pricer: DP,
+    /// The pluggable **dual leaving-step (CHUZC) rule** ([`DualRatioTest`], #819 Phase 3): the dual
+    /// counterpart to [`ratio`](PrimalSimplex::ratio). A zero-sized marker ([`DualBfrtRatio`] for the carry,
+    /// [`DualTextbookRatio`] for the exact-ratio oracle) carrying only the rule's *identity* — the
+    /// BFRT/textbook methods stay on this struct, gated by the monomorphized
+    /// [`DualRatioTest::USES_BOUND_FLIP`] const instead of the old `opts.dual.ratio.bound_flip` bool
+    /// (only the const is read today, never the value; its tuning `DualRatioConfig` sits on this
+    /// struct).
+    #[allow(dead_code)]
+    pub(super) ratio: DR,
+    /// The pluggable **dual phase-1 rule** ([`DualPhase1`], #819 Phase 3): a zero-sized marker
+    /// ([`BoundFlipPhase1`] for the carry, [`CostShiftPhase1`] for the #141 spine). A **cold** seam —
+    /// the `run()` dispatch reads the monomorphized [`DualPhase1::USES_BOUND_FLIP`] const once per
+    /// solve — type-for-identity, cold-dispatch-for-execution — never a hot-loop parameter.
+    #[allow(dead_code)]
+    pub(super) phase1: H,
+    /// **#334** total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
+    /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)): each is one extra
+    /// leaving-row BTRAN. Perf's #338 found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
+    /// the real DSE per-pivot cost, separate from the degen3 *cycling* that #223 perturbation fixes.
+    /// Surfaced so #334 can measure whether perturbation also tames the storm (rate ≤ 2/iter ⇒ DSE
+    /// wall-positive) or only fixes the cycle (storm remains ⇒ DSE correct-but-not-winning). 0 off DSE.
+    pub(super) dse_rechooses: u64,
+    /// **#22 DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
+    /// BTRANs). Driven by [`DseConfig::recompute_interval`] in the measurement probe; later by the
+    /// divergence trigger. `0` unless the guard is armed. Diagnostics only — pairs with
+    /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
+    pub(super) dse_recomputes: u64,
+    /// **#922 batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
+    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`--dse-recompute-batched`)
+    /// rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
+    /// batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
+    /// the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
+    /// apart). Decision-point state, kept in release like the other recompute counters.
+    pub(super) dse_batched_recomputes: u64,
+    /// **#22 smart trigger** — the iteration index of the last exact weight recompute, for the
+    /// periodic-reset layer (`iters - last_dse_recompute_iter ≥ period`). Reset on every recompute and on
+    /// a fresh factorization. `0` unless [`DseConfig::smart_refresh`] is armed.
+    pub(super) last_dse_recompute_iter: u64,
+    /// **#22 smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
+    /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
+    /// The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`]; reset to `1.0` at
+    /// the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
+    pub(super) dse_max_divergence: f64,
+    /// **#424 per-role density instrumentation (measure-first).** How many DSE leaving-row validation
+    /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated))
+    /// fired across the solve — the unit-`e_p` storm role. Pairs with the two counters below to size
+    /// the [[164-dse-hyper-sparse-per-role-density]] gap before any routing change. `0` off DSE.
+    /// Observation only — never changes the solve. Gated behind `#[cfg(feature = "stats")]` (#532): the
+    /// recording scan in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated) is pure
+    /// measurement and ran every CHUZR once #16 made dual+DSE the compiled default, so it compiles out
+    /// of a default release build entirely.
+    #[cfg(feature = "stats")]
+    pub(super) validation_btran_count: u64,
+    /// **#424** running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
+    /// mean result density is `validation_btran_support_sum / (validation_btran_count · m)`. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) validation_btran_support_sum: u64,
+    /// **#424** how many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
+    /// `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density` EWMA may
+    /// be forcing them dense. This is the lever-sizing number: a large fraction sparse-routable ⇒ the
+    /// per-role estimator split (#364 step 2) is worth the math-gated pivot-order risk; near-zero ⇒ the
+    /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) validation_btran_sparse_routable: u64,
+    /// **#574 CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
+    /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
+    /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`
+    /// is the re-choose storm amplification (≥ 1, since the validated wrapper re-runs the sweep on each
+    /// DSE write-back re-choose). This sizes whether an incremental infeasibility list (HiGHS
+    /// `HEkkDualRHS`) would cut a measurable hard-tier scan — the prerequisite the #515 maps set before
+    /// building that lever. Observation only — never changes the solve; gated behind
+    /// `#[cfg(feature = "stats")]` so the recording compiles out of a default release build (the sweep
+    /// runs every CHUZR under the dual+DSE carry, so a counter on it must not be always-on).
+    #[cfg(feature = "stats")]
+    pub(super) chuzr_sweep_calls: u64,
+    /// **#574 CHUZR scan-share probe — wall attribution.** Total nanoseconds spent inside the
+    /// `dual_choose_leaving` O(m) sweep loop across the solve (one `Instant` pair per call). Divided by
+    /// the solve wall it is the *fraction of wall* the leaving-row scan consumes — the decisive number
+    /// the #515 maps ask for (is the scan a **material** hard-tier share post-#396?). The two clock reads
+    /// per sweep are themselves measurement overhead, so this is gated with the counter and never ships.
+    #[cfg(feature = "stats")]
+    pub(super) chuzr_sweep_nanos: u64,
+    /// **#581 τ-tax wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    /// [`dse_form_tau`](Solver::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided by the
+    /// solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
+    /// can't give: a dense τ that is a small wall slice is not worth a #430-style reroute even where
+    /// recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) tau_ftran_nanos: u64,
+    /// **#581 τ-tax wall attribution — the second DSE leg (feature `ftran-profile`).** Total nanoseconds
+    /// spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
+    /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)) — `ρ = B⁻ᵀe_p` + the exact
+    /// `ρᵀρ`, the other half of the DSE per-pivot τ-tax alongside [`tau_ftran_nanos`](Self::tau_ftran_nanos).
+    /// Breaking the ~2.96× per-pivot factor into its two DSE legs tells us which leg owns the tax (and
+    /// whether either is a hyper-sparse-routable vs genuinely-dense cost). Printed at solve end.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) validation_btran_nanos: u64,
+    /// **DSE m-BTRAN recompute wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    /// the exact whole-vector [`recompute_dse_weights`](Solver::recompute_dse_weights) pass across the
+    /// solve — summed over BOTH trigger sites (the smart/interval trigger in `dual_phase2` and the
+    /// refactorize-tied recompute in `refactorize_basis`). This is the #860 count-storm's DIRECT wall
+    /// size: samply self-time scatters the m near-empty BTRANs into `reach`/`sort`/scatter buckets and
+    /// under-attributes them, so a per-call timer is the only honest sizing of "is the recompute the
+    /// residual wall driver on this instance?". Printed to stderr at solve end.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) dse_recompute_nanos: u64,
+    /// **Per-recompute nanos DISTRIBUTION (feature `ftran-profile`).** Each individual
+    /// [`recompute_dse_weights`](Solver::recompute_dse_weights) pass's wall, in call order — so a
+    /// per-call histogram (p50/p90/p99/max) can test whether the recompute cost is a FAT TAIL (a few
+    /// late recomputes, on rotted weights → denser ρ → costly `eᵢ` BTRANs, dominate) vs. uniform. The
+    /// #11 sustain lever removes the periodic/refactorize recomputes but keeps the divergence net, so
+    /// "which recomputes does it remove — the cheap ones or the tail?" decides the realized greenbea
+    /// prize. Printed to stderr at solve end alongside the sum.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) dse_recompute_samples: Vec<u64>,
+    /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
+    /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
+    /// [`DualRatioConfig::bound_flip`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
+    /// [`bound_flip_steps`](Self::bound_flip_steps) it gives the average flips-per-long-step, the
+    /// mechanism signal for the iteration win on boxed LPs. Diagnostics only.
+    pub(super) bound_flips: u64,
+    /// **#140 BFRT** — how many dual pivots took at least one bound flip (a genuine *long* step). The
+    /// fraction `bound_flip_steps / iters` is the share of pivots BFRT lengthened; `bound_flips /
+    /// bound_flip_steps` is the average flips folded into one CHUZR+pivot. Diagnostics only.
+    pub(super) bound_flip_steps: u64,
+    /// Farkas-ray **seed** (#141): set to `Some((row, sign))` when the dual loop concludes the primal
+    /// is infeasible — the leaving row with no eligible entering variable, and the sign of the
+    /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
+    /// one BTRAN in [`finish`](Solver::finish), so the optimal path pays nothing (`dual-phase-1`).
+    pub(super) farkas_seed: Option<(usize, f64)>,
+
+    /// **#223 anti-degeneracy cost perturbation**, length `ntot`, applied to `self.core.cost` before the
+    /// dual phase-2 spine and stripped (`cost −= perturb`) at the cleanup boundary so the optimum is at
+    /// the **true** costs. Empty (never allocated) unless [`DualConfig::perturb`] is on and the basis
+    /// was not near-optimal at phase-2 entry. The directed sign (toward each variable's dual-feasible
+    /// bound) keeps the perturbed problem dual-feasible while breaking degenerate ties (HiGHS
+    /// `initialiseCost`); the strip-before-declare is mandatory (declaring on a perturbed basis is a
+    /// false status — `#241`/`#267` cleanup family).
+    pub(super) perturb: Vec<f64>,
+
+    /// **Dual steepest-edge** reference weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, one per basis **row** `i` (length
+    /// `m`) — the #139 edge norms the [`EdgeWeightMode::DualSteepestEdge`] leaving rule divides by.
+    /// Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig pays nothing. Reset to
+    /// unit at every from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a
+    /// fresh factor has no eta chain for the cheap update to ride — `dual-driver-design`).
+    pub(super) dse_weight: Vec<f64>,
+    /// **#513 positive-edge — per-row compatibility partition** (length `m`): `compatible[i] = true`
+    /// when basic row `i`'s pivot is non-degenerate (`|wDual[i]| < `[`POSITIVE_EDGE_EPS_COMPAT`]) at the
+    /// last refresh. Read O(1) per candidate by [`dual_choose_leaving`](Solver::dual_choose_leaving).
+    /// Rebuilt on the [`POSITIVE_EDGE_CADENCE`] cadence (and on refactorize) by
+    /// [`positive_edge_refresh`](Solver::positive_edge_refresh) from the aggregate FTRAN. **Empty unless
+    /// [`PositiveEdgeConfig::enabled`] is armed**, so the base solve pays nothing. A stale partition
+    /// between refreshes only ever picks a *different equally-valid* leaving row among DSE near-ties —
+    /// never a wrong optimum (oracle-gated regardless).
+    pub(super) positive_edge_compatible: Vec<bool>,
+    /// **#513 positive-edge — FTRAN result buffer** for the aggregate `wDual = B⁻¹(A_D·ρ)` (length `m`),
+    /// reused across refreshes so the cadence rebuild never reallocates. Empty unless armed.
+    pub(super) positive_edge_w: Vec<f64>,
+    /// **#513 positive-edge — FTRAN input scratch** for the row-space aggregate `A_D·ρ` (length `m`),
+    /// cleared and refilled each refresh (#570 — hoisted out of the per-refresh `vec![0.0; m]`), reused
+    /// across the [`POSITIVE_EDGE_CADENCE`] rebuilds so the aggregation never reallocates. Empty unless armed.
+    pub(super) positive_edge_agg: Vec<f64>,
+    /// **#513 positive-edge — next pivot index at which to rebuild the partition** (the
+    /// [`POSITIVE_EDGE_CADENCE`] cadence). A from-scratch refactorize sets this to `iters` so the next
+    /// loop iteration rebuilds (jump-detection — `B⁻¹` changed wholesale). `0` (rebuild immediately) at
+    /// startup. Only consulted when armed.
+    pub(super) positive_edge_next_refresh: u64,
+    /// **#513 positive-edge — non-vacuity counter (surfaced on [`Solution::positive_edge_overrides`]).**
+    /// How many CHUZR iterations the compatibility filter actually **overrode** the base pricer's leaving
+    /// choice — preferred a compatible row over the plain DSE max. The same-optimum gate's non-vacuity
+    /// arm asserts this is `> 0` on a degenerate instance so the gate cannot pass by the filter being a
+    /// silent no-op. `0` unless armed (and `0` when the effective `psi ≥ 1`, the off-as-tie-break
+    /// config). Maintained **unconditionally** (not behind a profiling feature) so the oracle test reads
+    /// it in a plain `--release` build.
+    pub(super) positive_edge_overrides: u64,
+    /// Scratch for the DSE column `τ = B⁻¹ρ` (one extra FTRAN per dual pivot), in dual form so the
+    /// FTRAN can take the hyper-sparse path (its `.values` are dense-readable — `0` off the support —
+    /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
+    pub(super) dse_tau: SparseVec,
+    /// **#844 sustain** — did the *most recent* basis-changing pivot's Forrest–Tomlin eta update get
+    /// **rejected** (`SparseLu::update` returned `false` — a numerically unstable spike/pivot), forcing
+    /// the from-scratch rebuild? Written unconditionally at the `apply_step` update site; read by the
+    /// sustain sweep decision: a rejected update is a numerical red flag on exactly the quantities the
+    /// rank-1 sweep would consume (`γ_new = w_p/α_p²` with an ugly pivot injects garbage weights), so
+    /// sustain keeps the carry's sweep-skip for those pivots and sweeps only across *representational*
+    /// (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots, which never reach the sweep.
+    pub(super) ft_update_rejected: bool,
+    /// **#844 sustain — the armed decision:** [`DseConfig::sustain`] AND `m ≥`
+    /// [`DSE_SUSTAIN_MIN_ROWS`] (the size-scaled economics gate — see the constant). Resolved once at
+    /// construction; every sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses
+    /// this, so a below-bar solve is byte-identical to the carry with the flag on.
+    pub(super) dse_sustain_active: bool,
+    /// **#844 sustain — sweeps across rebuilds.** How many refactorized pivots ran the full rank-1
+    /// sweep where the carry would have skipped it (sustain change *a*; change *b* is the recompute
+    /// drop, observable on [`Solution::dse_recomputes`]). The cert's non-vacuity observable for the
+    /// sweep half of the lever: `0` under the carry and below the m-bar, ≈ the DSE-phase rebuild
+    /// count when sustain is armed. Surfaced on [`Solution::dse_refactor_sweeps`].
+    pub(super) dse_refactor_sweeps: u64,
+    /// **#16 bound-flip→cost-shift fallback.** Set by [`dual_phase1_bound_flip`](Self::dual_phase1_bound_flip)
+    /// when its synthetic-bound subproblem fails to establish a dual-feasible handoff (a degenerate
+    /// small/boxed pathology, not an instance property — see that method). The dispatch in
+    /// [`run`](Solver::run) checks this flag and, when set, re-runs the solve via the robust cost-shifting
+    /// phase 1 (#141). `false` on any path that does not hit that pathology — so the bound-flip carry is
+    /// unchanged wherever it works.
+    pub(super) bound_flip_phase1_fell_back: bool,
+    /// **#781 handoff observable.** The bound-flip **post-handoff** dual-loop iteration count — how many
+    /// true-bounds dual pivots the loop ran before it either converged or tripped the early-abandon
+    /// window. Equal to the abandon window ([`Phase1Strategy::abandon_window`]) when the loop *abandoned*
+    /// (`bound_flip_phase1_fell_back == true`), or to the convergence count when it converged. Recorded
+    /// once, just after the post-handoff loop, **before** any cost-shift retry overwrites
+    /// `phases.primal2`. The [`Phase1Strategy`] non-vacuity observable: on a degenerate root it reads the
+    /// abandon window, so an `Adaptive` solve (5000 / `ntot`) reads strictly below a `Conservative` solve
+    /// (20000), proving the lever cut the wasted bound-flip pass. `0` when bound-flip never reached the
+    /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
+    /// gate observable only — it never changes the solve.
+    pub(super) bound_flip_handoff_iters: u64,
+    /// **#721 bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
+    /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
+    /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`
+    /// (the post-handoff loop). On some severely primal-degenerate LPs (assignment / QAP roots —
+    /// `qap10`, `sct2`, `neos-5107597-kakapo`) the bound-restore injects a large primal infeasibility
+    /// that loop degenerate-grinds without converging, while the robust cost-shifting phase 1 (#141)
+    /// solves the same LP in far fewer iterations. Tripping this budget abandons bound-flip *early*
+    /// (before the user's cap / wall deadline is spent) so the [`run`](Solver::run) dispatch can fall
+    /// back to cost-shift with a fair budget. `None` everywhere else (the entire broad-9, where
+    /// bound-flip converges far below the budget), so the carry path is unchanged.
+    pub(super) bound_flip_handoff_cap: Option<u64>,
+    /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
+    /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
+    /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
+    /// to *conclude* anything (declare Infeasible, or taboo and continue) on this fresh data; on
+    /// drifted data it first forces a fresh refactorize and retries (`dual-infeasibility-declaration`).
+    /// Cleared by any successful pivot (an `apply_step` adds an eta, so the basis is no longer fresh).
+    pub(super) dual_fresh_factors: bool,
+    /// **#14 safeguard.** Leaving rows whose reconstructed Farkas ray **failed** the
+    /// [`farkas_ray_is_valid`] infeasibility proof on the current fresh basis (HiGHS's
+    /// `kFailedInfeasibilityProof` taboo). The dual leaving-row chooser skips these so a spurious
+    /// no-entering can't be re-picked, and the solve continues on a different infeasible row. Length
+    /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
+    /// prior pass's proof no longer applies).
+    pub(super) dual_taboo_rows: Vec<bool>,
+    /// **#343 visited-basis taboo — the deterministic anti-cycling backstop.** Incremental,
+    /// order-independent hash of the **basic column set** (`{ basis[i] }`), maintained in O(1) per
+    /// pivot: XORing each column's [`column_hash`] in on entry and out on exit (XOR is self-inverse,
+    /// so a swap is one `hash ^= h(leaving) ^ h(entering)`). A *set* hash, not a sequence hash — a
+    /// revisited basis is the same set of basic columns regardless of which row each landed in, which
+    /// is exactly the cycle signal. Seeded from the starting basis; rebuilt on every from-scratch
+    /// refactorize ([`rehash_basis`](Solver::rehash_basis)) so it can never drift from `basis`. `0` and
+    /// unused off the dual path.
+    pub(super) dual_basis_hash: u64,
+    /// **#343.** The set of basis-set hashes the dual loop has **visited** since the last clear
+    /// (HiGHS `visited_basis_`). A prospective basis whose hash is already present has been seen
+    /// before — a candidate cycle. Wiped on every from-scratch refactorize / phase change (the eta
+    /// chain that produced those bases is gone), bounding its size and matching HiGHS's
+    /// `clearBadBasisChange`. Empty and unused off the dual path.
+    pub(super) dual_visited_bases: std::collections::HashSet<u64>,
+    /// **#343.** The iteration at which the dual loop last *detected a revisited basis*. A lone
+    /// revisit is tolerated (it can be a benign degenerate touch); only a revisit on the **immediately
+    /// following** iteration (`iters == dual_last_cycle_iter + 1`) is treated as a live cycle and trips
+    /// the taboo — HiGHS's `previous_iteration_cycling_detected + 1` discriminator that separates a
+    /// converging degenerate solve (occasional revisits) from a storming one (back-to-back revisits).
+    /// `None` until the first revisit.
+    pub(super) dual_last_cycle_iter: Option<u64>,
+    /// **#343.** The cycle-breaking taboo mask: rows the visited-basis detector has flagged this pass
+    /// as part of a live cycle. Skipped by [`dual_choose_leaving`](Solver::dual_choose_leaving) alongside
+    /// the #14 [`dual_taboo_rows`](Self::dual_taboo_rows) so the offending leaving row cannot be
+    /// re-selected — forcing the pricer onto a different row and breaking the cycle. Distinct from the
+    /// #14 mask (which tracks spurious Farkas rays and is cleared on refactorize): the cycle taboo is
+    /// set *after* the forced refactorize so it survives it, then cleared on the next committed pivot
+    /// (a one-iteration mask, HiGHS's `clearBadBasisChangeTabooFlag`). Length `m`, all `false` off the
+    /// dual path.
+    pub(super) dual_cycle_taboo: Vec<bool>,
+    /// **#343 diagnostic.** How many times the visited-basis detector tripped (a live cycle detected
+    /// ⇒ row tabooed + forced refactorize). Surfaced on [`Solution::dual_cycle_breaks`]; a gate asserts
+    /// it stays `0` on a non-degenerate solve and fires on `degen3`/`greenbea` under DSE. Diagnostics
+    /// only — it never changes the optimum, only whether the loop escapes a cycle deterministically.
+    pub(super) dual_cycle_breaks: u64,
+    /// **#50: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
+    /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
+    /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),
+    /// the dual loop updates `d̄` per pivot from the pivotal row it already computed for the ratio
+    /// test: `delta = d̄_q/α_pq`, `d̄_j ← d̄_j − delta·α_pj`, `d̄_q = 0`, `d̄_leaving = −delta`
+    /// (exact for basic `j`: their `α_pj` is 0 by `B⁻¹a_j = e_i`). Maintained values accumulate
+    /// round-off across an eta chain, so they are recomputed **fresh at every from-scratch
+    /// refactorize** ([`dual_d_valid`](Self::dual_d_valid)) — the same drift policy as `x_B`, and
+    /// what keeps the #14 fresh-data contract intact (a post-refactorize retry re-prices on exact
+    /// reduced costs).
+    pub(super) dual_d: Vec<f64>,
+    /// False whenever [`dual_d`](Self::dual_d) may be stale (startup, or any from-scratch
+    /// refactorize since the last recompute); the dual loop recomputes-and-sets at its top.
+    pub(super) dual_d_valid: bool,
+}

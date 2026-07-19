@@ -18,7 +18,7 @@
 //!
 //! Unlike the [`DualPricer`](crate::dual_pricing::DualPricer) and
 //! [`DualRatioTest`](crate::dual_ratio_test::DualRatioTest) hot seams, dual phase-1 runs **once per
-//! solve**, before the phase-2 hot loop. So per the [[2026-07-01-solver-pluggability-architecture-audit|#819 plan §3.2]]
+//! solve**, before the phase-2 hot loop. So per the the #1034 plan
 //! it is lifted to a type parameter for **identity/naming** only — the `run()` dispatch stays a
 //! cold branch on [`USES_BOUND_FLIP`](DualPhase1::USES_BOUND_FLIP), never a hot-loop type parameter,
 //! so it does not multiply the phase-2 loop's monomorphizations. Type-param-for-identity,
@@ -36,12 +36,14 @@ use crate::simplex::Phase1Strategy;
 
 /// The dual phase-1 rule (ADR 0002 pluggable strategy) — reach dual feasibility from a cold root.
 /// Selected as a **type** parameter of the solver, but dispatched **cold** (once per solve), so it
-/// is a naming/identity seam rather than a hot-loop monomorphization axis (plan §3.2).
+/// is a naming/identity seam rather than a hot-loop monomorphization axis: making it hot would
+/// stamp out a second copy of the ~5000-line phase-2 loop for a branch taken once per solve.
 ///
 /// Phase 3 (#819) exposes the rule's **identity** — its associated [`Config`](Self::Config) and the
-/// [`USES_BOUND_FLIP`](Self::USES_BOUND_FLIP) discriminant the `run()` dispatch gates on. The
-/// `reach_dual_feasible` behavioural method moves onto this trait once the shared driver state is
-/// carved (Phase 4).
+/// [`USES_BOUND_FLIP`](Self::USES_BOUND_FLIP) discriminant the `run()` dispatch gates on — the
+/// phase-1 bookkeeping it governs sits on `DualSimplex` beside it (#1034 Phase 4). The
+/// `reach_dual_feasible` behavioural method moves onto this trait once the driver methods take a
+/// borrowed `SimplexCore` rather than `&mut self` over everything.
 pub trait DualPhase1 {
     /// The rule's compile-time policy, defaulting to the carry's `const`s ([`Phase1Strategy`] — the
     /// abandon window — for BoundFlip; `()` for cost-shift, which has none).

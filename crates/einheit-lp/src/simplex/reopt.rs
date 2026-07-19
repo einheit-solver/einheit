@@ -109,36 +109,36 @@ impl<
     pub(super) fn warm_run(mut self, warm: &WarmStart) -> Solution {
         assert_eq!(
             warm.basis.len(),
-            self.ntot,
+            self.core.ntot,
             "warm basis statement must cover every variable (n + m = {})",
-            self.ntot
+            self.core.ntot
         );
 
         // 1. The node's bounds — surface 1. Absolute overrides on top of the model's bounds
         //    (structural columns only; logical boxes are the row activities, owned by the model).
         for &(j, lo, hi) in warm.bound_changes {
             assert!(
-                j < self.n,
+                j < self.core.n,
                 "bound change on column {j} out of range (n = {})",
-                self.n
+                self.core.n
             );
-            self.lo[j] = lo;
-            self.hi[j] = hi;
+            self.core.lo[j] = lo;
+            self.core.hi[j] = hi;
         }
 
         // Trivial model (no rows): nothing to warm-start — same shortcut as the cold `run`.
-        if self.m == 0 {
+        if self.core.m == 0 {
             return self.solve_no_rows();
         }
 
         // 2. Restore the basis *selection* — surface 2, recipe step 1. Row assignment is free (any
         //    order of the same basic set spans the same B; Markowitz reorders inside the LU anyway),
         //    so basics take rows in ascending variable order.
-        self.basis.clear();
+        self.core.basis.clear();
         for (k, &st) in warm.basis.iter().enumerate() {
-            self.status[k] = match st {
+            self.core.status[k] = match st {
                 BasisStatus::Basic => {
-                    self.basis.push(k);
+                    self.core.basis.push(k);
                     VarStatus::Basic
                 }
                 BasisStatus::NonbasicLower => VarStatus::Nonbasic(NonbasicAt::Lower),
@@ -147,10 +147,10 @@ impl<
             };
         }
         assert_eq!(
-            self.basis.len(),
-            self.m,
+            self.core.basis.len(),
+            self.core.m,
             "a warm basis must have exactly m = {} basic variables",
-            self.m
+            self.core.m
         );
 
         // 3. Fresh LU over the restored basis — recipe step 1's second half. A rank-deficient
@@ -159,7 +159,7 @@ impl<
         //    unrepairable basis leaves `singular_basis` set, and the dual loop surfaces that as
         //    IterationLimit rather than solving on garbage.
         self.refactorize_basis();
-        if self.singular_basis {
+        if self.core.singular_basis {
             return self.finish(Status::IterationLimit);
         }
 
@@ -167,11 +167,11 @@ impl<
         //    lower-preferring cold parking — that would clobber the parent's vertex). A restored
         //    side whose bound is no longer finite re-parks like the cold path (finite side, else
         //    free at 0). Then compute x_B from the parked nonbasics.
-        for k in 0..self.ntot {
-            let VarStatus::Nonbasic(at) = self.status[k] else {
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
             };
-            let (lo, hi) = (self.lo[k], self.hi[k]);
+            let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
             let (at, xk) = match at {
                 NonbasicAt::Lower if lo.is_finite() => (NonbasicAt::Lower, lo),
                 NonbasicAt::Upper if hi.is_finite() => (NonbasicAt::Upper, hi),
@@ -179,10 +179,10 @@ impl<
                 _ if hi.is_finite() => (NonbasicAt::Upper, hi),
                 _ => (NonbasicAt::Zero, 0.0),
             };
-            self.status[k] = VarStatus::Nonbasic(at);
-            self.x[k] = xk;
+            self.core.status[k] = VarStatus::Nonbasic(at);
+            self.core.x[k] = xk;
         }
-        self.recompute_basic_values();
+        self.core.recompute_basic_values();
 
         // 5. The cost-shift dual path — identical to `run`'s cost-shift branch. On a dual-feasible
         //    parent basis `dual_phase1` is a pivot-free no-op (zero shifts, free bound-side fixes
@@ -190,21 +190,21 @@ impl<
         //    handoff cleans up (`phases.primal2`), never an error.
         let snap = self.phase_snap();
         let shift = self.dual_phase1();
-        self.phases.phase1 = self.phase_delta(snap);
+        self.core.phases.phase1 = self.phase_delta(snap);
         let perturbed = self.dual_apply_perturbation();
         if perturbed {
-            self.dual_d_valid = false;
+            self.dual.dual_d_valid = false;
         }
         let snap = self.phase_snap();
         let status = self.dual_phase2();
-        self.phases.dual_loop = self.phase_delta(snap);
+        self.core.phases.dual_loop = self.phase_delta(snap);
         if status != Status::Optimal {
             self.dual_strip_perturbation();
             return self.finish(status);
         }
         let had_shift = shift.iter().any(|&s| s != 0.0);
         if had_shift {
-            for (c, s) in self.cost.iter_mut().zip(&shift) {
+            for (c, s) in self.core.cost.iter_mut().zip(&shift) {
                 *c -= s;
             }
         }
@@ -212,7 +212,7 @@ impl<
         if had_shift || perturbed {
             let snap = self.phase_snap();
             let status = self.phase2();
-            self.phases.primal2 = self.phase_delta(snap);
+            self.core.phases.primal2 = self.phase_delta(snap);
             return self.finish(status);
         }
         self.finish(status)

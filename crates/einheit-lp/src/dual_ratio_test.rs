@@ -17,14 +17,15 @@
 //!
 //! ## Phase 3 shape — identity as a type, logic still on the driver
 //!
-//! Mirrors the [[2026-07-01-solver-pluggability-architecture-audit|#819 Phase 2]] `DualPricer` lift:
+//! Mirrors the #819 Phase 2 `DualPricer` lift:
 //! today the BFRT-vs-textbook choice is the per-CHUZC runtime branch `if opts.dual.ratio.bound_flip`
 //! (`dual.rs`); this trait makes the *identity* a compile-time type parameter `DR: DualRatioTest` on
 //! the `Solver`, dispatched on [`DualRatioTest::USES_BOUND_FLIP`] with no runtime branch, and names
 //! the carry a type (`DualBfrtRatio`). The ratio-test **methods** (`dual_ratio_test`,
-//! `dual_ratio_test_bfrt`, `apply_bound_flips`) stay on the driver for now, gated by the type const —
-//! so zero float operations move and the change is byte-identical by construction (the `SimplexCore`
-//! carve that would relocate them is Phase 4). Under Bland the long step is disabled regardless, so
+//! `dual_ratio_test_bfrt`, `apply_bound_flips`) stay on sibling `impl Solver` blocks, gated by the
+//! type const — so zero float operations move and the change is byte-identical by construction. The
+//! #1034 Phase-4 carve moved the *state* onto [`DualSimplex`](crate::simplex); the methods follow
+//! once they take a borrowed `SimplexCore` instead of `&mut self` over everything. Under Bland the long step is disabled regardless, so
 //! anti-cycling is unaffected by the choice.
 //!
 //! ## Semantics, not policy
@@ -40,8 +41,9 @@ use crate::simplex::DualRatioConfig;
 ///
 /// Phase 3 (#819) exposes the rule's **identity** — its associated tuning [`Config`](Self::Config)
 /// and the monomorphized [`USES_BOUND_FLIP`](Self::USES_BOUND_FLIP) discriminant the driver gates on.
-/// The behavioural `choose`/`apply` methods move onto this trait in a later phase, once the shared
-/// driver state is carved so the rule can own its scratch without fighting the borrow checker.
+/// The behavioural `choose`/`apply` methods move onto this trait once the driver methods take a
+/// borrowed `SimplexCore` rather than `&mut self` over everything (#1034 Phase 4 moved the state; the
+/// methods follow).
 pub trait DualRatioTest {
     /// The rule's compile-time tuning, defaulting field-by-field to the carry's `const`s so an unset
     /// config is byte-identical to the shipped default ([`DualRatioConfig`] for BFRT; `()` for the

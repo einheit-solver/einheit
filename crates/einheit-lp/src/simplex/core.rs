@@ -1,0 +1,430 @@
+//! The **simplex core** — the per-pivot machinery both drivers share (#819 Phase 4).
+//!
+//! [`SimplexCore`] is the state a simplex pivot needs *regardless of which driver is pivoting*: the
+//! model in solver coordinates (`[A | −I]`, the internal costs and boxes), the basis statement
+//! (`status`/`basis`/`x`), the two structural seams the per-pivot linear algebra runs through —
+//! [`Basis`] (Seam F, the factorization) and [`SolveOrchestrator`] (Seam O, how the FTRAN/BTRAN
+//! steps are dispatched, [[0007-structural-approach-seam]]) — the reusable FTRAN/BTRAN and
+//! pivot-row scratch, and the factorization/iteration counters.
+//!
+//! It is deliberately **driver-agnostic**: nothing here knows about dual steepest-edge weights,
+//! bound-flip phase 1, Devex reference frames, or a ratio test. Those live with the driver that
+//! owns them. That split is what lets a driver be a *type* — the [[0002-pluggable-strategies]]
+//! north-star shape `LpSolver<DualSimplex<Pricer, Phase1, RatioTest, Factorization>>` — instead of
+//! one monolith holding every strategy's state at once: a driver composes the core it pivots
+//! against, rather than inheriting it.
+//!
+//! ## Two type parameters, both hot
+//!
+//! `SimplexCore<F, O>` is generic over exactly the two seams the **per-pivot** path crosses, so both
+//! are monomorphized and the carry composition compiles to the same instructions it did before the
+//! carve ([[0004-hot-path-zero-overhead]]). The *policy* seams (pricer, ratio test, phase 1) are
+//! parameters of the **driver**, not of the core — the core never dispatches on them.
+//!
+//! ## This phase: state, not behaviour
+//!
+//! #819 Phase 4 carves the core's **state** out of the driver monolith; the methods that read it
+//! still live on the driver (`impl Solver`), reaching it through `self.core`. So no floating-point
+//! operation moves and the carve is byte-identical by construction, verified by the #563
+//! refactor-gate fingerprint. The per-pivot plumbing methods (`refactorize_basis`, `apply_step`,
+//! FTRAN/BTRAN) migrate onto `impl SimplexCore` in the follow-on phase, once the driver-owned state
+//! they touch has moved to its driver.
+
+use super::*;
+
+/// The per-pivot machinery every simplex driver shares — model, basis statement, the [`Basis`] /
+/// [`SolveOrchestrator`] seams, the reusable solve scratch, and the factorization counters.
+///
+/// See the [module docs](self) for why this is split out of the driver and what stays behind.
+pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
+    pub(super) lp: &'a Lp,
+    pub(super) opts: &'a Options,
+
+    pub(super) n: usize,    // structural variables
+    pub(super) m: usize,    // rows == logical variables
+    pub(super) ntot: usize, // n + m
+
+    /// Internal (minimization) objective cost per variable, length `ntot`. Logical vars cost 0.
+    /// This is `c` negated when the model sense is `Maximize`.
+    pub(super) cost: Vec<f64>,
+    /// Lower/upper box per variable (structural then logical), length `ntot`.
+    pub(super) lo: Vec<f64>,
+    pub(super) hi: Vec<f64>,
+
+    /// Column-wise nonzeros of `[A | −I]`. For structural `j`, the constraint coefficients; for
+    /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
+    pub(super) cols: Vec<Vec<(usize, f64)>>,
+
+    /// `status[k]` — basic / nonbasic-at-bound. Length `ntot`.
+    pub(super) status: Vec<VarStatus>,
+    /// The `m` basic variable indices, `basis[i]` is the variable basic in row `i`.
+    pub(super) basis: Vec<usize>,
+    /// Current value of every variable, length `ntot` (kept consistent with the basis).
+    pub(super) x: Vec<f64>,
+
+    /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
+    /// (ADR 0002, basis-factorization).
+    pub(super) basis_fact: B,
+    /// The pluggable **per-pivot solve orchestrator** (ADR 0007, Seam O): how the FTRAN/BTRAN
+    /// solves are dispatched against [`Basis`]. The carry [`Serial`]
+    /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
+    pub(super) orchestrator: O,
+    /// Dense scratch RHS for FTRAN/BTRAN, length `m`; reused to avoid per-iteration allocation.
+    pub(super) rhs_buf: Vec<f64>,
+    /// Dense scratch result for FTRAN/BTRAN, length `m`; reused likewise.
+    pub(super) out_buf: Vec<f64>,
+
+    /// Hyper-sparse working vectors for the Devex pivot-row solve (`ρ = e_rᵀ B⁻¹`): the unit RHS
+    /// `e_row` and the BTRAN result `ρ`, both dual-form ([`SparseVec`]) and reused across pivots so
+    /// the pivot-row BTRAN never allocates. `ρ` comes back hyper-sparse on the big LPs (its support
+    /// is most of the projection's saving — hyper-sparsity).
+    pub(super) e_buf: SparseVec,
+    pub(super) rho_buf: SparseVec,
+    /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
+    /// [`alpha_touched`](Self::alpha_touched) so the projection never allocates or sweeps `ntot`.
+    pub(super) alpha_buf: Vec<f64>,
+    /// CSR row-view of `[A | −I]` for the fully sparse projection (see [`RowView`]). Built only
+    /// when the pricer asks for pivot rows (Devex) — Dantzig never pays for it.
+    pub(super) row_view: Option<RowView>,
+    /// Scratch: the scatter's `(j·2^RANK_BITS + rank, ρ_r·a_rj)` pairs, sorted so each `α_j`'s
+    /// products are summed in the dense sweep's exact (storage) order — bit-identical sums, not
+    /// merely the same support. Reused so the projection never allocates.
+    pub(super) scatter_buf: Vec<(u64, f64)>,
+    /// Scratch: every `α` position the previous scatter wrote. Zeroing exactly these before the
+    /// next scatter keeps `alpha_buf` all-zero off the live support without an `O(ntot)` clear.
+    pub(super) alpha_touched: Vec<u32>,
+    /// `alpha_buf` currently holds a full dense-sweep write (every entry live, no touched
+    /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
+    pub(super) alpha_dense: bool,
+
+    pub(super) iters: u64,
+    /// Wall-clock deadline derived from [`Options::time_limit`] at construction; `None` when no
+    /// limit is set, so the common (unlimited) path never reads the clock. Checked by
+    /// `hit_resource_limit` at the top of every simplex loop — one
+    /// `Instant::now()` per *iteration* (an FTRAN/BTRAN dwarfs a clock read), never per inner step.
+    pub(super) deadline: Option<std::time::Instant>,
+    /// How many times the **residual-triggered** refactorize fired (the `refactorize_if_drifted`
+    /// path: entering-column FTRAN residual past `REFACTOR_RESIDUAL_TOL`). Diagnostics only —
+    /// surfaced on [`Solution::residual_refactorizes`]. Distinct from eta-budget / singular-update /
+    /// startup refactorizes, which are a different mechanism and are not counted here. Lets a gate
+    /// assert the drift trigger *demonstrably fired* (issue #42) and feeds Forrest–Tomlin's
+    /// refactorize-frequency telemetry.
+    pub(super) residual_refactorizes: u64,
+    /// How many **eta-budget / singular-update** refactorizes fired (the post-pivot
+    /// `!updated || needs_refactorize()` path). Surfaced on [`Solution::eta_budget_refactorizes`];
+    /// this is the refactorize frequency Forrest–Tomlin cuts. Diagnostics only.
+    pub(super) eta_budget_refactorizes: u64,
+    /// **Total** from-scratch factorizations, incremented inside `refactorize_basis` so it
+    /// catches every trigger at the one choke point. Partitions exactly by trigger: startup +
+    /// residual + eta-budget + [`other`](Self::other_refactorizes) (#731). `singular_repairs` is an
+    /// overlay on those triggers, not a partition member. Surfaced on [`Solution::refactorizes`].
+    /// Diagnostics only.
+    pub(super) refactorizes: u64,
+    /// **LU-fill characterization (#495).** Peak `nnz(L) + nnz(U)` of the base factors over every
+    /// refactorize this solve — the densest the ordering ever made the factors. With `lu_fill_sum`
+    /// (their total) and `refactorizes` (their count) this gives the mean factor fill, the metric for
+    /// the presolve-on densification (`ganges`/`25fv47`): a sparser reduced matrix that nonetheless
+    /// factorizes denser. Sampled at the `refactorize_basis` choke point; diagnostics only,
+    /// bit-identical (read-only `Basis::base_lu_nnz`).
+    pub(super) lu_fill_peak: u64,
+    /// Sum of base `nnz(L) + nnz(U)` over every refactorize this solve (see `lu_fill_peak`). Mean
+    /// per-factor fill = `lu_fill_sum / refactorizes`. Diagnostics only.
+    pub(super) lu_fill_sum: u64,
+    /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the final
+    /// `XB_RESYNC_MARGIN` steps before the budget and triggered a from-scratch basic-values resync
+    /// (distinct from the periodic-64 path). Surfaced on [`Solution::xb_resyncs`]; lets a gate
+    /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
+    /// Diagnostics only.
+    pub(super) xb_resyncs: u64,
+    /// **#322 basis repairs.** How many mid-solve singular refactorizes were *repaired* by
+    /// rank-completion with logicals (rather than aborting the solve with `IterationLimit`): each is
+    /// one singular event where [`Basis::dependent_rows`] returned a non-empty deterministic
+    /// dependent set, the driver substituted the logical `−eᵣ` for each dependent basic column, and
+    /// the confirming exact refactorize succeeded. Surfaced on [`Solution::singular_repairs`] so a
+    /// gate can assert the repair path demonstrably fired on the `25fv47` dual+cap8 case. 0 on every
+    /// solve that never goes singular. Diagnostics only.
+    pub(super) singular_repairs: u64,
+    /// **Other (uncategorized-trigger) refactorizes (#731).** From-scratch rebuilds through the
+    /// `refactorize_basis` choke point under none of the named triggers — the dual-loop
+    /// cycle-break, the no-entering / no-leaving drift-retry reinverts, the post-handoff
+    /// primal-cleanup pre-factor, the primal no-progress retry, and the #721 bound-flip→cost-shift
+    /// fallback reset. Bumped at each call site right where `refactorizes` increments (mirroring
+    /// `eta_budget_refactorizes`), it is the fourth trigger that completes the choke-point trigger
+    /// partition `refactorizes == 1 + residual + eta_budget + other`. (`singular_repairs` is an
+    /// overlay on those triggers, not a partition member — see [`Self::refactorizes`].) Surfaced on
+    /// [`Solution::other_refactorizes`]. Diagnostics only.
+    pub(super) other_refactorizes: u64,
+    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`, #15/#581).**
+    /// Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
+    /// (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
+    /// per-pivot solve the [[greenbea-on-wall-decomposition]] samply attributed ~13% of greenbea's ON
+    /// wall to — direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
+    /// HiGHS's `kSimplexNlaFtran` clock to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    pub(super) entering_ftran_nanos: u64,
+    /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    pub(super) entering_ftran_calls: u64,
+    /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature `ftran-profile`,
+    /// #15/#581).** Total nanoseconds spent in the from-scratch LU factorization
+    /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
+    /// [[greenbea-on-wall-decomposition]] samply attributed ~21% of greenbea's ON wall to this fresh,
+    /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
+    /// [`refactorizes`]) to compare to HiGHS's `INVERT` clock. Printed at solve end with the sum and the
+    /// per-rebuild distribution ([`factorize_samples`]).
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    pub(super) factorize_nanos: u64,
+    /// Per-rebuild factorize nanos in call order (feature `ftran-profile`) — the distribution behind the
+    /// sum, to expose a fat tail (a late expensive rebuild vs uniform per-rebuild cost).
+    #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
+    pub(super) factorize_samples: Vec<u64>,
+    /// Per-phase iteration/wall/refactorize breakdown (#274), recorded at the phase boundaries in
+    /// `run` — never touched per-iteration. Surfaced on [`Solution::phases`].
+    pub(super) phases: PhaseBreakdown,
+    /// True when a mid-solve `refactorize_basis` call returned `false` (the current basis columns
+    /// are linearly dependent — the factorization cannot be rebuilt). Set in `refactorize_basis`,
+    /// checked at the top of each simplex loop: a singular mid-solve refactorize is an unrecoverable
+    /// failure for the current basis and causes the solve to exit with `IterationLimit` (#210).
+    ///
+    /// Distinct from the degenerate-pivot `apply_step` `false` (a zero-length step, which the primal
+    /// Bland rule handles) and from the `update()`-returns-`false` singular-pivot path (which
+    /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
+    /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
+    pub(super) singular_basis: bool,
+}
+
+impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
+    pub(super) fn nonbasic_value(&self, k: usize, at: NonbasicAt) -> f64 {
+        match at {
+            NonbasicAt::Lower => self.lo[k],
+            NonbasicAt::Upper => self.hi[k],
+            NonbasicAt::Zero => 0.0,
+        }
+    }
+
+    /// Recompute the basic variables' values so that `A x − I s = 0` given the nonbasic values.
+    /// `x_B = B⁻¹ (−N x_N)` (an FTRAN), where `N x_N` is the contribution of the nonbasic columns
+    /// to each row.
+    pub(super) fn recompute_basic_values(&mut self) {
+        // rhs_i = − Σ_{k nonbasic} a_{i,k} x_k   (the augmented system's RHS is 0)
+        self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
+        for k in 0..self.ntot {
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                let xk = self.x[k];
+                if xk != 0.0 {
+                    for &(row, val) in &self.cols[k] {
+                        self.rhs_buf[row] -= val * xk;
+                    }
+                }
+            }
+        }
+        self.orchestrator
+            .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
+        for i in 0..self.m {
+            self.x[self.basis[i]] = self.out_buf[i];
+        }
+    }
+
+    /// BTRAN the leaving row's unit RHS `e_row` into `rho_buf` (`ρ = B⁻ᵀe_row`, the pivotal row of
+    /// `B⁻¹`) and return the **exact** DSE weight `ρᵀρ = ‖B⁻ᵀe_row‖²`. This is the cheap half of
+    /// [`compute_pivot_row`](Self::compute_pivot_row) — used on its own by the CHUZR write-back-on-select
+    /// validation, which needs the exact weight of a *candidate* leaving row without the (more
+    /// expensive) full pivot-row projection. The accepted candidate reuses the `ρ` left in `rho_buf`
+    /// for [`project_pivot_row`](Self::project_pivot_row), so no BTRAN is repeated.
+    pub(super) fn btran_leaving_row(&mut self, row: usize) -> f64 {
+        self.e_buf.clear();
+        self.e_buf.push(row, 1.0);
+        self.orchestrator
+            .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
+        let rho = &self.rho_buf.values;
+        let mut rho_sq = 0.0;
+        for &i in &self.rho_buf.index {
+            let r = rho[i as usize];
+            rho_sq += r * r;
+        }
+        rho_sq
+    }
+
+    /// Project the pivotal row `α_j = ρᵀ a_j` for the `ρ` currently in `rho_buf` (from a prior
+    /// [`btran_leaving_row`](Self::btran_leaving_row)) into `alpha`. The expensive half of the pivot row.
+    pub(super) fn project_pivot_row(&mut self, alpha: &mut [f64]) {
+        let rho = &self.rho_buf.values;
+        let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
+        match &self.row_view {
+            Some(view) if sparse_rho => {
+                // Restore alpha's all-zero-off-support invariant: clear only what the previous
+                // scatter wrote — or everything, once, if a dense sweep last filled it.
+                if self.alpha_dense {
+                    alpha.fill(0.0);
+                    self.alpha_dense = false;
+                } else {
+                    for &j in &self.alpha_touched {
+                        alpha[j as usize] = 0.0;
+                    }
+                }
+                self.alpha_touched.clear();
+                // Gather the touched products, keyed by (column, within-column rank).
+                self.scatter_buf.clear();
+                for &r in &self.rho_buf.index {
+                    let rr = rho[r as usize];
+                    if rr == 0.0 {
+                        continue; // same skip as the dense sweep's guard (explicit-zero support)
+                    }
+                    for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
+                        let key = (u64::from(view.col[k]) << RANK_BITS) | u64::from(view.rank[k]);
+                        self.scatter_buf.push((key, rr * view.val[k]));
+                    }
+                }
+                // Sort, then sum each column's run in rank (= storage) order — the dense sweep's
+                // exact addition sequence. Keys are unique, so the unstable sort is total.
+                self.scatter_buf.sort_unstable_by_key(|&(key, _)| key);
+                let mut k = 0;
+                while k < self.scatter_buf.len() {
+                    let j = (self.scatter_buf[k].0 >> RANK_BITS) as usize;
+                    let mut s = 0.0;
+                    while k < self.scatter_buf.len()
+                        && (self.scatter_buf[k].0 >> RANK_BITS) as usize == j
+                    {
+                        s += self.scatter_buf[k].1;
+                        k += 1;
+                    }
+                    alpha[j] = s;
+                    #[allow(clippy::cast_possible_truncation)] // j came from a u32 column index
+                    self.alpha_touched.push(j as u32);
+                }
+            }
+            _ => {
+                // Phase-1 path (no row-view, or ρ too dense for the scatter to pay): α_j = ρᵀ a_j
+                // over the sparse columns of [A | −I], skipping rows where ρ is zero. `ρ.values`
+                // is dense (O(1) read) and zero off its support, so the guard drops the dead
+                // multiplies. Every entry is overwritten, so the touched record is irrelevant —
+                // flag the full write for the next scatter's clear instead.
+                for (j, aj) in alpha.iter_mut().enumerate() {
+                    let mut s = 0.0;
+                    for &(r, v) in &self.cols[j] {
+                        let rr = rho[r];
+                        if rr != 0.0 {
+                            s += rr * v;
+                        }
+                    }
+                    *aj = s;
+                }
+                self.alpha_touched.clear();
+                self.alpha_dense = true;
+            }
+        }
+
+        // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep
+        // exactly (to the bit, including signed zeros) — same playbook as the #15 ColStats gate.
+        #[cfg(debug_assertions)]
+        for (j, col) in self.cols.iter().enumerate() {
+            let mut s = 0.0;
+            for &(r, v) in col {
+                let rr = rho[r];
+                if rr != 0.0 {
+                    s += rr * v;
+                }
+            }
+            debug_assert!(
+                alpha[j].to_bits() == s.to_bits(),
+                "sparse pivot-row projection drifted from the dense sweep at α_{j}: {} vs {}",
+                alpha[j],
+                s
+            );
+        }
+    }
+
+    // --- Linear algebra against the basis (through the pluggable factorization) ------------
+
+    /// FTRAN: solve `B d = a_q`, returning `d = B⁻¹ a_q` (the entering column in the basis).
+    pub(super) fn ftran_col(&self, q: usize) -> Vec<f64> {
+        let mut a = vec![0.0; self.m];
+        for &(row, val) in &self.cols[q] {
+            a[row] = val;
+        }
+        let mut out = vec![0.0; self.m];
+        self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
+        out
+    }
+
+    /// The FTRAN residual `‖B·col − a_q‖∞` for the entering column `q` and its FTRAN image `col`.
+    /// Zero in exact arithmetic; it grows as the product-form eta chain accumulates round-off, so it
+    /// is the drift signal for a refactorize (lp-numerics, numerical-stability).
+    ///
+    /// `B·col = Σ_i col[i]·(column of the variable basic in row i)`; subtract `a_q` and take the max
+    /// magnitude. Sparse in both the basis columns and `a_q`.
+    pub(super) fn ftran_residual(&self, q: usize, col: &[f64]) -> f64 {
+        // Accumulate B·col over the basic columns.
+        let mut bx = vec![0.0; self.m];
+        for (i, &ci) in col.iter().enumerate() {
+            if ci != 0.0 {
+                for &(row, val) in &self.cols[self.basis[i]] {
+                    bx[row] += val * ci;
+                }
+            }
+        }
+        // Subtract a_q (the entering column).
+        for &(row, val) in &self.cols[q] {
+            bx[row] -= val;
+        }
+        bx.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+    }
+
+    /// BTRAN: solve `Bᵀ y = c_B`, returning the dual vector `y = (B⁻¹)ᵀ c_B`.
+    pub(super) fn btran(&self, cost: &[f64]) -> Vec<f64> {
+        // c_B[i] = cost of the variable basic in row i.
+        let mut cb = vec![0.0; self.m];
+        for (i, cbi) in cb.iter_mut().enumerate() {
+            *cbi = cost[self.basis[i]];
+        }
+        let mut y = vec![0.0; self.m];
+        self.orchestrator.btran(&self.basis_fact, &cb, &mut y);
+        y
+    }
+
+    /// Place each nonbasic variable at a finite bound, preferring the lower bound; a free variable
+    /// (both bounds infinite) is parked at 0.
+    pub(super) fn init_nonbasic_at_bounds(&mut self) {
+        for k in 0..self.ntot {
+            if let VarStatus::Nonbasic(_) = self.status[k] {
+                let at = if self.lo[k].is_finite() {
+                    NonbasicAt::Lower
+                } else if self.hi[k].is_finite() {
+                    NonbasicAt::Upper
+                } else {
+                    NonbasicAt::Zero
+                };
+                self.status[k] = VarStatus::Nonbasic(at);
+                self.x[k] = self.nonbasic_value(k, at);
+            }
+        }
+    }
+
+    /// Compute the Devex pivot row `α_j = ρᵀ a_j` (with `ρ = e_rᵀ B⁻¹`) into `alpha` (length `ntot`).
+    ///
+    /// The BTRAN of the unit RHS `e_row` is a **trivially sparse** solve, so it goes through the
+    /// hyper-sparse [`btran_sparse`](Basis::btran_sparse): on the large LPs `ρ` comes back 98–99 %
+    /// zeros (`80bau3b`/`greenbea`), and the entry's own density switch falls back to a dense sweep
+    /// when `ρ` is dense (`25fv47`).
+    ///
+    /// **Phase 2 (this path, hyper-sparsity · milestone-4-scope):** with the [`RowView`] the
+    /// projection is fully sparse — gather `ρ`'s support against the matching CSR rows into
+    /// rank-keyed `(j, ρ_r·a_rj)` products, sort, and sum each column's run, touching only
+    /// `O(T log T)` work for `T = Σ |row_r|, r ∈ supp ρ` instead of sweeping all of `[A | −I]`.
+    /// The rank keys make every `α_j` sum in the dense sweep's exact storage order — for any
+    /// column ordering — and the `ρ[r] ≠ 0` skip is preserved, so the result is **bit-identical**
+    /// (the debug gate below asserts it per pivot). When ρ's support is too dense for the sort to
+    /// pay (the [`DENSITY_DEN`] switch; `25fv47`), the phase-1 guarded column sweep runs instead
+    /// — same bits either way. `α` is zeroed in `O(touched)` from the previous scatter's record.
+    pub(super) fn compute_pivot_row(&mut self, row: usize, alpha: &mut [f64]) {
+        // BTRAN solves Bᵀ ρ = e_row — a single-nonzero (hyper-sparse) RHS — leaving ρ in `rho_buf`.
+        self.btran_leaving_row(row);
+        self.project_pivot_row(alpha);
+    }
+
+    /// Objective `cᵀx + c₀` in the model's **original** sense.
+    pub(super) fn report_objective(&self, x: &[f64]) -> f64 {
+        let dot: f64 = self.lp.obj.iter().zip(x).map(|(&c, &xj)| c * xj).sum();
+        dot + self.lp.obj_offset
+    }
+}

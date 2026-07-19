@@ -88,8 +88,9 @@ pub use ratio_test::{Expand, Harris, RatioTest, Standard};
 pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
     Approach, Driver, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode,
-    WarmStart, farkas_ray_is_valid, reoptimize, solve, solve_with, solve_with_approach,
-    solve_with_presolve, solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
+    WarmStart, carry_composition, farkas_ray_is_valid, reoptimize, solve, solve_with,
+    solve_with_approach, solve_with_presolve, solve_with_pricing, solve_with_ratio_test,
+    solve_with_scaler,
 };
 pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status};
 pub use unchecked::IndexUnchecked;

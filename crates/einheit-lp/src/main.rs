@@ -14,13 +14,21 @@
 //!
 //! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
-//! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); defaults to `devex`.
-//! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); defaults to `primal`.
-//!   The dual driver (#131) is opt-in until proven on the hard tier.
+//! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
+//! defaults from `Options::default()` (see `main`), so `einheit-lp <file>` with no flags runs exactly
+//! the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on (#16, #24). A flag only
+//! ever *overrides* that. Do not read a variant's `#[derive(Default)]` to learn what runs: those are
+//! the historical baselines each knob was introduced against, and `Options::default()` overrides
+//! them (see `simplex::options`).
+//!
+//! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); carry `devex`.
+//! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); **carry `dual`** (#131,
+//!   promoted in #16). `primal` selects the cross-check driver.
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
-//!   driver; defaults to `dantzig`. `steepest` selects dual steepest-edge (DSE) pricing.
+//!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
-//!   (#267); defaults to `costshift`. `boundflip` is the synthetic-bound phase 1.
+//!   (#267); **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the #141 spine, and
+//!   the fallback `boundflip` drops to on a degenerate root.
 //! - `--phase1-strategy conservative|adaptive`: how aggressively `boundflip` phase 1 abandons a
 //!   degenerate-grinding post-handoff loop to the cost-shift fallback (#781/#807). `adaptive`
 //!   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
@@ -42,10 +50,14 @@
 //!   fast instead of grinding the machine.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
-//!   separator, so they don't collide with the existing `Key: value` report lines.
+//!   separator, so they don't collide with the existing `Key: value` report lines. Every key is
+//!   numeric **except `stats.composition`** (#1034), which names the strategy composition that ran;
+//!   the harness's `stats.<key>=<number>` regex simply skips it, which is deliberate — it is there to
+//!   be read, not aggregated.
 //!   Keys emitted:
 //!
 //! ```text
+//! stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, …)
 //! stats.iters=417
 //! stats.wall_secs=0.042
 //! stats.refactorizes=3
@@ -732,6 +744,8 @@ fn main() -> ExitCode {
                 dse_weights: None,
                 basic_vars: Vec::new(),
                 var_status: Vec::new(),
+                // Presolve proved infeasibility structurally — no simplex composition ran (#1034).
+                composition: "",
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -799,6 +813,13 @@ fn main() -> ExitCode {
     // are distinct from the existing `Key: value` lines so harness regexes don't collide.
     // eta_budget_refactorizes is the FT before/after headline — the frequency FT cuts.
     if stats {
+        // Which composition produced this answer (#1034 Phase 5). A racing solver runs several
+        // compositions over time, so a result that does not name the one that produced it is half a
+        // measurement — this makes the seven ADR-0002 strategy choices readable straight off a
+        // benchmark log, with no inference from flags. Empty when presolve concluded without a solve.
+        // The only non-numeric `stats.*` key: the harness's `stats.<key>=<number>` regex skips it, so
+        // it never enters an aggregate. Printed first so it heads the block it describes.
+        println!("stats.composition={}", sol.composition);
         println!("stats.iters={}", sol.iters);
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);

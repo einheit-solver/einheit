@@ -287,4 +287,19 @@ pub struct Solution {
     /// model, indices refer to the reduced LP's columns — a B&B reoptimization session binds below
     /// presolve precisely to avoid this mapping.
     pub var_status: Vec<BasisStatus>,
+    /// **The strategy composition that produced this solution** (#1034 Phase 5) — the type name of
+    /// the monomorphized `(Basis, Pricing, RatioTest, SolveOrchestrator, DualPricer, DualRatioTest,
+    /// DualPhase1)` tuple, i.e. the seven ADR-0002 choices this solve actually ran with.
+    ///
+    /// It comes from the arm that **executed**, not from a table describing what should have
+    /// executed, so it cannot drift from the truth. That is what makes it a guardrail rather than
+    /// documentation: [`carry_composition`](crate::simplex::carry_composition) names the *shipped*
+    /// composition as a type, and a test asserts the two agree under [`Options::default`](crate::simplex::Options::default). Together
+    /// with the #843 `carry_identity_is_pinned` golden — which pins the default `Options` *values* —
+    /// it closes the loop: that test catches a moved **Config value**, this one catches a moved
+    /// **strategy identity**.
+    ///
+    /// Empty when no simplex ran (presolve proved infeasibility structurally). One pointer store per
+    /// *solve*, never per pivot.
+    pub composition: &'static str,
 }

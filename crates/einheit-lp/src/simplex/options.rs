@@ -8,7 +8,7 @@
 //!
 //! **Pluggability Phase 1 (#848).** The dual carry's tuning levers used to be ~14 flat fields on the
 //! [`Options`] bag (the "ad-hoc flag pile" ADR 0002/0007 diagnosed). Phase 1 of the pluggability
-//! migration ([[2026-07-01-solver-pluggability-architecture-audit]]) relocates each lever into the
+//! migration (#1034) relocates each lever into the
 //! `Config` of the strategy that owns it — the dual steepest-edge pricer ([`DseConfig`]), the dual
 //! ratio test ([`DualRatioConfig`]), the positive-edge decorator ([`PositiveEdgeConfig`]) — all
 //! aggregated under [`DualConfig`] on [`Options::dual`]; the test-only budgets move to [`DebugSeams`]
@@ -36,13 +36,23 @@ use super::*;
 /// tier (the #131 milestone). This selector is the load-bearing API the correctness gate and the
 /// benchmark harness wire to (`Options { driver: Driver::Dual, .. }` composes with every `solve_with*`
 /// entry point for free, no new overloads).
+///
+/// **`Default` is the historical baseline, not the carry.** Every selector here derives `Default` to
+/// the variant it was *introduced against*, so a lever's own tests can name the pre-lever behaviour.
+/// The **shipped** carry is whatever [`Options::default`] sets, which overrides all of them — read
+/// that, never `Enum::default()`, to learn what the binary runs. The two are pinned separately and on
+/// purpose: `carry_identity_is_pinned` (#843) holds the `Options` *values*, `carry_composition_pin`
+/// (#1034) holds the strategy *identity* they erase to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Driver {
-    /// The bounded-variable **primal** simplex (the milestone 1–3 driver). The compiled default.
+    /// The bounded-variable **primal** simplex — the first driver built, kept as a selectable driver
+    /// and a cross-check oracle, and still the dual's post-handoff cleanup path. The `Default`
+    /// baseline (see the type docs); **not** what ships.
     #[default]
     Primal,
     /// The **dual** simplex (#131): keep the basis dual-feasible, drive out primal infeasibility. The
     /// factor-2 iteration-count lever on the SGM-dominating instances (`iteration-count-levers`).
+    /// **The shipped carry** since #16 — [`Options::default`] selects it.
     Dual,
 }
 
@@ -53,14 +63,21 @@ pub enum Driver {
 /// its own seam here rather than through `Pricing` (see `dual-driver-design`, the DSE section). It has
 /// **no effect on the primal driver** — the primal never reads it.
 ///
-/// [`DualDantzig`](EdgeWeightMode::DualDantzig) is the **default**: the [`Driver::Dual`] phase-2 spine
-/// (#137) behaves identically to before this knob existed. [`DualSteepestEdge`](EdgeWeightMode::DualSteepestEdge)
-/// is the #139 lever — choose the leaving row by infeasibility ÷ edge norm — opt-in until proven on the
-/// hard tier (greenbea the headline, the ~1.47× pricing half of the iteration gap).
+/// [`DualSteepestEdge`](EdgeWeightMode::DualSteepestEdge) — the #139 lever, choose the leaving row by
+/// infeasibility ÷ edge norm — **is the shipped carry** (#16). `DualDantzig` is the #137 spine it beat
+/// and remains the DSE oracle.
+///
+/// **`Default` is the historical baseline, not the carry.** Every selector here derives `Default` to
+/// the variant it was *introduced against*, so a lever's own tests can name the pre-lever behaviour.
+/// The **shipped** carry is whatever [`Options::default`] sets, which overrides all of them — read
+/// that, never `Enum::default()`, to learn what the binary runs. The two are pinned separately and on
+/// purpose: `carry_identity_is_pinned` (#843) holds the `Options` *values*, `carry_composition_pin`
+/// (#1034) holds the strategy *identity* they erase to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EdgeWeightMode {
     /// **Dantzig** leaving rule: pick the most primal-infeasible basic variable (raw `|Δ|`). Cheap per
-    /// step, the #137 spine's behavior and the DSE oracle. No per-pivot weight state.
+    /// step, the #137 spine's behavior and the DSE oracle. No per-pivot weight state. The `Default`
+    /// baseline (see the type docs); **not** what ships.
     #[default]
     DualDantzig,
     /// **Dual steepest-edge** (#139): pick the leaving row by `Δ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the
@@ -80,12 +97,20 @@ pub enum EdgeWeightMode {
 /// 8130-pivot primal cleanup, ~44% of the dual wall). [`BoundFlip`](DualPhase1Mode::BoundFlip) is the
 /// #267 structural fix: run the dual simplex itself on a **synthetic-bound subproblem** at the true
 /// costs so it reaches dual feasibility with its own feasibility-maintaining pivots — no shift to
-/// unwind, no handoff, the cleanup gone structurally.
+/// unwind, no handoff, the cleanup gone structurally. **`BoundFlip` is the shipped carry** (#16).
+///
+/// **`Default` is the historical baseline, not the carry.** Every selector here derives `Default` to
+/// the variant it was *introduced against*, so a lever's own tests can name the pre-lever behaviour.
+/// The **shipped** carry is whatever [`Options::default`] sets, which overrides all of them — read
+/// that, never `Enum::default()`, to learn what the binary runs. The two are pinned separately and on
+/// purpose: `carry_identity_is_pinned` (#843) holds the `Options` *values*, `carry_composition_pin`
+/// (#1034) holds the strategy *identity* they erase to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DualPhase1Mode {
     /// **Cost-shifting** phase 1 (#141): shift wrong-signed nonbasic reduced costs to zero, then a
-    /// post-phase-2 unshift + primal cleanup re-optimizes under the true costs. The compiled default
-    /// until [`BoundFlip`](DualPhase1Mode::BoundFlip) is proven a net win on the broad-9.
+    /// post-phase-2 unshift + primal cleanup re-optimizes under the true costs. The `Default`
+    /// baseline (see the type docs) and the robust fallback [`BoundFlip`](DualPhase1Mode::BoundFlip)
+    /// drops to on a degenerate root (#16/#721); **not** what ships.
     #[default]
     CostShift,
     /// **Bound-flipping** phase 1 (#267): replace the primal bounds with a synthetic box per the sign
@@ -160,17 +185,21 @@ pub const PRESOLVE_AUTO_ROWS_THRESHOLD: usize = 2_000;
 
 /// Whether and how to run [`DefaultPresolve`] before a solve.
 ///
-/// Selected on [`Options::presolve`]; the default is [`Auto`](PresolveMode::Auto).
+/// Selected on [`Options::presolve`]. **The shipped carry is [`On`](PresolveMode::On)** — the #24 /
+/// ADR [[0011-presolve-regime-default]] flip. As with the other selectors here, the `Default` impl is
+/// the historical baseline ([`Auto`](PresolveMode::Auto), the #321 row-gated regime), not the carry:
+/// read [`Options::default`] to learn what the binary runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PresolveMode {
     /// Never presolve. The escape hatch for benchmarking / correctness gating on the raw model
     /// and the historical #17/#260 default (now superseded by [`Auto`](PresolveMode::Auto)).
     Off,
-    /// Always presolve, unconditionally. Use for A/B benchmarking or when you know the model is
-    /// large and highly reducible.
+    /// Always presolve, unconditionally. **The shipped carry** since the #24 / ADR
+    /// [[0011-presolve-regime-default]] flip: the #30 aggregator and the presolve-ON pipeline made
+    /// unconditional presolve the measured win, retiring the row gate below.
     On,
-    /// **Default.** Presolve only when the model's row count ≥ [`PRESOLVE_AUTO_ROWS_THRESHOLD`]
-    /// (#321). Post-#304 measurements show presolve is a genuine win on the large hard-tier
+    /// The `Default` baseline (see the type docs; **not** what ships). Presolve only when the model's
+    /// row count ≥ [`PRESOLVE_AUTO_ROWS_THRESHOLD`] (#321). Post-#304 measurements show presolve is a genuine win on the large hard-tier
     /// instances (greenbea 1.53×, 80bau3b 0.97×) but net-negative on the medium tier (0.89×)
     /// because pass-cost overhead exceeds the reduction saving on smaller models; the row gate
     /// captures the former without paying overhead on the latter.
@@ -541,10 +570,19 @@ mod tests {
     /// Each destructure **has no `..`** — at *every* level (the outer [`Options`], the nested
     /// [`DualConfig`] / [`DseConfig`] / [`DualRatioConfig`] / [`PositiveEdgeConfig`] / [`DebugSeams`]) —
     /// so *adding a field anywhere in the config tree fails to compile here* until the pin covers it
-    /// (the whole point). This is the runtime half of the guardrail; when the migration introduces the
-    /// `LpSolver` types ([[2026-07-01-solver-pluggability-architecture-audit]]), it pairs with a
-    /// compile-time `type Carry = …` pin that catches a moved *strategy identity*, while this catches
-    /// moved *Config values*.
+    /// (the whole point).
+    ///
+    /// This is the **value** half of the guardrail. Its partner landed in #1034 Phase 5:
+    /// `tests/carry_composition_pin.rs` pins the *strategy identity* these selectors erase to, read off
+    /// the executed monomorphization. Both are needed because either can move alone — `edge_weight` the
+    /// selector and the `DualPricer` type it erases to are different things. See
+    /// `wiki/architecture/einheit-lp/shared/carry-composition-pin.md`.
+    ///
+    /// **What neither half covers:** a factorization knob that is a runtime setter on the `Basis`
+    /// rather than an `Options` field — `SparseLu::set_btran_cost_model` is set straight from a CLI
+    /// flag, so it is outside this exhaustive destructure *and* outside the type-level pin, even though
+    /// it is explicitly not bit-identical (it re-routes BTRAN, changing the pivot order). Folding those
+    /// setters into a construction `Config` is what closes the hole — `TODO(#910)`.
     #[test]
     fn carry_identity_is_pinned() {
         let Options {

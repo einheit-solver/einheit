@@ -55,39 +55,39 @@ impl<
     /// directly. (After future warm starts the parent basis is already dual-feasible and phase 1 is a
     /// no-op, the B&B hot path — `dual-phase-1`.)
     pub(super) fn dual_phase1(&mut self) -> Vec<f64> {
-        let opt = self.opts.optimality_tol;
-        let y = self.btran(&self.cost.clone());
-        let mut shift = vec![0.0; self.ntot];
+        let opt = self.core.opts.optimality_tol;
+        let y = self.core.btran(&self.core.cost.clone());
+        let mut shift = vec![0.0; self.core.ntot];
 
         // Indexes several parallel per-variable arrays (`status`, `cost`, `x`, `lo`/`hi`) plus
         // `shift` by `k` — the loop is over variables, not over one collection.
         #[allow(clippy::needless_range_loop)]
-        for k in 0..self.ntot {
-            let VarStatus::Nonbasic(at) = self.status[k] else {
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
             };
-            let d = self.reduced_cost(k, &self.cost, &y);
+            let d = self.reduced_cost(k, &self.core.cost, &y);
             match at {
                 // At lower bound, dual feasibility wants `d̄ ≥ 0`. A negative reduced cost is wrong.
                 NonbasicAt::Lower if d < -opt => {
-                    if self.hi[k].is_finite() {
+                    if self.core.hi[k].is_finite() {
                         // Flip to the upper bound, where `d̄ ≤ 0` is the valid sign — free fix.
-                        self.status[k] = VarStatus::Nonbasic(NonbasicAt::Upper);
-                        self.x[k] = self.hi[k];
+                        self.core.status[k] = VarStatus::Nonbasic(NonbasicAt::Upper);
+                        self.core.x[k] = self.core.hi[k];
                     } else {
                         // No finite upper to flip to: shift the cost so `d̄_k` becomes 0.
                         shift[k] = -d;
-                        self.cost[k] -= d;
+                        self.core.cost[k] -= d;
                     }
                 }
                 // At upper bound, dual feasibility wants `d̄ ≤ 0`. A positive reduced cost is wrong.
                 NonbasicAt::Upper if d > opt => {
-                    if self.lo[k].is_finite() {
-                        self.status[k] = VarStatus::Nonbasic(NonbasicAt::Lower);
-                        self.x[k] = self.lo[k];
+                    if self.core.lo[k].is_finite() {
+                        self.core.status[k] = VarStatus::Nonbasic(NonbasicAt::Lower);
+                        self.core.x[k] = self.core.lo[k];
                     } else {
                         shift[k] = -d;
-                        self.cost[k] -= d;
+                        self.core.cost[k] -= d;
                     }
                 }
                 // A free nonbasic (parked at 0) wants `d̄ = 0`. Any nonzero reduced cost is a dual
@@ -95,7 +95,7 @@ impl<
                 // shifted feasibly surfaces as dual-unbounded in phase 2).
                 NonbasicAt::Zero if d.abs() > opt => {
                     shift[k] = -d;
-                    self.cost[k] -= d;
+                    self.core.cost[k] -= d;
                 }
                 _ => {}
             }
@@ -103,7 +103,7 @@ impl<
 
         // Bound flips moved some nonbasic values, so the basic variables must be recomputed to keep
         // `A x − I s = 0` before phase 2 reads them.
-        self.recompute_basic_values();
+        self.core.recompute_basic_values();
         shift
     }
 
@@ -119,14 +119,14 @@ impl<
     fn effective_dual_perturb(&self) -> bool {
         // #819 Phase 2: the steepest-edge identity is the monomorphized `DP::USES_STEEPEST_EDGE`
         // const, not the runtime `edge_weight` enum — same value, byte-identical decision.
-        self.opts.dual.perturb || DP::USES_STEEPEST_EDGE
+        self.core.opts.dual.perturb || DP::USES_STEEPEST_EDGE
     }
 
     /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.
     /// Perturbs each non-free/non-fixed variable's cost **toward the dual-feasible direction for its
     /// nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed problem stays
     /// dual-feasible while breaking the degenerate ties that stall the dual on ill-conditioned bases.
-    /// The applied vector is stashed in [`perturb`](Self::perturb) for exact removal. No-op (and no
+    /// The applied vector is stashed in [`perturb`](DualSimplex::perturb) for exact removal. No-op (and no
     /// allocation) when [`perturb`](DualConfig::perturb) is off or the basis is near-optimal
     /// (nothing to break, nothing to pay to remove). Costs are the only thing touched; reduced costs are
     /// recomputed by the caller before phase 2 reads them.
@@ -143,14 +143,14 @@ impl<
         // The near-optimal gate: count primal infeasibilities and the worst violation.
         let mut num_inf = 0usize;
         let mut max_inf = 0.0f64;
-        for i in 0..self.m {
-            let b = self.basis[i];
-            let v = self.x[b];
-            let tol = self.bound_violation_tol(v, self.lo[b], self.hi[b]);
-            let viol = if v > self.hi[b] + tol {
-                v - self.hi[b]
-            } else if v < self.lo[b] - tol {
-                self.lo[b] - v
+        for i in 0..self.core.m {
+            let b = self.core.basis[i];
+            let v = self.core.x[b];
+            let tol = self.bound_violation_tol(v, self.core.lo[b], self.core.hi[b]);
+            let viol = if v > self.core.hi[b] + tol {
+                v - self.core.hi[b]
+            } else if v < self.core.lo[b] - tol {
+                self.core.lo[b] - v
             } else {
                 0.0
             };
@@ -164,15 +164,15 @@ impl<
         }
 
         // Magnitude base (HEkk.cpp:2437). `boxed_rate` = fraction of variables with a finite box.
-        let max_abs_cost = self.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
+        let max_abs_cost = self.core.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
         let mut base_cost = max_abs_cost;
         if base_cost > 100.0 {
             base_cost = base_cost.sqrt().sqrt(); // damp huge costs
         }
-        let boxed = (0..self.ntot)
-            .filter(|&k| self.lo[k].is_finite() && self.hi[k].is_finite())
+        let boxed = (0..self.core.ntot)
+            .filter(|&k| self.core.lo[k].is_finite() && self.core.hi[k].is_finite())
             .count();
-        let boxed_rate = boxed as f64 / self.ntot.max(1) as f64;
+        let boxed_rate = boxed as f64 / self.core.ntot.max(1) as f64;
         if boxed_rate < 0.01 {
             base_cost = base_cost.min(1.0); // few boxed → cap at 1
         }
@@ -191,12 +191,12 @@ impl<
             (rng_state >> 11) as f64 / (1u64 << 53) as f64
         };
 
-        self.perturb.clear();
-        self.perturb.resize(self.ntot, 0.0);
+        self.dual.perturb.clear();
+        self.dual.perturb.resize(self.core.ntot, 0.0);
         let mut applied = false;
         #[allow(clippy::needless_range_loop)]
         // indexes cost/lo/hi/status/perturb together, by variable
-        for k in 0..self.ntot {
+        for k in 0..self.core.ntot {
             // Sign toward the dual-feasible direction for the side the variable **currently sits at**
             // (phase 1 has already placed every nonbasic). Lower wants `d̄ ≥ 0` → `+`; Upper wants
             // `d̄ ≤ 0` → `−`; a free `Zero` nonbasic and basic variables get none (a basic var's `d̄` is
@@ -204,7 +204,7 @@ impl<
             // the *placement* — not the bound type / `sign(c)` — is the correctness crux: it guarantees
             // the perturbation pushes `d̄` further into the feasible sign, never across zero, so the
             // perturbed basis stays dual-feasible.
-            let sign = match self.status[k] {
+            let sign = match self.core.status[k] {
                 VarStatus::Nonbasic(NonbasicAt::Lower) => 1.0,
                 VarStatus::Nonbasic(NonbasicAt::Upper) => -1.0,
                 VarStatus::Nonbasic(NonbasicAt::Zero) | VarStatus::Basic => 0.0,
@@ -212,14 +212,14 @@ impl<
             if sign == 0.0 {
                 continue;
             }
-            let xpert = (1.0 + next_rand()) * (self.cost[k].abs() + 1.0) * base;
+            let xpert = (1.0 + next_rand()) * (self.core.cost[k].abs() + 1.0) * base;
             let p = sign * xpert;
-            self.perturb[k] = p;
-            self.cost[k] += p;
+            self.dual.perturb[k] = p;
+            self.core.cost[k] += p;
             applied = true;
         }
         if !applied {
-            self.perturb.clear(); // nothing applied (all basic / free-Zero): free the buffer
+            self.dual.perturb.clear(); // nothing applied (all basic / free-Zero): free the buffer
         }
         applied
     }
@@ -230,13 +230,13 @@ impl<
     /// primal-feasible basis — declaring any status on a still-perturbed basis is a false status
     /// (`#241`/`#267` strip-before-declare).
     pub(super) fn dual_strip_perturbation(&mut self) {
-        if self.perturb.is_empty() {
+        if self.dual.perturb.is_empty() {
             return;
         }
-        for (c, p) in self.cost.iter_mut().zip(&self.perturb) {
+        for (c, p) in self.core.cost.iter_mut().zip(&self.dual.perturb) {
             *c -= *p;
         }
-        self.perturb.clear();
+        self.dual.perturb.clear();
     }
 
     /// **Bound-flipping dual phase 1** (#267 — the structural fix). Reaches dual feasibility at the
@@ -282,12 +282,12 @@ impl<
     /// Returns the **true-problem** status.
     pub(super) fn dual_phase1_bound_flip(&mut self) -> Status {
         // Save the true boxes for every variable (structurals + logicals) for the phase-1→2 restore.
-        let true_lo = self.lo.clone();
-        let true_hi = self.hi.clone();
+        let true_lo = self.core.lo.clone();
+        let true_hi = self.core.hi.clone();
 
         // Synthetic bounds by true bound type, on EVERY variable (the HiGHS `initialiseBound` table).
         // Nonbasics are re-seated at the synthetic side (value 0); basic variables only get the box.
-        for k in 0..self.ntot {
+        for k in 0..self.core.ntot {
             let lo_fin = true_lo[k].is_finite();
             let hi_fin = true_hi[k].is_finite();
             let (slo, shi, at) = match (lo_fin, hi_fin) {
@@ -296,11 +296,11 @@ impl<
                 (true, false) => (0.0, 1.0, NonbasicAt::Lower),        // lower-only: d̄ ≥ 0
                 (true, true) => (0.0, 0.0, NonbasicAt::Lower), // boxed/fixed: no contribution
             };
-            self.lo[k] = slo;
-            self.hi[k] = shi;
-            if let VarStatus::Nonbasic(_) = self.status[k] {
-                self.status[k] = VarStatus::Nonbasic(at);
-                self.x[k] = 0.0; // every synthetic seat is at value 0
+            self.core.lo[k] = slo;
+            self.core.hi[k] = shi;
+            if let VarStatus::Nonbasic(_) = self.core.status[k] {
+                self.core.status[k] = VarStatus::Nonbasic(at);
+                self.core.x[k] = 0.0; // every synthetic seat is at value 0
             }
         }
 
@@ -322,22 +322,22 @@ impl<
         // count down (progress) or, pathologically, oscillates — bound it so a degenerate instance can
         // never spin. `ntot` rounds is far more than the count can require (each round removes ≥1 and
         // re-introduces fewer); past it, fall through to the terminal handling.
-        let max_rounds = self.ntot.max(1);
+        let max_rounds = self.core.ntot.max(1);
         let mut synth_status = Status::Optimal;
 
         // #14 LANE-1 probe: the phase-1 ENTRY census — wrong-signed nonbasics by TRUE-bound class.
         // Sizes the dual-feasibility-crash lever: which class feeds the synthetic subproblem's pivots?
         #[cfg(feature = "phase1-probe")]
         {
-            let opt = self.opts.optimality_tol;
-            let y = self.btran(&self.cost.clone());
+            let opt = self.core.opts.optimality_tol;
+            let y = self.core.btran(&self.core.cost.clone());
             // [class][ok/wrong]: fixed, boxed, lower-only, upper-only, free (by TRUE bounds).
             let mut census = [[0usize; 2]; 5];
-            for k in 0..self.ntot {
-                let VarStatus::Nonbasic(at) = self.status[k] else {
+            for k in 0..self.core.ntot {
+                let VarStatus::Nonbasic(at) = self.core.status[k] else {
                     continue;
                 };
-                let d = self.reduced_cost(k, &self.cost, &y);
+                let d = self.reduced_cost(k, &self.core.cost, &y);
                 let wrong = match at {
                     NonbasicAt::Lower => d < -opt,
                     NonbasicAt::Upper => d > opt,
@@ -373,30 +373,30 @@ impl<
             let flipped = self.bound_flip_correct_dual_infeasibilities();
             if flipped > 0 {
                 // The flips moved nonbasic values; recompute `x_B` so CHUZR sees the new infeasibility.
-                self.recompute_basic_values();
+                self.core.recompute_basic_values();
             }
             #[cfg(feature = "phase1-probe")]
             let (iters_before, degen_before, bflips_before, bfsteps_before) = (
-                self.iters,
+                self.core.iters,
                 PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed),
-                self.bound_flips,
-                self.bound_flip_steps,
+                self.dual.bound_flips,
+                self.dual.bound_flip_steps,
             );
             let snap = self.phase_snap();
             synth_status = self.dual_phase2();
-            self.phases.dual_loop = self.phase_delta(snap);
+            self.core.phases.dual_loop = self.phase_delta(snap);
             #[cfg(feature = "phase1-probe")]
             {
                 probe_round += 1;
                 eprintln!(
                     "phase1-probe round {probe_round}: flipped {flipped}, synth iters {}, degen steps {}, bfrt flips {} in {} steps, status {synth_status:?}",
-                    self.iters - iters_before,
+                    self.core.iters - iters_before,
                     PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed) - degen_before,
-                    self.bound_flips - bflips_before,
-                    self.bound_flip_steps - bfsteps_before,
+                    self.dual.bound_flips - bflips_before,
+                    self.dual.bound_flip_steps - bfsteps_before,
                 );
             }
-            if self.singular_basis || synth_status != Status::Optimal {
+            if self.core.singular_basis || synth_status != Status::Optimal {
                 break; // singular / iteration-limit: terminal, handled below
             }
             // Synthetic-optimal: if no nonbasic is still dual-infeasible at the true costs, the basis is
@@ -410,8 +410,8 @@ impl<
             }
         }
         // Restore the true bounds before interpreting the synthetic outcome.
-        self.lo = true_lo;
-        self.hi = true_hi;
+        self.core.lo = true_lo;
+        self.core.hi = true_hi;
         // #16 robustness fallback. Bound-flip phase 1 can FAIL TO ESTABLISH A CLEAN DUAL-FEASIBLE
         // HANDOFF on degenerate small/boxed instances: the synthetic-box table collapses a *boxed*
         // variable (both true bounds finite) to a degenerate `[0,0]` point box (`(true,true) =>
@@ -423,9 +423,9 @@ impl<
         // signal the dispatch ([`run`](Self::run)) to retry this solve via cost-shifting phase 1. A
         // pure robustness fallback: it fires only when bound-flip cannot reach a handoff, never on
         // instances where it does (the entire broad-9), so the bound-flip carry is unchanged there.
-        if self.singular_basis || synth_status == Status::IterationLimit {
-            self.singular_basis = false; // consumed — the fallback refactorizes the cold basis afresh
-            self.bound_flip_phase1_fell_back = true;
+        if self.core.singular_basis || synth_status == Status::IterationLimit {
+            self.core.singular_basis = false; // consumed — the fallback refactorizes the cold basis afresh
+            self.dual.bound_flip_phase1_fell_back = true;
             return Status::IterationLimit; // sentinel; the dispatch checks the flag, not this status
         }
         match synth_status {
@@ -445,16 +445,16 @@ impl<
         // Re-seat every nonbasic at the dual-feasible true bound, then recompute `x_B`. The reduced
         // costs are taken against the post-phase-1 basis (`y = c_B B⁻¹`); since `y` does not depend on
         // nonbasic placement, one BTRAN before the loop is exact for every `k`.
-        let opt = self.opts.optimality_tol;
-        let y = self.btran(&self.cost.clone());
-        for k in 0..self.ntot {
-            if let VarStatus::Nonbasic(_) = self.status[k] {
-                let d = self.reduced_cost(k, &self.cost, &y);
+        let opt = self.core.opts.optimality_tol;
+        let y = self.core.btran(&self.core.cost.clone());
+        for k in 0..self.core.ntot {
+            if let VarStatus::Nonbasic(_) = self.core.status[k] {
+                let d = self.reduced_cost(k, &self.core.cost, &y);
                 // Dual feasibility wants `d̄ ≥ 0` at Lower, `d̄ ≤ 0` at Upper, `d̄ = 0` at a free Zero.
                 // Pick the side whose sign `d̄` satisfies; if only one bound is finite, that side; if
                 // both (boxed), the side matching the sign of `d̄`; if neither (free), Zero.
-                let lo_fin = self.lo[k].is_finite();
-                let hi_fin = self.hi[k].is_finite();
+                let lo_fin = self.core.lo[k].is_finite();
+                let hi_fin = self.core.hi[k].is_finite();
                 let at = match (lo_fin, hi_fin) {
                     (true, true) => {
                         // Boxed: place where d̄ is valid-signed (d̄ ≥ 0 → Lower, else Upper).
@@ -468,20 +468,20 @@ impl<
                     (false, true) => NonbasicAt::Upper, // upper-only: d̄ should be ≤ 0
                     (false, false) => NonbasicAt::Zero, // free: d̄ should be ≈ 0
                 };
-                self.status[k] = VarStatus::Nonbasic(at);
-                self.x[k] = self.nonbasic_value(k, at);
+                self.core.status[k] = VarStatus::Nonbasic(at);
+                self.core.x[k] = self.core.nonbasic_value(k, at);
                 // #14 LANE-1 probe: census the boxed re-seat — Upper seats are the injection
                 // suspects (value jumps 0→hi through every row the column touches).
                 #[cfg(feature = "phase1-probe")]
-                if lo_fin && hi_fin && self.lo[k] != self.hi[k] {
+                if lo_fin && hi_fin && self.core.lo[k] != self.core.hi[k] {
                     let up = at == NonbasicAt::Upper;
                     PROBE_RESEAT.with(|c| {
                         let mut c = c.borrow_mut();
                         c.0 += 1; // boxed re-seats
                         if up {
                             c.1 += 1; // seated Upper
-                            c.2 += self.x[k].abs(); // sum |x| at Upper seats
-                            c.3 = f64::max(c.3, self.x[k].abs()); // max |x| at an Upper seat
+                            c.2 += self.core.x[k].abs(); // sum |x| at Upper seats
+                            c.3 = f64::max(c.3, self.core.x[k].abs()); // max |x| at an Upper seat
                             c.4 += usize::from(d.abs() < 10.0 * opt); // thin-margin Upper seats
                         }
                     });
@@ -496,7 +496,7 @@ impl<
                 c.0, c.1, c.2, c.3, c.4
             );
         });
-        self.recompute_basic_values();
+        self.core.recompute_basic_values();
         // #721 early-abandon budget. On some severely primal-degenerate roots (assignment / QAP:
         // `qap10`, `sct2`, `neos-5107597-kakapo`) the true-bounds bound-restore injects a large
         // primal infeasibility this post-handoff dual loop degenerate-grinds without converging,
@@ -523,14 +523,19 @@ impl<
         // tester-found). With `max_iters` left high, `c < max_iters` holds, so the *internal* abandon —
         // not a genuine cap — fires. `Some(n)` is test-only (no CLI flag, `None` in `Options::default()`),
         // so production is unchanged.
-        let abandon_window = match self.opts.debug.bound_flip_abandon_floor {
+        let abandon_window = match self.core.opts.debug.bound_flip_abandon_floor {
             Some(n) => n,
-            None => self.opts.phase1_strategy.abandon_window(self.ntot),
+            None => self
+                .core
+                .opts
+                .phase1_strategy
+                .abandon_window(self.core.ntot),
         };
-        self.bound_flip_handoff_cap = Some(
-            self.iters
+        self.dual.bound_flip_handoff_cap = Some(
+            self.core
+                .iters
                 .saturating_add(abandon_window)
-                .min(self.opts.max_iters),
+                .min(self.core.opts.max_iters),
         );
         // #14 LANE-1 probe: the handoff-basis quality — the objective `c·x` at true-bounds phase-2
         // entry (HiGHS's `DuPh2` start objective is the comparable), plus phase-2 dynamics.
@@ -540,72 +545,73 @@ impl<
             // largest |c·x| objective contributors (who blew the entry objective).
             let mut pinf_n = 0usize;
             let mut pinf_sum = 0.0f64;
-            for &k in &self.basis {
-                let v = self.x[k];
-                let viol = (self.lo[k] - v).max(v - self.hi[k]).max(0.0);
-                if viol > self.opts.feasibility_tol {
+            for &k in &self.core.basis {
+                let v = self.core.x[k];
+                let viol = (self.core.lo[k] - v).max(v - self.core.hi[k]).max(0.0);
+                if viol > self.core.opts.feasibility_tol {
                     pinf_n += 1;
                     pinf_sum += viol;
                 }
             }
-            let mut top: Vec<(f64, usize)> = (0..self.ntot)
-                .filter(|&k| self.cost[k] != 0.0)
-                .map(|k| (self.cost[k] * self.x[k], k))
+            let mut top: Vec<(f64, usize)> = (0..self.core.ntot)
+                .filter(|&k| self.core.cost[k] != 0.0)
+                .map(|k| (self.core.cost[k] * self.core.x[k], k))
                 .collect();
             top.sort_by(|a, b| a.0.abs().partial_cmp(&b.0.abs()).unwrap().reverse());
             eprint!("phase1-probe handoff pinf {pinf_n}({pinf_sum:.4e}), top c*x:");
             for (_cx, k) in top.iter().take(5) {
-                let basic = matches!(self.status[*k], VarStatus::Basic);
+                let basic = matches!(self.core.status[*k], VarStatus::Basic);
                 eprint!(
                     " [k{k} {}{} c={:.2e} x={:.2e} lo={:.2e} hi={:.2e}]",
                     if basic { "B" } else { "N" },
                     if basic { "" } else { "?" },
-                    self.cost[*k],
-                    self.x[*k],
-                    self.lo[*k],
-                    self.hi[*k],
+                    self.core.cost[*k],
+                    self.core.x[*k],
+                    self.core.lo[*k],
+                    self.core.hi[*k],
                 );
             }
             eprintln!();
         }
         #[cfg(feature = "phase1-probe")]
         let (p2_obj0, p2_degen0, p2_bflips0, p2_bfsteps0, p2_iters0) = (
-            self.cost
+            self.core
+                .cost
                 .iter()
-                .zip(&self.x)
+                .zip(&self.core.x)
                 .map(|(c, x)| c * x)
                 .sum::<f64>(),
             PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed),
-            self.bound_flips,
-            self.bound_flip_steps,
-            self.iters,
+            self.dual.bound_flips,
+            self.dual.bound_flip_steps,
+            self.core.iters,
         );
         let snap = self.phase_snap();
         let status = self.dual_phase2();
-        self.phases.primal2 = self.phase_delta(snap);
+        self.core.phases.primal2 = self.phase_delta(snap);
         #[cfg(feature = "phase1-probe")]
         eprintln!(
             "phase1-probe handoff: entry obj {p2_obj0:.6e}, phase2 iters {}, degen steps {}, bfrt flips {} in {} steps, status {status:?}",
-            self.iters - p2_iters0,
+            self.core.iters - p2_iters0,
             PROBE_DEGEN_STEPS.load(std::sync::atomic::Ordering::Relaxed) - p2_degen0,
-            self.bound_flips - p2_bflips0,
-            self.bound_flip_steps - p2_bfsteps0,
+            self.dual.bound_flips - p2_bflips0,
+            self.dual.bound_flip_steps - p2_bfsteps0,
         );
         // #781 observable: record the post-handoff iteration count *before* any cost-shift retry below
         // overwrites `phases.primal2`. On an abandon this reads the [`Phase1Strategy`] window; on a clean
         // convergence it reads the converged count — the non-vacuity observable proving the lever fired.
-        self.bound_flip_handoff_iters = self.phases.primal2.iters;
+        self.dual.bound_flip_handoff_iters = self.core.phases.primal2.iters;
         // #721: if the internal budget tripped (the loop hit the early-abandon cap *before* the user's
         // real iteration cap), this is the degenerate-grind pathology — abandon bound-flip and signal
         // the dispatch to retry via the robust cost-shifting phase 1, exactly as the #16 synthetic-stall
         // fallback does. A *genuine* user-cap exhaustion (the real `max_iters` reached) is NOT this
         // case — it stands as a true `IterationLimit`. Disarm the internal budget either way.
-        let internal_budget = self.bound_flip_handoff_cap;
-        self.bound_flip_handoff_cap = None;
+        let internal_budget = self.dual.bound_flip_handoff_cap;
+        self.dual.bound_flip_handoff_cap = None;
         if status == Status::IterationLimit
-            && internal_budget.is_some_and(|c| self.iters >= c && c < self.opts.max_iters)
+            && internal_budget.is_some_and(|c| self.core.iters >= c && c < self.core.opts.max_iters)
         {
-            self.bound_flip_phase1_fell_back = true;
+            self.dual.bound_flip_phase1_fell_back = true;
             return Status::IterationLimit; // sentinel; the dispatch checks the flag, not this status
         }
         if status != Status::Optimal {
@@ -624,18 +630,18 @@ impl<
         // cost-shift path's 1147-violation cascade.
         // #731: the post-handoff primal-cleanup pre-factor is an *uncategorized* refactorize — count
         // it so the choke-point total partitions exactly.
-        self.other_refactorizes += 1;
+        self.core.other_refactorizes += 1;
         self.refactorize_basis();
-        if self.singular_basis {
+        if self.core.singular_basis {
             return Status::IterationLimit;
         }
-        self.recompute_basic_values();
+        self.core.recompute_basic_values();
         if self.bound_flip_count_dual_infeasibilities() == 0 {
             return Status::Optimal; // genuinely optimal: primal- and dual-feasible at the true costs
         }
         let snap = self.phase_snap();
         let status = self.phase2();
-        self.phases.primal2 = self.phase_delta(snap);
+        self.core.phases.primal2 = self.phase_delta(snap);
         status
     }
 
@@ -647,14 +653,14 @@ impl<
     /// (entry + after a rebuild). Costs are untouched: under the synthetic bounds every nonbasic is
     /// boxed, so the correction is always a bound flip (never a cost shift). Returns the number flipped.
     fn bound_flip_correct_dual_infeasibilities(&mut self) -> usize {
-        let opt = self.opts.optimality_tol;
-        let y = self.btran(&self.cost.clone());
+        let opt = self.core.opts.optimality_tol;
+        let y = self.core.btran(&self.core.cost.clone());
         let mut flipped = 0;
-        for k in 0..self.ntot {
-            let VarStatus::Nonbasic(at) = self.status[k] else {
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
             };
-            let d = self.reduced_cost(k, &self.cost, &y);
+            let d = self.reduced_cost(k, &self.core.cost, &y);
             // Dual feasibility wants `d̄ ≥ 0` at Lower, `d̄ ≤ 0` at Upper, `d̄ = 0` at a free Zero. A
             // wrong-signed `d̄` is a dual infeasibility; flip to the opposite synthetic bound to make it
             // a (nonzero-valued) primal infeasibility the dual loop then removes.
@@ -669,8 +675,8 @@ impl<
                 _ => None,
             };
             if let Some(new_at) = flip {
-                self.status[k] = VarStatus::Nonbasic(new_at);
-                self.x[k] = self.nonbasic_value(k, new_at);
+                self.core.status[k] = VarStatus::Nonbasic(new_at);
+                self.core.x[k] = self.core.nonbasic_value(k, new_at);
                 flipped += 1;
             }
         }
@@ -681,14 +687,14 @@ impl<
     /// the basis is dual-feasible at the true costs and phase 1 is done. Same predicate as the flip,
     /// without mutating — used to decide whether another correct-and-resolve round is needed.
     fn bound_flip_count_dual_infeasibilities(&self) -> usize {
-        let opt = self.opts.optimality_tol;
-        let y = self.btran(&self.cost.clone());
+        let opt = self.core.opts.optimality_tol;
+        let y = self.core.btran(&self.core.cost.clone());
         let mut n = 0;
-        for k in 0..self.ntot {
-            let VarStatus::Nonbasic(at) = self.status[k] else {
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
             };
-            let d = self.reduced_cost(k, &self.cost, &y);
+            let d = self.reduced_cost(k, &self.core.cost, &y);
             let bad = match at {
                 NonbasicAt::Lower => d < -opt,
                 NonbasicAt::Upper => d > opt,
@@ -711,7 +717,7 @@ impl<
     ///
     /// 1. **Price (choose leaving row `p`)** — a primal-infeasible basic variable, Dantzig =
     ///    most-infeasible (DSE is a later sub-issue).
-    /// 2. **Pivotal row** — `α_pj = (B⁻¹ a_j)_p = ρᵀ a_j` via [`compute_pivot_row`](Self::compute_pivot_row)
+    /// 2. **Pivotal row** — `α_pj = (B⁻¹ a_j)_p = ρᵀ a_j` via [`compute_pivot_row`](SimplexCore::compute_pivot_row)
     ///    (BTRAN of `e_p`, then the hyper-sparse projection — reused verbatim from Devex).
     /// 3. **Dual ratio test (choose entering `q`)** — the nonbasic `j` of the right sign that bounds the
     ///    dual step `|d̄_j / α_pj|` (exact, largest-pivot tiebreak; bound-flipping/BFRT is a later
@@ -729,11 +735,13 @@ impl<
         // stale visited set / cycle telemetry from a prior driver phase. From here the hash is
         // maintained incrementally per pivot and re-derived on every refactorize.
         self.rehash_basis();
-        self.dual_visited_bases.clear();
-        self.dual_visited_bases.insert(self.dual_basis_hash);
-        self.dual_last_cycle_iter = None;
+        self.dual.dual_visited_bases.clear();
+        self.dual
+            .dual_visited_bases
+            .insert(self.dual.dual_basis_hash);
+        self.dual.dual_last_cycle_iter = None;
         loop {
-            if self.singular_basis {
+            if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
             if self.hit_resource_limit() {
@@ -743,7 +751,7 @@ impl<
             // #50: ensure the maintained reduced costs are valid — recomputed fresh after any
             // from-scratch refactorize (one dense cost-BTRAN per refactorize instead of per
             // iteration; between refactorizes the per-pivot update below keeps them current).
-            if !self.dual_d_valid {
+            if !self.dual.dual_d_valid {
                 self.recompute_dual_reduced_costs();
             }
 
@@ -752,11 +760,11 @@ impl<
             // NOT per pivot, so it amortizes). `positive_edge_next_refresh` is set to `iters` on a
             // from-scratch refactorize (jump-detection), forcing an immediate rebuild here. No-op +
             // unallocated unless armed. Requires valid reduced costs — guaranteed by the recompute above.
-            if !self.positive_edge_compatible.is_empty()
-                && self.iters >= self.positive_edge_next_refresh
+            if !self.dual.positive_edge_compatible.is_empty()
+                && self.core.iters >= self.dual.positive_edge_next_refresh
             {
                 self.positive_edge_refresh();
-                self.positive_edge_next_refresh = self.iters + POSITIVE_EDGE_CADENCE;
+                self.dual.positive_edge_next_refresh = self.core.iters + POSITIVE_EDGE_CADENCE;
             }
 
             // 1. Choose the leaving row, with the DSE **write-back-on-select** drift control (HiGHS's
@@ -780,8 +788,8 @@ impl<
 
             // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j — projected from the `ρ` the
             //    accepting BTRAN already left in `rho_buf` (no repeat BTRAN).
-            let mut alpha = std::mem::take(&mut self.alpha_buf);
-            self.project_pivot_row(&mut alpha);
+            let mut alpha = std::mem::take(&mut self.core.alpha_buf);
+            self.core.project_pivot_row(&mut alpha);
 
             // DSE: form the DSE column `τ = B⁻¹ρ` (one extra FTRAN — DSE's whole marginal cost over
             // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
@@ -790,7 +798,7 @@ impl<
             self.dse_form_tau();
             #[cfg(feature = "ftran-profile")]
             {
-                self.tau_ftran_nanos += tau_t0.elapsed().as_nanos() as u64;
+                self.dual.tau_ftran_nanos += tau_t0.elapsed().as_nanos() as u64;
             }
 
             // 3. Dual ratio test: the entering q that bounds the dual step. The reduced costs d̄_j
@@ -803,11 +811,11 @@ impl<
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
             let entering = if DR::USES_BOUND_FLIP {
-                self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual_d)
+                self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual.dual_d)
             } else {
                 None
             };
-            self.alpha_buf = alpha;
+            self.core.alpha_buf = alpha;
 
             let (q, dir, t) = if let Some((q, flips)) = entering {
                 // Apply the boxed flips first (a guard-fallback to a single pivot if a flip target is
@@ -815,13 +823,13 @@ impl<
                 // `bound_p − x[basis[p]]` against the updated `x_B`.
                 let pivot_only = !self.apply_bound_flips(&flips);
                 if !flips.is_empty() && !pivot_only {
-                    self.bound_flips += flips.len() as u64;
-                    self.bound_flip_steps += 1;
+                    self.dual.bound_flips += flips.len() as u64;
+                    self.dual.bound_flip_steps += 1;
                 }
-                let bound_p = self.nonbasic_value(self.basis[p], leave_at);
-                let residual = bound_p - self.x[self.basis[p]];
+                let bound_p = self.core.nonbasic_value(self.core.basis[p], leave_at);
+                let residual = bound_p - self.core.x[self.core.basis[p]];
                 // x_B[p] changes by −dir·α_pq·t under a step `t·dir`; solve −dir·α_pq·t = residual.
-                let signed = residual / -self.alpha_buf[q];
+                let signed = residual / -self.core.alpha_buf[q];
                 let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
                 (q, dir, signed.abs())
             } else if DR::USES_BOUND_FLIP {
@@ -834,7 +842,7 @@ impl<
                 // Standard smallest-ratio test (BFRT off) — reads the pivot row back from `alpha_buf`
                 // (all immutable borrows of `self`; no clone, so the default path is unchanged).
                 let Some((q, dir, t)) =
-                    self.dual_ratio_test(leave_at, infeas, &self.alpha_buf, &self.dual_d)
+                    self.dual_ratio_test(leave_at, infeas, &self.core.alpha_buf, &self.dual.dual_d)
                 else {
                     match self.dual_handle_no_entering(p, leave_at) {
                         Some(status) => return status,
@@ -856,12 +864,13 @@ impl<
             // fresh refactorize so the next pass prices on exact factors. The taboo is set *after* the
             // refactorize (which clears the #14 mask) so it survives, and is a one-iteration mask cleared
             // on the next commit below.
-            if !self.dual_cycle_taboo.is_empty() {
+            if !self.dual.dual_cycle_taboo.is_empty() {
                 let prospective =
-                    self.dual_basis_hash ^ column_hash(self.basis[p]) ^ column_hash(q);
-                if self.dual_visited_bases.contains(&prospective) {
-                    let consecutive = self.dual_last_cycle_iter == Some(self.iters.wrapping_sub(1));
-                    self.dual_last_cycle_iter = Some(self.iters);
+                    self.dual.dual_basis_hash ^ column_hash(self.core.basis[p]) ^ column_hash(q);
+                if self.dual.dual_visited_bases.contains(&prospective) {
+                    let consecutive =
+                        self.dual.dual_last_cycle_iter == Some(self.core.iters.wrapping_sub(1));
+                    self.dual.dual_last_cycle_iter = Some(self.core.iters);
                     // Only taboo when there is **another** infeasible row to fall back to. Tabooing the
                     // *sole* infeasible row would mask it from the next CHUZR, which would then find no
                     // candidate and (after a fresh recheck) stop with a **false** IterationLimit — the
@@ -879,14 +888,14 @@ impl<
                         // below is a separate metric — it under-counts on the singular early-return, so
                         // the partition uses `other`, not it). Counted before the call so the singular
                         // early-return path still attributes the refactorize it triggered.
-                        self.other_refactorizes += 1;
+                        self.core.other_refactorizes += 1;
                         self.refactorize_basis();
-                        if self.singular_basis {
+                        if self.core.singular_basis {
                             return Status::IterationLimit; // singular refactorize (#210)
                         }
-                        self.recompute_basic_values();
-                        self.dual_cycle_taboo[p] = true;
-                        self.dual_cycle_breaks += 1;
+                        self.core.recompute_basic_values();
+                        self.dual.dual_cycle_taboo[p] = true;
+                        self.dual.dual_cycle_breaks += 1;
                         continue;
                     }
                     // A lone (non-consecutive) revisit, or a confirmed cycle with no fallback row —
@@ -898,30 +907,30 @@ impl<
             // pivot α_pq; the leaving basic snaps exactly onto `leave_at` in `apply_step`. Snapshot the
             // refactorize count first: if the FTRAN guard (or the post-pivot eta-budget rebuild) rebuilds
             // the basis, `τ`/ρ become images under the *old* B and must not feed the cheap DSE update.
-            let refac_before = self.refactorizes;
+            let refac_before = self.core.refactorizes;
             // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
             // solve the greenbea ON decomposition put at ~13% of wall. Sized here to compare per-op vs
             // HiGHS's `kSimplexNlaFtran` clock.
             #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
             let ent_t0 = std::time::Instant::now();
-            let col = self.ftran_col(q);
+            let col = self.core.ftran_col(q);
             #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
             {
-                self.entering_ftran_nanos += ent_t0.elapsed().as_nanos() as u64;
-                self.entering_ftran_calls += 1;
+                self.core.entering_ftran_nanos += ent_t0.elapsed().as_nanos() as u64;
+                self.core.entering_ftran_calls += 1;
             }
             let col = self.refactorize_if_drifted(q, col);
-            if self.singular_basis {
+            if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
             // #844 sustain, case A: the drift guard just replaced the factor `τ` was formed under
             // with a fresh factorization of the SAME basis `B`. `ρ` (rho_buf) is still `B`-valid
             // pre-pivot, so re-form `τ = B⁻¹ρ` against the fresh factor — one FTRAN — and the
             // rank-1 sweep below runs with trustworthy inputs instead of being skipped.
-            if self.dse_sustain_active && self.refactorizes != refac_before {
+            if self.dual.dse_sustain_active && self.core.refactorizes != refac_before {
                 self.dse_form_tau();
             }
-            let leaving_var = self.basis[p];
+            let leaving_var = self.core.basis[p];
             // #14 LANE-1 probe: count degenerate dual steps (zero dual-objective progress) — sizes
             // how much of the synthetic phase-1 subproblem is a degeneracy grind vs real progress.
             #[cfg(feature = "phase1-probe")]
@@ -931,7 +940,7 @@ impl<
             if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
                 return Status::Optimal;
             }
-            if self.singular_basis {
+            if self.core.singular_basis {
                 // Mid-step singular refactorize inside `apply_step` (#210): the factorization is a
                 // partially-built carcass, so any post-pivot work touching it would walk garbage
                 // structure. Exit here exactly as the loop top would — the loop-top guard alone is
@@ -941,7 +950,7 @@ impl<
             // #50: fold the pivot into the maintained reduced costs from the pivotal row still in
             // `alpha_buf`. Skipped if a mid-step refactorize (drift guard / eta budget) already
             // invalidated them — the loop top recomputes.
-            if self.dual_d_valid {
+            if self.dual.dual_d_valid {
                 self.dual_update_reduced_costs(q, leaving_var);
             }
             // No pricer notify (#202): the dual loop never reads the primal pricer
@@ -959,8 +968,8 @@ impl<
             // already CHUZR-validated against the exact `ρᵀρ` at selection, so the recurrence consumes
             // it directly. If a refactorize fired between forming `τ` and here, the sweep is skipped
             // (`τ` may be from a drifted factor) — only `w[p]` is set. No-op under Dantzig.
-            if !self.dse_weight.is_empty() {
-                let refactorized = self.refactorizes != refac_before;
+            if !self.dual.dse_weight.is_empty() {
+                let refactorized = self.core.refactorizes != refac_before;
                 // #844 sustain: don't skip the sweep on benign rebuilds. A pre-pivot drift
                 // rebuild re-formed `τ` above (case A); a post-pivot *eta-budget* rebuild (case B)
                 // is representational — the factor that produced `col`/`τ` was healthy, so the
@@ -969,11 +978,11 @@ impl<
                 // across csched007-ON's rejection rebuilds injected garbage weights → a
                 // rebuild/recompute storm), so those keep the carry's skip. `dse-sustain-844`.
                 let skip_sweep =
-                    refactorized && (!self.dse_sustain_active || self.ft_update_rejected);
+                    refactorized && (!self.dual.dse_sustain_active || self.dual.ft_update_rejected);
                 if refactorized && !skip_sweep {
                     // Sustain change *a* fired: the sweep ran across a rebuild the carry skips —
                     // the cert's non-vacuity observable for the sweep half of the lever.
-                    self.dse_refactor_sweeps += 1;
+                    self.dual.dse_refactor_sweeps += 1;
                 }
                 self.dse_update(p, &col, skip_sweep);
                 // #22 weight-rot guard. The refactorize layer (3) is handled in `refactorize_basis`; here
@@ -981,16 +990,17 @@ impl<
                 // (`dse.recompute_interval`, the measurement seam) and/or the smart trigger
                 // (`dse.smart_refresh` — divergence-ratio>9 OR the periodic floor). A recompute
                 // discards the Forrest–Goldfarb round-off before it forces the CHUZR re-choose storm.
-                let it = self.iters + 1;
+                let it = self.core.iters + 1;
                 let interval_due = self
+                    .core
                     .opts
                     .dual
                     .dse
                     .recompute_interval
                     .is_some_and(|n| n > 0 && it.is_multiple_of(n));
-                let smart_due = self.opts.dual.dse.smart_refresh
-                    && (self.dse_max_divergence
-                        > self
+                let smart_due = self.core.opts.dual.dse.smart_refresh
+                    && (self.dual.dse_max_divergence
+                        > self.core
                             .opts
                             .dual
                             .dse
@@ -999,47 +1009,55 @@ impl<
                         // #844 sustain: the periodic floor is off (with layer 3 gone,
                         // `last_dse_recompute_iter` never advances — the floor would re-instate
                         // the storm every ~250 pivots); divergence>9 is the only reset.
-                        || (!self.dse_sustain_active
-                            && it.saturating_sub(self.last_dse_recompute_iter)
+                        || (!self.dual.dse_sustain_active
+                            && it.saturating_sub(self.dual.last_dse_recompute_iter)
                                 >= self.dse_recompute_period()));
                 // Skip if a refactorize already fired this pivot — under the carry, layer 3
                 // refreshed the weights exactly there, so a second recompute is wasted work.
                 // Under sustain layer 3 never runs, so the divergence net must fire regardless.
-                if (interval_due || smart_due) && (!refactorized || self.dse_sustain_active) {
+                if (interval_due || smart_due) && (!refactorized || self.dual.dse_sustain_active) {
                     #[cfg(feature = "ftran-profile")]
                     let rc_t0 = std::time::Instant::now();
                     let batched = self.recompute_dse_weights();
                     #[cfg(feature = "ftran-profile")]
                     {
                         let dt = rc_t0.elapsed().as_nanos() as u64;
-                        self.dse_recompute_nanos += dt;
-                        self.dse_recompute_samples.push(dt);
+                        self.dual.dse_recompute_nanos += dt;
+                        self.dual.dse_recompute_samples.push(dt);
                     }
-                    self.dse_recomputes += 1;
-                    self.dse_batched_recomputes += u64::from(batched);
-                    self.last_dse_recompute_iter = it;
+                    self.dual.dse_recomputes += 1;
+                    self.dual.dse_batched_recomputes += u64::from(batched);
+                    self.dual.last_dse_recompute_iter = it;
                 }
             }
             // A pivot changed the basis and added an eta: the factors are no longer fresh, and any
             // taboo earned on the prior basis no longer applies (#14). Both are reset here, the single
             // post-pivot point, so the no-entering branch always sees an accurate `dual_fresh_factors`.
-            self.dual_fresh_factors = false;
-            self.dual_taboo_rows.iter_mut().for_each(|t| *t = false);
+            self.dual.dual_fresh_factors = false;
+            self.dual
+                .dual_taboo_rows
+                .iter_mut()
+                .for_each(|t| *t = false);
             // #343: maintain the basis-set hash and record the landed basis as visited. If a from-scratch
             // refactorize fired anywhere in the pivot (drift guard or eta budget), `refactorize_basis`
-            // already re-derived the hash from the new `self.basis` — skip the incremental update;
+            // already re-derived the hash from the new `self.core.basis` — skip the incremental update;
             // otherwise XOR the leaving column out and the entering column in (the swap `apply_step`
             // just made). Then insert the new hash into the visited set and clear the one-iteration
             // cycle-taboo mask (HiGHS's `clearBadBasisChangeTabooFlag` after the basis change commits).
-            if !self.dual_cycle_taboo.is_empty() {
-                let refactorized = self.refactorizes != refac_before;
+            if !self.dual.dual_cycle_taboo.is_empty() {
+                let refactorized = self.core.refactorizes != refac_before;
                 if !refactorized {
-                    self.dual_basis_hash ^= column_hash(leaving_var) ^ column_hash(q);
+                    self.dual.dual_basis_hash ^= column_hash(leaving_var) ^ column_hash(q);
                 }
-                self.dual_visited_bases.insert(self.dual_basis_hash);
-                self.dual_cycle_taboo.iter_mut().for_each(|t| *t = false);
+                self.dual
+                    .dual_visited_bases
+                    .insert(self.dual.dual_basis_hash);
+                self.dual
+                    .dual_cycle_taboo
+                    .iter_mut()
+                    .for_each(|t| *t = false);
             }
-            self.iters += 1;
+            self.core.iters += 1;
         }
     }
 
@@ -1065,16 +1083,16 @@ impl<
         // eta chain merely misled the ratio test. Reinvert, resync the basic values, and retry the
         // whole leaving/ratio step on exact data. (`refactorize_basis` sets `dual_fresh_factors` and
         // clears taboos.) No iteration is consumed; the next loop turn re-picks row `p` on fresh data.
-        if !self.dual_fresh_factors {
+        if !self.dual.dual_fresh_factors {
             // #731: uncategorized drift-retry refactorize — count for the choke-point partition.
-            self.other_refactorizes += 1;
+            self.core.other_refactorizes += 1;
             self.refactorize_basis();
-            if self.singular_basis {
+            if self.core.singular_basis {
                 // Singular refactorize (#210): cannot reinvert — the loop will see
                 // `singular_basis` at its top and exit with `IterationLimit`.
                 return Some(Status::IterationLimit);
             }
-            self.recompute_basic_values();
+            self.core.recompute_basic_values();
             return None; // continue: retry on the fresh basis
         }
 
@@ -1086,37 +1104,39 @@ impl<
             NonbasicAt::Upper => -1.0,
             NonbasicAt::Zero => 1.0,
         };
-        let mut e = vec![0.0; self.m];
+        let mut e = vec![0.0; self.core.m];
         e[p] = 1.0;
-        let mut ray = vec![0.0; self.m];
-        self.orchestrator.btran(&self.basis_fact, &e, &mut ray);
+        let mut ray = vec![0.0; self.core.m];
+        self.core
+            .orchestrator
+            .btran(&self.core.basis_fact, &e, &mut ray);
         for yi in &mut ray {
             *yi *= sign;
         }
 
-        // Certify against the solver's **working** boxes (`self.lo`/`self.hi`), not `self.lp`'s: on
+        // Certify against the solver's **working** boxes (`self.core.lo`/`self.core.hi`), not `self.core.lp`'s: on
         // the #925 warm path the node's tightened bounds live only in the working arrays, and a node
         // made infeasible by branching alone must certify against *those* bounds — validating against
         // the immutable root `lp` would reject a genuine node certificate and stall into a false
         // `IterationLimit`. Cold-path bounds are copied from `lp`, so this is unchanged there.
         let valid = farkas_ray_certifies(
-            self.lp,
+            self.core.lp,
             &ray,
-            self.opts.feasibility_tol,
-            &self.lo[..self.n],
-            &self.hi[..self.n],
-            &self.lo[self.n..],
-            &self.hi[self.n..],
+            self.core.opts.feasibility_tol,
+            &self.core.lo[..self.core.n],
+            &self.core.hi[..self.core.n],
+            &self.core.lo[self.core.n..],
+            &self.core.hi[self.core.n..],
         );
         if valid {
             // Verified: the primal genuinely has no feasible point. Declare, seeding the ray for
             // `finish` (which reconstructs it identically — one BTRAN, the lazy #141 path).
-            self.farkas_seed = Some((p, sign));
+            self.dual.farkas_seed = Some((p, sign));
             Some(Status::Infeasible)
         } else {
             // Spurious: the "proof" does not prove out (the bogus-ray case — DSE `greenbea`). Taboo
             // row `p` so it is not re-picked, and continue solving on a different infeasible row.
-            self.dual_taboo_rows[p] = true;
+            self.dual.dual_taboo_rows[p] = true;
             None // continue
         }
     }
@@ -1138,22 +1158,25 @@ impl<
         // one-iteration cycle mask before re-deciding so the recheck assesses the true infeasible set.
         // (The taboo's job is to deflect the *next* pivot, not to permanently hide a row; once CHUZR has
         // already found nothing, the deflection is spent.)
-        let had_cycle_taboo = self.dual_cycle_taboo.iter().any(|&t| t);
+        let had_cycle_taboo = self.dual.dual_cycle_taboo.iter().any(|&t| t);
         if had_cycle_taboo {
-            self.dual_cycle_taboo.iter_mut().for_each(|t| *t = false);
+            self.dual
+                .dual_cycle_taboo
+                .iter_mut()
+                .for_each(|t| *t = false);
             return None; // continue: re-pick with the cycle mask lifted (the row is still infeasible)
         }
         // Still infeasible, but no non-tabooed leaving row. If the data may be drifted or taboos are
         // masking the only infeasible rows, a fresh refactorize (which clears taboos) lets us re-pick.
-        if !self.dual_fresh_factors {
+        if !self.dual.dual_fresh_factors {
             // #731: uncategorized drift/taboo-clear retry refactorize — count for the partition.
-            self.other_refactorizes += 1;
+            self.core.other_refactorizes += 1;
             self.refactorize_basis();
-            if self.singular_basis {
+            if self.core.singular_basis {
                 // Singular refactorize (#210): cannot reinvert — exit gracefully.
                 return Some(Status::IterationLimit);
             }
-            self.recompute_basic_values();
+            self.core.recompute_basic_values();
             return None; // continue: re-pick on the fresh, un-tabooed basis
         }
         // Fresh data, infeasible, yet every infeasible row is tabooed (each gave a bogus ray AND had no
@@ -1178,7 +1201,7 @@ impl<
     /// Both gate a row on its raw violation exceeding `feasibility_tol`, so the candidate set is
     /// identical; only the tiebreak/preference among infeasible rows differs.
     ///
-    /// **#14 safeguard:** rows in [`dual_taboo_rows`](Self::dual_taboo_rows) are skipped — a row whose
+    /// **#14 safeguard:** rows in [`dual_taboo_rows`](DualSimplex::dual_taboo_rows) are skipped — a row whose
     /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
     /// (HiGHS's `kFailedInfeasibilityProof` taboo), so the solve continues on a different infeasible row.
     ///
@@ -1186,7 +1209,7 @@ impl<
     /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
     #[inline]
     fn dual_cycle_tabooed(&self, i: usize) -> bool {
-        self.dual_cycle_taboo.get(i).copied().unwrap_or(false)
+        self.dual.dual_cycle_taboo.get(i).copied().unwrap_or(false)
     }
 
     /// **#343.** Whether some infeasible basic row **other than `except`** exists that the visited-basis
@@ -1195,27 +1218,27 @@ impl<
     /// `IterationLimit` (the un-tabooed solve would not stop there). A plain scan against the same
     /// violation bar CHUZR uses; cheap relative to the per-pivot BTRAN/FTRAN.
     fn has_alternative_infeasible_row(&self, except: usize) -> bool {
-        let feas = self.opts.feasibility_tol;
-        (0..self.m).any(|i| {
-            if i == except || self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+        let feas = self.core.opts.feasibility_tol;
+        (0..self.core.m).any(|i| {
+            if i == except || self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                 return false;
             }
-            let b = self.basis[i];
-            let x = self.x[b];
-            self.lo[b] - x > feas || x - self.hi[b] > feas
+            let b = self.core.basis[i];
+            let x = self.core.x[b];
+            self.core.lo[b] - x > feas || x - self.core.hi[b] > feas
         })
     }
 
-    /// **#343 backstop:** rows in [`dual_cycle_taboo`](Self::dual_cycle_taboo) are skipped too — the
+    /// **#343 backstop:** rows in [`dual_cycle_taboo`](DualSimplex::dual_cycle_taboo) are skipped too — the
     /// visited-basis detector flagged that row's pivot as closing a live cycle, so it is masked for one
     /// CHUZR pass to force a different leaving choice.
     /// Returns the chosen `(row, snap-bound, Δ)` plus a `pe_overrode` flag: `true` when the #513
     /// positive-edge compatibility preference picked a **different** row than the plain base-pricer
     /// (Dantzig/DSE) max would have — the non-vacuity signal the validated wrapper folds into
-    /// [`positive_edge_overrides`](Self::positive_edge_overrides). `false` whenever positive-edge is
+    /// [`positive_edge_overrides`](DualSimplex::positive_edge_overrides). `false` whenever positive-edge is
     /// off, in the Bland path, or the compatible preference coincided with the base max.
     pub(super) fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
-        let feas = self.opts.feasibility_tol;
+        let feas = self.core.opts.feasibility_tol;
 
         // **Bland anti-cycling override** (#185, mirrors the primal [`price`](Self::price) Bland switch).
         // After many iterations the dual loop is presumed stuck in a degenerate cycle — zero-length
@@ -1227,17 +1250,17 @@ impl<
         // Positive-edge does NOT apply in the Bland path — anti-cycling termination must own the choice
         // (and stay lowest-index), so the degeneracy steering is suppressed here.
         if self.dual_bland_active() {
-            for i in 0..self.m {
-                if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+            for i in 0..self.core.m {
+                if self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                     continue;
                 }
-                let b = self.basis[i];
-                let x = self.x[b];
-                if self.lo[b] - x > feas {
-                    return Some((i, NonbasicAt::Lower, self.lo[b] - x, false));
+                let b = self.core.basis[i];
+                let x = self.core.x[b];
+                if self.core.lo[b] - x > feas {
+                    return Some((i, NonbasicAt::Lower, self.core.lo[b] - x, false));
                 }
-                if x - self.hi[b] > feas {
-                    return Some((i, NonbasicAt::Upper, self.hi[b] - x, false));
+                if x - self.core.hi[b] > feas {
+                    return Some((i, NonbasicAt::Upper, self.core.hi[b] - x, false));
                 }
             }
             return None;
@@ -1247,10 +1270,11 @@ impl<
         // `psi < 1` (psi ≥ 1 disables the preference — the off-as-tie-break config; `None` ⇒ the armed
         // default POSITIVE_EDGE_DEFAULT_PSI). When active we track the best *compatible* candidate
         // separately so the gated preference can choose between it and the base max after the scan.
-        let pe_psi = if self.positive_edge_compatible.is_empty() {
+        let pe_psi = if self.dual.positive_edge_compatible.is_empty() {
             None
         } else {
             let psi = self
+                .core
                 .opts
                 .dual
                 .positive_edge
@@ -1260,32 +1284,32 @@ impl<
         };
 
         // Normal (non-Bland) selection: Dantzig raw violation, or DSE `Δ²/wᵢ`.
-        let dse = !self.dse_weight.is_empty();
+        let dse = !self.dual.dse_weight.is_empty();
         let mut best_row = None;
         let mut best_score = 0.0_f64; // Dantzig: worst raw violation; DSE: worst Δ²/wᵢ
         let mut best_comp_row = None; // best *compatible* candidate (positive-edge only)
         let mut best_comp_score = 0.0_f64;
-        for i in 0..self.m {
-            if self.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+        for i in 0..self.core.m {
+            if self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                 // #14 spurious-no-entering row, or #343 cycle-taboo row — masked this pass.
                 continue;
             }
-            let b = self.basis[i];
-            let x = self.x[b];
-            let below = self.lo[b] - x; // > 0 ⇒ below lower bound
-            let above = x - self.hi[b]; // > 0 ⇒ above upper bound
+            let b = self.core.basis[i];
+            let x = self.core.x[b];
+            let below = self.core.lo[b] - x; // > 0 ⇒ below lower bound
+            let above = x - self.core.hi[b]; // > 0 ⇒ above upper bound
             // The (signed) violation past tolerance, and the bound the leaving var snaps to.
             let (viol, at, delta) = if below > feas {
-                (below, NonbasicAt::Lower, self.lo[b] - x)
+                (below, NonbasicAt::Lower, self.core.lo[b] - x)
             } else if above > feas {
-                (above, NonbasicAt::Upper, self.hi[b] - x)
+                (above, NonbasicAt::Upper, self.core.hi[b] - x)
             } else {
                 continue; // within its box past tolerance — not a candidate
             };
             // Dantzig scores the raw violation; DSE scores it per unit edge norm (Δ²/wᵢ). The DSE
             // weight is floored at `DSE_MIN_WEIGHT` on update, so the divide is always well-posed.
             let score = if dse {
-                viol * viol / self.dse_weight[i]
+                viol * viol / self.dual.dse_weight[i]
             } else {
                 viol
             };
@@ -1296,7 +1320,8 @@ impl<
             // Positive-edge: among the same eligible infeasible rows, track the best *compatible* one
             // (a non-degenerate-step pivot). This never adds an ineligible row — the same-optimum
             // contract — it only re-orders the choice among already-eligible candidates.
-            if pe_psi.is_some() && self.positive_edge_compatible[i] && score > best_comp_score {
+            if pe_psi.is_some() && self.dual.positive_edge_compatible[i] && score > best_comp_score
+            {
                 best_comp_score = score;
                 best_comp_row = Some((i, at, delta));
             }
@@ -1329,23 +1354,30 @@ impl<
     /// Under [`EdgeWeightMode::DualDantzig`] (no DSE weights) there is nothing to validate, so it is a
     /// single `dual_choose_leaving` + the one BTRAN the pivot row needs — identical to before.
     pub(super) fn dual_choose_leaving_validated(&mut self) -> Option<(usize, NonbasicAt, f64)> {
-        let dse = !self.dse_weight.is_empty();
+        let dse = !self.dual.dse_weight.is_empty();
         // #682/#758 sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
         // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
         // per-candidate Option branch.
         let max_rechoose = self
+            .core
             .opts
             .dual
             .dse
             .max_rechoose_per_m
             .unwrap_or(DSE_MAX_RECHOOSE_PER_M)
-            * self.m as u32;
-        let accept_ratio = self.opts.dual.dse.accept_ratio.unwrap_or(DSE_ACCEPT_RATIO);
+            * self.core.m as u32;
+        let accept_ratio = self
+            .core
+            .opts
+            .dual
+            .dse
+            .accept_ratio
+            .unwrap_or(DSE_ACCEPT_RATIO);
         let mut rechoices = 0u32;
         // #22 smart trigger: track the worst per-candidate weight divergence this CHUZR. Reset to 1.0
         // (no divergence) and updated below from the same `exact` vs cheap the accept-threshold forms —
         // free. Only consulted when `dual_dse_smart_refresh` is armed; harmless to maintain otherwise.
-        self.dse_max_divergence = 1.0;
+        self.dual.dse_max_divergence = 1.0;
         loop {
             // #574 scan-share probe: each loop turn runs one full O(m) `dual_choose_leaving` sweep
             // (the terminal turn that finds no candidate still scans all m rows, so the count + wall
@@ -1356,17 +1388,17 @@ impl<
             let chosen = self.dual_choose_leaving();
             #[cfg(feature = "stats")]
             {
-                self.chuzr_sweep_calls += 1;
-                self.chuzr_sweep_nanos += chuzr_t0.elapsed().as_nanos() as u64;
+                self.dual.chuzr_sweep_calls += 1;
+                self.dual.chuzr_sweep_nanos += chuzr_t0.elapsed().as_nanos() as u64;
             }
             let (p, at, delta, pe_overrode) = chosen?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
             #[cfg(feature = "ftran-profile")]
             let vbtran_t0 = std::time::Instant::now();
-            let exact = self.btran_leaving_row(p);
+            let exact = self.core.btran_leaving_row(p);
             #[cfg(feature = "ftran-profile")]
             {
-                self.validation_btran_nanos += vbtran_t0.elapsed().as_nanos() as u64;
+                self.dual.validation_btran_nanos += vbtran_t0.elapsed().as_nanos() as u64;
             }
             if dse {
                 // #424 per-role density instrumentation (observation only — zero behavior change). The
@@ -1379,22 +1411,22 @@ impl<
                 // dual+DSE the compiled default; the load-bearing `dse_max_divergence` below stays always-on.
                 #[cfg(feature = "stats")]
                 {
-                    let support = self.rho_buf.index.len();
-                    self.validation_btran_count += 1;
-                    self.validation_btran_support_sum += support as u64;
-                    let density = if self.m == 0 {
+                    let support = self.core.rho_buf.index.len();
+                    self.dual.validation_btran_count += 1;
+                    self.dual.validation_btran_support_sum += support as u64;
+                    let density = if self.core.m == 0 {
                         0.0
                     } else {
-                        support as f64 / self.m as f64
+                        support as f64 / self.core.m as f64
                     };
                     if density < crate::basis::K_HYPER_BTRAN {
-                        self.validation_btran_sparse_routable += 1;
+                        self.dual.validation_btran_sparse_routable += 1;
                     }
                 }
                 // Observe the divergence of the cheap weight from the exact — both directions (a rotted-
                 // *large* weight never trips the accept-threshold but still signals broad rot worth a
                 // refresh). The accept-threshold below only checks the one-sided under-estimate.
-                let cheap = self.dse_weight[p];
+                let cheap = self.dual.dse_weight[p];
                 if cheap > 0.0 && exact > 0.0 {
                     let ratio = (cheap / exact).max(exact / cheap);
                     // #24 trip anatomy: each trip-level observation, with the side (an "under"
@@ -1404,6 +1436,7 @@ impl<
                     #[cfg(feature = "dse-trip-probe")]
                     if ratio
                         > self
+                            .core
                             .opts
                             .dual
                             .dse
@@ -1412,32 +1445,32 @@ impl<
                     {
                         eprintln!(
                             "dse-trip-probe trip@iter {}: row {p} side {} cheap {cheap:.3e} exact {exact:.3e} ratio {ratio:.3e} rechoices {rechoices}",
-                            self.iters,
+                            self.core.iters,
                             if cheap > exact { "over" } else { "under" },
                         );
                     }
-                    if ratio > self.dse_max_divergence {
-                        self.dse_max_divergence = ratio;
+                    if ratio > self.dual.dse_max_divergence {
+                        self.dual.dse_max_divergence = ratio;
                     }
                 }
             }
             if !dse || rechoices >= max_rechoose {
                 // Dantzig, or the backstop — accept this candidate.
                 if pe_overrode {
-                    self.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
+                    self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
                 }
                 return Some((p, at, delta));
             }
             // Reject iff the cheap weight rotted *too small* (one-sided: only an under-estimate makes a
             // row spuriously win Δ²/w). Write back the exact weight and re-choose.
-            if self.dse_weight[p] < accept_ratio * exact {
-                self.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
+            if self.dual.dse_weight[p] < accept_ratio * exact {
+                self.dual.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
                 rechoices += 1;
-                self.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
+                self.dual.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
                 continue;
             }
             if pe_overrode {
-                self.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
+                self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
             }
             return Some((p, at, delta));
         }
@@ -1451,11 +1484,12 @@ impl<
     /// the seam the anti-cycling gate uses to force the Bland path on a real instance (#185).
     pub(super) fn dual_bland_active(&self) -> bool {
         let trigger = self
+            .core
             .opts
             .debug
             .dual_bland_iters
-            .unwrap_or((self.ntot as u64) * 8 + 200);
-        self.iters > trigger
+            .unwrap_or((self.core.ntot as u64) * 8 + 200);
+        self.core.iters > trigger
     }
 
     /// **#50: full recompute of the maintained reduced costs** — one dense cost-BTRAN
@@ -1464,20 +1498,20 @@ impl<
     /// refactorize). Basic columns are pinned to an exact `0.0` (their `d̄` is zero by definition;
     /// the recompute would only produce round-off noise the ratio test never reads).
     fn recompute_dual_reduced_costs(&mut self) {
-        // `self.cost` is immutable for this computation; take it out so the `&self` calls don't
-        // alias the `&mut self.dual_d` writes, then restore (a Vec move each way, zero-copy).
-        let cost = std::mem::take(&mut self.cost);
-        let y = self.btran(&cost);
-        let mut d = std::mem::take(&mut self.dual_d);
+        // `self.core.cost` is immutable for this computation; take it out so the `&self` calls don't
+        // alias the `&mut self.dual.dual_d` writes, then restore (a Vec move each way, zero-copy).
+        let cost = std::mem::take(&mut self.core.cost);
+        let y = self.core.btran(&cost);
+        let mut d = std::mem::take(&mut self.dual.dual_d);
         for (k, dk) in d.iter_mut().enumerate() {
-            *dk = match self.status[k] {
+            *dk = match self.core.status[k] {
                 VarStatus::Basic => 0.0,
                 VarStatus::Nonbasic(_) => self.reduced_cost(k, &cost, &y),
             };
         }
-        self.dual_d = d;
-        self.cost = cost;
-        self.dual_d_valid = true;
+        self.dual.dual_d = d;
+        self.core.cost = cost;
+        self.dual.dual_d_valid = true;
     }
 
     /// **#50: per-pivot update of the maintained reduced costs**, from the pivotal row the dual
@@ -1495,24 +1529,24 @@ impl<
     /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
     /// after a dense sweep — either way no BTRAN and no per-column dots.
     fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize) {
-        let alpha = std::mem::take(&mut self.alpha_buf);
-        let delta = self.dual_d[q] / alpha[q];
+        let alpha = std::mem::take(&mut self.core.alpha_buf);
+        let delta = self.dual.dual_d[q] / alpha[q];
         if delta != 0.0 {
-            if self.alpha_dense {
-                for (dj, &aj) in self.dual_d.iter_mut().zip(&alpha) {
+            if self.core.alpha_dense {
+                for (dj, &aj) in self.dual.dual_d.iter_mut().zip(&alpha) {
                     if aj != 0.0 {
                         *dj -= delta * aj;
                     }
                 }
             } else {
-                for &j in &self.alpha_touched {
-                    self.dual_d[j as usize] -= delta * alpha[j as usize];
+                for &j in &self.core.alpha_touched {
+                    self.dual.dual_d[j as usize] -= delta * alpha[j as usize];
                 }
             }
         }
         // Exact pivotal values, independent of the loop above (which may have touched both).
-        self.dual_d[q] = 0.0;
-        self.dual_d[leaving_var] = -delta;
-        self.alpha_buf = alpha;
+        self.dual.dual_d[q] = 0.0;
+        self.dual.dual_d[leaving_var] = -delta;
+        self.core.alpha_buf = alpha;
     }
 }
