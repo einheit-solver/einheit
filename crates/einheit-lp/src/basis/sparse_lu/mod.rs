@@ -1337,6 +1337,20 @@ impl SparseLu {
         lu
     }
 
+    /// Set the Markowitz candidate cap on an **already-constructed** factorization, so the search
+    /// mode can be varied independently of whatever else construction fixed (an eta budget, say).
+    /// `None` is the exact bucketed search; `Some(l)` caps at `l.max(1)` candidates.
+    ///
+    /// The two associated constructors above each pin one axis at `new`-time, which makes the
+    /// eta-budget × search-mode cross-product unbuildable — exactly the matrix the #1092 re-gate has
+    /// to walk to tell a cap defect apart from an FP-stream lottery. Chainable so a caller reads as
+    /// one expression: `SparseLu::with_eta_budget(m, k).markowitz_cap(Some(8))`.
+    #[must_use]
+    pub fn markowitz_cap(mut self, limit: Option<usize>) -> Self {
+        self.search_limit = limit.map(|l| l.max(1));
+        self
+    }
+
     /// **#322** count of exact-retries: capped-mode factorizations that reported singular and were
     /// recovered by re-factoring with exact Markowitz (a false singular from the cap's pivot order).
     /// Always `0` in exact mode. A test can assert this advances on the 25fv47-cap8 repro.
