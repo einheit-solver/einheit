@@ -323,6 +323,106 @@ impl FlatRows {
     }
 }
 
+/// A flat arena of `m` growable **`u32` lists** — the column side of the #1027 flat-CSC store, and
+/// the value-free sibling of [`FlatRows`].
+///
+/// It replaces a `Vec<Vec<usize>>` of per-column row-id lists, and the point is that it is strictly
+/// **narrower** than what it replaces on both axes: `u32` payload instead of `usize` (4 B/entry
+/// against 8), and a 12-byte `(off, len, cap)` descriptor instead of a 24-byte `Vec` header — with
+/// `m` separate heap allocations collapsed into one arena. That direction matters. The settled
+/// [[factorize-colstore-value-store-nogo]] rule is that in this kernel an auxiliary per-entry
+/// structure only pays if the work it saves exceeds the bytes it streams, and both #912 passes lost
+/// by *widening* the scanned footprint to buy back an already-pruned probe. This carries no values
+/// and buys back nothing; it simply streams half the bytes over the same walk.
+///
+/// **Order-preserving, hence bit-identical.** Entries keep the exact order the nested-`Vec` layout
+/// appended them in, so the Markowitz search visits candidates in the same sequence, picks the same
+/// `(score, row, col)` argmin, and the elimination sees the same rows in the same order.
+///
+/// Growth mirrors [`FlatRows`]: [`push`](Self::push) fills spare capacity in place and otherwise
+/// relocates the list's payload to the arena tail (the vacated slot is garbage until the next
+/// [`clear`](Self::clear)), so a list can grow without disturbing its neighbours.
+struct FlatLists {
+    idx: Vec<u32>,
+    off: Vec<u32>,
+    len: Vec<u32>,
+    cap: Vec<u32>,
+}
+
+impl FlatLists {
+    /// `lens.len()` **empty** lists, list `k` reserving `lens[k]` slots at a contiguous offset — so a
+    /// count-then-scatter build fills every list with [`push`](Self::push) at **zero relocation**.
+    /// Sizing this correctly is the whole point: from zero capacity the *first* push to each of the
+    /// `m` lists relocates, which is precisely the arena-management tax that sank #912's pass-1.
+    ///
+    /// `slack` extra slots are given to each list, so the first few fill entries a column receives
+    /// also land in place rather than relocating.
+    fn with_lens(lens: &[usize], slack: usize) -> Self {
+        let n = lens.len();
+        let mut off = Vec::with_capacity(n);
+        let mut cap = Vec::with_capacity(n);
+        let mut acc = 0u32;
+        for &l in lens {
+            off.push(acc);
+            let c = l + slack;
+            cap.push(c as u32);
+            acc += c as u32;
+        }
+        Self {
+            idx: vec![0; acc as usize],
+            off,
+            len: vec![0; n],
+            cap,
+        }
+    }
+
+    /// Append `v` to list `k`, preserving order. Uses spare slot capacity when there is any;
+    /// otherwise relocates the payload to the arena tail with one entry of headroom, so a list that
+    /// grows repeatedly does not relocate on every push.
+    fn push(&mut self, k: usize, v: u32) {
+        let (off, len, cap) = (
+            self.off[k] as usize,
+            self.len[k] as usize,
+            self.cap[k] as usize,
+        );
+        if len < cap {
+            self.idx[off + len] = v;
+        } else {
+            let new_off = self.idx.len();
+            self.idx.extend_from_within(off..off + len);
+            self.idx.push(v);
+            // One slot of headroom beyond what we just wrote, amortizing repeated growth.
+            self.idx.push(0);
+            self.off[k] = new_off as u32;
+            self.cap[k] = (len + 2) as u32;
+        }
+        self.len[k] = (len + 1) as u32;
+    }
+
+    /// List `k`'s live entries.
+    #[inline]
+    fn list(&self, k: usize) -> &[u32] {
+        let off = self.off[k] as usize;
+        &self.idx[off..off + self.len[k] as usize]
+    }
+
+    /// List `k`'s live entries, mutable — for the search's in-place compaction, which rewrites the
+    /// surviving prefix and then calls [`truncate`](Self::truncate).
+    #[inline]
+    fn list_mut(&mut self, k: usize) -> &mut [u32] {
+        let off = self.off[k] as usize;
+        let end = off + self.len[k] as usize;
+        &mut self.idx[off..end]
+    }
+
+    /// Drop all but the first `new_len` entries of list `k`; the slot keeps its capacity.
+    #[inline]
+    fn truncate(&mut self, k: usize, new_len: usize) {
+        debug_assert!(new_len <= self.len[k] as usize);
+        self.len[k] = new_len as u32;
+    }
+}
+
 /// Sparse LU factorization of the basis with a product-form update file.
 ///
 /// `B = Pᵀ L U Qᵀ`, captured by the elimination-order arrays below; the `Eta` file carries the

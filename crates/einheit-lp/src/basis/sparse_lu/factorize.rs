@@ -859,7 +859,7 @@ fn choose_pivot_flat(
     row_live: &[bool],
     stats: &ColStats,
     row_links: &CountLinks,
-    col_rows: &mut [Vec<usize>],
+    col_rows: &mut FlatLists,
     marks: &mut ScanMarks,
     limit: Option<usize>,
 ) -> Option<(usize, usize, f64)> {
@@ -879,18 +879,18 @@ fn choose_pivot_flat(
         let mut j = stats.links.head[k];
         while j != NO_LINK {
             let epoch = marks.begin();
-            let list = &mut col_rows[j];
+            let list = col_rows.list_mut(j);
             let mut w = 0;
             let mut pruned_any = false;
             for r in 0..list.len() {
-                let i = list[r];
+                let i = list[r] as usize;
                 if !row_live[i] || marks.seen[i] == epoch {
                     continue;
                 }
                 if let Some((bs, bi, bj, _)) = best {
                     let score = rows.row_len(i).saturating_sub(1) * (k - 1);
                     if (score, i, j) >= (bs, bi, bj) {
-                        list[w] = i;
+                        list[w] = i as u32;
                         w += 1;
                         pruned_any = true;
                         continue;
@@ -900,7 +900,7 @@ fn choose_pivot_flat(
                     continue;
                 };
                 marks.seen[i] = epoch;
-                list[w] = i;
+                list[w] = i as u32;
                 w += 1;
                 if admissible(v, stats.max[j]) {
                     let score = rows.row_len(i).saturating_sub(1) * (k - 1);
@@ -909,7 +909,7 @@ fn choose_pivot_flat(
                     }
                 }
             }
-            list.truncate(w);
+            col_rows.truncate(j, w);
             debug_assert!(
                 pruned_any || w == stats.cnt[j],
                 "col_rows[{j}] disagrees with the live count"
@@ -1035,11 +1035,14 @@ pub(super) fn flat_csc_invert(
     // --- build the flat CSR active submatrix (two passes: count nonzeros, then scatter) ---
     // Pass 1 sizes each row's arena slot; pass 2 fills in column-ascending order (columns visited
     // `0..m`), so `rows[i]` carries the exact stored order the incumbent's `Vec<Vec>` build produced.
+    // Pass 1 also counts each column's nonzeros, which sizes the flat CSC adjacency arena below.
     let mut row_len = vec![0usize; m];
-    for j in 0..m {
+    let mut col_len = vec![0usize; m];
+    for (j, cl) in col_len.iter_mut().enumerate() {
         cols.column(j, &mut |i, v| {
             if v != 0.0 {
                 row_len[i] += 1;
+                *cl += 1;
             }
         });
     }
@@ -1055,15 +1058,20 @@ pub(super) fn flat_csc_invert(
     let mut row_live = vec![true; m];
 
     // Incremental column stats + lazy column→rows adjacency + row/column count buckets, built from
-    // the flat rows exactly as the incumbent builds them from `Vec<Vec>` (same insert order).
+    // the flat rows in the same insert order the `Vec<Vec>` layout used. The adjacency is the flat
+    // `u32` CSC arena (#1091): same order, half the bytes per entry, one allocation instead of `m`.
+    // Pre-sized per column from the pass-1 counts (plus slack), so the build and the first fill
+    // entries land with no relocation; a column that outgrows its slot relocates to the arena tail,
+    // exactly as its `Vec` would have reallocated.
     let mut stats = ColStats::new(m);
-    let mut col_rows: Vec<Vec<usize>> = vec![Vec::new(); m];
+    // 2 slots of slack per column so the first couple of fill entries also land in place.
+    let mut col_rows = FlatLists::with_lens(&col_len, 2);
     for i in 0..m {
         let (ix, vx) = rows.row(i);
         for (&ju, &v) in ix.iter().zip(vx) {
             let j = ju as usize;
             stats.insert(j, v);
-            col_rows[j].push(i);
+            col_rows.push(j, i as u32);
         }
     }
     let mut row_links = CountLinks::new(m);
@@ -1158,7 +1166,8 @@ pub(super) fn flat_csc_invert(
         // Same lazy `col_rows[pc]` source, same validate-then-ascending-sort-and-dedup order as the
         // incumbent, so the L-column order, the stats sequence, and every float op are unchanged.
         elim.clear();
-        for &i in &col_rows[pc] {
+        for &iu in col_rows.list(pc) {
+            let i = iu as usize;
             if !row_live[i] || i == pr {
                 continue;
             }
@@ -1218,7 +1227,7 @@ pub(super) fn flat_csc_invert(
                         if nv != 0.0 {
                             new_row.push((j, nv));
                             stats.insert(j, nv);
-                            col_rows[j].push(i);
+                            col_rows.push(j, i as u32);
                         }
                     }
                 }
