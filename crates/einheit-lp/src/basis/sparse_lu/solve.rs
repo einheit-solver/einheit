@@ -593,6 +593,11 @@ impl SparseLu {
         support: &mut Vec<usize>,
     ) {
         let mut reach = self.reach.borrow_mut();
+        // #1145 per-leg timers (compile out with the feature): boundaries at each leg end.
+        #[cfg(feature = "ftran-profile")]
+        self.sp_calls.set(self.sp_calls.get() + 1);
+        #[cfg(feature = "ftran-profile")]
+        let mut sp_t = std::time::Instant::now();
 
         // --- L forward solve: y[step] -= mult·y[k] for (step,mult) in l_cols[k]. Reachable set over
         // edges k→step. ---
@@ -601,6 +606,10 @@ impl SparseLu {
                 push(step as usize);
             }
         });
+        #[cfg(feature = "ftran-profile")]
+        {
+            sp_t = Self::sp_bump(&self.sp_l_reach_nanos, sp_t);
+        }
         // Process in ascending step order (a valid topological order for the forward solve — every
         // edge goes k→step with step>k). Sorting the *reachable* set keeps this O(nnz log nnz),
         // still far below the O(m) dense sweep on hyper-sparse instances.
@@ -623,6 +632,10 @@ impl SparseLu {
         let mut l_support = self.solve_support_buf.borrow_mut();
         l_support.clear();
         l_support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            sp_t = Self::sp_bump(&self.sp_l_num_nanos, sp_t);
+        }
 
         // --- Forrest–Tomlin chain (#164): the dense FTRAN gathers base→U frame (`u_perm`) and then
         // applies the FT row etas forward, both between the L and U passes — mirror that sparsely.
@@ -674,22 +687,36 @@ impl SparseLu {
             }
         }
 
+        #[cfg(feature = "ftran-profile")]
+        {
+            sp_t = Self::sp_bump(&self.sp_eta_nanos, sp_t);
+        }
+
         // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
         // (step,val) in u_rows[k]. In the back solve out[k] depends on out[step] (step>k), so fill
         // propagates step→k — the *transpose* of the row view. Reachability over u_col_adj (column
         // view: s → {k : s ∈ u_rows[k]}, a superset of the true edges under an active chain —
-        // rebuilt on demand here if an update invalidated it, kept current incrementally while
-        // this path is in use) from the L-support gives U's fill; process descending. ---
+        // every FT commit invalidates it, and the first sparse FTRAN after the update pays this
+        // full O(nnz U) rebuild on demand) from the L-support gives U's fill; process descending. ---
         if !self.u_col_adj_valid.get() {
             self.rebuild_u_col_adj();
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.sp_adj_rebuilds.set(self.sp_adj_rebuilds.get() + 1);
+                sp_t = Self::sp_bump(&self.sp_adj_rebuild_nanos, sp_t);
+            }
         }
         let u_adj = self.u_col_adj.borrow();
         Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
-            for &k in &u_adj[s] {
-                push(k);
+            for &k in u_adj.row(s) {
+                push(k as usize);
             }
         });
         drop(u_adj);
+        #[cfg(feature = "ftran-profile")]
+        {
+            sp_t = Self::sp_bump(&self.sp_u_reach_nanos, sp_t);
+        }
         reach.topo.sort_unstable();
         // Descending step order is the valid topological order for the back solve.
         for idx in (0..reach.topo.len()).rev() {
@@ -706,6 +733,10 @@ impl SparseLu {
         }
         support.clear();
         support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let _ = Self::sp_bump(&self.sp_u_num_nanos, sp_t);
+        }
     }
 
     /// Sparse `(L U)ᵀ w = rhs` (BTRAN's LU part), writing the step-indexed solution into `out` and

@@ -556,16 +556,22 @@ pub struct SparseLu {
     // (column) view — "which steps reference column-step `s`". We build these once after each
     // refactorize (and never touch the Markowitz loop, which the perf pass owns). Only the structure
     // is stored; the numeric values stay in the row views.
-    /// `u_col_adj[s]` = the steps `k` with `s ∈ u_rows[k]` (`s ≠ k`) — U's column view, the FTRAN
-    /// U-back-solve reachability graph (`s → k`). **Only** the sparse FTRAN reads it (the sparse
-    /// BTRAN's Uᵀ forward pass walks `u_rows` directly), so under an FT chain it is kept current
-    /// **lazily** (#164): `u_col_adj_valid` tracks whether it matches the FT-rewritten `U`; an
-    /// `ft_update` either patches it incrementally (while the sparse FTRAN is predicted profitable)
-    /// or just flips the flag, and a chained sparse FTRAN rebuilds on demand — behind a `RefCell`
-    /// so the `&self` solve can. The dense paths never read it.
-    u_col_adj: std::cell::RefCell<Vec<Vec<usize>>>,
+    /// `u_col_adj.row(s)` = the steps `k` with `s ∈ u_rows[k]` (`s ≠ k`) — U's column view, the
+    /// FTRAN U-back-solve reachability graph (`s → k`). **Only** the sparse FTRAN reads it (the
+    /// sparse BTRAN's Uᵀ forward pass walks `u_rows` directly), so under an FT chain it is kept
+    /// current **lazily** (#164): every `ft_update` commit flips `u_col_adj_valid` and a chained
+    /// sparse FTRAN rebuilds on demand — behind a `RefCell` so the `&self` solve can. The dense
+    /// paths never read it. **Flat CSR, reused buffers (#1145)**: the previous `Vec<Vec<usize>>`
+    /// form paid m inner-Vec drops + re-allocations on every rebuild, and the rebuild runs once
+    /// per (update, sparse-call) window — measured at **79–95% of the whole sparse path's cost**
+    /// (greenbea 1000 rebuilds × 10.3µs per solve). The flat form rebuilds into retained buffers
+    /// with zero steady-state allocation and the identical per-column edge order.
+    u_col_adj: std::cell::RefCell<FlatAdj>,
     /// Whether `u_col_adj` matches the current (possibly FT-rewritten) `U` (#164).
     u_col_adj_valid: std::cell::Cell<bool>,
+    /// Scratch cursors for [`FlatAdj`]'s two-pass rebuild (one per column-step) — retained here so
+    /// the rebuild allocates nothing at steady state (#1145).
+    u_col_adj_cur: std::cell::RefCell<Vec<u32>>,
     /// **#663 column-scatter U-back-solve.** The column-wise VALUE store of U's off-diagonals — the
     /// transpose of `u_rows`. `u_cols[k]` holds `(row, U[row, k])` for the rows `row < k` that
     /// reference column-step `k` (exactly the `u_col_adj[k]` set, but with values). The shipped FTRAN
@@ -796,6 +802,30 @@ pub struct SparseLu {
     /// #643 seed-flip wash (reordering one such pass was already <0.5%).
     #[cfg(feature = "ftran-profile")]
     tau_share_nanos: std::cell::Cell<u64>,
+
+    /// **#1145 sparse-path leg decomposition (feature `ftran-profile`).** Per-leg nanos of the
+    /// hyper-sparse FTRAN (`lu_ftran_sparse`) plus the on-demand `u_col_adj` rebuild it triggers —
+    /// the per-call-constant decomposition behind the #1144 falsification (fired reachability
+    /// solves cost more than the dense sweeps they replace). Legs: L reach DFS · L sort+numeric ·
+    /// FT gather+etas · the lazy adjacency rebuild (count + nanos, on-demand site only —
+    /// refactorize-time rebuilds are amortized and not counted here) · U reach DFS · U
+    /// sort+numeric. Dumped at `Drop` with the other `ftran-profile` lines.
+    #[cfg(feature = "ftran-profile")]
+    sp_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_l_reach_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_l_num_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_eta_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_adj_rebuilds: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_adj_rebuild_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_u_reach_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_u_num_nanos: std::cell::Cell<u64>,
 
     /// **#430 STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
@@ -1108,6 +1138,24 @@ impl Drop for SparseLu {
             if tau_share > 0 {
                 eprintln!("ftran-profile: tau_share_nanos={tau_share}");
             }
+            // #1145: the sparse-path per-call-constant decomposition (per-leg totals; divide by
+            // sp_calls for per-call). `adj_rebuild` is the lazy on-demand `u_col_adj` rebuild —
+            // the suspected dominant leg (O(nnz U) + m inner-Vec churn, once per (update,
+            // sparse-call) window).
+            let spc = self.sp_calls.get();
+            if spc > 0 {
+                eprintln!(
+                    "ftran-profile: sp_calls={spc} l_reach={} l_num={} eta={} adj_rebuilds={} \
+                     adj_rebuild={} u_reach={} u_num={}",
+                    self.sp_l_reach_nanos.get(),
+                    self.sp_l_num_nanos.get(),
+                    self.sp_eta_nanos.get(),
+                    self.sp_adj_rebuilds.get(),
+                    self.sp_adj_rebuild_nanos.get(),
+                    self.sp_u_reach_nanos.get(),
+                    self.sp_u_num_nanos.get(),
+                );
+            }
             // #575: the per-pivot ft_update alloc share — the malloc/free a hoisted spike/gathered
             // buffer would remove (NOT the O(m) zeroing). A tiny share = the #422 "too cheap to cash"
             // regime confirmed; a large share = the hoist could cash.
@@ -1128,6 +1176,34 @@ impl Drop for SparseLu {
 /// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
 /// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
 /// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost, #482).
+/// **#1145** the U-column adjacency in flat CSR form, rebuilt in place into retained buffers.
+/// `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, in ascending `k` — the identical per-column
+/// edge order the previous `Vec<Vec<usize>>` form produced, so the reachability DFS (and with it
+/// the whole sparse solve) is byte-identical. The flat form exists because the nested form's
+/// rebuild dropped and re-allocated `m` inner `Vec`s per call, and the rebuild runs once per
+/// (FT-update, sparse-FTRAN) window — measured at 79–95% of the entire sparse path's cost.
+#[derive(Default)]
+struct FlatAdj {
+    /// CSR row starts, length `m + 1` once built (`row(s)` = `idx[off[s]..off[s+1]]`).
+    off: Vec<u32>,
+    /// Edge targets (the steps `k`), length = U's off-diagonal count.
+    idx: Vec<u32>,
+}
+
+impl FlatAdj {
+    /// The steps `k` referencing column-step `s`, ascending.
+    #[inline]
+    fn row(&self, s: usize) -> &[u32] {
+        &self.idx[self.off[s] as usize..self.off[s + 1] as usize]
+    }
+
+    /// Drop the structure (a refactorize rebuilds from scratch); retains the buffers' capacity.
+    fn clear(&mut self) {
+        self.off.clear();
+        self.idx.clear();
+    }
+}
+
 struct Frame {
     /// The step this frame is exploring.
     node: usize,
@@ -1239,7 +1315,8 @@ impl SparseLu {
             l_cols: FlatRows::new(),
             u_rows: FlatRows::new(),
             diag: Vec::new(),
-            u_col_adj: std::cell::RefCell::new(Vec::new()),
+            u_col_adj: std::cell::RefCell::new(FlatAdj::default()),
+            u_col_adj_cur: std::cell::RefCell::new(Vec::new()),
             u_col_adj_valid: std::cell::Cell::new(false),
             u_cols: std::cell::RefCell::new(FlatRows::new()),
             u_cols_valid: std::cell::Cell::new(false),
@@ -1298,6 +1375,22 @@ impl SparseLu {
             ft_alloc_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             tau_share_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_calls: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_l_reach_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_l_num_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_eta_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_adj_rebuilds: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_adj_rebuild_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_u_reach_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_u_num_nanos: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
             dse_recompute_batched: std::cell::Cell::new(true),
             dse_batch_block: std::cell::RefCell::new(Vec::new()),
@@ -1312,6 +1405,14 @@ impl SparseLu {
     /// refactorize should park the chained sparse path within a solve or two — the warmup was a
     /// measurable ~2% drag with a symmetric EWMA), while sparser results decay it slowly
     /// ([`K_DENSITY_DECAY`]) so one lucky solve doesn't re-engage a losing path.
+    /// #1145 leg-timer boundary (feature `ftran-profile`): add `since`'s elapsed nanos to `cell`
+    /// and return a fresh `Instant` for the next leg.
+    #[cfg(feature = "ftran-profile")]
+    fn sp_bump(cell: &std::cell::Cell<u64>, since: std::time::Instant) -> std::time::Instant {
+        cell.set(cell.get() + since.elapsed().as_nanos() as u64);
+        std::time::Instant::now()
+    }
+
     #[inline]
     fn observe_density(cell: &std::cell::Cell<f64>, support: usize, m: usize) {
         let obs = support as f64 / m as f64;

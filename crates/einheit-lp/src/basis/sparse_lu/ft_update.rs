@@ -28,17 +28,44 @@ impl SparseLu {
     /// Rebuild `u_col_adj` from the current `u_rows` and mark it valid. `O(nnz(U))`. Runs at every
     /// refactorize, and on demand when a chained sparse FTRAN finds the adjacency stale (#164 —
     /// `&self` via the `RefCell`, since the solves are `&self`).
+    ///
+    /// **Flat two-pass rebuild (#1145)**: count per column-step → prefix-sum to CSR offsets → fill
+    /// with `k` ascending (the per-column edge order is identical to the previous nested form's
+    /// push order, so the reachability DFS — and the whole sparse solve — is byte-identical). All
+    /// three buffers (`off`, `idx`, the cursor scratch) are retained across rebuilds: zero
+    /// steady-state allocation, where the nested form dropped and re-allocated `m` inner `Vec`s
+    /// per rebuild — measured at 79–95% of the whole sparse path's cost (the #1145 leg probe).
     pub(super) fn rebuild_u_col_adj(&self) {
         let m = self.m;
         let mut adj = self.u_col_adj.borrow_mut();
-        adj.clear();
-        adj.resize_with(m, Vec::new);
+        // Pass 1 — count edges per column-step `s` into `off[s + 1]`.
+        adj.off.clear();
+        adj.off.resize(m + 1, 0);
         for k in 0..m {
             // #626: `u_rows[k]` is off-diagonals only → every `s` is a genuine off-diagonal edge `s → k`.
             for &s in self.u_rows.row_idx(k) {
-                adj[s as usize].push(k);
+                adj.off[s as usize + 1] += 1;
             }
         }
+        // Prefix-sum to CSR row starts.
+        for s in 0..m {
+            adj.off[s + 1] += adj.off[s];
+        }
+        // Pass 2 — fill, `k` ascending, via per-column cursors seeded from the row starts.
+        let nnz = adj.off[m] as usize;
+        adj.idx.clear();
+        adj.idx.resize(nnz, 0);
+        let mut cur = self.u_col_adj_cur.borrow_mut();
+        cur.clear();
+        cur.extend_from_slice(&adj.off[..m]);
+        for k in 0..m {
+            for &s in self.u_rows.row_idx(k) {
+                let c = &mut cur[s as usize];
+                adj.idx[*c as usize] = k as u32;
+                *c += 1;
+            }
+        }
+        drop(cur);
         drop(adj);
         self.u_col_adj_valid.set(true);
     }
