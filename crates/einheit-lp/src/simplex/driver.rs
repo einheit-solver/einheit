@@ -561,7 +561,21 @@ impl<
                 // Update the factorization with the product-form (eta) update around the pivot
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.
-                let updated = self.core.basis_fact.update(row, col, &self.core.cols[q]);
+                // #1156: when the dual spine's CHUZR BTRAN left `ρ = B⁻ᵀe_row` live (the seam
+                // handshake), hand it through — the carry scheme ignores it; the HFactor
+                // `updateFT` scheme consumes it as the PF eta. Consumed either way: ρ is never
+                // valid across a pivot.
+                let updated = if self.core.rho_row == Some(row) {
+                    self.core.basis_fact.update_with_pivot_row(
+                        row,
+                        col,
+                        &self.core.cols[q],
+                        &self.core.rho_buf,
+                    )
+                } else {
+                    self.core.basis_fact.update(row, col, &self.core.cols[q])
+                };
+                self.core.rho_row = None;
                 self.dual.ft_update_rejected = !updated; // #844 sustain reads this at the sweep decision
                 if !updated || self.core.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),

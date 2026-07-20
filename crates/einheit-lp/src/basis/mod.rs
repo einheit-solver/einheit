@@ -293,6 +293,24 @@ pub trait Basis {
     /// should refactorize and retry, or treat the basis as singular.
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool;
 
+    /// [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
+    /// caller has it (#1156, the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
+    /// free). The HFactor `updateFT` scheme consumes `(aq-image, ρ)` — the PF eta is ρ itself —
+    /// while the carry's bump-retriangularization scheme ignores ρ; a factorization that
+    /// implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
+    /// routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
+    /// `B` the update is applied to** — valid across a mid-iteration refactorize (same `B`,
+    /// fresh factors), never across a pivot.
+    fn update_with_pivot_row(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        entering_col: &[(usize, f64)],
+        _row_ep: &SparseVec,
+    ) -> bool {
+        self.update(leaving, ftran_col, entering_col)
+    }
+
     /// Whether the factorization wants a refactorize before the next pivot (eta file grown past
     /// its budget, or accuracy/age limit). The driver checks this each iteration.
     fn needs_refactorize(&self) -> bool;

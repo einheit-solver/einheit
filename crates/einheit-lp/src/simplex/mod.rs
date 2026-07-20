@@ -976,6 +976,7 @@ impl<
                 out_buf: vec![0.0; m],
                 e_buf: SparseVec::zeros(m),
                 rho_buf: SparseVec::zeros(m),
+                rho_row: None,
                 col_rhs_buf: SparseVec::zeros(m),
                 col_out_buf: SparseVec::zeros(m),
                 col_seed_buf: Vec::new(),

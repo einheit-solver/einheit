@@ -80,6 +80,15 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// is most of the projection's saving — hyper-sparsity).
     pub(super) e_buf: SparseVec,
     pub(super) rho_buf: SparseVec,
+    /// **#1156 seam handshake**: the row whose `ρ = B⁻ᵀe_row` currently sits in [`rho_buf`]
+    /// (set by the one writer, [`btran_leaving_row`](Self::btran_leaving_row); consumed by
+    /// `apply_step`'s factorization update, which clears it — ρ is never valid across a pivot).
+    /// `Some(row)` ⇒ the dual spine's CHUZR selection BTRAN produced ρ for `row` under the
+    /// current basis `B` (still true after a mid-iteration refactorize — same `B`, fresh
+    /// factors). The primal loops never set it, so they route through plain `update`.
+    ///
+    /// [`rho_buf`]: Self::rho_buf
+    pub(super) rho_row: Option<usize>,
     /// #1144 class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
     pub(super) col_rhs_buf: SparseVec,
@@ -267,6 +276,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         self.e_buf.push(row, 1.0);
         self.orchestrator
             .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
+        self.rho_row = Some(row); // #1156: tag ρ's row for the update seam's handshake
         let rho = &self.rho_buf.values;
         let mut rho_sq = 0.0;
         for &i in &self.rho_buf.index {

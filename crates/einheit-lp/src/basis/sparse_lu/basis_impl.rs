@@ -218,6 +218,42 @@ impl Basis for SparseLu {
         true
     }
 
+    fn update_with_pivot_row(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        entering_col: &[(usize, f64)],
+        row_ep: &super::SparseVec,
+    ) -> bool {
+        // #1156 seam contract (debug builds): `row_ep` must be the pivotal row of `B⁻¹` for the
+        // basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise,
+        // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 cross-check
+        // identity; the drift guard has already bounded their disagreement at 1e-7 relative
+        // before any pivot commits). The whole suite certifies the handshake through this.
+        #[cfg(debug_assertions)]
+        {
+            let alpha_row: f64 = entering_col
+                .iter()
+                .map(|&(r, v)| row_ep.values[r] * v)
+                .sum();
+            let alpha_col = ftran_col[leaving];
+            // No agreement is promised at a numerically degenerate pivot: both readings are
+            // round-off around zero there (catastrophic cancellation), and the machinery already
+            // handles it (the `ZERO_PIVOT` refusal below / the drift guard's refactorize) — the
+            // contract binds only where the pivot is meaningful.
+            if alpha_col.abs().min(alpha_row.abs()) > 1e-9 {
+                let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
+                debug_assert!(
+                    (alpha_row - alpha_col).abs() <= band,
+                    "#1156 seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
+                );
+            }
+        }
+        // The carry scheme ignores ρ (the HFactor updateFT scheme, #1156, is its consumer).
+        let _ = row_ep;
+        self.update(leaving, ftran_col, entering_col)
+    }
+
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
