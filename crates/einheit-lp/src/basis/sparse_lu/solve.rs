@@ -54,6 +54,17 @@ impl SparseLu {
     /// eta file is applied.)
     pub(super) fn lu_ftran(&self, rhs: &[f64], out: &mut [f64]) {
         let m = self.m;
+        // **#1023 precondition — established ONCE, cited by every unchecked access below.**
+        // Sprinkling a separate `// SAFETY:` argument over ~15 sites in one kernel produces 15 things
+        // a reviewer must independently believe; pinning the buffer lengths here reduces that to one,
+        // and makes it *checked* in debug rather than asserted in prose. Every index in this function
+        // is then either a loop counter `k < m` or a factor step index, which
+        // [`solve_get`]'s documented invariant already puts in `0..m` by construction.
+        debug_assert!(rhs.len() >= m, "lu_ftran: rhs shorter than m");
+        debug_assert!(out.len() >= m, "lu_ftran: out shorter than m");
+        debug_assert!(self.piv_row.len() >= m, "lu_ftran: piv_row shorter than m");
+        debug_assert!(self.piv_col.len() >= m, "lu_ftran: piv_col shorter than m");
+        debug_assert!(self.diag.len() >= m, "lu_ftran: diag shorter than m");
         if !self.factorized {
             // No complete factorization (a singular basis the driver must recover from). Return a
             // zero solution rather than index a partial LU — never undefined behavior in release.
@@ -68,7 +79,9 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let seed_t0 = std::time::Instant::now();
         for k in 0..m {
-            out[k] = rhs[self.piv_row[k]];
+            // SAFETY (all three): `k < m`, and `piv_row[k]` is a row index in `0..m` by
+            // factorization construction — the entry precondition pins all three lengths at `>= m`.
+            out.iset(k, rhs.iget(self.piv_row.iget(k)));
         }
         #[cfg(feature = "ftran-profile")]
         self.seed_nanos
@@ -77,7 +90,8 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let l_t0 = std::time::Instant::now();
         for k in 0..m {
-            let yk = out[k];
+            // SAFETY: `k < m` and `out.len() >= m` (entry precondition).
+            let yk = out.iget(k);
             if yk != 0.0 {
                 let (ix, vx) = self.l_cols.row(k);
                 #[cfg(feature = "solve-fma-count")]
@@ -97,7 +111,10 @@ impl SparseLu {
             let g_t0 = std::time::Instant::now();
             let mut work = self.work.borrow_mut();
             for k in 0..m {
-                work[k] = out[self.u_perm[k]];
+                // SAFETY: `k < m`; `u_perm[k]` is a base step in `0..m` by construction; `work` is
+                // the `m`-length scratch. `u_perm.len() == m` whenever `ft_etas` is non-empty, which
+                // is the branch condition here.
+                work.iset(k, out.iget(self.u_perm.iget(k)));
             }
             out[..m].copy_from_slice(&work[..m]);
             #[cfg(feature = "ftran-profile")]
@@ -110,15 +127,17 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let e_t0 = std::time::Instant::now();
         for e in 0..self.ft_etas.len() {
-            let target = self.ft_etas.target[e] as usize;
-            let mut acc = out[target];
+            // SAFETY: `e < ft_etas.len()`; `target`/`src` are step indices in `0..m` written by
+            // `ft_update`, which is the same writer-side invariant `solve_get` documents.
+            let target = self.ft_etas.target.iget(e) as usize;
+            let mut acc = out.iget(target);
             let (ix, vx) = self.ft_etas.mults.row(e);
             #[cfg(feature = "solve-fma-count")]
             self.bump_fma(ix.len());
             for (&src, &f) in ix.iter().zip(vx) {
-                acc -= f * out[src as usize];
+                acc -= f * out.iget(src as usize);
             }
-            out[target] = acc;
+            out.iset(target, acc);
         }
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
@@ -175,7 +194,10 @@ impl SparseLu {
             drop(cols);
         } else {
             for k in (0..m).rev() {
-                let mut acc = out[k];
+                // SAFETY (this loop): `k < m` by the range; `diag`/`piv_col` are length `>= m` and
+                // `piv_col[k]` is an original column index in `0..m`, both by the entry precondition
+                // and factorization construction.
+                let mut acc = out.iget(k);
                 let (ix, vx) = self.u_rows.row(k);
                 #[cfg(feature = "solve-fma-count")]
                 self.bump_fma(ix.len());
@@ -183,9 +205,9 @@ impl SparseLu {
                 for (&step, &val) in ix.iter().zip(vx) {
                     acc -= val * solve_get(out, step as usize);
                 }
-                let xk = acc / self.diag[k];
-                out[k] = xk; // keep step-indexed for the remaining (smaller-k) iterations' reads
-                work[self.piv_col[k]] = xk; // …and scatter to the original column index, fused
+                let xk = acc / self.diag.iget(k);
+                out.iset(k, xk); // keep step-indexed for the remaining (smaller-k) iterations' reads
+                work.iset(self.piv_col.iget(k), xk); // …and scatter to the original column index, fused
             }
         }
         #[cfg(feature = "ftran-profile")]
