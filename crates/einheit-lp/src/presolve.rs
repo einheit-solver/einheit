@@ -356,6 +356,19 @@ pub struct DefaultPresolve {
     /// configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on. See
     /// [[greenbea-presolve-951-vs-1851-mining]] / `2026-07-05-per-instance-gate-discriminator` (#30).
     aggregator_row_gate: Option<f64>,
+    /// **#1121 implied-bound width bar.** `Some(bar)` suppresses **materializing** an implied
+    /// bound (bound-propagation phase only) that would turn a previously **infinite** column side
+    /// finite while leaving a box wider than `bar`. Such a bound is redundant for the solver — it
+    /// is implied by the rows — but its finite far side turns a one-sided column into a boxed one,
+    /// and the BoundFlip phase-1 handoff then re-seats it at whichever bound the dual demands: on
+    /// greenbea the shipped presolve manufactures 3339 boxed columns (raw model: 290) whose
+    /// decisive far-bound seats inject ~10× HiGHS's entire phase-2 entry load
+    /// (`greenbea-injection-probe-1121`). Suppressing at DERIVATION time keeps every downstream
+    /// consumer (dominated/forcing rows, implied-free pivots, activity bounds) consistent by
+    /// construction — the bound simply never exists, so nothing can have used it. Singleton-row
+    /// folds are NOT affected (those are real constraints, not implications). `None` (default) is
+    /// the byte-identical carry.
+    implied_width_bar: Option<f64>,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -417,6 +430,7 @@ impl DefaultPresolve {
             fill: FillRules::strict(),
             multi_substitution: false,
             aggregator_row_gate: None,
+            implied_width_bar: None,
         }
     }
 
@@ -437,6 +451,7 @@ impl DefaultPresolve {
             },
             multi_substitution: false,
             aggregator_row_gate: None,
+            implied_width_bar: None,
         }
     }
 
@@ -456,6 +471,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn aggregator_row_gate(mut self, threshold: Option<f64>) -> Self {
         self.aggregator_row_gate = threshold;
+        self
+    }
+
+    /// **#1121 implied-bound width bar** (builder). See [`Self::implied_width_bar`]. `None`
+    /// (default) is the byte-identical carry.
+    #[must_use]
+    pub fn implied_width_bar(mut self, bar: Option<f64>) -> Self {
+        self.implied_width_bar = bar;
         self
     }
 
@@ -490,7 +513,13 @@ impl Presolver for DefaultPresolve {
         // Ungated (the common path, incl. the whole shipped carry): the configured reduction, no
         // second run. The gate only engages when a threshold is set AND the aggregator is on.
         let Some(threshold) = self.aggregator_row_gate.filter(|_| self.aggregator) else {
-            return run_default(lp, self.aggregator, self.fill, self.multi_substitution);
+            return run_default(
+                lp,
+                self.aggregator,
+                self.fill,
+                self.multi_substitution,
+                self.implied_width_bar,
+            );
         };
 
         // #30 gate (single-pass on KEEP). Run the aggressive aggregator ONCE — this IS the winning
@@ -506,7 +535,13 @@ impl Presolver for DefaultPresolve {
         // presolve losers ever pay a second pass. If presolve *proved* infeasibility, that is an
         // authoritative determination about the LP (a valid reduction cannot make a feasible LP
         // infeasible), so return it directly.
-        let aggressive = run_default(lp, true, self.fill, self.multi_substitution);
+        let aggressive = run_default(
+            lp,
+            true,
+            self.fill,
+            self.multi_substitution,
+            self.implied_width_bar,
+        );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
         }
@@ -533,6 +568,7 @@ impl Presolver for DefaultPresolve {
                 ..FillRules::strict()
             },
             false,
+            self.implied_width_bar,
         )
     }
 }
@@ -652,6 +688,7 @@ fn run_default(
     aggregator: bool,
     fill: FillRules,
     multi_substitution: bool,
+    implied_width_bar: Option<f64>,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
@@ -727,7 +764,7 @@ fn run_default(
         // (c) Tighten bounds by constraint propagation.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _pb = propagate_bounds(&mut w);
+        let _pb = propagate_bounds(&mut w, implied_width_bar);
         #[cfg(feature = "presolve-profile")]
         pprof::add("c-propagate", _t.elapsed());
         if _pb == BoundChange::Infeasible {
@@ -862,7 +899,7 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
     }
 }
 
-fn propagate_bounds(w: &mut Working) -> BoundChange {
+fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundChange {
     let m = w.row_lower.len();
     let mut any = BoundChange::Unchanged;
     for i in 0..m {
@@ -916,6 +953,25 @@ fn propagate_bounds(w: &mut Working) -> BoundChange {
                 }
             }
             let before = (w.col_lower[j], w.col_upper[j]);
+            // #1121: suppress materializing an implied bound that would turn an INFINITE side of
+            // this column finite while leaving a box wider than the bar — redundant for the solver
+            // (implied by the rows), harmful at the BoundFlip handoff (the greenbea injection).
+            // Suppression here, at derivation time, means no downstream reduction can have used
+            // the bound. Bounds tightening an already-finite side are untouched.
+            if let Some(bar) = implied_width_bar {
+                if before.1 == f64::INFINITY && imp_hi.is_finite() {
+                    let new_lo = w.col_lower[j].max(imp_lo);
+                    if imp_hi - new_lo > bar {
+                        imp_hi = f64::INFINITY;
+                    }
+                }
+                if before.0 == f64::NEG_INFINITY && imp_lo.is_finite() {
+                    let new_hi = w.col_upper[j].min(imp_hi);
+                    if new_hi - imp_lo > bar {
+                        imp_lo = f64::NEG_INFINITY;
+                    }
+                }
+            }
             match tighten_col(w, j, imp_lo, imp_hi) {
                 BoundChange::Infeasible => return BoundChange::Infeasible,
                 BoundChange::Tightened => {

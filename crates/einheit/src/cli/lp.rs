@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -140,6 +140,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--dse-batch-tile",
     "--presolve",
     "--presolve-agg-gate",
+    "--presolve-implied-width-bar",
     "--presolve-fill-cap",
     "--presolve-row-fill",
     "--max-iters",
@@ -222,6 +223,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // (HiGHS rule-9 parity). Applies on every path incl. the #30-gate REVERT (degen3's path).
     // Default off = the byte-identical carry.
     let mut presolve_doubleton_uncapped = false;
+    // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
+    // that would leave a box wider than W on a previously one-sided column (the greenbea
+    // injection lever). None = the byte-identical carry.
+    let mut presolve_implied_width_bar: Option<f64> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -488,6 +493,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--presolve-multi-sub" => presolve_multi_sub = true,
             // #1120: exempt doubleton substitutions from the matrix-wide net-fill cap.
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
+            // #1121: the implied-bound width bar (propagation-phase materialization suppression).
+            "--presolve-implied-width-bar" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-implied-width-bar needs a value (box width)");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(bar) = value.parse::<f64>() else {
+                    eprintln!("einheit lp: --presolve-implied-width-bar '{value}' is not a number");
+                    return ExitCode::FAILURE;
+                };
+                if !(bar.is_finite() && bar > 0.0) {
+                    eprintln!(
+                        "einheit lp: --presolve-implied-width-bar must be positive and finite"
+                    );
+                    return ExitCode::FAILURE;
+                }
+                presolve_implied_width_bar = Some(bar);
+            }
             // #30 per-instance aggregator gate. `--presolve-agg-gate F` keeps the aggregator only
             // where its TOTAL row-reduction fraction ≥ F (F in [0, 1], e.g. 0.20); below F the
             // instance reverts to the carry-strict result. Read off the aggressive pass alone so a
@@ -613,7 +636,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -740,7 +763,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         .multi_substitution(presolve_multi_sub)
         .aggregator_row_gate(presolve_agg_gate)
     }
-    .doubleton_uncapped(presolve_doubleton_uncapped);
+    .doubleton_uncapped(presolve_doubleton_uncapped)
+    .implied_width_bar(presolve_implied_width_bar);
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
