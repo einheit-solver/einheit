@@ -39,30 +39,35 @@ use std::sync::OnceLock;
 /// Which from-scratch INVERT backend the basis constructs behind the [`InvertKernel`] seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactorizeBackend {
-    /// The shipped carry — bucketed exact Markowitz on the `Vec<Vec>` active submatrix.
+    /// The Markowitz lineage — bucketed exact Markowitz on the `Vec<Vec>` active submatrix. The
+    /// pre-#1133 carry, kept selectable (the A arm of everything measured under it, and the
+    /// byte-identity reference of the `flat_csc` contract).
     Markowitz,
-    /// The #1027 Phase-1 flat-CSC challenger, byte-identical, default-off.
+    /// The #1027 Phase-1 flat-CSC store swap, byte-identical to [`Markowitz`], selectable.
+    ///
+    /// [`Markowitz`]: FactorizeBackend::Markowitz
     FlatCsc,
-    /// The #1124 Phase-2 peel+bump challenger (HFactor `build` shape) — same-optimum (NOT
-    /// byte-identical: the peel reorders singleton pivots), default-off.
+    /// The #1124 peel+bump kernel (HFactor `build` shape) — **the shipped default** since ADR 0016
+    /// (ship-gate won: Sprint-ON B/A 0.9076). Same-optimum vs the Markowitz lineage (NOT
+    /// byte-identical: the peel reorders singleton pivots).
     Bump,
 }
 
 impl FactorizeBackend {
-    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Markowitz`]). The env
-    /// override is how the two-arm `refactor-gate` selects each arm (`EINHEIT_FACTORIZE=flat_csc
-    /// just refactor-gate`) and how a racing ABBA flips the lever — one binary, cold read at the
-    /// first basis construction, cached.
+    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] — ADR 0016
+    /// flipped the compiled default after the #1124 ship-gate win; `markowitz` selects the previous
+    /// carry lineage). The env override is how a cross-process cert selects each arm and how a
+    /// racing ABBA flips the lever — one binary, cold read at the first basis construction, cached.
     ///
-    /// [`Markowitz`]: FactorizeBackend::Markowitz
+    /// [`Bump`]: FactorizeBackend::Bump
     pub(super) fn from_env() -> Self {
         static BACKEND: OnceLock<FactorizeBackend> = OnceLock::new();
         *BACKEND.get_or_init(|| match std::env::var("EINHEIT_FACTORIZE") {
             Ok(v) if v.eq_ignore_ascii_case("flat_csc") || v.eq_ignore_ascii_case("flatcsc") => {
                 FactorizeBackend::FlatCsc
             }
-            Ok(v) if v.eq_ignore_ascii_case("bump") => FactorizeBackend::Bump,
-            _ => FactorizeBackend::Markowitz,
+            Ok(v) if v.eq_ignore_ascii_case("markowitz") => FactorizeBackend::Markowitz,
+            _ => FactorizeBackend::Bump,
         })
     }
 }

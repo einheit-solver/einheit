@@ -163,7 +163,9 @@ fn main() {
         best_ns = best_ns.min(ns);
     }
 
-    let backend = timed_backend.as_deref().unwrap_or("markowitz");
+    // Report the kernel the timed LU actually carries (reflection, never an assumption — the
+    // compiled default can move, ADR 0016).
+    let backend = lu.invert_backend_name();
     println!(
         "=== {name} === m={m} backend={backend} fill_nnz_LU={fill} factorize_ns={best_ns:.0} ({:.3} ms)",
         best_ns / 1e6

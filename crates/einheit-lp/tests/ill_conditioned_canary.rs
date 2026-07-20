@@ -155,7 +155,17 @@ fn eta_chain_drifts_past_refactor_tolerance() {
     for i in 0..m {
         b.set(i, i, 1.0);
     }
-    let mut lu = SparseLu::with_eta_budget(m, usize::MAX);
+    // Pinned to the Markowitz lineage: this basis-level canary's adversarial constants (the 1e-7
+    // pivot, the 10× early-break) were calibrated against that kernel's update-acceptance pattern
+    // — under the bump default (ADR 0016) the accepted-update trajectory differs and the chain can
+    // land the tracked basis on a genuinely near-singular endpoint before the break fires, turning
+    // step (3) into a judgment call about singularity rather than a resync proof. The eta-chain /
+    // residual / resync machinery under test is kernel-independent shared code; the DEFAULT
+    // kernel's ill-conditioned behavior is covered at solve level by
+    // `ill_conditioned_lp_stays_optimal_at_huge_eta_budget` below and the greenbea eta gate.
+    let mut lu = SparseLu::with_eta_budget(m, usize::MAX)
+        .invert_backend("markowitz")
+        .expect("known backend");
     assert!(lu.refactorize(&b), "identity basis is nonsingular");
 
     // Track the true basis alongside the factorization.

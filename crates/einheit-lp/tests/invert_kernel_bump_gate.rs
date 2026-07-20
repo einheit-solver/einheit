@@ -75,8 +75,9 @@ fn band_lp(n: usize) -> Lp {
 fn backend_seam_installs_pins_the_default_and_rejects_typos() {
     assert_eq!(
         SparseLu::new(8).invert_backend_name(),
-        "markowitz",
-        "the no-flag default must be the shipped carry"
+        "bump",
+        "the no-flag default must be the shipped carry (bump since ADR 0016 — this assert is \
+         the default-pin arm and MUST be updated deliberately on any future flip)"
     );
     assert_eq!(
         SparseLu::new(8)
@@ -107,16 +108,18 @@ fn backend_seam_installs_pins_the_default_and_rejects_typos() {
 }
 
 /// **Same-optimum, fast roster** (PR CI): hand-built LPs spanning peel-heavy and bump-heavy
-/// structure + the small Netlib fixtures, solved carry vs bump. The objective is a property of the
-/// instance, not the run (REQ-CORRECT-05): iteration counts and the vertex may move, the optimum
-/// may not.
+/// structure + the small Netlib fixtures. Since the ADR 0016 flip the DEFAULT is bump, so the
+/// oracle arm pins the **Markowitz lineage** explicitly and the challenger is the no-flag default
+/// — proving the shipped path still reaches the reference lineage's optimum. The objective is a
+/// property of the instance, not the run (REQ-CORRECT-05): iteration counts and the vertex may
+/// move, the optimum may not.
 #[test]
 fn bump_reaches_same_optimum_on_the_fast_roster() {
     // Hand LPs: a band (non-trivial bump) at two sizes.
     for n in [24, 60] {
         let lp = band_lp(n);
-        let oracle = solve_arm(&lp, None);
-        let challenger = solve_arm(&lp, Some("bump"));
+        let oracle = solve_arm(&lp, Some("markowitz"));
+        let challenger = solve_arm(&lp, None);
         assert_same_optimum(
             &format!("band-{n}"),
             &lp,
@@ -128,8 +131,8 @@ fn bump_reaches_same_optimum_on_the_fast_roster() {
     // Small Netlib fixtures (both senses; afiro/adlittle are peel-rich real bases).
     for name in ["afiro.mps", "adlittle.mps", "maximize.mps"] {
         let lp = parse_mps(&fixture(name)).expect("parse fixture");
-        let oracle = solve_arm(&lp, None);
-        let challenger = solve_arm(&lp, Some("bump"));
+        let oracle = solve_arm(&lp, Some("markowitz"));
+        let challenger = solve_arm(&lp, None);
         assert_same_optimum(name, &lp, &oracle, &challenger, FeasBand::Absolute);
     }
 }
@@ -142,34 +145,34 @@ fn bump_reaches_same_optimum_on_the_fast_roster() {
 fn bump_holds_the_optimum_at_scale() {
     for name in ["25fv47.mps", "greenbea.mps"] {
         let lp = parse_mps(&fixture(name)).expect("parse fixture");
-        let oracle = solve_arm(&lp, None);
-        let challenger = solve_arm(&lp, Some("bump"));
+        let oracle = solve_arm(&lp, Some("markowitz"));
+        let challenger = solve_arm(&lp, None);
         assert_eq!(
             oracle.status,
             Status::Optimal,
-            "{name}: carry must be Optimal"
+            "{name}: the Markowitz lineage must be Optimal"
         );
         assert_same_optimum(name, &lp, &oracle, &challenger, FeasBand::Relative);
     }
 }
 
-/// **Process-wide canary arm** (runs under `--features stats`): a bump-arm solve must move the
-/// `bump_inverts` counter and a carry-arm solve must not — the cross-process cert's observable,
-/// certified here in-process too.
+/// **Process-wide canary arm** (runs under `--features stats`): the no-flag default must move the
+/// `bump_inverts` counter (bump IS the default since ADR 0016) and a markowitz-pinned solve must
+/// not — the cross-process cert's observable, certified here in-process too.
 #[cfg(feature = "stats")]
 #[test]
 fn bump_canary_fires_only_under_the_bump_arm() {
     let lp = band_lp(24);
     let before = einheit_lp::canary::bump_inverts();
-    let _ = solve_arm(&lp, None);
+    let _ = solve_arm(&lp, Some("markowitz"));
     assert_eq!(
         einheit_lp::canary::bump_inverts(),
         before,
-        "the carry arm must never run the bump kernel"
+        "a markowitz-pinned solve must never run the bump kernel"
     );
-    let _ = solve_arm(&lp, Some("bump"));
+    let _ = solve_arm(&lp, None);
     assert!(
         einheit_lp::canary::bump_inverts() > before,
-        "the bump arm must actually fire the bump kernel"
+        "the no-flag default must actually fire the bump kernel (ADR 0016)"
     );
 }
