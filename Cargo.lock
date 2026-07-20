@@ -37,6 +37,7 @@ name = "einheit"
 version = "0.0.0"
 dependencies = [
  "einheit-lp",
+ "einheit-mip",
 ]
 
 [[package]]

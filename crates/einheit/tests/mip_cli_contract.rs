@@ -1,7 +1,10 @@
-//! The pinned `einheit-mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
+//! The pinned `einheit mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
 //! same surface QA's independent gate (`benchmarks/mip_gate.py`) parses: `status=`/`objective=`
 //! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
 //! `sol.<var>=` lines in original-model space.
+//!
+//! The instance carries a MARKER INTORG block, so it is also what #1083's auto-detection routes to
+//! the MIP engine — `tests/cli_auto_detect.rs` owns that half.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -32,7 +35,8 @@ fn run(args: &[&str]) -> HashMap<String, String> {
     let path = dir.join("tiny.mps");
     std::fs::write(&path, TINY_MPS).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .arg("mip")
         .arg(&path)
         .args(args)
         .output()
@@ -48,6 +52,71 @@ fn run(args: &[&str]) -> HashMap<String, String> {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
+}
+
+/// Raw stdout/stderr + success, for the cases that must assert on a REJECTION.
+fn raw(args: &[&str]) -> (bool, String) {
+    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tiny.mps");
+    std::fs::write(&path, TINY_MPS).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .arg("mip")
+        .arg(&path)
+        .args(args)
+        .output()
+        .expect("binary runs");
+    let merged = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), merged)
+}
+
+/// **`--brancher` is load-bearing for gates, not ergonomics** (milp, #1083): it is the lever-OFF
+/// oracle arm of the pseudocost correctness gate and the A arm of the #1052 reliability-branching
+/// ABBA. Renamed, dropped, or quietly re-defaulted, both go vacuous **and print green**. So pin all
+/// three of the ways it could rot:
+///
+/// 1. **both values are accepted** and reach a correct optimum — the flag is not dropped;
+/// 2. **an invalid value is rejected** — the flag is really parsed, not silently swallowed into the
+///    instance path (which is how a *renamed* flag would fail: quietly, as a "cannot read" much
+///    later, or worse, not at all);
+/// 3. **the no-flag default is `most-fractional`** — the carry. This is the re-default guard: the
+///    ABBA's A arm is the default, so a silent flip to `pseudocost` would compare pseudocost against
+///    itself and report a beautiful 1.00×.
+#[test]
+fn brancher_flag_survives_intact_under_the_mip_subcommand() {
+    // (1) both documented values accepted, both correct.
+    let mf = run(&["--brancher", "most-fractional", "--stats"]);
+    let pc = run(&["--brancher", "pseudocost", "--stats"]);
+    for (name, kv) in [("most-fractional", &mf), ("pseudocost", &pc)] {
+        assert_eq!(kv["status"], "optimal", "{name} did not prove optimality");
+        let obj: f64 = kv["objective"].parse().unwrap();
+        assert!((obj - (-3.0)).abs() < 1e-9, "{name}: objective = {obj}");
+    }
+
+    // (2) the flag is genuinely parsed — a bad value is a loud failure, not a swallowed argument.
+    for bad in ["strong", "most_fractional", ""] {
+        let (ok, out) = raw(&["--brancher", bad]);
+        assert!(!ok, "--brancher {bad:?} was accepted");
+        assert!(out.contains("--brancher"), "--brancher {bad:?}: {out}");
+    }
+    let (ok, out) = raw(&["--brancher"]);
+    assert!(!ok && out.contains("--brancher"), "bare --brancher: {out}");
+
+    // (3) the DEFAULT is most-fractional (the carry) — the re-default guard.
+    let dflt = run(&["--stats"]);
+    assert_eq!(
+        dflt["fp.obj_bits"], mf["fp.obj_bits"],
+        "the no-flag default no longer matches --brancher most-fractional"
+    );
+    assert_eq!(
+        dflt["stats.nodes"], mf["stats.nodes"],
+        "the no-flag default explores a different tree than --brancher most-fractional — the carry \
+         default may have been silently flipped, which would make an ABBA compare an arm to itself"
+    );
 }
 
 #[test]
@@ -133,7 +202,8 @@ fn mip_gap_flag_rejects_out_of_range_values() {
     let path = dir.join("tiny.mps");
     std::fs::write(&path, TINY_MPS).unwrap();
     for bad in ["1.5", "-0.1", "1.0", "nan"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
+            .arg("mip")
             .arg(&path)
             .args(["--mip-gap", bad])
             .output()

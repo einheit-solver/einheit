@@ -10,10 +10,6 @@ description = "einheit-lp — Einheit's sparse LP solver (the LP relaxation engi
 [lib]
 name = "einheit_lp"
 
-[[bin]]
-name = "einheit-lp"
-path = "src/main.rs"
-
 [features]
 # Profiling-only: record a per-call BTRAN result-density histogram + the sparse/dense routing
 # decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —

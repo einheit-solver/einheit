@@ -1,0 +1,291 @@
+//! **#1083 — the unified `einheit` entrypoint, exercised on the real binary.**
+//!
+//! The acceptance surface, all on `CARGO_BIN_EXE_einheit`:
+//!
+//! * auto-detection **both ways** — a continuous model with no subcommand reaches the LP engine, an
+//!   integer model with no subcommand reaches the MIP engine;
+//! * the **force override** — `einheit lp` on an integer model solves the relaxation (a fractional
+//!   optimum the MIP engine would have branched away), and `einheit mip` on a continuous model is
+//!   still a legal MIP solve;
+//! * the two output contracts stay **separate** (LP's HiGHS-style `Key: value` report vs MIP's
+//!   pinned `key=value`), because that is what tells us which engine actually ran.
+//!
+//! The engine is identified by its contract, never by a banner string: the LP report carries
+//! `Model status:` and the MIP contract carries `status=`, and no invocation may emit both.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y ∈ [0, 1] **continuous** — no MARKER block.
+/// Optimum −4.5 at (1, 3/4).
+const CONTINUOUS_MPS: &str = "\
+NAME cont
+ROWS
+ N COST
+ L CAP
+COLUMNS
+ X COST -3.0 CAP 3.0
+ Y COST -2.0 CAP 4.0
+RHS
+ R CAP 6.0
+BOUNDS
+ UP B X 1.0
+ UP B Y 1.0
+ENDATA
+";
+
+/// The same model with both columns inside a MARKER INTORG/INTEND block.
+/// LP relaxation −4.5; integer optimum −3 at (1, 0).
+const INTEGER_MPS: &str = "\
+NAME intg
+ROWS
+ N COST
+ L CAP
+COLUMNS
+ M1 'MARKER' 'INTORG'
+ X COST -3.0 CAP 3.0
+ Y COST -2.0 CAP 4.0
+ M2 'MARKER' 'INTEND'
+RHS
+ R CAP 6.0
+BOUNDS
+ UP B X 1.0
+ UP B Y 1.0
+ENDATA
+";
+
+fn write_fixture(name: &str, body: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("einheit-cli-auto-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+fn einheit(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .args(args)
+        .output()
+        .expect("the einheit binary runs")
+}
+
+/// Run and return stdout, asserting a successful exit.
+fn stdout_of(args: &[&str]) -> String {
+    let out = einheit(args);
+    assert!(
+        out.status.success(),
+        "einheit {args:?} exited non-zero\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf-8 stdout")
+}
+
+/// Which engine produced this stdout, read off the *contract* rather than any banner text.
+#[derive(Debug, PartialEq, Eq)]
+enum Engine {
+    Lp,
+    Mip,
+}
+
+#[track_caller]
+fn engine_of(stdout: &str) -> Engine {
+    let lp = stdout.contains("Model status:");
+    let mip = stdout.lines().any(|l| l.starts_with("status="));
+    match (lp, mip) {
+        (true, false) => Engine::Lp,
+        (false, true) => Engine::Mip,
+        _ => panic!("output matches neither contract exclusively:\n{stdout}"),
+    }
+}
+
+#[track_caller]
+fn lp_objective(stdout: &str) -> f64 {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("Objective value:"))
+        .unwrap_or_else(|| panic!("no LP objective line:\n{stdout}"))
+        .trim()
+        .parse()
+        .expect("f64 objective")
+}
+
+#[track_caller]
+fn mip_objective(stdout: &str) -> f64 {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("objective="))
+        .unwrap_or_else(|| panic!("no MIP objective line:\n{stdout}"))
+        .trim()
+        .parse()
+        .expect("f64 objective")
+}
+
+fn arg(p: &Path) -> &str {
+    p.to_str().expect("utf-8 fixture path")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auto-detection, both ways.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn auto_routes_a_continuous_model_to_the_lp_engine() {
+    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
+    let out = stdout_of(&[arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Lp);
+    assert!((lp_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
+}
+
+#[test]
+fn auto_routes_an_integer_model_to_the_mip_engine() {
+    let path = write_fixture("intg.mps", INTEGER_MPS);
+    let out = stdout_of(&[arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!((mip_objective(&out) - (-3.0)).abs() < 1e-9, "{out}");
+}
+
+/// Detection reads the *parsed* model, so it is not fooled by an integer marker that the reader
+/// never turns into an integer column — here, one inside an MPS comment line.
+#[test]
+fn auto_is_not_fooled_by_a_marker_in_a_comment() {
+    let mut body = String::from("* MARKER INTORG in a comment\n");
+    body.push_str(CONTINUOUS_MPS);
+    let path = write_fixture("commented.mps", &body);
+    assert_eq!(engine_of(&stdout_of(&[arg(&path)])), Engine::Lp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The force override — an explicit subcommand always wins.
+// ---------------------------------------------------------------------------------------------
+
+/// `einheit lp` on an integer model solves the **relaxation**: −4.5, the fractional optimum the MIP
+/// engine branches away from. This is the acceptance case that proves the override is real —
+/// auto-detection would have answered −3.
+#[test]
+fn explicit_lp_on_an_integer_model_solves_the_relaxation() {
+    let path = write_fixture("intg.mps", INTEGER_MPS);
+    let out = stdout_of(&["lp", arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Lp);
+    assert!(
+        (lp_objective(&out) - (-4.5)).abs() < 1e-9,
+        "relaxation objective is not -4.5:\n{out}"
+    );
+}
+
+/// The mirror: `einheit mip` on a continuous model is a legal MIP solve — branch and bound with no
+/// integer column to branch on, which is the root LP and its answer.
+#[test]
+fn explicit_mip_on_a_continuous_model_still_runs_the_mip_engine() {
+    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
+    let out = stdout_of(&["mip", arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!((mip_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flag namespaces survive the move, and auto mode carries them through.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn lp_flags_are_reachable_under_the_lp_subcommand() {
+    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
+    let out = stdout_of(&[
+        "lp",
+        arg(&path),
+        "--driver",
+        "primal",
+        "--presolve",
+        "off",
+        "--stats",
+        "--fingerprint",
+    ]);
+    assert_eq!(engine_of(&out), Engine::Lp);
+    assert!(out.contains("stats.iters="), "no --stats block:\n{out}");
+    assert!(out.contains("fp.obj_bits="), "no --fingerprint:\n{out}");
+}
+
+#[test]
+fn mip_flags_are_reachable_under_the_mip_subcommand() {
+    let path = write_fixture("intg.mps", INTEGER_MPS);
+    let out = stdout_of(&[
+        "mip",
+        arg(&path),
+        "--brancher",
+        "pseudocost",
+        "--stats",
+        "--solution",
+    ]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!(out.contains("stats.nodes="), "no --stats block:\n{out}");
+    assert!(out.contains("sol.X="), "no --solution block:\n{out}");
+}
+
+/// In auto mode the flags belong to whichever namespace the detection picked — the instance is
+/// located past a value-flag's value, and the whole command line is then handed to that parser.
+#[test]
+fn auto_mode_hands_the_flags_to_the_detected_namespace() {
+    let lp = write_fixture("cont.mps", CONTINUOUS_MPS);
+    let out = stdout_of(&["--presolve", "off", arg(&lp), "--stats"]);
+    assert_eq!(engine_of(&out), Engine::Lp);
+    assert!(out.contains("stats.wall_secs="), "{out}");
+
+    let mip = write_fixture("intg.mps", INTEGER_MPS);
+    let out = stdout_of(&["--mip-gap", "0.0", arg(&mip), "--stats"]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!(out.contains("stats.nodes="), "{out}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Failure modes: refuse to guess rather than solve the wrong thing.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn no_arguments_prints_usage_and_fails() {
+    let out = einheit(&[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("einheit [lp|mip]"), "{err}");
+}
+
+#[test]
+fn help_lists_both_subcommands() {
+    let out = stdout_of(&["--help"]);
+    assert!(out.contains("einheit lp"), "{out}");
+    assert!(out.contains("einheit mip"), "{out}");
+}
+
+#[test]
+fn auto_mode_refuses_to_guess_when_no_argument_names_a_file() {
+    let out = einheit(&["--stats"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("could not tell which argument is the instance file"),
+        "{err}"
+    );
+}
+
+/// Both parsers reject an unrecognized flag as a FLAG rather than swallowing it as the instance
+/// path. The message still names the flag, which is what the campaign gate's `--fingerprint`
+/// capability probe greps for on an older binary.
+#[test]
+fn an_unknown_flag_is_rejected_by_both_subcommands() {
+    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
+    for lead in [&["lp"][..], &["mip"][..]] {
+        let out = einheit(&[lead[0], arg(&path), "--no-such-flag"]);
+        assert!(!out.status.success(), "{lead:?} accepted an unknown flag");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--no-such-flag"), "{lead:?}: {err}");
+    }
+}
+
+#[test]
+fn a_missing_instance_is_an_error_not_a_guess() {
+    let out = einheit(&["lp", "/definitely/not/here.mps"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot read"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

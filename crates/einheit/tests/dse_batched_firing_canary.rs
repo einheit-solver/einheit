@@ -13,7 +13,7 @@
 //!   3. that the **shipped default** (no flag) is now the batched kernel — the Sprint-ON flip took
 //!      (default-flip-drift-trap-16: a no-flag binary IS the new default).
 //!
-//! This canary closes exactly that gap. It runs the actual `einheit-lp` binary and reads the
+//! This canary closes exactly that gap. It runs the actual `einheit lp` binary and reads the
 //! **ungated** public `stats.dse_batched_recomputes` counter (present on the *default* build under
 //! `--stats`, so there is zero inference gap to the timed binary). The counter is a genuine
 //! **guard-only discriminator** — incremented (`dse.rs`) only on the batched-kernel branch, so:
@@ -33,10 +33,14 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Filesystem path to a fixture under `tests/fixtures/` — the subprocess needs the path, whereas the
-/// shared `common::fixture` helper returns the file *contents*.
+/// Filesystem path to a fixture under `einheit-lp/tests/fixtures/` — the subprocess needs the path,
+/// whereas the shared `common::fixture` helper returns the file *contents*. The canary lives beside
+/// the `einheit` binary (#1083 — the CLI moved here when the two binaries were unified) while the
+/// fixtures stay with the LP crate that owns them.
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push("einheit-lp");
     p.push("tests");
     p.push("fixtures");
     p.push(name);
@@ -61,13 +65,14 @@ struct Stats {
     optimal: bool,
 }
 
-/// Run the built `einheit-lp` binary on `fixture` with `--stats` under `arm`, returning the parsed
-/// counters. `CARGO_BIN_EXE_einheit-lp` is the exact binary cargo built for this test run — the point
-/// of the canary is to exercise the CLI arg path end-to-end, not an in-process toggle.
+/// Run the built `einheit` binary's `lp` subcommand on `fixture` with `--stats` under `arm`,
+/// returning the parsed counters. `CARGO_BIN_EXE_einheit` is the exact binary cargo built for this
+/// test run — the point of the canary is to exercise the CLI arg path end-to-end, not an in-process
+/// toggle.
 fn run_stats(fixture: &str, arm: Arm) -> Stats {
-    let bin = env!("CARGO_BIN_EXE_einheit-lp");
+    let bin = env!("CARGO_BIN_EXE_einheit");
     let mut cmd = Command::new(bin);
-    cmd.arg(fixture_path(fixture)).arg("--stats");
+    cmd.arg("lp").arg(fixture_path(fixture)).arg("--stats");
     match arm {
         Arm::Default => {}
         Arm::On => {

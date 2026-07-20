@@ -1,8 +1,10 @@
 //! # Einheit
 //!
 //! A racing MIP solver. This is the **umbrella crate**: solver components live in sibling crates
-//! under `crates/` and are re-exported here so they share one public root. Today that means
-//! [`einheit::lp`](lp) — Einheit's sparse LP solver, *lp einheit*.
+//! under `crates/` and are re-exported here so they share one public root — [`einheit::lp`](lp),
+//! Einheit's sparse LP solver, and [`einheit::mip`](mip), the branch-and-bound layer above it.
+//!
+//! It also owns the project's one command-line entrypoint, the `einheit` binary — see [`cli`].
 //!
 //! See the project wiki (`wiki/`) for the design; start at `wiki/soul.md`.
 //!
@@ -100,10 +102,17 @@
 //! };
 //! ```
 
+pub mod cli;
+
 /// Einheit's LP solver — the [`einheit-lp`](einheit_lp) crate, re-exported as `einheit::lp` so it
 /// is reachable through the umbrella. Solves the LP relaxation at every node of the racing search.
 #[doc(inline)]
 pub use einheit_lp as lp;
+
+/// Einheit's MILP solver — the [`einheit-mip`](einheit_mip) crate, re-exported as `einheit::mip`.
+/// The branch-and-bound search that drives [`lp`] at every node.
+#[doc(inline)]
+pub use einheit_mip as mip;
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

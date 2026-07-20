@@ -1,4 +1,4 @@
-//! `einheit-lp` CLI: parse an MPS or CPLEX LP file, solve its LP, and print a HiGHS-style report.
+//! `einheit lp` — parse an MPS or CPLEX LP file, solve its LP, and print a HiGHS-style report.
 //!
 //! The input format is chosen by extension — `.lp` is read as [CPLEX LP format](einheit_lp::lp_format),
 //! anything else (incl. `.mps`) as [MPS](einheit_lp::mps). Output is line-oriented and intentionally
@@ -12,10 +12,19 @@
 //! Simplex iterations: 42
 //! ```
 //!
-//! Usage: `einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! The banner names **`einheit-lp`, the engine**, not the binary — deliberately. It is the pinned
+//! half of a contract the harness parses with the same code it parses HiGHS's `Running HiGHS …`
+//! with, and it is still accurate: `einheit lp` runs the einheit-lp engine. The #1083 unification
+//! renamed the *binary*, and renaming the banner with it would have been a contract change for no
+//! gain.
+//!
+//! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
+//! reason the explicit subcommand always beats [auto-detection](super::detect).
+//!
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
-//! defaults from `Options::default()` (see `main`), so `einheit-lp <file>` with no flags runs exactly
+//! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
 //! the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on (#16, #24). A flag only
 //! ever *overrides* that. Do not read a variant's `#[derive(Default)]` to learn what runs: those are
 //! the historical baselines each knob was introduced against, and `Options::default()` overrides
@@ -108,17 +117,49 @@ use einheit_lp::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Preso
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use einheit_lp::solution::{PhaseBreakdown, Solution, Status};
 use einheit_lp::{
-    Dantzig, Devex, GeometricMean, Scaler, SparseLu, VERSION, fnv1a_f64s, fnv1a_usizes, lp_format,
-    mps, simplex,
+    Dantzig, Devex, GeometricMean, Scaler, SparseLu, VERSION, fnv1a_f64s, fnv1a_usizes, simplex,
 };
 
-fn main() -> ExitCode {
-    let mut path = None;
+use super::Preloaded;
+
+/// The flags that consume the NEXT argument as their value — the list the auto-mode instance-path
+/// scanner in [`super`] needs so it can skip a flag's VALUE while hunting for the model. Kept here,
+/// beside the parser that consumes them, so a new value-flag is added in one place.
+pub const VALUE_FLAGS: &[&str] = &[
+    "--pricer",
+    "--driver",
+    "--edge-weight",
+    "--dual-phase1",
+    "--phase1-strategy",
+    "--dual-pivot-growth",
+    "--dse-recompute-interval",
+    "--dse-accept-ratio",
+    "--dse-divergence-max",
+    "--dse-max-rechoose-per-m",
+    "--dual-positive-edge-psi",
+    "--dse-batch-tile",
+    "--presolve",
+    "--presolve-agg-gate",
+    "--presolve-fill-cap",
+    "--presolve-row-fill",
+    "--max-iters",
+    "--time-limit",
+    "--markowitz-limit",
+];
+
+/// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
+/// the mode came from auto-detection).
+///
+/// `preloaded` carries the model auto-detection already parsed, so the auto path reads the instance
+/// exactly once. It is used only when it names the same path this parser resolved — a mismatch
+/// falls back to a fresh load rather than silently solving the wrong file.
+pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
+    let mut path: Option<&str> = None;
     let mut pricer = "devex";
     // CLI arg defaults are seeded from the library `Options::default()` so the binary's no-flag
     // behavior IS the compiled carry (#16: dual + DSE + bound-flip + cheaper-#22). Hard-coding them
     // here previously let the library default and the CLI default drift apart — a default flip in
-    // `Options::default()` would not change what `einheit-lp <file>` actually runs. Seeding from the
+    // `Options::default()` would not change what `einheit lp <file>` actually runs. Seeding from the
     // struct keeps the two in lockstep forever; an explicit flag still overrides per-field below.
     let defaults = simplex::Options::default();
     let mut driver = defaults.driver;
@@ -190,48 +231,48 @@ fn main() -> ExitCode {
     let mut time_limit: Option<f64> = None;
     // `None` = the default capped search; `Some(Some(n))` = explicit cap; `Some(None)` = exact.
     let mut markowitz_limit: Option<Option<usize>> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = argv.iter().map(String::as_str);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        match arg {
             "--pricer" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --pricer needs a value (devex|dantzig)");
+                    eprintln!("einheit lp: --pricer needs a value (devex|dantzig)");
                     return ExitCode::FAILURE;
                 };
-                pricer = match value.as_str() {
+                pricer = match value {
                     "devex" => "devex",
                     "dantzig" => "dantzig",
                     other => {
-                        eprintln!("einheit-lp: unknown pricer '{other}' (want devex|dantzig)");
+                        eprintln!("einheit lp: unknown pricer '{other}' (want devex|dantzig)");
                         return ExitCode::FAILURE;
                     }
                 };
             }
             "--driver" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --driver needs a value (primal|dual)");
+                    eprintln!("einheit lp: --driver needs a value (primal|dual)");
                     return ExitCode::FAILURE;
                 };
-                driver = match value.as_str() {
+                driver = match value {
                     "primal" => simplex::Driver::Primal,
                     "dual" => simplex::Driver::Dual,
                     other => {
-                        eprintln!("einheit-lp: unknown driver '{other}' (want primal|dual)");
+                        eprintln!("einheit lp: unknown driver '{other}' (want primal|dual)");
                         return ExitCode::FAILURE;
                     }
                 };
             }
             "--edge-weight" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --edge-weight needs a value (dantzig|steepest)");
+                    eprintln!("einheit lp: --edge-weight needs a value (dantzig|steepest)");
                     return ExitCode::FAILURE;
                 };
-                edge_weight = match value.as_str() {
+                edge_weight = match value {
                     "dantzig" => simplex::EdgeWeightMode::DualDantzig,
                     "steepest" | "dse" => simplex::EdgeWeightMode::DualSteepestEdge,
                     other => {
                         eprintln!(
-                            "einheit-lp: unknown edge-weight '{other}' (want dantzig|steepest)"
+                            "einheit lp: unknown edge-weight '{other}' (want dantzig|steepest)"
                         );
                         return ExitCode::FAILURE;
                     }
@@ -239,15 +280,15 @@ fn main() -> ExitCode {
             }
             "--dual-phase1" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dual-phase1 needs a value (costshift|boundflip)");
+                    eprintln!("einheit lp: --dual-phase1 needs a value (costshift|boundflip)");
                     return ExitCode::FAILURE;
                 };
-                dual_phase1 = match value.as_str() {
+                dual_phase1 = match value {
                     "costshift" | "cost-shift" => simplex::DualPhase1Mode::CostShift,
                     "boundflip" | "bound-flip" => simplex::DualPhase1Mode::BoundFlip,
                     other => {
                         eprintln!(
-                            "einheit-lp: unknown dual-phase1 '{other}' (want costshift|boundflip)"
+                            "einheit lp: unknown dual-phase1 '{other}' (want costshift|boundflip)"
                         );
                         return ExitCode::FAILURE;
                     }
@@ -256,16 +297,16 @@ fn main() -> ExitCode {
             "--phase1-strategy" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --phase1-strategy needs a value (conservative|adaptive)"
+                        "einheit lp: --phase1-strategy needs a value (conservative|adaptive)"
                     );
                     return ExitCode::FAILURE;
                 };
-                phase1_strategy = match value.as_str() {
+                phase1_strategy = match value {
                     "conservative" => simplex::Phase1Strategy::Conservative,
                     "adaptive" => simplex::Phase1Strategy::Adaptive,
                     other => {
                         eprintln!(
-                            "einheit-lp: unknown phase1-strategy '{other}' (want conservative|adaptive)"
+                            "einheit lp: unknown phase1-strategy '{other}' (want conservative|adaptive)"
                         );
                         return ExitCode::FAILURE;
                     }
@@ -290,13 +331,13 @@ fn main() -> ExitCode {
             "--dual-pivot-growth" => {
                 // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dual-pivot-growth needs a value (e.g. 1e-2)");
+                    eprintln!("einheit lp: --dual-pivot-growth needs a value (e.g. 1e-2)");
                     return ExitCode::FAILURE;
                 };
                 dual_pivot_growth = match value.parse::<f64>() {
                     Ok(t) if t >= 0.0 && t.is_finite() => Some(t),
                     _ => {
-                        eprintln!("einheit-lp: --dual-pivot-growth wants a non-negative float");
+                        eprintln!("einheit lp: --dual-pivot-growth wants a non-negative float");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -305,14 +346,14 @@ fn main() -> ExitCode {
                 // #22 DSE weight-rot measurement probe: exact whole-vector recompute every N pivots.
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --dse-recompute-interval needs a value (positive integer)"
+                        "einheit lp: --dse-recompute-interval needs a value (positive integer)"
                     );
                     return ExitCode::FAILURE;
                 };
                 dual_dse_recompute_interval = match value.parse::<u64>() {
                     Ok(n) if n >= 1 => Some(n),
                     _ => {
-                        eprintln!("einheit-lp: --dse-recompute-interval wants a positive integer");
+                        eprintln!("einheit lp: --dse-recompute-interval wants a positive integer");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -330,26 +371,26 @@ fn main() -> ExitCode {
             // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
             "--dse-accept-ratio" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dse-accept-ratio needs a value (e.g. 0.1)");
+                    eprintln!("einheit lp: --dse-accept-ratio needs a value (e.g. 0.1)");
                     return ExitCode::FAILURE;
                 };
                 dual_dse_accept_ratio = match value.parse::<f64>() {
                     Ok(r) if r > 0.0 && r.is_finite() => Some(r),
                     _ => {
-                        eprintln!("einheit-lp: --dse-accept-ratio wants a positive float");
+                        eprintln!("einheit lp: --dse-accept-ratio wants a positive float");
                         return ExitCode::FAILURE;
                     }
                 };
             }
             "--dse-divergence-max" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dse-divergence-max needs a value (e.g. 25.0)");
+                    eprintln!("einheit lp: --dse-divergence-max needs a value (e.g. 25.0)");
                     return ExitCode::FAILURE;
                 };
                 dual_dse_divergence_max = match value.parse::<f64>() {
                     Ok(d) if d >= 1.0 && d.is_finite() => Some(d),
                     _ => {
-                        eprintln!("einheit-lp: --dse-divergence-max wants a float >= 1.0");
+                        eprintln!("einheit lp: --dse-divergence-max wants a float >= 1.0");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -357,14 +398,14 @@ fn main() -> ExitCode {
             "--dse-max-rechoose-per-m" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --dse-max-rechoose-per-m needs a value (positive integer)"
+                        "einheit lp: --dse-max-rechoose-per-m needs a value (positive integer)"
                     );
                     return ExitCode::FAILURE;
                 };
                 dual_dse_max_rechoose_per_m = match value.parse::<u32>() {
                     Ok(n) if n >= 1 => Some(n),
                     _ => {
-                        eprintln!("einheit-lp: --dse-max-rechoose-per-m wants a positive integer");
+                        eprintln!("einheit lp: --dse-max-rechoose-per-m wants a positive integer");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -381,7 +422,7 @@ fn main() -> ExitCode {
                 // psi·best_incompatible. Smaller = more aggressive; psi ≥ 1 disables the override. Implies
                 // --dual-positive-edge (the partition must be built to be read).
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dual-positive-edge-psi needs a value (0 < psi <= 1)");
+                    eprintln!("einheit lp: --dual-positive-edge-psi needs a value (0 < psi <= 1)");
                     return ExitCode::FAILURE;
                 };
                 match value.parse::<f64>() {
@@ -390,7 +431,7 @@ fn main() -> ExitCode {
                         dual_positive_edge_psi = Some(psi);
                     }
                     _ => {
-                        eprintln!("einheit-lp: --dual-positive-edge-psi needs 0 < psi <= 1");
+                        eprintln!("einheit lp: --dual-positive-edge-psi needs 0 < psi <= 1");
                         return ExitCode::FAILURE;
                     }
                 }
@@ -409,28 +450,28 @@ fn main() -> ExitCode {
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --dse-batch-tile needs a value (e.g. 8|16|32)");
+                    eprintln!("einheit lp: --dse-batch-tile needs a value (e.g. 8|16|32)");
                     return ExitCode::FAILURE;
                 };
                 match value.parse::<usize>() {
                     Ok(n) if n > 0 => dse_batch_tile = Some(n),
                     _ => {
-                        eprintln!("einheit-lp: --dse-batch-tile needs a positive integer");
+                        eprintln!("einheit lp: --dse-batch-tile needs a positive integer");
                         return ExitCode::FAILURE;
                     }
                 }
             }
             "--presolve" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --presolve needs a value (on|off|auto)");
+                    eprintln!("einheit lp: --presolve needs a value (on|off|auto)");
                     return ExitCode::FAILURE;
                 };
-                presolve = match value.as_str() {
+                presolve = match value {
                     "on" => PresolveMode::On,
                     "off" => PresolveMode::Off,
                     "auto" => PresolveMode::Auto,
                     other => {
-                        eprintln!("einheit-lp: unknown presolve '{other}' (want on|off|auto)");
+                        eprintln!("einheit lp: unknown presolve '{other}' (want on|off|auto)");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -448,17 +489,17 @@ fn main() -> ExitCode {
             "--presolve-agg-gate" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --presolve-agg-gate needs a value (row-reduction fraction in [0, 1])"
+                        "einheit lp: --presolve-agg-gate needs a value (row-reduction fraction in [0, 1])"
                     );
                     return ExitCode::FAILURE;
                 };
                 let Ok(frac) = value.parse::<f64>() else {
-                    eprintln!("einheit-lp: --presolve-agg-gate '{value}' is not a number");
+                    eprintln!("einheit lp: --presolve-agg-gate '{value}' is not a number");
                     return ExitCode::FAILURE;
                 };
                 if !(0.0..=1.0).contains(&frac) {
                     eprintln!(
-                        "einheit-lp: --presolve-agg-gate '{value}' out of range (want a fraction in [0, 1])"
+                        "einheit lp: --presolve-agg-gate '{value}' out of range (want a fraction in [0, 1])"
                     );
                     return ExitCode::FAILURE;
                 }
@@ -470,12 +511,12 @@ fn main() -> ExitCode {
             "--presolve-fill-cap" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --presolve-fill-cap needs a value (net new-nonzero cap)"
+                        "einheit lp: --presolve-fill-cap needs a value (net new-nonzero cap)"
                     );
                     return ExitCode::FAILURE;
                 };
                 let Ok(cap) = value.parse::<isize>() else {
-                    eprintln!("einheit-lp: --presolve-fill-cap '{value}' is not an integer");
+                    eprintln!("einheit lp: --presolve-fill-cap '{value}' is not an integer");
                     return ExitCode::FAILURE;
                 };
                 let (_, row) = presolve_fill.unwrap_or((cap, (cap.max(0) as usize) * 4));
@@ -484,12 +525,12 @@ fn main() -> ExitCode {
             }
             "--presolve-row-fill" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --presolve-row-fill needs a value (per-row fill cap)");
+                    eprintln!("einheit lp: --presolve-row-fill needs a value (per-row fill cap)");
                     return ExitCode::FAILURE;
                 };
                 let Ok(row) = value.parse::<usize>() else {
                     eprintln!(
-                        "einheit-lp: --presolve-row-fill '{value}' is not a non-negative integer"
+                        "einheit lp: --presolve-row-fill '{value}' is not a non-negative integer"
                     );
                     return ExitCode::FAILURE;
                 };
@@ -503,26 +544,26 @@ fn main() -> ExitCode {
             // `Model status: Iteration limit` (a resource-cap exit, never a false status).
             "--max-iters" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --max-iters needs a value (positive iteration count)");
+                    eprintln!("einheit lp: --max-iters needs a value (positive iteration count)");
                     return ExitCode::FAILURE;
                 };
                 max_iters = match value.parse::<u64>() {
                     Ok(n) if n >= 1 => Some(n),
                     _ => {
-                        eprintln!("einheit-lp: --max-iters wants a positive integer");
+                        eprintln!("einheit lp: --max-iters wants a positive integer");
                         return ExitCode::FAILURE;
                     }
                 };
             }
             "--time-limit" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit-lp: --time-limit needs a value (wall seconds)");
+                    eprintln!("einheit lp: --time-limit needs a value (wall seconds)");
                     return ExitCode::FAILURE;
                 };
                 time_limit = match value.parse::<f64>() {
                     Ok(s) if s > 0.0 && s.is_finite() => Some(s),
                     _ => {
-                        eprintln!("einheit-lp: --time-limit wants a positive number of seconds");
+                        eprintln!("einheit lp: --time-limit wants a positive number of seconds");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -533,61 +574,56 @@ fn main() -> ExitCode {
             "--markowitz-limit" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit-lp: --markowitz-limit needs a value (candidate count, or 'exact')"
+                        "einheit lp: --markowitz-limit needs a value (candidate count, or 'exact')"
                     );
                     return ExitCode::FAILURE;
                 };
-                markowitz_limit = match value.as_str() {
+                markowitz_limit = match value {
                     "exact" => Some(None),
                     _ => match value.parse::<usize>() {
                         Ok(n) if n >= 1 => Some(Some(n)),
                         _ => {
                             eprintln!(
-                                "einheit-lp: --markowitz-limit wants a positive integer or 'exact'"
+                                "einheit lp: --markowitz-limit wants a positive integer or 'exact'"
                             );
                             return ExitCode::FAILURE;
                         }
                     },
                 };
             }
+            // An unrecognized `-…` is a bad FLAG, never the instance. (Before #1083 it fell into
+            // the positional arm and became the path, so `--typo` surfaced as "cannot read --typo"
+            // — and under auto-detection it would fight the front-end's own path scan.)
+            other if other.starts_with('-') => {
+                eprintln!("einheit lp: unknown flag '{other}'");
+                return ExitCode::FAILURE;
+            }
             _ if path.is_none() => path = Some(arg),
             other => {
-                eprintln!("einheit-lp: unexpected argument '{other}'");
+                eprintln!("einheit lp: unexpected argument '{other}'");
                 return ExitCode::FAILURE;
             }
         }
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit-lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
 
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("einheit-lp: cannot read {path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    // Route by extension: `.lp` → CPLEX LP format, everything else → MPS. Both readers produce the
-    // same `Lp`, so the rest of the pipeline is format-agnostic.
-    let is_lp = std::path::Path::new(&path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
-    let parsed: Result<Lp, String> = if is_lp {
-        lp_format::parse_lp(&text).map_err(|e| e.to_string())
-    } else {
-        mps::parse_mps(&text).map_err(|e| e.to_string())
-    };
-    let lp = match parsed {
-        Ok(lp) => lp,
-        Err(e) => {
-            eprintln!("einheit-lp: {e}");
-            return ExitCode::FAILURE;
-        }
+    // Auto-detection already read this instance — reuse that parse rather than paying for a second
+    // one. Anything else (an explicit subcommand, or a path this parser resolved differently) loads
+    // here; `super::load` owns the by-extension format routing both modes share.
+    let lp = match preloaded {
+        Some((detected, model)) if detected == path => model,
+        _ => match super::load(path) {
+            Ok(model) => model,
+            Err(e) => {
+                eprintln!("einheit lp: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
 
     println!("Running einheit-lp {VERSION}");

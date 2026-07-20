@@ -5,12 +5,36 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish = false
-description = "Einheit — a racing MIP solver (umbrella crate)."
+description = "Einheit — a racing MIP solver (umbrella crate + the `einheit` CLI)."
+
+# The ONE CLI entrypoint (#1083). `einheit <file>` auto-detects LP vs MIP from the parsed model;
+# `einheit lp <file>` / `einheit mip <file>` force it. The retired `einheit-lp` / `einheit-mip`
+# binaries lived in the sibling crates; those are now pure libraries and this crate — the umbrella
+# that already re-exports both — owns the command-line surface.
+[[bin]]
+name = "einheit"
+path = "src/main.rs"
 
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
-# root (e.g. `einheit::lp`). See crates/einheit-lp.
+# root (`einheit::lp`, `einheit::mip`). See crates/einheit-lp and crates/einheit-mip.
 einheit-lp = { path = "../einheit-lp" }
+einheit-mip = { path = "../einheit-mip" }
+
+# The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
+# `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
+# `--stats` prints in `cli::lp` are gated on. Every feature is a pure forward to einheit-lp — this
+# crate defines no gate of its own.
+[features]
+btran-profile = ["einheit-lp/btran-profile"]
+dse-trip-probe = ["einheit-lp/dse-trip-probe"]
+ftran-profile = ["einheit-lp/ftran-profile"]
+lane2-profile = ["einheit-lp/lane2-profile"]
+phase1-probe = ["einheit-lp/phase1-probe"]
+presolve-profile = ["einheit-lp/presolve-profile"]
+solve-fma-count = ["einheit-lp/solve-fma-count"]
+stats = ["einheit-lp/stats"]
+ustruct-probe = ["einheit-lp/ustruct-probe"]
 
 [lints]
 workspace = true

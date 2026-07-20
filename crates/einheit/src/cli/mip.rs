@@ -1,4 +1,4 @@
-//! `einheit-mip` CLI: parse an MPS or CPLEX LP file, solve it as a MIP, print the pinned contract.
+//! `einheit mip` — parse an MPS or CPLEX LP file, solve it as a MIP, print the pinned contract.
 //!
 //! The output contract is **binding** — QA's independent gate (`benchmarks/mip_gate.py`) parses
 //! exactly this (do not change it without updating the gate in the same PR):
@@ -17,7 +17,7 @@
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
-//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
+//! Usage: `einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] [--stats]
 //! [--solution] [--presolve on|off|default] [--output silent|familiar|fancy]`.
 //!
@@ -49,14 +49,29 @@
 //!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
 //!   original model regardless.
 //!
-//! The input format is chosen by extension, exactly like `einheit-lp`: `.lp` is read as CPLEX LP
-//! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926).
+//! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
+//! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926). Those same
+//! markers are what [auto-detection](super::detect) routes on, so `einheit <an integer model>`
+//! lands here.
 
 use einheit_mip::{
     Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reporter, solve_mip_reported,
     solve_mip_with,
 };
 use std::process::ExitCode;
+
+use super::Preloaded;
+
+/// The flags that consume the NEXT argument as their value — the MIP twin of [`super::lp::VALUE_FLAGS`],
+/// read by [`super`]'s auto-mode instance-path scanner. Kept beside the parser that consumes them.
+pub const VALUE_FLAGS: &[&str] = &[
+    "--time-limit",
+    "--node-limit",
+    "--mip-gap",
+    "--brancher",
+    "--output",
+    "--presolve",
+];
 
 /// The `--output` mode (#1011): which [`Reporter`] the solve is monomorphized with.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,18 +81,20 @@ enum Output {
     Fancy,
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+/// Run `einheit mip` over `argv` (the arguments after the subcommand, or the whole command line
+/// when the mode came from auto-detection). `preloaded` is the auto path's already-parsed model —
+/// used only when it names the same path this parser resolved.
+pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
+    match solve(argv, preloaded) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("einheit-mip: {msg}");
+            eprintln!("einheit mip: {msg}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut path: Option<&str> = None;
     let mut opts = MipOptions::default();
     let mut stats = false;
@@ -163,17 +180,17 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let path = path.ok_or(
-        "usage: einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
+        "usage: einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
          [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] \
          [--stats] [--solution] [--presolve on|off|default] \
          [--output silent|familiar|fancy]",
     )?;
 
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let lp = if path.ends_with(".lp") {
-        einheit_lp::parse_lp(&text).map_err(|e| e.to_string())?
-    } else {
-        einheit_lp::mps::parse_mps(&text).map_err(|e| e.to_string())?
+    // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
+    // the shared by-extension router.
+    let lp = match preloaded {
+        Some((detected, model)) if detected == path => model,
+        _ => super::load(path)?,
     };
 
     // Dispatch (#1001 × #1011): brancher AND reporter are both monomorphized in — six paths
