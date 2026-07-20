@@ -376,6 +376,14 @@ pub struct FillRules {
     /// Maximum *new* nonzeros a substitution may add to any **single** row — the dense-row
     /// LU guard (`ganges` pathology). HiGHS skips this for length-2 rows.
     pub max_row_fill: usize,
+    /// **#1120 doubleton fill exemption.** When `true`, a **doubleton** substitution (a 2-nonzero
+    /// equality row) bypasses the matrix-wide [`cap`](Self::cap) — matching HiGHS rule 9, which
+    /// applies no net-fill cap to doubleton equations (a doubleton adds at most one nonzero per
+    /// touched row by construction, so the dense-row pathology cannot occur; only the matrix-wide
+    /// cap ever rejected them). The #1120 ablation measured the cost of the cap: degen3 holds 91
+    /// static doubleton equalities, HiGHS's doubleton removes 88, ours (capped at `cap = 0` on the
+    /// #30-gate REVERT path) removes almost none. Default `false` — the byte-identical carry.
+    pub doubleton_uncapped: bool,
 }
 
 impl FillRules {
@@ -386,6 +394,7 @@ impl FillRules {
         Self {
             cap: SUBSTITUTION_FILL_CAP,
             max_row_fill: SUBST_MAX_ROW_FILL,
+            doubleton_uncapped: false,
         }
     }
 }
@@ -421,7 +430,11 @@ impl DefaultPresolve {
     pub fn with_aggregator_fill(cap: isize, max_row_fill: usize) -> Self {
         Self {
             aggregator: true,
-            fill: FillRules { cap, max_row_fill },
+            fill: FillRules {
+                cap,
+                max_row_fill,
+                doubleton_uncapped: false,
+            },
             multi_substitution: false,
             aggregator_row_gate: None,
         }
@@ -443,6 +456,16 @@ impl DefaultPresolve {
     #[must_use]
     pub fn aggregator_row_gate(mut self, threshold: Option<f64>) -> Self {
         self.aggregator_row_gate = threshold;
+        self
+    }
+
+    /// **#1120 doubleton fill exemption** (builder). When on, doubleton substitutions bypass the
+    /// matrix-wide net-fill cap on **every** path — including the #30 gate's carry-strict REVERT,
+    /// which is where degen3 (1.1% reduction, under the 0.20 threshold) actually runs. See
+    /// [`FillRules::doubleton_uncapped`]. Default off (the byte-identical carry).
+    #[must_use]
+    pub fn doubleton_uncapped(mut self, on: bool) -> Self {
+        self.fill.doubleton_uncapped = on;
         self
     }
 
@@ -502,7 +525,15 @@ impl Presolver for DefaultPresolve {
         // (doubleton-only — `DefaultPresolve::default()` dispatches to exactly this), so a rejected
         // instance takes ZERO risk versus today's carry. A strict-phase infeasibility is likewise
         // authoritative.
-        run_default(lp, false, FillRules::strict(), false)
+        run_default(
+            lp,
+            false,
+            FillRules {
+                doubleton_uncapped: self.fill.doubleton_uncapped,
+                ..FillRules::strict()
+            },
+            false,
+        )
     }
 }
 
@@ -982,7 +1013,11 @@ fn reduce_one_substitution(
         else {
             continue; // no admissible pivot for this row — try the next
         };
-        debug_assert!(net_fill <= fill.cap);
+        // #1120: an exempt doubleton may legitimately exceed the matrix-wide cap.
+        debug_assert!(
+            net_fill <= fill.cap || (fill.doubleton_uncapped && entries.len() == 2),
+            "accepted substitution violates the fill cap without an exemption"
+        );
 
         let intercept = rhs / elim_a;
         // Deps: every other live entry of the equality row, with sub_coeff = b_k/a_p.
@@ -1183,7 +1218,10 @@ fn choose_substitution_pivot(
             continue;
         }
         let net_fill = added - reclaimed;
-        if net_fill > fill.cap {
+        // #1120: doubletons are exempt from the matrix-wide cap when the exemption is on (HiGHS
+        // rule-9 parity — a doubleton adds at most one nonzero per touched row, so only this cap
+        // ever rejected one). `net_fill` still feeds the least-fill preference below.
+        if net_fill > fill.cap && !(is_doubleton && fill.doubleton_uncapped) {
             continue;
         }
         // Prefer least fill; break ties toward the larger pivot (more stable).

@@ -923,10 +923,12 @@ fn fill_disciplines() -> Vec<FillRules> {
         FillRules {
             cap: 5,
             max_row_fill: 8,
+            doubleton_uncapped: false,
         },
         FillRules {
             cap: 10,
             max_row_fill: 16,
+            doubleton_uncapped: false,
         },
     ]
 }
@@ -1038,6 +1040,7 @@ fn fill_cap_preserves_adlittle() {
 const HARD_TIER_FILL: FillRules = FillRules {
     cap: 10,
     max_row_fill: 16,
+    doubleton_uncapped: false,
 };
 
 /// greenbea (the worst broad-9 instance, the one the cap=5 ship actually cashes) under the cap=10
