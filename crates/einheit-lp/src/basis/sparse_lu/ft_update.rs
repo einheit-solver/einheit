@@ -61,16 +61,21 @@ impl SparseLu {
             let adj = &mut *adj;
             adj.cap.extend_from_slice(&adj.len);
         }
-        // Pass 2 — fill, `k` ascending, via per-column cursors seeded from the slot offsets.
+        // Pass 2 — fill both lanes (#1154: the value lane rides the same cursors), `k` ascending,
+        // via per-column cursors seeded from the slot offsets.
         adj.idx.clear();
         adj.idx.resize(acc as usize, 0);
+        adj.val.clear();
+        adj.val.resize(acc as usize, 0.0);
         let mut cur = self.u_col_adj_cur.borrow_mut();
         cur.clear();
         cur.extend_from_slice(&adj.off);
         for k in 0..m {
-            for &s in self.u_rows.row_idx(k) {
+            let (ix, vx) = self.u_rows.row(k);
+            for (&s, &v) in ix.iter().zip(vx) {
                 let c = &mut cur[s as usize];
                 adj.idx[*c as usize] = k as u32;
+                adj.val[*c as usize] = v;
                 *c += 1;
             }
         }
@@ -87,17 +92,31 @@ impl SparseLu {
     /// contents, so passing leaves the state unchanged in meaning.
     #[cfg(debug_assertions)]
     pub(super) fn verify_u_col_adj_matches_rebuild(&self) {
-        let patched: Vec<Vec<u32>> = {
+        let patched: Vec<(Vec<u32>, Vec<u64>)> = {
             let adj = self.u_col_adj.borrow();
-            (0..self.m).map(|s| adj.row(s).to_vec()).collect()
+            (0..self.m)
+                .map(|s| {
+                    (
+                        adj.row(s).to_vec(),
+                        // #1154: the value lane must match to the BIT (compare the bit patterns
+                        // so a signed-zero / NaN slip cannot hide behind float equality).
+                        adj.row_vals(s).iter().map(|v| v.to_bits()).collect(),
+                    )
+                })
+                .collect()
         };
         self.rebuild_u_col_adj();
         let adj = self.u_col_adj.borrow();
-        for (s, want) in patched.iter().enumerate() {
+        for (s, (want_idx, want_val)) in patched.iter().enumerate() {
             assert_eq!(
-                want,
+                want_idx,
                 adj.row(s),
                 "u_col_adj commit patch diverged from the rebuild at column-step {s}"
+            );
+            let got_val: Vec<u64> = adj.row_vals(s).iter().map(|v| v.to_bits()).collect();
+            assert_eq!(
+                want_val, &got_val,
+                "u_col_adj VALUE lane diverged from the rebuild at column-step {s} (#1154)"
             );
         }
     }
@@ -409,9 +428,9 @@ impl SparseLu {
             if v != 0.0 {
                 self.u_rows.append_entry(k, t, v);
                 // Class 2 — spike appends: `k` ascending across this loop, into the emptied
-                // (rotated) `adj[t]` — pure ascending appends.
+                // (rotated) `adj[t]` — pure ascending appends (value in hand, #1154).
                 if patch_adj {
-                    self.u_col_adj.borrow_mut().insert_sorted(t, k as u32);
+                    self.u_col_adj.borrow_mut().insert_sorted(t, k as u32, v);
                 }
             }
         }
@@ -427,9 +446,11 @@ impl SparseLu {
                 self.u_rows.append_entry(k, t, sv);
                 // Class 2 (shifted half): this row's new label is `k − 1` after the descriptor
                 // rotation below; old `k` ascending keeps the appends ascending, and every
-                // shifted label exceeds every `k < s` from the first loop.
+                // shifted label exceeds every `k < s` from the first loop (value in hand, #1154).
                 if patch_adj {
-                    self.u_col_adj.borrow_mut().insert_sorted(t, (k - 1) as u32);
+                    self.u_col_adj
+                        .borrow_mut()
+                        .insert_sorted(t, (k - 1) as u32, sv);
                 }
             }
         }
@@ -489,11 +510,12 @@ impl SparseLu {
         }
         self.u_rows.replace_row(t, &bump_row);
         // Class 5 — the new bump row's edges: every column of row `t` gains `t` (all columns are
-        // `> t`, i.e. outside the rotated window, so their labels are already final).
+        // `> t`, i.e. outside the rotated window, so their labels are already final; the
+        // retriangularized values land here, #1154).
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
-            for &(c, _) in &bump_row {
-                adj.insert_sorted(c, t as u32);
+            for &(c, v) in &bump_row {
+                adj.insert_sorted(c, t as u32, v);
             }
         }
         self.ft_acc = acc; // return the (now all-zero) scratch

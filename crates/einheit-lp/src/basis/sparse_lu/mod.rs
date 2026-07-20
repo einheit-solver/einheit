@@ -1204,11 +1204,19 @@ impl Drop for SparseLu {
 /// cost before #1145) never runs on the hot path. Per-column `len`/`cap` descriptors let a
 /// mid-list insert/remove shift within the slot (lists average 3–8 entries, so shifts are
 /// trivially cheap) and grow by tail relocation, exactly like [`FlatRows::append_entry`].
+/// **#1154 (dual-store phase 1)**: the arena carries a parallel **value lane** — `val[i]` is
+/// `U[idx[i]][s]` for the entry at arena position `i`, i.e. `row(s)`/`row_vals(s)` together are
+/// the **column `s` of U** (off-diagonals; the diagonal lives in `diag[]`, #626). One descriptor
+/// set (`off`/`len`/`cap`) indexes both lanes; label rewrites (`decrement`) and descriptor moves
+/// (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
+/// solves still consume the index lane only — the value lane's consumer is phase 2 (#1155).
 #[derive(Default)]
 struct FlatAdj {
     /// Edge targets (the steps `k`), slotted arena (relocated slots leave garbage until `clear`).
     idx: Vec<u32>,
-    /// Per-column slot offset into `idx`, length `m` once built.
+    /// The value lane: `val[i] = U[idx[i]][s]` for the entry at position `i` (#1154).
+    val: Vec<f64>,
+    /// Per-column slot offset into `idx`/`val`, length `m` once built.
     off: Vec<u32>,
     /// Per-column live length (`row(s)` = `idx[off[s]..off[s] + len[s]]`).
     len: Vec<u32>,
@@ -1224,18 +1232,28 @@ impl FlatAdj {
         &self.idx[off..off + self.len[s] as usize]
     }
 
+    /// Column `s`'s values, aligned with [`row`](Self::row) (`row_vals(s)[i] = U[row(s)[i]][s]`).
+    /// Debug-only until the phase-2 consumer (#1155) lands — the differential gate reads it.
+    #[cfg(debug_assertions)]
+    #[inline]
+    fn row_vals(&self, s: usize) -> &[f64] {
+        let off = self.off[s] as usize;
+        &self.val[off..off + self.len[s] as usize]
+    }
+
     /// Drop the structure (a refactorize rebuilds from scratch); retains the buffers' capacity.
     fn clear(&mut self) {
         self.idx.clear();
+        self.val.clear();
         self.off.clear();
         self.len.clear();
         self.cap.clear();
     }
 
-    /// Sorted-insert `k` into column `s`'s list. In place (shift the tail right) while the slot
-    /// has spare capacity; otherwise relocate the list to the arena tail with one slot of
+    /// Sorted-insert `(k, v)` into column `s`'s list. In place (shift the tail right) while the
+    /// slot has spare capacity; otherwise relocate the list to the arena tail with one slot of
     /// headroom. `k` must not already be present.
-    fn insert_sorted(&mut self, s: usize, k: u32) {
+    fn insert_sorted(&mut self, s: usize, k: u32, v: f64) {
         let off = self.off[s] as usize;
         let n = self.len[s] as usize;
         let pos = self.idx[off..off + n].partition_point(|&x| x < k);
@@ -1246,12 +1264,18 @@ impl FlatAdj {
         if n < self.cap[s] as usize {
             self.idx.copy_within(off + pos..off + n, off + pos + 1);
             self.idx[off + pos] = k;
+            self.val.copy_within(off + pos..off + n, off + pos + 1);
+            self.val[off + pos] = v;
         } else {
             let new_off = self.idx.len();
             self.idx.extend_from_within(off..off + pos);
             self.idx.push(k);
             self.idx.extend_from_within(off + pos..off + n);
             self.idx.push(0); // headroom slot (dead until a future in-place insert uses it)
+            self.val.extend_from_within(off..off + pos);
+            self.val.push(v);
+            self.val.extend_from_within(off + pos..off + n);
+            self.val.push(0.0);
             self.off[s] = new_off as u32;
             self.cap[s] = (n + 2) as u32;
         }
@@ -1268,6 +1292,7 @@ impl FlatAdj {
             "adjacency edge not present"
         );
         self.idx.copy_within(off + pos + 1..off + n, off + pos);
+        self.val.copy_within(off + pos + 1..off + n, off + pos);
         self.len[s] -= 1;
     }
 
