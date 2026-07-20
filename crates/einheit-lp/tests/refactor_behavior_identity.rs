@@ -41,8 +41,12 @@
 //!     (slow), run per refactor chunk and by the nightly `--run-ignored all` job.
 //!   * **Extended broad-9 tier** — `scfxm2`, `sctap2`, `ganges`, `czprob`, `ship08l`: the rest
 //!     of the broad-9 MEDIUM tier, present only in the gitignored benchmark cache (not vendored
-//!     as fixtures). `#[ignore]`'d and **skips gracefully** when the cache is absent, so the
-//!     gate never flakes in a clean checkout but covers the full broad-9 where the cache exists.
+//!     as fixtures). `#[ignore]`'d, and **a cache this gate cannot find is a FAILURE, not a
+//!     skip** — [`check`] resolves the main checkout's cache from inside any worktree, and only
+//!     an explicit `EINHEIT_GATE_ALLOW_MISSING_INSTANCES=1` downgrades a miss to a skip. This
+//!     tier is where the gate's discrimination actually lives (the CI fixtures are too
+//!     well-conditioned to move under a subtle path change), so a run that quietly omits it
+//!     proves far less than its green suggests.
 //!
 //! ## Updating the golden table
 //!
@@ -389,13 +393,14 @@ enum Source {
 /// `benchmarks/cache/instances`-shaped dir.
 const CACHE_DIR_ENV: &str = "EINHEIT_BENCH_CACHE";
 
-/// Env var demanding FULL coverage: a cache-only instance that cannot be found becomes a hard
-/// failure instead of a skip. Set it whenever the run is a **cert** (see [`check`]).
-const REQUIRE_INSTANCES_ENV: &str = "EINHEIT_GATE_REQUIRE_INSTANCES";
+/// Env var **waiving** full coverage: an instance that cannot be found is skipped instead of
+/// failing. Off by default — see [`check`] for why the demand is the default and this is the
+/// opt-out rather than the reverse.
+const ALLOW_MISSING_ENV: &str = "EINHEIT_GATE_ALLOW_MISSING_INSTANCES";
 
 fn require_instances() -> bool {
-    matches!(
-        std::env::var(REQUIRE_INSTANCES_ENV).as_deref(),
+    !matches!(
+        std::env::var(ALLOW_MISSING_ENV).as_deref(),
         Ok("1") | Ok("true") | Ok("yes")
     )
 }
@@ -492,21 +497,34 @@ fn main_checkout_root_resolves_a_linked_worktree() {
     std::fs::remove_dir_all(&scratch).ok();
 }
 
-/// **The fail-on-skip arm's own non-vacuity proof.** Under a coverage demand, an instance that
-/// cannot be resolved MUST abort the test — never return quietly and let libtest print `ok`.
-/// Without this, the strict mode could rot into a no-op and nobody would notice, because a
-/// broken fail-on-skip and a working one look identical on a box where every instance is present.
+/// **The fail-on-skip arm's own non-vacuity proof.** An instance that cannot be resolved MUST
+/// abort the test — never return quietly and let libtest print `ok`. Without this, the demand
+/// could rot into a no-op and nobody would notice, because a broken fail-on-skip and a working
+/// one look identical on a box where every instance is present.
 #[test]
 #[should_panic(expected = "MISSING INSTANCE")]
-fn require_instances_turns_a_missing_instance_into_a_failure() {
+fn a_missing_instance_fails_by_default() {
     check_with("definitely-not-a-real-instance-9d3f.mps", true);
 }
 
-/// The complement: with no coverage demand the same missing instance is a quiet skip, so PR CI
-/// on a clean checkout (no gitignored cache) stays green rather than flaking.
+/// The complement: under the explicit waiver the same missing instance is a quiet skip, so a
+/// deliberate clean-checkout `--run-ignored all` run can still complete.
 #[test]
-fn without_the_demand_a_missing_instance_is_a_quiet_skip() {
+fn the_explicit_waiver_downgrades_a_missing_instance_to_a_skip() {
     check_with("definitely-not-a-real-instance-9d3f.mps", false);
+}
+
+/// The default itself is load-bearing, so pin it: absent the waiver, coverage is DEMANDED. If a
+/// future refactor flips this back to opt-in, every worktree silently returns to the state that
+/// hid 5 of 12 instances behind a green run.
+#[test]
+fn coverage_is_demanded_unless_explicitly_waived() {
+    let waived = std::env::var(ALLOW_MISSING_ENV).is_ok();
+    assert_eq!(
+        require_instances(),
+        !waived,
+        "the coverage demand must be the DEFAULT and {ALLOW_MISSING_ENV} the only way out",
+    );
 }
 
 /// The probe order is load-bearing: an explicit `EINHEIT_BENCH_CACHE` must win, and the repo's
@@ -586,16 +604,27 @@ fn assert_behavior_identical(name: &str, sol: &Solution) {
 
 /// Solve `name` with the carry config and run the full fingerprint gate.
 ///
-/// **Coverage is assertable, because a skip that passes is a vacuous green.** A cache-only
-/// instance we cannot find is skipped by default — PR CI runs on a clean checkout with no
-/// gitignored cache, and the gate must not flake there. But a *cert* is exactly the run where
-/// "5 of 12 instances quietly did nothing" must be a failure, not a pass, so setting
-/// `EINHEIT_GATE_REQUIRE_INSTANCES=1` turns every skip into a hard failure. Certs set it (see
-/// `just refactor-gate-cert`); ordinary runs don't.
+/// **A missing instance FAILS by default.** A skip that passes is a vacuous green wearing the
+/// colour of a real one, and the failure is not merely theoretical: the #1027 cert hid 5 of 12
+/// instances that way, and a `#1034` gate run did the same while its PR body asserted "nothing
+/// skipped its way to a pass".
 ///
-/// This is the same discipline as `scripts/miri-gate.sh --min-tests`, one level deeper: that
-/// gate catches a run that never *executed* the tests, this one catches a test that executed
-/// and asserted nothing. Neither is visible in an exit code.
+/// The default is the demand — not an opt-in — because **a byte-identity claim must not be
+/// reachable from the tolerant path**. That is the whole lesson of those two runs: the tolerant
+/// mode is fine for iteration, but nothing stops its green from being cited as proof, and by the
+/// time it reaches a PR body the distinction is invisible. Inverting the default costs nothing:
+/// every cache-only instance here is `#[ignore]`d, so PR CI (`cargo nextest run --workspace`,
+/// no `--run-ignored`) never reaches one, and the auto-discovery in [`cache_dirs`] finds the main
+/// checkout's cache from inside any worktree. `EINHEIT_GATE_ALLOW_MISSING_INSTANCES=1` waives it
+/// for a genuine clean-checkout `--run-ignored all` run — explicitly, on the head that wants the
+/// reduced coverage.
+///
+/// **Why the assertion has to live here.** `scripts/miri-gate.sh --min-tests` catches a run that
+/// never *executed* its tests; this catches a test that executed and asserted nothing. And a log
+/// grep cannot catch it either — nextest captures a passing test's stdout, so the skip note never
+/// reaches the log at all (found by `lp`, 2026-07-19, after three gate runs showed zero hits for
+/// a message that had certainly been printed). Duration is the only human-visible tell — a 1300-row
+/// `ganges` returning in 12 ms asserted nothing — and a tell nobody has to notice is better.
 fn check(name: &str) {
     check_with(name, require_instances());
 }
@@ -619,9 +648,10 @@ fn check_with(name: &str, require_instances: bool) {
             );
             assert!(
                 !require_instances,
-                "refactor_behavior_identity: MISSING INSTANCE under \
-                 {REQUIRE_INSTANCES_ENV} — this run demanded full coverage and got a silent \
-                 skip, which would have reported PASS while asserting nothing: {note}"
+                "refactor_behavior_identity: MISSING INSTANCE — this gate asserts nothing without \
+                 it, and passing here would be a vacuous green indistinguishable from a real one. \
+                 Set {ALLOW_MISSING_ENV}=1 only if you accept reduced coverage and are NOT making \
+                 a byte-identity claim from this run: {note}"
             );
             eprintln!("refactor_behavior_identity: SKIP {note}");
             return;
@@ -681,31 +711,31 @@ fn greenbea_behavior_identical() {
 // ============================================================================================
 
 #[test]
-#[ignore = "broad-9 MEDIUM tier (benchmark cache only); skips if cache absent"]
+#[ignore = "broad-9 MEDIUM tier (benchmark cache only); FAILS if the cache cannot be found — see `check`"]
 fn scfxm2_behavior_identical() {
     check("scfxm2.mps");
 }
 
 #[test]
-#[ignore = "broad-9 MEDIUM tier (benchmark cache only); skips if cache absent"]
+#[ignore = "broad-9 MEDIUM tier (benchmark cache only); FAILS if the cache cannot be found — see `check`"]
 fn sctap2_behavior_identical() {
     check("sctap2.mps");
 }
 
 #[test]
-#[ignore = "broad-9 MEDIUM tier (benchmark cache only); skips if cache absent"]
+#[ignore = "broad-9 MEDIUM tier (benchmark cache only); FAILS if the cache cannot be found — see `check`"]
 fn ganges_behavior_identical() {
     check("ganges.mps");
 }
 
 #[test]
-#[ignore = "broad-9 MEDIUM tier (benchmark cache only); skips if cache absent"]
+#[ignore = "broad-9 MEDIUM tier (benchmark cache only); FAILS if the cache cannot be found — see `check`"]
 fn czprob_behavior_identical() {
     check("czprob.mps");
 }
 
 #[test]
-#[ignore = "broad-9 MEDIUM tier (benchmark cache only); skips if cache absent"]
+#[ignore = "broad-9 MEDIUM tier (benchmark cache only); FAILS if the cache cannot be found — see `check`"]
 fn ship08l_behavior_identical() {
     check("ship08l.mps");
 }
