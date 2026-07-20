@@ -30,14 +30,20 @@ impl Basis for SparseLu {
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
         // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is
-        // the whole of FTRAN.
-        self.lu_ftran(rhs, out);
+        // the whole of FTRAN. The #1156 append scheme swaps in its sequence-order sibling.
+        match self.ft_scheme {
+            FtScheme::Carry => self.lu_ftran(rhs, out),
+            FtScheme::Append => self.ap_lu_ftran(rhs, out),
+        }
     }
 
     fn btran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "BTRAN against an unfactorized basis");
         // `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ` — the FT row etas are applied inside the transposed LU solve.
-        self.lu_btran(rhs, out);
+        match self.ft_scheme {
+            FtScheme::Carry => self.lu_btran(rhs, out),
+            FtScheme::Append => self.ap_lu_btran(rhs, out),
+        }
     }
 
     fn ftran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -169,7 +175,14 @@ impl Basis for SparseLu {
             step_seeds.push(step);
         }
         let mut step_support = self.step_support_buf.borrow_mut();
-        self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+        match self.ft_scheme {
+            FtScheme::Carry => {
+                self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support)
+            }
+            FtScheme::Append => {
+                self.ap_lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+            }
+        }
 
         // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
         // #678 τ-share sizing: time the step→original un-permute — the BTRAN half of the prize (the
@@ -210,6 +223,13 @@ impl Basis for SparseLu {
     }
 
     fn btran_row_norms(&self, out: &mut [f64]) -> bool {
+        // #1156: the blocked kernel walks the CARRY's U shapes (`u_rows` step order, `diag`,
+        // `u_perm`) — under the append scheme those frames don't describe the live factor, so the
+        // recompute routes through the scheme's own per-row BTRANs (correct, unbatched; a
+        // sequence-order port of the batched pass is phase-4 work iff the scheme wins its gates).
+        if self.ft_scheme == FtScheme::Append {
+            return false;
+        }
         // #922: armed → the blocked multi-RHS kernel; off → false, caller keeps the per-row carry.
         if !self.dse_recompute_batched.get() {
             return false;
@@ -249,7 +269,7 @@ impl Basis for SparseLu {
                 );
             }
         }
-        // The carry scheme ignores ρ (the HFactor updateFT scheme, #1156, is its consumer).
+        // The carry scheme ignores ρ (the append scheme, #1156, is its consumer).
         let _ = row_ep;
         self.update(leaving, ftran_col, entering_col)
     }
@@ -258,11 +278,14 @@ impl Basis for SparseLu {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
         }
-        // #575: time the whole `ft_update` (one per non-refactorize pivot) — the denominator for the
+        // #575: time the whole per-pivot update (either scheme) — the denominator for the
         // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
-        let ok = self.ft_update(leaving, entering_col);
+        let ok = match self.ft_scheme {
+            FtScheme::Carry => self.ft_update(leaving, entering_col),
+            FtScheme::Append => self.ap_update(leaving, ftran_col, entering_col),
+        };
         #[cfg(feature = "ftran-profile")]
         self.ft_update_nanos
             .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
@@ -297,6 +320,10 @@ impl Basis for SparseLu {
         SparseLu::sparse_col_ftran_count(self)
     }
 
+    fn append_update_count(&self) -> u64 {
+        SparseLu::append_update_count(self)
+    }
+
     fn col_route_sparse(&self, rhs_nnz: usize) -> bool {
         // Must mirror `ftran_sparse_col`'s predicate exactly: the class ceiling AND the strict
         // per-call input gate (`is_sparse` is a strict `<` on `nnz/m`).
@@ -325,6 +352,14 @@ impl Basis for SparseLu {
 
     fn set_u_back_colscatter(&mut self, on: bool) {
         self.u_back_colscatter = on;
+    }
+
+    fn set_ft_scheme_append(&mut self, on: bool) {
+        self.ft_scheme = if on {
+            FtScheme::Append
+        } else {
+            FtScheme::Carry
+        };
     }
 }
 
@@ -372,7 +407,14 @@ impl SparseLu {
         self.tau_share_nanos
             .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         let mut step_support = self.step_support_buf.borrow_mut();
-        self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+        match self.ft_scheme {
+            FtScheme::Carry => {
+                self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support)
+            }
+            FtScheme::Append => {
+                self.ap_lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+            }
+        }
 
         // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
         // then move it into the dual-form `out` (whose `values` we first zero over the step support).

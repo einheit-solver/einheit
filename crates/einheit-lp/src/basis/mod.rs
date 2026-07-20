@@ -295,7 +295,7 @@ pub trait Basis {
 
     /// [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
     /// caller has it (#1156, the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
-    /// free). The HFactor `updateFT` scheme consumes `(aq-image, ρ)` — the PF eta is ρ itself —
+    /// free). The append scheme (the HiGHS `updateFT` port) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
     /// while the carry's bump-retriangularization scheme ignores ρ; a factorization that
     /// implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
     /// routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
@@ -349,12 +349,31 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **#1156** Opt into the append FT-update scheme (the HiGHS `updateFT` port: sequence-end delete/append +
+    /// product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
+    /// retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
+    /// (a whole-configuration race arm, ADR 0009). Default no-op (only [`SparseLu`] carries both
+    /// schemes); the driver calls it once from [`Options`](crate::simplex::Options) at
+    /// construction. NOT bit-identical when on, even at a fresh factor (sequence-order scatter U
+    /// legs reassociate the FP sums) — same-optimum-gated, default off, carry sacrosanct.
+    fn set_ft_scheme_append(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).
     /// Surfaced on [`Solution::col_ftran_sparse_routes`](crate::solution::Solution).
     ///
     /// [`ftran_sparse_col`]: Basis::ftran_sparse_col
+    /// **#1156**: how many per-pivot updates ran the append `updateFT` scheme. Defaults to `0`
+    /// (the carry, and any factorization without the scheme) — the guard-only counter shape the
+    /// scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
+    /// [`Solution::append_updates`](crate::solution::Solution).
+    fn append_update_count(&self) -> u64 {
+        0
+    }
+
     fn sparse_col_ftran_count(&self) -> u64 {
         0
     }

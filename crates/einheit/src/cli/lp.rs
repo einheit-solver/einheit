@@ -191,6 +191,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
+    let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
@@ -372,6 +373,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
             "--no-u-back-colscatter" => u_back_colscatter = false,
+            // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
+            // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
+            // timing the carry, and the explicit `carry` value is the A-arm if the compiled
+            // default ever flips (default-flip-drift-trap-16 discipline).
+            "--ft-scheme" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --ft-scheme needs a value (carry|append)");
+                    return ExitCode::FAILURE;
+                };
+                ft_scheme_append = match value {
+                    "carry" => false,
+                    "append" => true,
+                    other => {
+                        eprintln!("einheit lp: unknown --ft-scheme '{other}' (carry|append)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // #1144 class-routed entering-column FTRAN (opt-in, default off). The off-switch keeps
             // a clean A-arm if the compiled default ever flips (default-flip-drift-trap-16
             // discipline).
@@ -824,6 +843,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             perturb: dual_perturb,
         },
         u_back_colscatter,
+        ft_scheme_append,
         ftran_col_routing,
         drift_check_alpha,
         scale,
@@ -951,6 +971,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 singular_repairs: 0,
                 other_refactorizes: 0,
                 col_ftran_sparse_routes: 0,
+                append_updates: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
                 dse_batched_recomputes: 0,
@@ -1069,6 +1090,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.col_ftran_sparse_routes={}",
             sol.col_ftran_sparse_routes
         );
+        // #1156: append updateFT scheme firings (0 under the carry) — the labs harness's
+        // non-vacuity check that `--ft-scheme append` genuinely routed.
+        println!("stats.append_updates={}", sol.append_updates);
         // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);

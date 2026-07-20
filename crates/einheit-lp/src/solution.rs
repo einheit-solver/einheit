@@ -162,6 +162,13 @@ pub struct Solution {
     /// observable: `0` whenever the routing is off (the always-dense carry), so the routing gate's
     /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub col_ftran_sparse_routes: u64,
+    /// **#1156 append `updateFT` scheme** — how many per-pivot basis updates ran the sequence-end
+    /// delete/append kernel under
+    /// [`Options::ft_scheme_append`](crate::simplex::Options::ft_scheme_append). A guard-only
+    /// observable: `0` whenever the scheme is off (the carry's bump retriangularization), so the
+    /// scheme gate's non-vacuity arm can assert `on > 0 && off == 0` — proving the Options→basis
+    /// routing genuinely engaged, not just that two identical carries agreed. Diagnostics only.
+    pub append_updates: u64,
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,

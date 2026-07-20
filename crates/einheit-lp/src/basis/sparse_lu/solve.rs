@@ -530,7 +530,7 @@ impl SparseLu {
     /// on the denser hard-tier frontiers the cost model wants to route sparse.) The traversal order
     /// is **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
     /// finish order is byte-for-byte the same, not merely the same set.
-    fn reach_dfs(
+    pub(super) fn reach_dfs(
         reach: &mut Reach,
         seeds: impl Iterator<Item = usize>,
         children: impl Fn(usize, &mut dyn FnMut(usize)),

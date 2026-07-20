@@ -1637,6 +1637,7 @@ impl SparseLu {
         self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;
+            self.ap_reset_after_refactorize(); // #1156: empty sequence state, kept consistent
             return true;
         }
         // #1027 Phase 0: run the from-scratch INVERT through the pluggable `InvertKernel` seam. The
@@ -1665,6 +1666,9 @@ impl SparseLu {
         // O(m) sum — computed once per cold rebuild here, never per pivot).
         self.base_fill = self.base_lu_nnz();
         self.factorized = true;
+        // #1156: the append scheme's pivot sequence resets to the identity over the fresh factor
+        // (no-op under the carry).
+        self.ap_reset_after_refactorize();
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();
         true

@@ -464,6 +464,23 @@ pub struct Options {
     /// follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
     /// not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
     pub u_back_colscatter: bool,
+    /// **#1156 append FT-update scheme** (the HiGHS `updateFT` port; dual-store phase 3, the #27 charter's solve
+    /// half). When `true`, [`SparseLu`] races the HiGHS `updateFT` port in place of the carry's
+    /// bump retriangularization: per pivot, delete the pivotal row/column from the U stores,
+    /// append the spike column at the end of the pivot sequence (`pivot·α` as the new pivot), and
+    /// externalize the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` as a product-form eta — **zero U
+    /// fill per update** (the carry's retriangularization is what injects the #1143
+    /// chain-monotone U-leg fill). Swaps the update kernel AND the four solves' U legs together
+    /// (sequence-order scatters — a whole-configuration race arm, ADR 0009). **Default `false`**
+    /// (opt-in, carry sacrosanct): NOT bit-identical even at a fresh factor (the scatter U legs
+    /// reassociate the FP sums → a same-optimum path change, REQ-CORRECT-05), so it stays a
+    /// measure-first, oracle-gated challenger until the #1143 chain curve flattens under it and
+    /// the Sprint ship-gate promotes it. When on, `u_back_colscatter` is moot (the scheme's U leg
+    /// is already a column scatter). Affects only [`SparseLu`]; ignored by the dense-inverse
+    /// oracle.
+    ///
+    /// [`SparseLu`]: crate::basis::SparseLu
+    pub ft_scheme_append: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -558,6 +575,10 @@ impl Default for Options {
             dual: DualConfig::default(),
             // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
             u_back_colscatter: false,
+            // #1156: the append updateFT scheme is a default-off race arm — the carry's bump
+            // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
+            // otherwise.
+            ft_scheme_append: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -670,6 +691,7 @@ mod tests {
                     perturb,
                 },
             u_back_colscatter,
+            ft_scheme_append,
             ftran_col_routing,
             drift_check_alpha,
             debug:
@@ -711,6 +733,8 @@ mod tests {
         assert!(!perturb);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
+        // #1156 append updateFT scheme — a default-off race arm; the carry ships.
+        assert!(!ft_scheme_append);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

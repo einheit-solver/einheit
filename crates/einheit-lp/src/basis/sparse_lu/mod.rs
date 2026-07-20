@@ -44,6 +44,13 @@ mod solve;
 /// #563). Byte-identical move.
 mod basis_impl;
 
+/// The **append FT-update scheme** (#1156, dual-store phase 3) — the raced challenger
+/// beside the carry's bump retriangularization: delete the pivotal row/column, append the spike
+/// column at the sequence end, `pivot·α` as the new pivot, ρ̂ = `U⁻ᵀe_p` as a product-form eta.
+/// Zero U fill per update. Default-off ([`FtScheme::Carry`]); its own solve arms (sequence-order
+/// U legs), sharing L, the seed, and the eta-application loop shapes with the carry.
+mod append;
+
 /// Threshold-pivoting tolerance `τ`: a candidate pivot is rejected unless its magnitude is at least
 /// `τ` times the largest magnitude in its column of the active submatrix. `0.1` is the classic
 /// Suhl/Suhl–Suhl & most simplex-LU default — a sparsity/stability balance that keeps multipliers
@@ -351,6 +358,24 @@ impl FlatRows {
         self.cap[dest] = self.cap[src];
     }
 
+    /// Remove row `k`'s (single) entry with index `i`, shifting the tail left — entry order and
+    /// slot capacity are retained. Returns whether an entry was removed. Linear probe (rows carry
+    /// distinct indices, so the first match is the only one) — the #1156 append scheme's
+    /// delete-pivotal-row/column primitive, bounded by the row's live length.
+    fn remove_entry(&mut self, k: usize, i: usize) -> bool {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        let off = self.off[k] as usize;
+        let n = self.len[k] as usize;
+        let i = i as u32;
+        let Some(p) = self.idx[off..off + n].iter().position(|&c| c == i) else {
+            return false;
+        };
+        self.idx.copy_within(off + p + 1..off + n, off + p);
+        self.val.copy_within(off + p + 1..off + n, off + p);
+        self.len[k] = (n - 1) as u32;
+        true
+    }
+
     /// An **empty** arena pre-sized for `lens.len()` rows, row `k` reserving `lens[k]` slots at a
     /// contiguous offset (so a two-pass CSR build — count nonzeros, then scatter — fills each row
     /// with [`append_entry`](Self::append_entry) at zero relocation). Every row starts `len = 0`;
@@ -522,6 +547,35 @@ impl FlatLists {
     }
 }
 
+/// Which **FT-update scheme** a [`SparseLu`] runs (#1156, dual-store phase 3) — the pluggable
+/// racing seam for the per-pivot basis update, selected at construction and fixed for the solve.
+///
+/// - [`Carry`](FtScheme::Carry) (default): the shipped bump retriangularization
+///   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
+///   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
+///   chain-monotone U fill the #1143 probes measured as the whole U-leg premium.
+/// - [`Append`](FtScheme::Append): the HiGHS `updateFT` port (vendored `HFactor.cpp:2301`) —
+///   delete the pivotal row/column from the U stores, append the spike column at the **end of the
+///   pivot sequence** (append-only positions + tombstones, no rotation), new pivot `pivot·α`,
+///   and the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` externalized as a product-form eta
+///   (`−ρ̂·pivot`). **Zero U fill per update**; the trade is a growing eta stream, bounded by the
+///   same eta budget / synthetic clock. NOT bit-identical to the carry even at a fresh factor
+///   (its U legs run sequence-order column/row scatters — a different FP association), so it is
+///   same-optimum-gated, never fingerprint-gated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FtScheme {
+    /// The shipped bump-retriangularization Forrest–Tomlin update (the carry).
+    Carry,
+    /// The append scheme (HiGHS `updateFT` port): sequence-end delete/append + product-form
+    /// pivotal-row etas.
+    Append,
+}
+
+/// Tombstone marker in [`SparseLu::ap_seq_rows`]: a deleted (superseded) pivot-sequence position.
+/// The solves skip it; positions are append-only, so no live index ever equals it (`m + updates ≪
+/// u32::MAX`).
+const AP_TOMBSTONE: u32 = u32::MAX;
+
 /// Sparse LU factorization of the basis with a product-form update file.
 ///
 /// `B = Pᵀ L U Qᵀ`, captured by the elimination-order arrays below; the `Eta` file carries the
@@ -630,6 +684,38 @@ pub struct SparseLu {
     ft_bump_row: Vec<(usize, f64)>,
     ft_old_piv_col: Vec<usize>,
     ft_old_u_perm: Vec<usize>,
+    // --- the #1156 append FT-update scheme (active only under `FtScheme::Append`) ---
+    /// Which FT-update scheme this instance runs. [`FtScheme::Carry`] (the default) leaves every
+    /// `ap_*` field empty and all carry paths byte-identical; [`FtScheme::Append`] routes the
+    /// per-pivot update to [`ap_update`](Self::ap_update) and the four solves to the sequence-order
+    /// arms in the `append` module.
+    ft_scheme: FtScheme,
+    /// The **pivot sequence**: `ap_seq_rows[pos]` = the U pivot-row id (base elimination step,
+    /// `0..m`) pivotal at sequence position `pos`, or [`AP_TOMBSTONE`] for a deleted position.
+    /// Positions `0..m` are the base factorization (identity at refactorize); each update
+    /// tombstones one position and appends one. Row ids never change — only positions move — so
+    /// `piv_row`/`piv_col`/`row_step`/`col_step` all stay **frozen** under this scheme (no cyclic
+    /// relabel, no `u_perm` composition; `u_perm` stays identity).
+    ap_seq_rows: Vec<u32>,
+    /// Pivot value per sequence position (parallel to [`ap_seq_rows`](Self::ap_seq_rows); equals
+    /// `diag` over the base positions at refactorize, `pivot·α` for appended spike columns).
+    /// Tombstoned positions keep their stale value — never read (the solves skip the tombstone).
+    ap_seq_pivots: Vec<f64>,
+    /// `ap_row_pos[row] = pos` — the live sequence position whose pivot row is `row` (the HiGHS
+    /// `u_pivot_lookup`). Every row id `0..m` is always live (the m live positions' pivot rows are
+    /// a bijection onto `0..m`), so this is total.
+    ap_row_pos: Vec<u32>,
+    /// Column stores of the **appended** spike columns, row `pos − m` holding column at sequence
+    /// position `pos ≥ m` as `(row id, value)` off-pivot entries. Base positions (`< m`) read the
+    /// maintained dual store `u_col_adj` instead (#1154 — the value lane IS column `s` of U);
+    /// the scheme's deletions keep both stores exact, and no update ever rewrites a value
+    /// (zero-fill: delete + append only).
+    ap_spike_cols: FlatRows,
+    /// Count of committed append updates — the scheme gate's non-vacuity observable
+    /// ([`append_update_count`](Self::append_update_count): `> 0` only when the scheme actually
+    /// took an update; the carry never bumps it).
+    ap_updates: std::cell::Cell<u64>,
+
     /// Eta-file budget: refactorize once the file reaches this many updates. Bounding the eta chain
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
@@ -1454,6 +1540,12 @@ impl SparseLu {
             ft_bump_row: Vec::new(),
             ft_old_piv_col: Vec::new(),
             ft_old_u_perm: Vec::new(),
+            ft_scheme: FtScheme::Carry,
+            ap_seq_rows: Vec::new(),
+            ap_seq_pivots: Vec::new(),
+            ap_row_pos: Vec::new(),
+            ap_spike_cols: FlatRows::new(),
+            ap_updates: std::cell::Cell::new(0),
             eta_budget: k.max(1),
             refactor_clock_alpha: Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
             base_fill: 0,
@@ -1788,6 +1880,43 @@ impl SparseLu {
     #[must_use]
     pub fn invert_backend_name(&self) -> &'static str {
         self.kernel.name()
+    }
+
+    /// **#1156 — chainable FT-update scheme selection** by name (`carry` / `append`,
+    /// ASCII-case-insensitive; `None` on an unknown name so a typo fails loudly instead of
+    /// silently timing the carry — the [`invert_backend`](Self::invert_backend) discipline).
+    /// The scheme is fixed at construction: it swaps the per-pivot update kernel AND the four
+    /// solves' U legs together (a whole-configuration race arm, ADR 0009), so mid-solve switching
+    /// is not a thing.
+    #[must_use]
+    pub fn ft_scheme_by_name(mut self, name: &str) -> Option<Self> {
+        self.ft_scheme = if name.eq_ignore_ascii_case("carry") {
+            FtScheme::Carry
+        } else if name.eq_ignore_ascii_case("append") {
+            FtScheme::Append
+        } else {
+            return None;
+        };
+        Some(self)
+    }
+
+    /// The selector name of the FT-update scheme this instance runs (`carry` / `append`) — the
+    /// scheme gate's default-pinning observable (the no-flag default must read `carry`). Cold;
+    /// never on a solve path.
+    #[must_use]
+    pub fn ft_scheme_name(&self) -> &'static str {
+        match self.ft_scheme {
+            FtScheme::Carry => "carry",
+            FtScheme::Append => "append",
+        }
+    }
+
+    /// Cumulative count of committed **append-scheme** updates (#1156) — the scheme gate's
+    /// non-vacuity observable: `> 0` only when the append scheme actually took an update
+    /// (the carry never bumps it), the guard-only counter shape.
+    #[must_use]
+    pub fn append_update_count(&self) -> u64 {
+        self.ap_updates.get()
     }
 
     /// **#322** count of exact-retries: capped-mode factorizations that reported singular and were

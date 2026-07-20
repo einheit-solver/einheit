@@ -383,6 +383,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: 0,
+            append_updates: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -896,6 +897,9 @@ impl<
         // #663: thread the opt-in column-scatter U-back-solve into the factorization (no-op for any
         // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
         basis_fact.set_u_back_colscatter(opts.u_back_colscatter);
+        // #1156: thread the opt-in append updateFT scheme the same way (default off — the carry's
+        // bump retriangularization ships; the scheme is the raced challenger).
+        basis_fact.set_ft_scheme_append(opts.ft_scheme_append);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)
