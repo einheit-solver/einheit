@@ -7,6 +7,11 @@
 //!
 //! Usage: `cargo run --release --example factorize_bench -- <instance.mps> [name]`
 //!
+//! `EINHEIT_MARKOWITZ_LIMIT=<N|exact>` selects the Markowitz candidate limit (#49/#1092) for the
+//! **timed** factorization; unset means the shipped exact unbounded search. Both arms are the same
+//! binary, so no build difference can confound a ratio. The basis-finding solve stays exact
+//! regardless — see the comment at its call site for why that matters.
+//!
 //! Pure measurement tooling — not part of the solver. Prints a machine-readable block to stdout.
 
 use std::hint::black_box;
@@ -58,6 +63,24 @@ fn main() {
     let mps_path = &args[0];
     let name = args.get(1).cloned().unwrap_or_else(|| mps_path.clone());
 
+    // Optional Markowitz candidate limit (#49/#1092), read from `EINHEIT_MARKOWITZ_LIMIT` so both
+    // arms are the SAME binary — no build difference can confound the ratio. Unset or `exact` keeps
+    // the shipped unbounded search. NOTE the cap changes the pivot ORDER, so unlike a byte-identical
+    // layout lever the two arms legitimately produce different `fill`; the fill is reported per arm
+    // precisely so that trade (search cost down, fill possibly up) is visible rather than assumed.
+    let limit = match std::env::var("EINHEIT_MARKOWITZ_LIMIT") {
+        Ok(v) if !v.is_empty() && !v.eq_ignore_ascii_case("exact") => {
+            Some(v.parse::<usize>().unwrap_or_else(|_| {
+                panic!("EINHEIT_MARKOWITZ_LIMIT must be an integer or `exact`, got {v:?}")
+            }))
+        }
+        _ => None,
+    };
+    let new_lu = |m: usize| match limit {
+        Some(k) => SparseLu::with_search_limit(m, k),
+        None => SparseLu::new(m),
+    };
+
     let mps_text = std::fs::read_to_string(mps_path).expect("read mps");
     let lp = mps::parse_mps(&mps_text).expect("parse mps");
     let cols = build_col_store(&lp);
@@ -68,6 +91,11 @@ fn main() {
         presolve: simplex::PresolveMode::Off,
         ..Default::default()
     };
+    // The basis-finding solve stays EXACT in both arms, deliberately. A candidate limit changes the
+    // pivot order and so can walk to a *different* optimal basis; if the lever arm timed its own
+    // basis we would be comparing the factorization of two different matrices and calling the
+    // difference a kernel win. Fixing the basis makes this a matched-basis measurement of search
+    // cost alone. The end-to-end effect of a different basis is the Sprint ABBA's question.
     let sol = simplex::solve_with_pricing(&lp, &opts, SparseLu::new(m), Devex::new());
     if sol.basic_vars.len() != m {
         eprintln!(
@@ -81,7 +109,7 @@ fn main() {
         basis: sol.basic_vars,
     };
 
-    let mut lu = SparseLu::new(m);
+    let mut lu = new_lu(m);
     if !lu.refactorize(&store) {
         eprintln!("factorize_bench: SINGULAR under our factorization (m={m})");
         std::process::exit(1);
