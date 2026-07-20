@@ -164,11 +164,18 @@ impl SparseLu {
             // stores that pipeline. NOT bit-identical: each `out[row]` now sums its contributions in
             // column-major (descending-k) order vs the dot-product's row-major order → ≤1ulp/step
             // reassociation → can flip a ratio-test tie (math-gated, oracle-gated, broad-9 ABBA).
-            if !self.u_cols_valid.get() {
+            //
+            // #1155 (dual-store phase 2): the column source is the MAINTAINED dual store — the
+            // `u_col_adj` value lane the five-class commit patch keeps exact across FT updates
+            // (#1154) — not the retired lazy per-commit-invalidated transpose. Same content, same
+            // ascending-row order per column, so this swap is byte-identical to the old source;
+            // the on-demand rebuild below now runs only when the store went genuinely stale (a
+            // cold start / a patch-declined window), not once per (update, solve) window.
+            if !self.u_col_adj_valid.get() {
                 drop(work);
                 #[cfg(feature = "ftran-profile")]
                 let r_t0 = std::time::Instant::now();
-                self.rebuild_u_cols();
+                self.rebuild_u_col_adj();
                 #[cfg(feature = "ftran-profile")]
                 {
                     rebuild_dt = r_t0.elapsed().as_nanos() as u64;
@@ -179,19 +186,25 @@ impl SparseLu {
                 }
                 work = self.work.borrow_mut();
             }
-            let cols = self.u_cols.borrow();
+            self.colscatter_ftran_hits
+                .set(self.colscatter_ftran_hits.get() + 1);
+            let adj = self.u_col_adj.borrow();
             for k in (0..m).rev() {
                 let xk = out[k] / self.diag[k];
                 out[k] = xk; // finalized; remaining (smaller-k) columns read it via the scatter below
                 work[self.piv_col[k]] = xk; // #19 fused permutation scatter to the original column index
                 if xk != 0.0 {
-                    let (ix, vx) = cols.row(k);
+                    let (ix, vx) = (adj.row(k), adj.row_vals(k));
                     for (&row, &uik) in ix.iter().zip(vx) {
                         out[row as usize] -= uik * xk;
                     }
                 }
             }
-            drop(cols);
+            drop(adj);
+            // #1155 consumption signal: the dense colscatter is a store consumer — arm the commit
+            // patch so the store stays maintained across the update stream (the #1148 law: cache
+            // maintenance gates on consumption).
+            self.u_col_adj_hot.set(true);
         } else {
             for k in (0..m).rev() {
                 // SAFETY (this loop): `k < m` by the range; `diag`/`piv_col` are length `>= m` and

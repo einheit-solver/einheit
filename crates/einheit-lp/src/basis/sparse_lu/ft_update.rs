@@ -121,51 +121,6 @@ impl SparseLu {
         }
     }
 
-    /// **#663** Rebuild the column-wise VALUE store `u_cols` from the current `u_rows` and mark it
-    /// valid. `O(nnz(U))` two-pass CSR transpose. A pure transpose of the authoritative `u_rows`, so
-    /// the result is always correct regardless of any FT rewrite — `u_cols[col]` lists `(row, val)`
-    /// for every off-diagonal `u_rows[row]` entry `(col, val)` with `col < row` (i.e. `row > col`,
-    /// the back-solve's transpose edge). Runs at refactorize and on demand when the dense FTRAN
-    /// U-back-solve finds it stale (`&self` via the `RefCell`). Only invoked when `u_back_colscatter`.
-    pub(super) fn rebuild_u_cols(&self) {
-        let m = self.m;
-        let mut cols = self.u_cols.borrow_mut();
-        cols.clear();
-        // Pass 1 — count per column.
-        let mut counts = vec![0u32; m];
-        for row in 0..m {
-            for &col in self.u_rows.row_idx(row) {
-                counts[col as usize] += 1;
-            }
-        }
-        // Lay out the descriptors + reserve the arena.
-        let total: usize = counts.iter().map(|&c| c as usize).sum();
-        cols.idx.resize(total, 0);
-        cols.val.resize(total, 0.0);
-        let mut running = 0u32;
-        for &cnt in counts.iter().take(m) {
-            cols.off.push(running);
-            cols.len.push(0);
-            cols.cap.push(cnt);
-            running += cnt;
-        }
-        // Pass 2 — scatter each row's entries into their columns, preserving ascending-row order
-        // within a column (rows are walked ascending, so each column's entries land row-ascending —
-        // the back-solve processes them in this order).
-        for row in 0..m {
-            let (ix, vx) = self.u_rows.row(row);
-            for (&col, &val) in ix.iter().zip(vx) {
-                let c = col as usize;
-                let pos = cols.off[c] as usize + cols.len[c] as usize;
-                cols.idx[pos] = row as u32;
-                cols.val[pos] = val;
-                cols.len[c] += 1;
-            }
-        }
-        drop(cols);
-        self.u_cols_valid.set(true);
-    }
-
     /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
     /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
@@ -402,11 +357,9 @@ impl SparseLu {
             adj.clear_col(s);
             adj.rotate_cols(s, t);
         }
-        // #663: the column VALUE store likewise goes stale with the U rewrite — invalidate it (the
-        // dense FTRAN U-back-solve rebuilds on demand, transpose of the rewritten `u_rows`). Lazy,
-        // not patched: the bounded over-the-bump patch is deferred (the same +14pp concern that
-        // killed the `u_col_adj` incremental patch above) until the rebuild cost is measured.
-        self.u_cols_valid.set(false);
+        // #1155: the colscatter U back-solve now consumes the SAME maintained store (the value
+        // lane rides the five classes above, #1154) — the retired lazy `u_cols` transpose paid an
+        // O(nnz U) rebuild here on every (update, dense-solve) window.
         // Rows `k < s` keep their position: drop their old `(·, s)` entry (replaced by the spike),
         // π-shift their in-range columns, and inject the spike's above-diagonal entry (now at `t`).
         // In place on the flat slot: one compaction+relabel pass (entry order preserved — exactly

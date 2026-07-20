@@ -1634,8 +1634,6 @@ impl SparseLu {
         self.diag.clear();
         self.u_col_adj.borrow_mut().clear();
         self.u_col_adj_valid.set(false);
-        self.u_cols.borrow_mut().clear();
-        self.u_cols_valid.set(false); // #663: rebuilt on demand by the first colscatter U-solve
         self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;

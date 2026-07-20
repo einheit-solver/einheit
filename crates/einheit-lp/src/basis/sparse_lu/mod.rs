@@ -29,7 +29,7 @@ mod flat_csc;
 use factorize::InvertKernel;
 
 /// Forrest–Tomlin update + factor-structure rebuilds (`ft_update`, `build_transpose_adj`,
-/// `rebuild_u_col_adj`/`rebuild_u_cols`, the #626 off-diagonal invariant), carved out of `SparseLu`
+/// `rebuild_u_col_adj`, the #626 off-diagonal invariant), carved out of `SparseLu`
 /// (issue #563). The `FtEtaFile` type stays here (shared with the solves). Byte-identical move.
 mod ft_update;
 
@@ -578,25 +578,15 @@ pub struct SparseLu {
     /// pure loss (measured +10–17% wall on the rare-consumption cells when patched
     /// unconditionally), so the commit patches only a hot structure and invalidates otherwise.
     u_col_adj_hot: std::cell::Cell<bool>,
-    /// **#663 column-scatter U-back-solve.** The column-wise VALUE store of U's off-diagonals — the
-    /// transpose of `u_rows`. `u_cols[k]` holds `(row, U[row, k])` for the rows `row < k` that
-    /// reference column-step `k` (exactly the `u_col_adj[k]` set, but with values). The shipped FTRAN
-    /// U-back-solve is a row dot-product over `u_rows`; the opt-in column-scatter form
-    /// (`u_back_colscatter`) processes columns descending and scatters each solved `x_k` to the rows
-    /// `row < k` via this store — HiGHS's `ftranU` shape, which pipelines (independent stores) instead
-    /// of fighting the dot-product's serial reduction chain (#657 spike: 2.2–3.9× the dot-product).
-    /// Kept current **lazily** like `u_col_adj` (transpose of the authoritative `u_rows`, so rebuilding
-    /// is always correct): `u_cols_valid` tracks freshness; `ft_update` invalidates it, the dense
-    /// FTRAN U-solve rebuilds on demand. Only built/read when the opt-in is on. Behind a `RefCell` so
-    /// the `&self` solve can rebuild.
-    u_cols: std::cell::RefCell<FlatRows>,
-    /// Whether `u_cols` matches the current (possibly FT-rewritten) `U` (#663).
-    u_cols_valid: std::cell::Cell<bool>,
-    /// **#663** opt-in: run the dense FTRAN U-back-solve as a column-scatter over `u_cols` instead of
-    /// the shipped row dot-product over `u_rows`. Default `false` (the shipped path is byte-for-byte
-    /// unchanged). NOT bit-identical when on (the column-major accumulation reassociates the sum →
-    /// ≤1ulp/step, can flip a ratio-test tie — math-gated, oracle-gated, broad-9 ABBA). Set from
-    /// `Options::u_back_colscatter` at construction.
+    /// **#663** opt-in: run the dense FTRAN U-back-solve as a column-scatter instead of the
+    /// shipped row dot-product over `u_rows` — HiGHS's `ftranU` shape, which pipelines
+    /// (independent stores) instead of fighting the dot-product's serial reduction chain (#657
+    /// spike: 2.2–3.9× the dot-product). Since #1155 (dual-store phase 2) the column source is
+    /// the **maintained** [`FlatAdj`] value lane (`u_col_adj`, #1154) — exact across FT updates
+    /// via the five-class commit patch, no per-(update, solve) rebuild. Default `false` (the
+    /// shipped path is byte-for-byte unchanged). NOT bit-identical when on (the column-major
+    /// accumulation reassociates the sum → ≤1ulp/step, can flip a ratio-test tie — math-gated,
+    /// oracle-gated). Set from `Options::u_back_colscatter` at construction.
     u_back_colscatter: bool,
     /// `l_col_adj[s]` = the steps `k` with `s ∈ l_cols[k]` — L's column view (Lᵀ super-diagonal), the
     /// BTRAN Lᵀ-back-solve reachability graph (`s → k`).
@@ -707,6 +697,10 @@ pub struct SparseLu {
     /// The class-routing gate's non-vacuity observable: `> 0` only when the col router actually
     /// took the reachability path.
     sparse_col_ftran_hits: std::cell::Cell<u64>,
+    /// Dense-FTRAN U back-solves that took the #663/#1155 column-scatter arm (over the maintained
+    /// dual store). The colscatter gate's non-vacuity observable: `> 0` only when the opt-in
+    /// actually routed.
+    colscatter_ftran_hits: std::cell::Cell<u64>,
     /// Dense-routed col-class solve counter (#1144) — drives the [`K_COL_OBS_STRIDE`] subsampled
     /// estimator observation in [`Basis::observe_col_result`].
     ///
@@ -788,11 +782,11 @@ pub struct SparseLu {
     l_leg_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     u_leg_nanos: std::cell::Cell<u64>,
-    /// **#663 (feature `ftran-profile`).** Nanoseconds spent in the lazy `rebuild_u_cols` transpose
-    /// (the column-store rebuild the colscatter U-solve triggers after each `ft_update` invalidates
-    /// `u_cols`). Split out of `u_leg_nanos` so the scatter-loop time (the win) is measured separately
-    /// from the rebuild cost (the maintenance tax) — the make-or-break for lazy-rebuild vs a bounded
-    /// FT-bump patch. Plus a call counter to size rebuild frequency vs solves.
+    /// **#663 / #1155 (feature `ftran-profile`).** Nanoseconds the colscatter U-solve spends in an
+    /// on-demand `rebuild_u_col_adj` (a cold start / a patch-declined window — since #1155 the
+    /// store is commit-patch maintained, so this is the exception, not once per (update, solve)
+    /// window). Split out of `u_leg_nanos` so the scatter-loop time (the win) is measured
+    /// separately from the maintenance tax. Plus a call counter to size rebuild frequency.
     #[cfg(feature = "ftran-profile")]
     uleg_rebuild_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
@@ -1233,8 +1227,7 @@ impl FlatAdj {
     }
 
     /// Column `s`'s values, aligned with [`row`](Self::row) (`row_vals(s)[i] = U[row(s)[i]][s]`).
-    /// Debug-only until the phase-2 consumer (#1155) lands — the differential gate reads it.
-    #[cfg(debug_assertions)]
+    /// Consumed by the #663/#1155 colscatter U back-solve and the debug differential gate.
     #[inline]
     fn row_vals(&self, s: usize) -> &[f64] {
         let off = self.off[s] as usize;
@@ -1446,8 +1439,6 @@ impl SparseLu {
             u_col_adj_cur: std::cell::RefCell::new(Vec::new()),
             u_col_adj_hot: std::cell::Cell::new(false),
             u_col_adj_valid: std::cell::Cell::new(false),
-            u_cols: std::cell::RefCell::new(FlatRows::new()),
-            u_cols_valid: std::cell::Cell::new(false),
             u_back_colscatter: false,
             l_col_adj: Vec::new(),
             factorized: false,
@@ -1477,6 +1468,7 @@ impl SparseLu {
             sparse_ftran_hits: std::cell::Cell::new(0),
             sparse_btran_hits: std::cell::Cell::new(0),
             sparse_col_ftran_hits: std::cell::Cell::new(0),
+            colscatter_ftran_hits: std::cell::Cell::new(0),
             col_obs_tick: std::cell::Cell::new(0),
             #[cfg(feature = "solve-fma-count")]
             fma_count: std::cell::Cell::new(0),
@@ -1566,6 +1558,13 @@ impl SparseLu {
     #[must_use]
     pub fn sparse_ftran_count(&self) -> u64 {
         self.sparse_ftran_hits.get()
+    }
+
+    /// Cumulative count of dense FTRAN U back-solves that took the #663/#1155 column-scatter arm
+    /// — the colscatter gate's non-vacuity observable (`> 0` only when the opt-in routed).
+    #[must_use]
+    pub fn colscatter_ftran_count(&self) -> u64 {
+        self.colscatter_ftran_hits.get()
     }
 
     /// Cumulative count of `ftran_sparse_col` calls that took the sparse reachability path — the
