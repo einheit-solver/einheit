@@ -257,6 +257,14 @@ pub struct DseConfig {
     /// Lowering truncates the correction (accepts a still-rotted row → measured iteration blow-ups).
     /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
     pub max_rechoose_per_m: Option<u32>,
+    /// **#1122 sustain size-gate override.** Override `DSE_SUSTAIN_MIN_ROWS` (`600`): the row
+    /// count below which [`sustain`](Self::sustain) stays inactive and the unreshaped #22/#396
+    /// schedule runs. The bar was calibrated before the #922 batched recompute made recomputes
+    /// cheaper, and it excludes csched007 (m≈347 presolved) whose recompute storm is 80% of its
+    /// BTRANs — while the #1115 eta sweep showed csched007 gains double-digit iterations from more
+    /// frequent weight refreshes, so the sub-bar economics are live again. **Default `None`** (use
+    /// the const → byte-identical carry). Opt-in, not bit-identical when set below an instance's m.
+    pub sustain_min_rows: Option<usize>,
 }
 
 impl Default for DseConfig {
@@ -270,6 +278,7 @@ impl Default for DseConfig {
             accept_ratio: None,
             divergence_max: None,
             max_rechoose_per_m: None,
+            sustain_min_rows: None,
         }
     }
 }
@@ -604,6 +613,7 @@ mod tests {
                             accept_ratio,
                             divergence_max,
                             max_rechoose_per_m,
+                            sustain_min_rows,
                         },
                     ratio:
                         DualRatioConfig {
@@ -645,6 +655,7 @@ mod tests {
         assert_eq!(accept_ratio, None);
         assert_eq!(divergence_max, None);
         assert_eq!(max_rechoose_per_m, None);
+        assert_eq!(sustain_min_rows, None);
         // Dual ratio test — BFRT armed (#582), largeAlpha band off.
         assert!(bound_flip); // #140/#582 BFRT armed
         assert_eq!(pivot_growth, None);

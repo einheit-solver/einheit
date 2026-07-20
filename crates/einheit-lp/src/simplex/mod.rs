@@ -1002,7 +1002,12 @@ impl<
             },
             // The dual backend's strategies + the state they maintain (#819 Phase 4), likewise.
             dual: DualSimplex {
-                dse_sustain_active: opts.dual.dse.sustain && m >= DSE_SUSTAIN_MIN_ROWS,
+                dse_sustain_active: opts.dual.dse.sustain
+                    && m >= opts
+                        .dual
+                        .dse
+                        .sustain_min_rows
+                        .unwrap_or(DSE_SUSTAIN_MIN_ROWS),
                 pricer: dual_pricer,
                 ratio: dual_ratio,
                 phase1: dual_phase1,

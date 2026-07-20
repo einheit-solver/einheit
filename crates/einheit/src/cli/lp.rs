@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -136,6 +136,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--dse-accept-ratio",
     "--dse-divergence-max",
     "--dse-max-rechoose-per-m",
+    "--dse-sustain-min-rows",
     "--dual-positive-edge-psi",
     "--dse-batch-tile",
     "--presolve",
@@ -182,6 +183,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dual_dse_accept_ratio: Option<f64> = defaults.dual.dse.accept_ratio;
     let mut dual_dse_divergence_max: Option<f64> = defaults.dual.dse.divergence_max;
     let mut dual_dse_max_rechoose_per_m: Option<u32> = defaults.dual.dse.max_rechoose_per_m;
+    // #1122: override the sustain size-gate DSE_SUSTAIN_MIN_ROWS (600). None = compiled const.
+    let mut dual_dse_sustain_min_rows: Option<usize> = defaults.dual.dse.sustain_min_rows;
     let mut dual_positive_edge = defaults.dual.positive_edge.enabled; // #513 positive-edge degeneracy filter (default-off)
     let mut dual_positive_edge_psi = defaults.dual.positive_edge.psi; // #513 PE band factor (None ⇒ armed default)
     // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
@@ -423,6 +426,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
+            // #1122: override the sustain size-gate (rows below which sustain stays inactive).
+            "--dse-sustain-min-rows" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --dse-sustain-min-rows needs a value (row-count bar; 0 = always active)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                dual_dse_sustain_min_rows = match value.parse::<usize>() {
+                    Ok(n) => Some(n),
+                    _ => {
+                        eprintln!(
+                            "einheit lp: --dse-sustain-min-rows wants a non-negative integer"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--dual-positive-edge" => {
                 // #513 positive-edge degeneracy filter on the dual leaving-row choice (default-off).
                 // Rebuilds the per-row compatibility partition on a cadence (one FTRAN of the
@@ -658,7 +679,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -695,6 +716,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 accept_ratio: dual_dse_accept_ratio,
                 divergence_max: dual_dse_divergence_max,
                 max_rechoose_per_m: dual_dse_max_rechoose_per_m,
+                sustain_min_rows: dual_dse_sustain_min_rows,
             },
             ratio: simplex::DualRatioConfig {
                 bound_flip: bound_flip_ratio,
