@@ -86,6 +86,12 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// #1144: the dual-form result of the class-routed entering-column FTRAN (its dense `values`
     /// is the column image the callers consume). Reused across pivots.
     pub(super) col_out_buf: SparseVec,
+    /// #1025: the dense-route seed buffer, **support-clean by invariant** (zeroed over `cols[q]`
+    /// after each use — O(nnz), never O(m)).
+    pub(super) col_seed_buf: Vec<f64>,
+    /// #1025: the entering-column buffer pool (one slot — the pivot loop holds at most one column
+    /// at a time). Filled by [`recycle_col`](SimplexCore::recycle_col); never zeroed.
+    pub(super) col_pool: Vec<f64>,
     /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
     /// [`alpha_touched`](Self::alpha_touched) so the projection never allocates or sweeps `ntot`.
     pub(super) alpha_buf: Vec<f64>,
@@ -387,18 +393,50 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 &self.col_rhs_buf,
                 &mut self.col_out_buf,
             );
-            return self.col_out_buf.values.clone();
+            // #1025: fill a pooled column instead of cloning — the dual-form `values` IS the
+            // dense image; same bytes, no allocation.
+            let mut col = self.take_col_buf();
+            col.copy_from_slice(&self.col_out_buf.values);
+            return col;
         }
-        let mut a = vec![0.0; self.m];
+        // Dense route, pooled (#1025): the seed buffer is support-clean by invariant (zeroed over
+        // `cols[q]` after use, O(nnz)); the result buffer needs no zeroing — `Basis::ftran` fully
+        // overwrites its output (pure out-parameter; `lu_ftran`'s seed loop writes every position).
+        let mut a = std::mem::take(&mut self.col_seed_buf);
+        a.resize(self.m, 0.0);
+        debug_assert!(
+            a.iter().all(|&v| v == 0.0),
+            "#1025: the pooled seed buffer must come back support-clean"
+        );
         for &(row, val) in &self.cols[q] {
             a[row] = val;
         }
-        let mut out = vec![0.0; self.m];
+        let mut out = self.take_col_buf();
         self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
         if self.opts.ftran_col_routing {
             self.basis_fact.observe_col_result(&out);
         }
+        for &(row, _) in &self.cols[q] {
+            a[row] = 0.0; // leave the seed support-clean for the next pivot
+        }
+        self.col_seed_buf = a;
         out
+    }
+
+    /// #1025: take a pooled `m`-length column buffer. Fresh-allocated only when the pool is
+    /// empty — a caller that misses [`recycle_col`](Self::recycle_col) self-heals at one
+    /// allocation. Never zeroed on take: every consumer fully overwrites it.
+    fn take_col_buf(&mut self) -> Vec<f64> {
+        let mut col = std::mem::take(&mut self.col_pool);
+        col.resize(self.m, 0.0);
+        col
+    }
+
+    /// #1025: hand an entering-column buffer back to the pool at the end of its iteration (the
+    /// dual spine and both primal loops recycle; a skipped hand-back merely costs one fresh
+    /// allocation on the next pivot).
+    pub(super) fn recycle_col(&mut self, col: Vec<f64>) {
+        self.col_pool = col;
     }
 
     /// The FTRAN residual `‖B·col − a_q‖∞` for the entering column `q` and its FTRAN image `col`.

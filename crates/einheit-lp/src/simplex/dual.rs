@@ -1074,6 +1074,7 @@ impl<
                     .iter_mut()
                     .for_each(|t| *t = false);
             }
+            self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
         }
     }

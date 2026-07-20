@@ -626,6 +626,7 @@ impl<
             // `IterationLimit` before any further LU access on the broken factorization.
             return col;
         }
+        self.core.recycle_col(col); // #1025: the re-solve below reuses the buffer
         self.core.recompute_basic_values();
         self.core.ftran_col(q)
     }

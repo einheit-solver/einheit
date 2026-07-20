@@ -83,6 +83,7 @@ impl<
                     None => continue, // refactorized → retry on fresh data
                 }
             }
+            self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
         }
     }
@@ -287,6 +288,7 @@ impl<
                     self.primal.ratio.on_step();
                 }
             }
+            self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
         }
     }

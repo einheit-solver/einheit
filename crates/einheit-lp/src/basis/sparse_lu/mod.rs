@@ -626,6 +626,20 @@ pub struct SparseLu {
     /// not `O(span²)` — the difference between FT being a win or a regression on large-bump instances
     /// like greenbea (ft-update-design). Reused across updates; always returned to all-zero.
     ft_acc: Vec<f64>,
+    /// **#1025** the FT update's remaining per-pivot buffers, pooled on the `ft_acc` pattern
+    /// (taken at entry, handed back at every exit — the hot cadence allocates nothing):
+    /// the dense spike (cleared to zeros on take — the same memset the fresh alloc paid; the
+    /// saving is malloc/free plus the swapped-out buffer's drop), the U-frame gather (fully
+    /// overwritten, no zeroing), the bump-row support / shifted-diagonal / eta-multiplier /
+    /// bump-row builders (`clear()`ed on take), and the `[s, t]` window snapshots.
+    ft_spike: Vec<f64>,
+    ft_gather: Vec<f64>,
+    ft_acc_support: Vec<usize>,
+    ft_shifted_meta: Vec<(usize, f64)>,
+    ft_mults: Vec<(usize, f64)>,
+    ft_bump_row: Vec<(usize, f64)>,
+    ft_old_piv_col: Vec<usize>,
+    ft_old_u_perm: Vec<usize>,
     /// Eta-file budget: refactorize once the file reaches this many updates. Bounding the eta chain
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
@@ -1416,6 +1430,14 @@ impl SparseLu {
             u_perm: (0..m).collect(),
             u_perm_inv: (0..m).collect(),
             ft_acc: vec![0.0; m],
+            ft_spike: Vec::new(),
+            ft_gather: Vec::new(),
+            ft_acc_support: Vec::new(),
+            ft_shifted_meta: Vec::new(),
+            ft_mults: Vec::new(),
+            ft_bump_row: Vec::new(),
+            ft_old_piv_col: Vec::new(),
+            ft_old_u_perm: Vec::new(),
             eta_budget: k.max(1),
             refactor_clock_alpha: Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
             base_fill: 0,

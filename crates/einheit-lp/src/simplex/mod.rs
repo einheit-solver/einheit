@@ -964,6 +964,8 @@ impl<
                 rho_buf: SparseVec::zeros(m),
                 col_rhs_buf: SparseVec::zeros(m),
                 col_out_buf: SparseVec::zeros(m),
+                col_seed_buf: Vec::new(),
+                col_pool: Vec::new(),
                 alpha_buf: vec![0.0; ntot],
                 row_view,
                 scatter_buf: Vec::new(),

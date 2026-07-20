@@ -166,7 +166,9 @@ impl SparseLu {
         // #575: time just the malloc of the per-pivot spike (the alloc a hoisted buffer would remove).
         #[cfg(feature = "ftran-profile")]
         let a_t0 = std::time::Instant::now();
-        let mut spike = vec![0.0; m];
+        let mut spike = std::mem::take(&mut self.ft_spike);
+        spike.clear();
+        spike.resize(m, 0.0);
         #[cfg(feature = "ftran-profile")]
         self.ft_alloc_nanos
             .set(self.ft_alloc_nanos.get() + a_t0.elapsed().as_nanos() as u64);
@@ -190,11 +192,14 @@ impl SparseLu {
             // here we attribute the whole thing to alloc as an upper bound (it is tiny either way).
             #[cfg(feature = "ftran-profile")]
             let g_t0 = std::time::Instant::now();
-            let gathered: Vec<f64> = self.u_perm.iter().map(|&p| spike[p]).collect();
+            let mut gathered = std::mem::take(&mut self.ft_gather);
+            gathered.clear();
+            gathered.extend(self.u_perm.iter().map(|&p| spike[p]));
             #[cfg(feature = "ftran-profile")]
             self.ft_alloc_nanos
                 .set(self.ft_alloc_nanos.get() + g_t0.elapsed().as_nanos() as u64);
-            spike = gathered;
+            std::mem::swap(&mut spike, &mut gathered);
+            self.ft_gather = gathered; // the swapped-out buffer, retained (no drop)
         }
         // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
         //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
@@ -224,6 +229,7 @@ impl SparseLu {
             }
         }
         if !any {
+            self.ft_spike = spike; // hand the pooled buffer back on the bail path (#1025)
             return false; // spike empty over `[s, m)` → structurally singular column; refactorize
         }
 
@@ -255,7 +261,8 @@ impl SparseLu {
         // off-diagonals (π-relabeled) plus the spike's own entry `spike[s]` at column `t`. Track the
         // touched support so the accumulator is `O(nnz)` to read and clear, never `O(m)`.
         let mut acc = std::mem::take(&mut self.ft_acc);
-        let mut acc_support: Vec<usize> = Vec::new();
+        let mut acc_support = std::mem::take(&mut self.ft_acc_support);
+        acc_support.clear();
         let seed = |acc: &mut [f64], support: &mut Vec<usize>, col: usize, v: f64| {
             if v != 0.0 {
                 if acc[col] == 0.0 {
@@ -278,8 +285,11 @@ impl SparseLu {
         // multiplier. Fill lands in `acc` and is tracked in `acc_support`. Each shifted row is its
         // π-relabeled stored entries followed by the spike's sub-diagonal entry (`spike[k]` at new
         // column `t`) — the same entry order the copying version materialized.
-        let mut shifted_meta: Vec<(usize, f64)> = Vec::with_capacity(t - s);
-        let mut mults: Vec<(usize, f64)> = Vec::new();
+        let mut shifted_meta = std::mem::take(&mut self.ft_shifted_meta);
+        shifted_meta.clear();
+        shifted_meta.reserve(t - s);
+        let mut mults = std::mem::take(&mut self.ft_mults);
+        mults.clear();
         for (k, &sv) in spike.iter().enumerate().take(t + 1).skip(s + 1) {
             let dest = new_step(k); // = k - 1
             let (ix, vx) = self.u_rows.row(k);
@@ -315,6 +325,11 @@ impl SparseLu {
                 acc[c] = 0.0; // restore scratch to all-zero before bailing
             }
             self.ft_acc = acc;
+            // Hand the pooled buffers back on the bail path (#1025).
+            self.ft_spike = spike;
+            self.ft_acc_support = acc_support;
+            self.ft_shifted_meta = shifted_meta;
+            self.ft_mults = mults;
             return false; // the retriangularized pivot collapsed — refactorize instead
         }
 
@@ -430,7 +445,9 @@ impl SparseLu {
             self.diag[dest] = diag_k;
         }
         // Relabel `piv_col` / `u_perm` over `[s, t]` by π and refresh `col_step`.
-        let old_piv_col: Vec<usize> = (s..=t).map(|k| self.piv_col[k]).collect();
+        let mut old_piv_col = std::mem::take(&mut self.ft_old_piv_col);
+        old_piv_col.clear();
+        old_piv_col.extend((s..=t).map(|k| self.piv_col[k]));
         for (a, &col) in old_piv_col.iter().enumerate() {
             self.piv_col[new_step(s + a)] = col;
         }
@@ -442,7 +459,9 @@ impl SparseLu {
         // `piv_row` / `row_step` / `l_cols` are the **base / L order** and stay fixed (permuting `L`
         // would break its triangularity). The U-side permutation is reconciled at solve time by
         // `u_perm`, the U-position → L-step gather: compose π into it.
-        let old_u_perm: Vec<usize> = (s..=t).map(|k| self.u_perm[k]).collect();
+        let mut old_u_perm = std::mem::take(&mut self.ft_old_u_perm);
+        old_u_perm.clear();
+        old_u_perm.extend((s..=t).map(|k| self.u_perm[k]));
         for (a, &base) in old_u_perm.iter().enumerate() {
             self.u_perm[new_step(s + a)] = base;
         }
@@ -458,7 +477,9 @@ impl SparseLu {
         // here is bit-identical. (`acc[t]` is still cleared below so the scratch returns all-zero.)
         self.diag[t] = acc[t];
         acc_support.sort_unstable();
-        let mut bump_row: Vec<(usize, f64)> = Vec::with_capacity(acc_support.len());
+        let mut bump_row = std::mem::take(&mut self.ft_bump_row);
+        bump_row.clear();
+        bump_row.reserve(acc_support.len());
         for &c in &acc_support {
             let v = acc[c];
             acc[c] = 0.0;
@@ -486,6 +507,14 @@ impl SparseLu {
         }
         // Append the new row eta (target = the bump pivot step `t`).
         self.ft_etas.push(t, &mults);
+        // Hand every pooled per-pivot buffer back (#1025) — the hot cadence allocates nothing.
+        self.ft_spike = spike;
+        self.ft_acc_support = acc_support;
+        self.ft_shifted_meta = shifted_meta;
+        self.ft_mults = mults;
+        self.ft_bump_row = bump_row;
+        self.ft_old_piv_col = old_piv_col;
+        self.ft_old_u_perm = old_u_perm;
 
         // `u_col_adj` stayed valid through the commit via the five-class patch (or stayed stale
         // if it already was); `l_col_adj` stays valid throughout (`L` is untouched by FT updates).
