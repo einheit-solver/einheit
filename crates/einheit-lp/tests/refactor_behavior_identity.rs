@@ -101,7 +101,12 @@ struct Golden {
 
 /// The golden table — carry-config fingerprints, captured by [`capture_fingerprints`] at the
 /// deliberate lever promotions that changed the carry's behavior. **Re-captured wholesale at the
-/// #1131 synthetic-clock default flip** (ADR 0017): the compiled default arms the eta-nnz-vs-fill
+/// #1137 presolve drain-cursor default flip** (ADR 0018): the multi-substitution drain resumes at
+/// the substituted row instead of rescanning from 0 — order-dependent fill-cap admissibility moves
+/// ganges (it settles 7 rows further reduced); the other 10 instances are byte-identical to the
+/// prior capture. Same-optimum certified by `presolve_drain_gate` (incl. the ganges divergence
+/// non-vacuity arm); `--presolve-drain rescan` keeps the pre-#1137 carry reachable. (Prior:
+/// ADR 0017 synthetic-clock flip: the compiled default arms the eta-nnz-vs-fill
 /// refactorize clock at α=2 (ship-gate won, Sprint-ON B/A 0.9362), which re-times the rebuild
 /// cadence — trajectories move where the clock fires (afiro is bit-identical; adlittle's tail
 /// wiggles ULPs at the same optimum). Same-optimum certified by `refactor_clock_gate`
@@ -205,25 +210,25 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "ganges.mps",
         status: Status::Optimal,
-        obj_bits: 13905639124509884005,
-        iters: 912,
+        obj_bits: 13905639124509884004,
+        iters: 916,
         refactorizes: 7,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 5,
         xb_resyncs: 200,
         singular_repairs: 0,
-        lu_fill_peak: 3693,
-        lu_fill_sum: 13339,
+        lu_fill_peak: 3688,
+        lu_fill_sum: 13492,
         dse_rechooses: 0,
         dse_recomputes: 0,
-        positive_edge_overrides: 54,
+        positive_edge_overrides: 55,
         dual_cycle_breaks: 0,
-        bound_flips: 105,
-        bound_flip_steps: 91,
-        x_hash: 12611193133547853093,
-        bv_hash: 5919718672286010500,
+        bound_flips: 96,
+        bound_flip_steps: 92,
+        x_hash: 9917027468369724624,
+        bv_hash: 13126904836390761946,
         x_len: 1681,
-        bv_len: 728,
+        bv_len: 721,
     },
     Golden {
         name: "czprob.mps",

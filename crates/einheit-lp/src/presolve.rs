@@ -356,6 +356,17 @@ pub struct DefaultPresolve {
     /// configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on. See
     /// [[greenbea-presolve-951-vs-1851-mining]] / `2026-07-05-per-instance-gate-discriminator` (#30).
     aggregator_row_gate: Option<f64>,
+    /// **#1137 drain cursor** (`true` — **the compiled default** since ADR 0018; ship-gate won at
+    /// Sprint-ON B/A 0.8987, greenbea −28% iteration-identical): resume the multi-substitution
+    /// drain at the last substituted row instead of rescanning from row 0 per acceptance — the
+    /// rescan was an accidental quadratic (26.6% of greenbea's post-ADR-0016/0017 wall); a row
+    /// behind the cursor made newly eligible by cancellation is caught by the next outer fixpoint
+    /// pass, so the reduction power converges to the same fixpoint family while the substitution
+    /// ORDER can differ (same-optimum-gated; 11/12 golden instances byte-identical, ganges
+    /// settles 7 rows FURTHER reduced). `false` (via [`drain_cursor`](Self::drain_cursor) /
+    /// `--presolve-drain rescan`) is the pre-#1137 carry, the A arm of history. No effect in
+    /// single-substitution mode.
+    drain_cursor: bool,
     /// **#1121 implied-bound width bar.** `Some(bar)` suppresses **materializing** an implied
     /// bound (bound-propagation phase only) that would turn a previously **infinite** column side
     /// finite while leaving a box wider than `bar`. Such a bound is redundant for the solver — it
@@ -429,6 +440,7 @@ impl DefaultPresolve {
             aggregator: true,
             fill: FillRules::strict(),
             multi_substitution: false,
+            drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
         }
@@ -450,6 +462,7 @@ impl DefaultPresolve {
                 doubleton_uncapped: false,
             },
             multi_substitution: false,
+            drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
         }
@@ -461,6 +474,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn multi_substitution(mut self, on: bool) -> Self {
         self.multi_substitution = on;
+        self
+    }
+
+    /// **#1137**: select the resume-cursor drain (see the field docs). Builder-style so it
+    /// composes with any constructor; `false` is the pre-#1137 rescan carry.
+    #[must_use]
+    pub fn drain_cursor(mut self, on: bool) -> Self {
+        self.drain_cursor = on;
         self
     }
 
@@ -518,6 +539,7 @@ impl Presolver for DefaultPresolve {
                 self.aggregator,
                 self.fill,
                 self.multi_substitution,
+                self.drain_cursor,
                 self.implied_width_bar,
             );
         };
@@ -540,6 +562,7 @@ impl Presolver for DefaultPresolve {
             true,
             self.fill,
             self.multi_substitution,
+            self.drain_cursor,
             self.implied_width_bar,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
@@ -568,6 +591,7 @@ impl Presolver for DefaultPresolve {
                 ..FillRules::strict()
             },
             false,
+            self.drain_cursor,
             self.implied_width_bar,
         )
     }
@@ -688,6 +712,7 @@ fn run_default(
     aggregator: bool,
     fill: FillRules,
     multi_substitution: bool,
+    drain_cursor: bool,
     implied_width_bar: Option<f64>,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
@@ -729,6 +754,9 @@ fn run_default(
     w.refresh_singletons();
 
     let mut steps: Vec<Reduction> = Vec::new();
+    // #1137: reused live-entry scratch for the substitution scan — the per-candidate collect ran
+    // for every live equality row on every drain call and was a top allocator source.
+    let mut subst_entries: Vec<(usize, f64)> = Vec::new();
 
     loop {
         #[cfg(feature = "presolve-profile")]
@@ -794,15 +822,26 @@ fn run_default(
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
         // #31 multi-substitution: greedily drain every currently-eligible substitution in this
-        // pass (each repeat call re-scans from row 0 at the updated working state — exactly the
-        // measured #29 prototype). Single mode (the carry) takes at most one, byte-identically.
+        // pass. #1137: the drain RESUMES from the last substituted row instead of re-scanning
+        // from row 0 per acceptance (the #29-prototype rescan was an accidental quadratic —
+        // 26.6% of greenbea's post-flip wall). A row behind the cursor made newly eligible by
+        // cancellation is picked up by the next outer fixpoint pass (`changed` guarantees one),
+        // so the drained set converges to the same fixpoint family; the substitution ORDER can
+        // differ, hence the same-optimum gate. Single mode takes at most one from row 0,
+        // byte-identically.
+        let mut cursor = 0usize;
         loop {
-            match reduce_one_substitution(&mut w, m, aggregator, fill) {
+            match reduce_one_substitution(&mut w, m, aggregator, fill, cursor, &mut subst_entries) {
                 Err(()) => return infeasible(n),
-                Ok(Some(step)) => {
+                Ok(Some((step, at))) => {
                     steps.push(step);
                     changed = true;
                     if multi_substitution {
+                        // #1137 seam: cursor mode resumes AT the substituted row (now dead, an
+                        // O(1) skip) — every later row is scanned against the updated state
+                        // exactly as the rescan did; rescan mode (the pre-#1137 carry) restarts
+                        // at row 0 per acceptance.
+                        cursor = if drain_cursor { at } else { 0 };
                         continue;
                     }
                 }
@@ -992,11 +1031,12 @@ fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundCha
     any
 }
 
-/// Find the first live equality row admitting a fill-bounded substitution and
-/// eliminate one variable through it. Generalises the doubleton (2-nonzero) case
+/// Find the first live equality row at or after `start` admitting a fill-bounded substitution
+/// and eliminate one variable through it. Generalises the doubleton (2-nonzero) case
 /// to the **aggregator / free-column** case (longer equality rows). Returns:
-/// - `Ok(Some(step))` — substituted one variable; log entry returned.
-/// - `Ok(None)` — no qualifying row; no-op.
+/// - `Ok(Some((step, row)))` — substituted one variable; log entry + the row it used (the
+///   caller's resume cursor, #1137).
+/// - `Ok(None)` — no qualifying row at or after `start`; no-op.
 /// - `Err(())` — substitution proved infeasibility.
 ///
 /// For an equality `a_p·x_p + Σ_k b_k·x_k = rhs`, eliminating the pivot `x_p`:
@@ -1030,15 +1070,22 @@ fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundCha
 /// regressed `ganges`. We compute the *exact* net new nonzeros the fold would
 /// create and skip the substitution past the cap. Among stability-admissible
 /// pivots we pick the **minimum-fill** one (threshold-Markowitz on the column).
+/// `start` (#1137): scan rows `start..m` only — the multi-substitution drain resumes at the last
+/// substituted row instead of rescanning from 0 (the accidental quadratic); rows behind the
+/// cursor made newly eligible by cancellation are caught by the next outer fixpoint pass. On an
+/// acceptance the substituted row index is returned beside the step so the caller can resume.
+/// `entries_scratch` is the caller-owned live-entry buffer (was a per-candidate allocation).
 fn reduce_one_substitution(
     w: &mut Working,
     m: usize,
     aggregator: bool,
     fill: FillRules,
-) -> Result<Option<Reduction>, ()> {
+    start: usize,
+    entries_scratch: &mut Vec<(usize, f64)>,
+) -> Result<Option<(Reduction, usize)>, ()> {
     // Doubletons always; longer equality rows only when the aggregator is opted in.
     let max_len = if aggregator { usize::MAX } else { 2 };
-    for i in 0..m {
+    for i in start..m {
         if !w.row_alive[i] || w.row_nnz[i] < 2 || w.row_nnz[i] > max_len {
             continue;
         }
@@ -1047,12 +1094,15 @@ fn reduce_one_substitution(
         }
         let rhs = w.row_lower[i];
 
-        // Read live entries from the CSR row index.
-        let entries: Vec<(usize, f64)> = w.row_entries[i]
-            .iter()
-            .filter(|&&(j, _)| w.cols[j].is_some())
-            .copied()
-            .collect();
+        // Read live entries from the CSR row index (into the reused scratch — no allocation).
+        entries_scratch.clear();
+        entries_scratch.extend(
+            w.row_entries[i]
+                .iter()
+                .filter(|&&(j, _)| w.cols[j].is_some())
+                .copied(),
+        );
+        let entries: &[(usize, f64)] = entries_scratch;
         if entries.len() < 2 || entries.len() != w.row_nnz[i] {
             continue; // stale nnz count; will be corrected by the next pass
         }
@@ -1065,7 +1115,7 @@ fn reduce_one_substitution(
         // Pick the pivot column: the stability-admissible candidate whose
         // substitution adds the fewest net nonzeros (and clears the cap).
         let Some((elim_j, elim_a, net_fill)) =
-            choose_substitution_pivot(w, i, &entries, stability_floor, fill)
+            choose_substitution_pivot(w, i, entries, stability_floor, fill)
         else {
             continue; // no admissible pivot for this row — try the next
         };
@@ -1160,11 +1210,14 @@ fn reduce_one_substitution(
 
         w.refresh_singletons();
 
-        return Ok(Some(Reduction::SubstitutedColumn {
-            orig_col: elim_j,
-            intercept,
-            deps,
-        }));
+        return Ok(Some((
+            Reduction::SubstitutedColumn {
+                orig_col: elim_j,
+                intercept,
+                deps,
+            },
+            i,
+        )));
     }
     Ok(None)
 }
