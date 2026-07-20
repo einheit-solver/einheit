@@ -29,35 +29,44 @@ impl SparseLu {
     /// refactorize, and on demand when a chained sparse FTRAN finds the adjacency stale (#164 —
     /// `&self` via the `RefCell`, since the solves are `&self`).
     ///
-    /// **Flat two-pass rebuild (#1145)**: count per column-step → prefix-sum to CSR offsets → fill
-    /// with `k` ascending (the per-column edge order is identical to the previous nested form's
-    /// push order, so the reachability DFS — and the whole sparse solve — is byte-identical). All
-    /// three buffers (`off`, `idx`, the cursor scratch) are retained across rebuilds: zero
-    /// steady-state allocation, where the nested form dropped and re-allocated `m` inner `Vec`s
-    /// per rebuild — measured at 79–95% of the whole sparse path's cost (the #1145 leg probe).
+    /// **Flat two-pass rebuild (#1145)**: count per column-step → offsets → fill with `k`
+    /// ascending (the per-column edge order is identical to the previous nested form's push
+    /// order, so the reachability DFS — and the whole sparse solve — is byte-identical). All
+    /// buffers (descriptors, arena, the cursor scratch) are retained across rebuilds: zero
+    /// steady-state allocation. A fresh build has `cap == len`; the incremental commit patch's
+    /// insertions grow slots by tail relocation as needed.
     pub(super) fn rebuild_u_col_adj(&self) {
         let m = self.m;
         let mut adj = self.u_col_adj.borrow_mut();
-        // Pass 1 — count edges per column-step `s` into `off[s + 1]`.
-        adj.off.clear();
-        adj.off.resize(m + 1, 0);
+        // Pass 1 — count edges per column-step `s` into `len`.
+        adj.len.clear();
+        adj.len.resize(m, 0);
         for k in 0..m {
             // #626: `u_rows[k]` is off-diagonals only → every `s` is a genuine off-diagonal edge `s → k`.
             for &s in self.u_rows.row_idx(k) {
-                adj.off[s as usize + 1] += 1;
+                adj.len[s as usize] += 1;
             }
         }
-        // Prefix-sum to CSR row starts.
+        // Offsets from the counts; a fresh build packs the arena (`cap == len`).
+        adj.off.clear();
+        adj.off.reserve(m);
+        let mut acc = 0u32;
         for s in 0..m {
-            adj.off[s + 1] += adj.off[s];
+            adj.off.push(acc);
+            acc += adj.len[s];
         }
-        // Pass 2 — fill, `k` ascending, via per-column cursors seeded from the row starts.
-        let nnz = adj.off[m] as usize;
+        adj.cap.clear();
+        {
+            // Reborrow through the `RefMut` so the field borrows split.
+            let adj = &mut *adj;
+            adj.cap.extend_from_slice(&adj.len);
+        }
+        // Pass 2 — fill, `k` ascending, via per-column cursors seeded from the slot offsets.
         adj.idx.clear();
-        adj.idx.resize(nnz, 0);
+        adj.idx.resize(acc as usize, 0);
         let mut cur = self.u_col_adj_cur.borrow_mut();
         cur.clear();
-        cur.extend_from_slice(&adj.off[..m]);
+        cur.extend_from_slice(&adj.off);
         for k in 0..m {
             for &s in self.u_rows.row_idx(k) {
                 let c = &mut cur[s as usize];
@@ -68,6 +77,29 @@ impl SparseLu {
         drop(cur);
         drop(adj);
         self.u_col_adj_valid.set(true);
+    }
+
+    /// **#1145 differential self-check (debug builds only)**: the incrementally-patched adjacency
+    /// must equal a from-scratch rebuild — contents AND per-column order (the byte-identity
+    /// invariant). Runs after every patched FT commit in debug builds, so the entire test suite
+    /// doubles as the patch's correctness gate; release builds never execute it. Panics on
+    /// divergence. The rebuild it compares against replaces the patched structure with identical
+    /// contents, so passing leaves the state unchanged in meaning.
+    #[cfg(debug_assertions)]
+    pub(super) fn verify_u_col_adj_matches_rebuild(&self) {
+        let patched: Vec<Vec<u32>> = {
+            let adj = self.u_col_adj.borrow();
+            (0..self.m).map(|s| adj.row(s).to_vec()).collect()
+        };
+        self.rebuild_u_col_adj();
+        let adj = self.u_col_adj.borrow();
+        for (s, want) in patched.iter().enumerate() {
+            assert_eq!(
+                want,
+                adj.row(s),
+                "u_col_adj commit patch diverged from the rebuild at column-step {s}"
+            );
+        }
     }
 
     /// **#663** Rebuild the column-wise VALUE store `u_cols` from the current `u_rows` and mark it
@@ -290,14 +322,52 @@ impl SparseLu {
         //     left it untouched). Rewrite the `U` rows in place, rotate the `[s, t]` descriptors,
         //     relabel `piv_col` / `u_perm`, refresh `col_step`, and π-relabel the prior FT etas. ---
         //
-        // `u_col_adj` goes stale with this rewrite — invalidate it (one bool store) and let a
-        // chained sparse FTRAN rebuild on demand (#164). An incremental over-the-bump patch was
-        // built and MEASURED here first: it cost ~+14pp of greenbea solve self-time on every
-        // update while nothing read the result — the production driver has no chained sparse
-        // FTRAN consumer (the Devex pivot row is a BTRAN, which walks `u_rows` directly). Don't
-        // maintain machinery the workload never exercises; the patch lives in git history for
-        // when a real consumer (DSE's FTRAN) makes it pay.
-        self.u_col_adj_valid.set(false);
+        // #1145 increment 2: patch `u_col_adj` THROUGH the rewrite instead of invalidating it —
+        // five bounded edge classes, O(window + spike + bump-row nnz) per update. (The 2026-06
+        // predecessor was removed as unconsumed dead weight; today the τ-FTRAN consumes the
+        // structure ~1000×/solve on greenbea, and the on-demand rebuild it replaced measured
+        // 79–95% of the whole sparse path's cost — the #1145 leg probe.) Classes 4 and 3 run
+        // here at OLD labels/rows, before any `u_rows` mutation below; classes 2 and 5 ride the
+        // rewrite loops at their append/replace sites. A stale structure stays stale (the
+        // on-demand rebuild covers it); a debug-build differential check at the end of the
+        // commit asserts the patched structure equals a fresh rebuild.
+        let patch_adj = self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
+            // Patch only when clearly cheaper than the on-demand rebuild it replaces: a wide
+            // bump's class-3 sweep approaches full-rebuild work with worse constants (binary
+            // searches + slot memmoves vs two bulk passes). `idx.len()` over-approximates the
+            // live nnz (relocated slots leave garbage until the next rebuild), which only makes
+            // the guard more permissive — the hot gate carries the economics either way.
+            let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
+            window_nnz * 3 <= self.u_col_adj.borrow().idx.len()
+        };
+        // Consume the hot signal: one patch per consumption window — an update stream with no
+        // sparse reads in between falls back to the lazy invalidate below.
+        self.u_col_adj_hot.set(false);
+        if !patch_adj {
+            self.u_col_adj_valid.set(false);
+        }
+        if patch_adj {
+            let mut adj = self.u_col_adj.borrow_mut();
+            // Class 4 — the old pivot row `s` leaves every list it is in (`adj[c] ∋ s ⇔ c ∈
+            // u_rows[s]`, still the pre-rewrite row here — a complete enumeration).
+            for &c in self.u_rows.row_idx(s) {
+                adj.remove(c as usize, s as u32);
+            }
+            // Class 3 — window rows relabel `k → k−1`: every list naming an old row in
+            // `[s+1, t]` rewrites it, found via each row's own (still old-label) column list.
+            // Sortedness holds: every value in `[s+1, t]` decrements together, and no value `s`
+            // remains anywhere (class 4 removed them all).
+            for k in (s + 1)..=t {
+                for &c in self.u_rows.row_idx(k) {
+                    adj.decrement(c as usize, k as u32);
+                }
+            }
+            // Class 1b + 1 — the spike column empties (every row `k < s` drops its col-`s`
+            // entry in the loop below), then the descriptor rotation applies the column-π to
+            // every list at once (old `c` → `c−1`, the emptied `s` → `t`).
+            adj.clear_col(s);
+            adj.rotate_cols(s, t);
+        }
         // #663: the column VALUE store likewise goes stale with the U rewrite — invalidate it (the
         // dense FTRAN U-back-solve rebuilds on demand, transpose of the rewritten `u_rows`). Lazy,
         // not patched: the bounded over-the-bump patch is deferred (the same +14pp concern that
@@ -323,6 +393,11 @@ impl SparseLu {
             self.u_rows.truncate_row(k, w);
             if v != 0.0 {
                 self.u_rows.append_entry(k, t, v);
+                // Class 2 — spike appends: `k` ascending across this loop, into the emptied
+                // (rotated) `adj[t]` — pure ascending appends.
+                if patch_adj {
+                    self.u_col_adj.borrow_mut().insert_sorted(t, k as u32);
+                }
             }
         }
         // Shifted rows (old steps `s+1..=t` → positions `s..t-1`): π-relabel each in place and
@@ -335,6 +410,12 @@ impl SparseLu {
             }
             if sv != 0.0 {
                 self.u_rows.append_entry(k, t, sv);
+                // Class 2 (shifted half): this row's new label is `k − 1` after the descriptor
+                // rotation below; old `k` ascending keeps the appends ascending, and every
+                // shifted label exceeds every `k < s` from the first loop.
+                if patch_adj {
+                    self.u_col_adj.borrow_mut().insert_sorted(t, (k - 1) as u32);
+                }
             }
         }
         for k in (s + 1)..=t {
@@ -386,6 +467,14 @@ impl SparseLu {
             }
         }
         self.u_rows.replace_row(t, &bump_row);
+        // Class 5 — the new bump row's edges: every column of row `t` gains `t` (all columns are
+        // `> t`, i.e. outside the rotated window, so their labels are already final).
+        if patch_adj {
+            let mut adj = self.u_col_adj.borrow_mut();
+            for &(c, _) in &bump_row {
+                adj.insert_sorted(c, t as u32);
+            }
+        }
         self.ft_acc = acc; // return the (now all-zero) scratch
         // Relabel the prior FT etas' step indices by π (only steps in `[s, t]` move; `new_step` is
         // the identity outside the range).
@@ -398,10 +487,16 @@ impl SparseLu {
         // Append the new row eta (target = the bump pivot step `t`).
         self.ft_etas.push(t, &mults);
 
-        // `u_col_adj` was invalidated before the commit; `l_col_adj` stays valid throughout
-        // (`L` is untouched by FT updates).
+        // `u_col_adj` stayed valid through the commit via the five-class patch (or stayed stale
+        // if it already was); `l_col_adj` stays valid throughout (`L` is untouched by FT updates).
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();
+        // #1145 differential gate (debug builds): the patched adjacency must equal a fresh
+        // rebuild, contents and order — every FT-exercising test in the suite checks it.
+        #[cfg(debug_assertions)]
+        if patch_adj {
+            self.verify_u_col_adj_matches_rebuild();
+        }
         true
     }
 

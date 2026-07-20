@@ -572,6 +572,12 @@ pub struct SparseLu {
     /// Scratch cursors for [`FlatAdj`]'s two-pass rebuild (one per column-step) — retained here so
     /// the rebuild allocates nothing at steady state (#1145).
     u_col_adj_cur: std::cell::RefCell<Vec<u32>>,
+    /// **#1145** consumption signal for the incremental commit patch: `true` iff a sparse FTRAN
+    /// read `u_col_adj` since the last FT commit. The patch pays per **update**, the lazy rebuild
+    /// per **consumption** — patching a structure nothing will read before the next update is
+    /// pure loss (measured +10–17% wall on the rare-consumption cells when patched
+    /// unconditionally), so the commit patches only a hot structure and invalidates otherwise.
+    u_col_adj_hot: std::cell::Cell<bool>,
     /// **#663 column-scatter U-back-solve.** The column-wise VALUE store of U's off-diagonals — the
     /// transpose of `u_rows`. `u_cols[k]` holds `(row, U[row, k])` for the rows `row < k` that
     /// reference column-step `k` (exactly the `u_col_adj[k]` set, but with values). The shipped FTRAN
@@ -1176,31 +1182,113 @@ impl Drop for SparseLu {
 /// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
 /// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
 /// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost, #482).
-/// **#1145** the U-column adjacency in flat CSR form, rebuilt in place into retained buffers.
-/// `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, in ascending `k` — the identical per-column
-/// edge order the previous `Vec<Vec<usize>>` form produced, so the reachability DFS (and with it
-/// the whole sparse solve) is byte-identical. The flat form exists because the nested form's
-/// rebuild dropped and re-allocated `m` inner `Vec`s per call, and the rebuild runs once per
-/// (FT-update, sparse-FTRAN) window — measured at 79–95% of the entire sparse path's cost.
+/// **#1145** the U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern,
+/// index-only): `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, ascending `k`. Two maintenance
+/// modes: the full two-pass rebuild (refactorize / stale fallback) and the **incremental commit
+/// patch** — five bounded edge-class updates the FT commit applies so the structure stays valid
+/// across updates and the per-(update, sparse-window) rebuild (79–95% of the whole sparse path's
+/// cost before #1145) never runs on the hot path. Per-column `len`/`cap` descriptors let a
+/// mid-list insert/remove shift within the slot (lists average 3–8 entries, so shifts are
+/// trivially cheap) and grow by tail relocation, exactly like [`FlatRows::append_entry`].
 #[derive(Default)]
 struct FlatAdj {
-    /// CSR row starts, length `m + 1` once built (`row(s)` = `idx[off[s]..off[s+1]]`).
-    off: Vec<u32>,
-    /// Edge targets (the steps `k`), length = U's off-diagonal count.
+    /// Edge targets (the steps `k`), slotted arena (relocated slots leave garbage until `clear`).
     idx: Vec<u32>,
+    /// Per-column slot offset into `idx`, length `m` once built.
+    off: Vec<u32>,
+    /// Per-column live length (`row(s)` = `idx[off[s]..off[s] + len[s]]`).
+    len: Vec<u32>,
+    /// Per-column slot capacity (`cap[s] ≥ len[s]`); a fresh rebuild has `cap == len`.
+    cap: Vec<u32>,
 }
 
 impl FlatAdj {
     /// The steps `k` referencing column-step `s`, ascending.
     #[inline]
     fn row(&self, s: usize) -> &[u32] {
-        &self.idx[self.off[s] as usize..self.off[s + 1] as usize]
+        let off = self.off[s] as usize;
+        &self.idx[off..off + self.len[s] as usize]
     }
 
     /// Drop the structure (a refactorize rebuilds from scratch); retains the buffers' capacity.
     fn clear(&mut self) {
-        self.off.clear();
         self.idx.clear();
+        self.off.clear();
+        self.len.clear();
+        self.cap.clear();
+    }
+
+    /// Sorted-insert `k` into column `s`'s list. In place (shift the tail right) while the slot
+    /// has spare capacity; otherwise relocate the list to the arena tail with one slot of
+    /// headroom. `k` must not already be present.
+    fn insert_sorted(&mut self, s: usize, k: u32) {
+        let off = self.off[s] as usize;
+        let n = self.len[s] as usize;
+        let pos = self.idx[off..off + n].partition_point(|&x| x < k);
+        debug_assert!(
+            pos == n || self.idx[off + pos] != k,
+            "duplicate adjacency edge"
+        );
+        if n < self.cap[s] as usize {
+            self.idx.copy_within(off + pos..off + n, off + pos + 1);
+            self.idx[off + pos] = k;
+        } else {
+            let new_off = self.idx.len();
+            self.idx.extend_from_within(off..off + pos);
+            self.idx.push(k);
+            self.idx.extend_from_within(off + pos..off + n);
+            self.idx.push(0); // headroom slot (dead until a future in-place insert uses it)
+            self.off[s] = new_off as u32;
+            self.cap[s] = (n + 2) as u32;
+        }
+        self.len[s] += 1;
+    }
+
+    /// Remove `k` from column `s`'s list (shift the tail left; capacity retained).
+    fn remove(&mut self, s: usize, k: u32) {
+        let off = self.off[s] as usize;
+        let n = self.len[s] as usize;
+        let pos = self.idx[off..off + n].partition_point(|&x| x < k);
+        debug_assert!(
+            pos < n && self.idx[off + pos] == k,
+            "adjacency edge not present"
+        );
+        self.idx.copy_within(off + pos + 1..off + n, off + pos);
+        self.len[s] -= 1;
+    }
+
+    /// Rewrite the value `k` to `k − 1` in column `s`'s list. Sortedness is the caller's
+    /// argument: at the FT commit every window row in `[s+1, t]` decrements together and no
+    /// value `s` remains (the class-4 removals ran first), so no ordering can break.
+    fn decrement(&mut self, s: usize, k: u32) {
+        let off = self.off[s] as usize;
+        let n = self.len[s] as usize;
+        let pos = self.idx[off..off + n].partition_point(|&x| x < k);
+        debug_assert!(
+            pos < n && self.idx[off + pos] == k,
+            "adjacency edge not present"
+        );
+        self.idx[off + pos] = k - 1;
+    }
+
+    /// Empty column `s`'s list (capacity retained — the rotated-in successor reuses the slot).
+    fn clear_col(&mut self, s: usize) {
+        self.len[s] = 0;
+    }
+
+    /// Rotate the per-column descriptors over `[s, t]` by the FT commit's cyclic π (old column
+    /// `c` → `c − 1` for `c ∈ (s, t]`, old `s` → `t`) — this IS the column-relabel for every
+    /// row's in-range entries at once. Payloads never move; O(t − s) descriptor moves.
+    fn rotate_cols(&mut self, s: usize, t: usize) {
+        let (o, l, c) = (self.off[s], self.len[s], self.cap[s]);
+        for x in s..t {
+            self.off[x] = self.off[x + 1];
+            self.len[x] = self.len[x + 1];
+            self.cap[x] = self.cap[x + 1];
+        }
+        self.off[t] = o;
+        self.len[t] = l;
+        self.cap[t] = c;
     }
 }
 
@@ -1317,6 +1405,7 @@ impl SparseLu {
             diag: Vec::new(),
             u_col_adj: std::cell::RefCell::new(FlatAdj::default()),
             u_col_adj_cur: std::cell::RefCell::new(Vec::new()),
+            u_col_adj_hot: std::cell::Cell::new(false),
             u_col_adj_valid: std::cell::Cell::new(false),
             u_cols: std::cell::RefCell::new(FlatRows::new()),
             u_cols_valid: std::cell::Cell::new(false),

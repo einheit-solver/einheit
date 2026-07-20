@@ -706,6 +706,10 @@ impl SparseLu {
                 sp_t = Self::sp_bump(&self.sp_adj_rebuild_nanos, sp_t);
             }
         }
+        // #1145: mark the adjacency HOT — a consumption since the last update licenses the next
+        // FT commit to patch it through the rewrite instead of invalidating (patching pays per
+        // update, so only a structure something reads is worth maintaining).
+        self.u_col_adj_hot.set(true);
         let u_adj = self.u_col_adj.borrow();
         Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
             for &k in u_adj.row(s) {
