@@ -3,9 +3,11 @@
 //! entering column seeded sparse and routed hyper-sparse/dense on the `col_aq` class's **own**
 //! result-density estimate (HiGHS `col_aq_density` parity — the τ-class estimator is never
 //! shared). The reachability solve reorders the triangular arithmetic, so the lever is a
-//! same-optimum path change (REQ-CORRECT-05) — never byte-identity. Default **off**: the no-flag
-//! carry stays the always-dense solve, pinned bit-identical below (the default-flip drift trap).
-//! The wall verdict lives in the `ftran-class-routing-1144` experiment, never here.
+//! same-optimum path change (REQ-CORRECT-05) — never byte-identity. Default **on** (ADR 0019,
+//! promoted on the post-#1145 re-race): the no-flag carry is the class-routed arm, pinned
+//! bit-identical to explicit-on below; explicit-off is the A-arm of history, pinned dark by the
+//! counter (the default-flip drift trap). The wall verdict lives in the
+//! `ftran-class-routing-1144` experiment, never here.
 
 mod common;
 
@@ -92,14 +94,16 @@ fn routing_fires_and_holds_the_optimum_on_a_banded_lp() {
     assert_same_optimum("band-200", &lp, &off, &on, FeasBand::Absolute);
 }
 
-/// **Default-pinning.** The no-flag default must be the always-dense carry — bit-identical to an
-/// explicit `ftran_col_routing: false` and with the guard counter at exactly zero — so a silent
-/// re-default cannot make a future ABBA's two arms the same lever (the default-flip drift trap).
+/// **Default-pinning (ADR 0019).** The no-flag default must be the class-routed arm —
+/// bit-identical to an explicit `ftran_col_routing: true` and with the guard counter firing — so
+/// a silent re-default cannot make an ABBA's two arms the same lever (the default-flip drift
+/// trap). `--no-ftran-col-routing` / an explicit `false` remains the A-arm of history, pinned
+/// dark by the counter.
 #[test]
-fn no_flag_default_is_the_always_dense_carry() {
+fn no_flag_default_is_the_class_routed_arm() {
     assert!(
-        !Options::default().ftran_col_routing,
-        "the #1144 routing must stay opt-in until the Sprint ABBA earns the flip"
+        Options::default().ftran_col_routing,
+        "ADR 0019: the #1144 class routing is the shipped default"
     );
     let lp = band_lp(120);
     let default_arm = solve(
@@ -109,16 +113,21 @@ fn no_flag_default_is_the_always_dense_carry() {
             ..Options::default()
         },
     );
-    let explicit_off = solve_arm(&lp, false);
-    assert_eq!(default_arm.status, explicit_off.status);
+    let explicit_on = solve_arm(&lp, true);
+    assert_eq!(default_arm.status, explicit_on.status);
     assert_eq!(
         default_arm.objective.to_bits(),
-        explicit_off.objective.to_bits()
+        explicit_on.objective.to_bits()
     );
-    assert_eq!(default_arm.iters, explicit_off.iters);
+    assert_eq!(default_arm.iters, explicit_on.iters);
+    assert!(
+        default_arm.col_ftran_sparse_routes > 0,
+        "the shipped default must actually route the col class on the band fixture"
+    );
+    let explicit_off = solve_arm(&lp, false);
     assert_eq!(
-        default_arm.col_ftran_sparse_routes, 0,
-        "the shipped carry must never take the class-routed sparse path"
+        explicit_off.col_ftran_sparse_routes, 0,
+        "the off arm (the A-arm of history) must never take the class-routed sparse path"
     );
 }
 

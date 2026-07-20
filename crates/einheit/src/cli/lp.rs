@@ -51,9 +51,10 @@
 //!   `--edge-weight steepest` (the DSE validation-BTRAN storm).
 //! - `--ftran-col-routing`: route the entering-column FTRAN through the hyper-sparse machinery on
 //!   the col_aq class's own result-density estimate (#1144, HiGHS `col_aq_density` parity) instead
-//!   of the carry's always-dense sweep; off by default. NOT bit-identical (the reachability solve
-//!   reorders the triangular arithmetic → same-optimum path change), so math-gated.
-//!   `--no-ftran-col-routing` is the explicit off-switch (A-arm discipline).
+//!   of the always-dense sweep; **the carry default since ADR 0019** (promoted on the post-#1145
+//!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
+//!   the triangular arithmetic → same-optimum path change), so math-gated.
+//!   `--no-ftran-col-routing` reaches the pre-flip always-dense A-arm (A-arm discipline).
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
 //!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
 //!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.

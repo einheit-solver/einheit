@@ -460,10 +460,12 @@ pub struct Options {
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
     /// `col_aq` class's **own** result-density estimate (HiGHS `col_aq_density` parity; the τ-class
-    /// estimator is never shared). **Default `false`** (opt-in, ADR 0002): NOT bit-identical — the
-    /// reachability solve reorders the triangular-solve arithmetic (a same-optimum path change,
-    /// REQ-CORRECT-05), so it stays a measure-first, oracle-gated lever until the Sprint ABBA earns
-    /// the flip. The CLI exposes `--ftran-col-routing`/`--no-ftran-col-routing`.
+    /// estimator is never shared). **Default `true`** (ADR 0019): the re-race after the #1145
+    /// rebuild elimination won the Sprint ship-gate twice (B/A 0.9955 / 0.9945, the node leg at
+    /// 0.876 both runs — the first race read 1.0078 only because every fired solve dragged an
+    /// O(nnz U) adjacency rebuild behind it). NOT bit-identical — the reachability solve reorders
+    /// the triangular-solve arithmetic (a same-optimum path change, REQ-CORRECT-05).
+    /// `--no-ftran-col-routing` is the A-arm off-switch (the default-flip drift-trap discipline).
     pub ftran_col_routing: bool,
     /// **Test-only / debug seams** — the dual Bland trigger and the bound-flip abandon-window overrides
     /// a correctness gate uses to reach a fallback on a tiny instance (pluggability Phase 1, #848).
@@ -533,8 +535,10 @@ impl Default for Options {
             dual: DualConfig::default(),
             // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
             u_back_colscatter: false,
-            // #1144: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
-            ftran_col_routing: false,
+            // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
+            // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
+            // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
+            ftran_col_routing: true,
             // Test-only seams: both `None` in production (the correctness gate sets them per-test).
             debug: DebugSeams::default(),
             // #24 / ADR 0011: presolve default flipped Auto@2000 → On (the #321-sanctioned revisit —
@@ -678,8 +682,9 @@ mod tests {
         assert!(!perturb);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
-        // #1144 class-routed entering-column FTRAN — opt-in, off until the Sprint ABBA earns it.
-        assert!(!ftran_col_routing);
+        // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
+        // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
+        assert!(ftran_col_routing);
         // Test-only debug seams — production leaves them off.
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);
