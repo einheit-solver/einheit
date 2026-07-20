@@ -919,6 +919,23 @@ impl<
                 self.core.entering_ftran_nanos += ent_t0.elapsed().as_nanos() as u64;
                 self.core.entering_ftran_calls += 1;
             }
+            // #1144 col_aq-class probe: result density + input nnz of the entering-column FTRAN —
+            // sizes the per-class hyper-sparse routing lever. The O(m) support scan compiles out
+            // with the feature (probe-only; never ships in a default build).
+            #[cfg(feature = "ftran-profile")]
+            {
+                let support = col.iter().filter(|&&v| v != 0.0).count();
+                let dens = support as f64 / self.core.m as f64;
+                let bucket = ((dens / 0.05) as usize).min(19);
+                self.core.col_ftran_result_hist[bucket] += 1;
+                if dens < crate::basis::K_HYPER_FTRAN {
+                    self.core.col_ftran_below_k += 1;
+                }
+                self.core.col_ftran_input_nnz += self.core.cols[q].len() as u64;
+                self.core
+                    .col_ftran_seq
+                    .push((self.core.cols[q].len() as u32, support as u32));
+            }
             let col = self.refactorize_if_drifted(q, col);
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)

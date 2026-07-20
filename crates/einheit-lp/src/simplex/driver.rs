@@ -207,6 +207,7 @@ impl<
             xb_resyncs: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
+            col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -251,6 +252,7 @@ impl<
             xb_resyncs: self.core.xb_resyncs,
             singular_repairs: self.core.singular_repairs,
             other_refactorizes: self.core.other_refactorizes,
+            col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
             dse_rechooses: self.dual.dse_rechooses,
             dse_recomputes: self.dual.dse_recomputes,
             dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -692,6 +694,34 @@ impl<
                 self.core.entering_ftran_nanos
             );
         }
+        // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
+        // hyper-sparse enough (`< K_HYPER_FTRAN`) for the reachability path the router never
+        // offered it? Sizes the per-class routing lever (HiGHS `col_aq_density` parity).
+        #[cfg(feature = "ftran-profile")]
+        {
+            let total: u64 = self.core.col_ftran_result_hist.iter().sum();
+            let below = self.core.col_ftran_below_k;
+            let frac = if total == 0 {
+                0.0
+            } else {
+                below as f64 / total as f64
+            };
+            let mean_nnz = self
+                .core
+                .col_ftran_input_nnz
+                .checked_div(total)
+                .unwrap_or(0);
+            eprintln!(
+                "ftran-profile: col_class total={total} below_k={below} frac={frac:.3} \
+                 input_nnz_mean={mean_nnz} m={}",
+                self.core.m
+            );
+            eprintln!(
+                "ftran-profile: col_class_hist={:?}",
+                self.core.col_ftran_result_hist
+            );
+            eprintln!("ftran-profile: col_class_seq={:?}", self.core.col_ftran_seq);
+        }
         // LANE-2 (#15/#581): from-scratch LU factorize wall + per-rebuild cost + distribution. The
         // ~21%-of-wall fresh bucket — direct-timed so the per-rebuild cost can be compared to HiGHS
         // `INVERT`. `factorize_samples.len()` is the true rebuild count (== `refactorizes`).
@@ -794,6 +824,7 @@ impl<
                     xb_resyncs: self.core.xb_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
+                    col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -839,6 +870,7 @@ impl<
                     xb_resyncs: self.core.xb_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
+                    col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,

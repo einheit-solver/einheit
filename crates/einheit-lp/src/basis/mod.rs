@@ -151,6 +151,16 @@ pub(crate) const SPARSE_ZERO_TOL: f64 = 1e-12;
 pub(crate) const K_HYPER_FTRAN: f64 = 0.10;
 /// BTRAN hyper-sparse density threshold (HiGHS `kHyperBtranU`).
 pub(crate) const K_HYPER_BTRAN: f64 = 0.15;
+/// Per-call **input**-density gate for the entering-column (`col_aq`) FTRAN class (#1144): the
+/// reachability path is offered only when the seed itself is this sparse (the HiGHS `kHyperCancel`
+/// analog — the strict half of the class's two-signal gate).
+pub(crate) const K_HYPER_COL_INPUT: f64 = 0.05;
+/// `col_aq`-class **result**-density ceiling (#1144), the class-EWMA half of the two-signal gate
+/// (the HiGHS `kHyperFtranL` analog): more permissive than the τ-class [`K_HYPER_FTRAN`] because
+/// the strict per-call input gate above carries half the protection. The #1144 offline gate
+/// simulation (labs `ftran-class-routing-1144`) measured this pair at ≤0.1% regret across the
+/// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
+pub(crate) const K_HYPER_COL_CLASS: f64 = 0.15;
 
 /// The default sparse solve: gather `rhs` to a dense buffer, run `solve` (the implementation's dense
 /// FTRAN/BTRAN), and scatter the support back into `out`. Always correct — it *is* the dense solve —
@@ -246,6 +256,16 @@ pub trait Basis {
         });
     }
 
+    /// Class-routed FTRAN for the **entering-column** (`col_aq`) solve class (#1144): same contract
+    /// as [`ftran_sparse`](Basis::ftran_sparse), but an implementation that keeps per-class
+    /// result-density estimates (HiGHS `col_aq_density` parity) routes this call on the col class's
+    /// **own** estimate instead of the shared/τ-class one — class mixing in a single estimator is
+    /// the measured misroute mechanism the per-class split removes. The default forwards to
+    /// `ftran_sparse`.
+    fn ftran_sparse_col(&self, rhs: &SparseVec, out: &mut SparseVec) {
+        self.ftran_sparse(rhs, out);
+    }
+
     /// Hyper-sparse BTRAN: solve `Bᵀ y = rhs` for a (typically sparse) `rhs`, writing `y` into `out`
     /// in dual form. Same contract and default-impl shape as [`ftran_sparse`](Basis::ftran_sparse).
     fn btran_sparse(&self, rhs: &SparseVec, out: &mut SparseVec) {
@@ -309,6 +329,35 @@ pub trait Basis {
     /// on (reassociates the FP sum → can flip a ratio-test tie — math-gated, oracle-gated).
     fn set_u_back_colscatter(&mut self, on: bool) {
         let _ = on;
+    }
+
+    /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
+    /// sparse reachability path. Defaults to `0` for implementations without a class router — the
+    /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).
+    /// Surfaced on [`Solution::col_ftran_sparse_routes`](crate::solution::Solution).
+    ///
+    /// [`ftran_sparse_col`]: Basis::ftran_sparse_col
+    fn sparse_col_ftran_count(&self) -> u64 {
+        0
+    }
+
+    /// **#1144** core-level route query for the entering-column class: would a col-class solve
+    /// with an `rhs_nnz`-nonzero seed take the sparse reachability path? Lets the caller keep the
+    /// **dense** route on the carry's exact shape (no dual-form scatter, no extra copy — the first
+    /// ABBA measured that fallback overhead at +3–11% wall on the never-firing cells) and enter
+    /// [`ftran_sparse_col`](Basis::ftran_sparse_col) only when it will actually route sparse.
+    /// Must agree with `ftran_sparse_col`'s internal predicate. Defaults to `false` (no router).
+    fn col_route_sparse(&self, rhs_nnz: usize) -> bool {
+        let _ = rhs_nnz;
+        false
+    }
+
+    /// **#1144** estimator feed for a **dense-routed** col-class solve: give the class's
+    /// result-density estimator the dense image so a parked class can still observe its regime
+    /// (and un-park when results turn sparse). Implementations subsample the O(m) support count so
+    /// the dense route stays carry-cheap. Default no-op.
+    fn observe_col_result(&self, result: &[f64]) {
+        let _ = result;
     }
 }
 

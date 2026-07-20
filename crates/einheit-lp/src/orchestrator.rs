@@ -70,6 +70,13 @@ pub trait SolveOrchestrator {
         basis.ftran_sparse(rhs, out);
     }
 
+    /// Class-routed entering-column FTRAN (#1144) — the `col_aq` solve class, routed on its own
+    /// result-density estimate by a class-aware [`Basis`]. Serial pass-through by default.
+    #[inline]
+    fn ftran_sparse_col<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+        basis.ftran_sparse_col(rhs, out);
+    }
+
     /// Hyper-sparse BTRAN (dual-form [`SparseVec`] in/out). Serial pass-through by default.
     #[inline]
     fn btran_sparse<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {

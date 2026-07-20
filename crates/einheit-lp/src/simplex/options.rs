@@ -456,6 +456,15 @@ pub struct Options {
     /// follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
     /// not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
     pub u_back_colscatter: bool,
+    /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
+    /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
+    /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
+    /// `col_aq` class's **own** result-density estimate (HiGHS `col_aq_density` parity; the τ-class
+    /// estimator is never shared). **Default `false`** (opt-in, ADR 0002): NOT bit-identical — the
+    /// reachability solve reorders the triangular-solve arithmetic (a same-optimum path change,
+    /// REQ-CORRECT-05), so it stays a measure-first, oracle-gated lever until the Sprint ABBA earns
+    /// the flip. The CLI exposes `--ftran-col-routing`/`--no-ftran-col-routing`.
+    pub ftran_col_routing: bool,
     /// **Test-only / debug seams** — the dual Bland trigger and the bound-flip abandon-window overrides
     /// a correctness gate uses to reach a fallback on a tiny instance (pluggability Phase 1, #848).
     /// Both default `None`; production never sets them, so the carry is unchanged.
@@ -524,6 +533,8 @@ impl Default for Options {
             dual: DualConfig::default(),
             // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
             u_back_colscatter: false,
+            // #1144: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
+            ftran_col_routing: false,
             // Test-only seams: both `None` in production (the correctness gate sets them per-test).
             debug: DebugSeams::default(),
             // #24 / ADR 0011: presolve default flipped Auto@2000 → On (the #321-sanctioned revisit —
@@ -628,6 +639,7 @@ mod tests {
                     perturb,
                 },
             u_back_colscatter,
+            ftran_col_routing,
             debug:
                 DebugSeams {
                     dual_bland_iters,
@@ -666,6 +678,8 @@ mod tests {
         assert!(!perturb);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
+        // #1144 class-routed entering-column FTRAN — opt-in, off until the Sprint ABBA earns it.
+        assert!(!ftran_col_routing);
         // Test-only debug seams — production leaves them off.
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);

@@ -20,7 +20,7 @@ use super::{Basis, BasisColumns};
 // monolithic `sparse_lu.rs` was a direct child of `basis`, so `super::SparseVec` / `super::K_HYPER_*`
 // resolved to `basis`; the submodules are now grandchildren, so these names are pulled into this
 // module's namespace to keep those byte-identical `super::…` paths resolving (now to `sparse_lu`).
-use super::{K_HYPER_BTRAN, K_HYPER_FTRAN, SparseVec};
+use super::{K_HYPER_BTRAN, K_HYPER_COL_CLASS, K_HYPER_COL_INPUT, K_HYPER_FTRAN, SparseVec};
 
 /// From-scratch LU factorization — the bucketed Markowitz pivot search + the `factorize_with` /
 /// `dependent_pivots_impl` driver methods, carved out of `SparseLu` (issue #563). Byte-identical move.
@@ -677,6 +677,15 @@ pub struct SparseLu {
     sparse_ftran_hits: std::cell::Cell<u64>,
     /// Same for `btran_sparse` (the Devex pivot-row BTRAN is the dominant consumer).
     sparse_btran_hits: std::cell::Cell<u64>,
+    /// Same for `ftran_sparse_col` — the entering-column class's sparse-path activations (#1144).
+    /// The class-routing gate's non-vacuity observable: `> 0` only when the col router actually
+    /// took the reachability path.
+    sparse_col_ftran_hits: std::cell::Cell<u64>,
+    /// Dense-routed col-class solve counter (#1144) — drives the [`K_COL_OBS_STRIDE`] subsampled
+    /// estimator observation in [`Basis::observe_col_result`].
+    ///
+    /// [`Basis::observe_col_result`]: crate::basis::Basis::observe_col_result
+    col_obs_tick: std::cell::Cell<u64>,
 
     /// **#830 FMA-count probe (feature `solve-fma-count`).** Running count of the multiply-adds the
     /// triangular solves execute — bumped `+= row.len()` per outer step (exactly the inner
@@ -697,6 +706,14 @@ pub struct SparseLu {
     ftran_density: std::cell::Cell<f64>,
     /// Same for the BTRAN result density.
     btran_density: std::cell::Cell<f64>,
+    /// EWMA of the **entering-column** (`col_aq`) FTRAN result density (#1144) — the per-class
+    /// estimator behind [`Basis::ftran_sparse_col`], fed by every col-class solve regardless of
+    /// path and never shared with the τ-class [`ftran_density`](Self::ftran_density): mixing the
+    /// two classes in one estimator is the measured misroute mechanism (the dense-running class
+    /// blanket-forces the sparse-running one dense). HiGHS `col_aq_density` parity.
+    ///
+    /// [`Basis::ftran_sparse_col`]: crate::basis::Basis::ftran_sparse_col
+    col_density: std::cell::Cell<f64>,
 
     /// **#430 STEP-1 profiling (feature `btran-profile`).** Per-call BTRAN result-density histogram +
     /// the routing decision, to characterize the carry's BTRAN density distribution and how often the
@@ -816,6 +833,13 @@ pub struct SparseLu {
 /// EWMA decay for the result-density estimators: `d ← 0.95·d + 0.05·(support/m)`. A handful of
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
+
+/// **#1144** dense-routed col-class observation stride: the core-level dense route feeds the
+/// `col_density` estimator only every this-many dense-routed solves, because the O(m) support
+/// count it needs is 10–20% of a dense solve's cost — paid on every call it would re-create the
+/// fallback tax the core-level route exists to remove (the first ABBA: +3–11% wall on the
+/// never-firing cells). Sparse-routed solves observe on every call (their support is free).
+const K_COL_OBS_STRIDE: u64 = 8;
 
 /// **#922 batched DSE-recompute default tile width** — the number of unit-`e_i` RHS solved together
 /// in one cache-blocked transposed pass ([`SparseLu::btran_row_norms_batched`]) when
@@ -1239,10 +1263,13 @@ impl SparseLu {
             solve_support_buf: std::cell::RefCell::new(Vec::new()),
             sparse_ftran_hits: std::cell::Cell::new(0),
             sparse_btran_hits: std::cell::Cell::new(0),
+            sparse_col_ftran_hits: std::cell::Cell::new(0),
+            col_obs_tick: std::cell::Cell::new(0),
             #[cfg(feature = "solve-fma-count")]
             fma_count: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
+            col_density: std::cell::Cell::new(0.0),
             #[cfg(feature = "btran-profile")]
             btran_profile: std::cell::RefCell::new(BtranProfile::default()),
             #[cfg(feature = "ftran-profile")]
@@ -1302,6 +1329,13 @@ impl SparseLu {
     #[must_use]
     pub fn sparse_ftran_count(&self) -> u64 {
         self.sparse_ftran_hits.get()
+    }
+
+    /// Cumulative count of `ftran_sparse_col` calls that took the sparse reachability path — the
+    /// #1144 class-routing gate's non-vacuity observable (`> 0` only when the col router fired).
+    #[must_use]
+    pub fn sparse_col_ftran_count(&self) -> u64 {
+        self.sparse_col_ftran_hits.get()
     }
 
     /// Cumulative count of `btran_sparse` calls that took the sparse reachability path (#164).

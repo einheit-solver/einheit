@@ -80,6 +80,12 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// is most of the projection's saving — hyper-sparsity).
     pub(super) e_buf: SparseVec,
     pub(super) rho_buf: SparseVec,
+    /// #1144 class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
+    /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
+    pub(super) col_rhs_buf: SparseVec,
+    /// #1144: the dual-form result of the class-routed entering-column FTRAN (its dense `values`
+    /// is the column image the callers consume). Reused across pivots.
+    pub(super) col_out_buf: SparseVec,
     /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
     /// [`alpha_touched`](Self::alpha_touched) so the projection never allocates or sweeps `ntot`.
     pub(super) alpha_buf: Vec<f64>,
@@ -165,6 +171,25 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) entering_ftran_calls: u64,
+    /// **#1144 col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
+    /// entering-column FTRAN's result density `support/m` in 20 buckets of width 0.05 — the sizing
+    /// probe for per-class hyper-sparse routing (HiGHS `col_aq_density` parity): `ftran_col` is
+    /// always-dense in the carry, so this measures how often its result was hyper-sparse enough
+    /// (`< K_HYPER_FTRAN`) for the reachability path the router never offered it. Printed at solve
+    /// end alongside the τ-class `ftran-profile` histogram.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) col_ftran_result_hist: [u64; 20],
+    /// Of the entering-column FTRANs, how many had result density `< K_HYPER_FTRAN` (#1144).
+    #[cfg(feature = "ftran-profile")]
+    pub(super) col_ftran_below_k: u64,
+    /// Total input nnz over all entering columns `a_q` (#1144) — the seed-side sparsity.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) col_ftran_input_nnz: u64,
+    /// Per-call `(input_nnz, result_support)` sequence for the col_aq class (#1144) — the offline
+    /// router-simulation input: candidate per-class gates (EWMA shapes, per-call input thresholds)
+    /// are simulated against this recorded sequence before any router is built.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) col_ftran_seq: Vec<(u32, u32)>,
     /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature `ftran-profile`,
     /// #15/#581).** Total nanoseconds spent in the from-scratch LU factorization
     /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
@@ -337,13 +362,42 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     // --- Linear algebra against the basis (through the pluggable factorization) ------------
 
     /// FTRAN: solve `B d = a_q`, returning `d = B⁻¹ a_q` (the entering column in the basis).
-    pub(super) fn ftran_col(&self, q: usize) -> Vec<f64> {
+    ///
+    /// **Routing (#1144):** with [`Options::ftran_col_routing`] on, the solve goes through the
+    /// basis's class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from
+    /// `a_q`'s `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own
+    /// result-density estimate (HiGHS `col_aq_density` parity). The returned image is the
+    /// dual-form dense `values`, so the callers' dense consumption (the pivot read, the DSE
+    /// Forrest–Goldfarb sweep) is unchanged. Default-off: the carry is the always-dense solve
+    /// below, byte-identical when the flag is off.
+    ///
+    /// [`Basis::ftran_sparse_col`]: crate::basis::Basis::ftran_sparse_col
+    pub(super) fn ftran_col(&mut self, q: usize) -> Vec<f64> {
+        // #1144 routed arm, sparse route only: the dense route below stays the carry's exact shape
+        // (no dual-form scatter, no extra copy — the first ABBA measured that fallback overhead at
+        // +3–11% wall on the never-firing cells), with a subsampled estimator feed so a parked
+        // class can still un-park.
+        if self.opts.ftran_col_routing && self.basis_fact.col_route_sparse(self.cols[q].len()) {
+            self.col_rhs_buf.clear();
+            for &(row, val) in &self.cols[q] {
+                self.col_rhs_buf.push(row, val);
+            }
+            self.orchestrator.ftran_sparse_col(
+                &self.basis_fact,
+                &self.col_rhs_buf,
+                &mut self.col_out_buf,
+            );
+            return self.col_out_buf.values.clone();
+        }
         let mut a = vec![0.0; self.m];
         for &(row, val) in &self.cols[q] {
             a[row] = val;
         }
         let mut out = vec![0.0; self.m];
         self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
+        if self.opts.ftran_col_routing {
+            self.basis_fact.observe_col_result(&out);
+        }
         out
     }
 

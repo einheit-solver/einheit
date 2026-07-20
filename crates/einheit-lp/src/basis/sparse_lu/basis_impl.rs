@@ -62,12 +62,7 @@ impl Basis for SparseLu {
         let predicted_dense =
             !self.ft_etas.is_empty() && self.ftran_density.get() > super::K_HYPER_FTRAN;
         if predicted_dense || !rhs.is_sparse(super::K_HYPER_FTRAN) {
-            // Dense fallback. `self.ftran` borrows `self.work` internally, so the output goes to the
-            // independent `sparse_work` scratch, then the support is read out.
-            let mut dense_out = self.sparse_work.borrow_mut();
-            self.ftran(&rhs.values, &mut dense_out);
-            out.scatter_from_dense(&dense_out);
-            Self::observe_density(&self.ftran_density, out.index.len(), m);
+            self.ftran_dense_fallback(rhs, out, &self.ftran_density);
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
@@ -75,48 +70,39 @@ impl Basis for SparseLu {
             return;
         }
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
-
-        // --- sparse path: solve the LU part by reachability, then apply the eta file sparsely. ---
-        // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
-        // it with the RHS in step space: y[row_step[r]] = rhs[r]. The seed list and the returned
-        // support are reused scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation
-        // in the m-BTRAN DSE-recompute storm.
-        let mut step_seeds = self.step_seeds_buf.borrow_mut();
-        step_seeds.clear();
-        // #678 τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
-        #[cfg(feature = "ftran-profile")]
-        let seed_t0 = std::time::Instant::now();
-        for &r in &rhs.index {
-            let r = r as usize;
-            let step = self.row_step[r];
-            out.values[step] = rhs.values[r];
-            step_seeds.push(step);
-        }
-        #[cfg(feature = "ftran-profile")]
-        self.tau_share_nanos
-            .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
-        let mut step_support = self.step_support_buf.borrow_mut();
-        self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
-
-        // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
-        // then move it into the dual-form `out` (whose `values` we first zero over the step support).
-        let mut work = self.sparse_work.borrow_mut();
-        for &k in step_support.iter() {
-            work[self.piv_col[k]] = out.values[k];
-            out.values[k] = 0.0;
-        }
-        debug_assert!(out.index.is_empty());
-        for &k in step_support.iter() {
-            let col = self.piv_col[k];
-            out.push(col, work[col]);
-            work[col] = 0.0;
-        }
-        drop(work);
-        Self::observe_density(&self.ftran_density, step_support.len(), m);
+        let support_len = self.ftran_sparse_core(rhs, out);
+        Self::observe_density(&self.ftran_density, support_len, m);
         #[cfg(feature = "ftran-profile")]
         self.ftran_profile
             .borrow_mut()
-            .record(step_support.len(), m, false, super::K_HYPER_FTRAN);
+            .record(support_len, m, false, super::K_HYPER_FTRAN);
+    }
+
+    fn ftran_sparse_col(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
+        debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        out.clear();
+        let m = self.m;
+        if m == 0 {
+            return;
+        }
+        // #1144 per-class routing (HiGHS `col_aq_density` parity): the entering-column class is
+        // routed on its OWN result-density estimate — never the τ-class EWMA (class mixing is the
+        // measured misroute mechanism) — through the two-signal gate the offline simulation chose:
+        // a strict per-call input-density gate (`K_HYPER_COL_INPUT`, the HiGHS `kHyperCancel`
+        // analog) AND a permissive class ceiling (`K_HYPER_COL_CLASS`, the `kHyperFtranL` analog).
+        // Unlike the τ router, `predicted_dense` is not conditioned on a live FT chain: the strict
+        // input gate already bounds the no-chain case, and the class EWMA parks the path whenever
+        // col results run dense — the per-call density gate the #430 verdict said the router
+        // lacked, which is what keeps a dense-fanning cell (25fv47's BTRAN sibling) regret-free.
+        let predicted_dense = self.col_density.get() > super::K_HYPER_COL_CLASS;
+        if predicted_dense || !rhs.is_sparse(super::K_HYPER_COL_INPUT) {
+            self.ftran_dense_fallback(rhs, out, &self.col_density);
+            return;
+        }
+        self.sparse_col_ftran_hits
+            .set(self.sparse_col_ftran_hits.get() + 1);
+        let support_len = self.ftran_sparse_core(rhs, out);
+        Self::observe_density(&self.col_density, support_len, m);
     }
 
     fn btran_sparse(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -271,7 +257,100 @@ impl Basis for SparseLu {
         SparseLu::base_lu_nnz(self)
     }
 
+    fn sparse_col_ftran_count(&self) -> u64 {
+        SparseLu::sparse_col_ftran_count(self)
+    }
+
+    fn col_route_sparse(&self, rhs_nnz: usize) -> bool {
+        // Must mirror `ftran_sparse_col`'s predicate exactly: the class ceiling AND the strict
+        // per-call input gate (`is_sparse` is a strict `<` on `nnz/m`).
+        self.m != 0
+            && self.col_density.get() <= super::K_HYPER_COL_CLASS
+            && (rhs_nnz as f64) < super::K_HYPER_COL_INPUT * self.m as f64
+    }
+
+    fn observe_col_result(&self, result: &[f64]) {
+        // Subsampled (every `K_COL_OBS_STRIDE`-th dense-routed solve): the O(m) support count is
+        // 10–20% of a dense solve's cost, so feeding the EWMA on every call would re-create the
+        // fallback tax the core-level dense route exists to remove. The asymmetric EWMA still
+        // parks fast (one observed dense result lifts it past the ceiling) and can un-park when
+        // the regime turns sparse — just at 1/STRIDE the observation rate.
+        let tick = self.col_obs_tick.get().wrapping_add(1);
+        self.col_obs_tick.set(tick);
+        if !tick.is_multiple_of(super::K_COL_OBS_STRIDE) {
+            return;
+        }
+        let support = result
+            .iter()
+            .filter(|v| v.abs() > crate::basis::SPARSE_ZERO_TOL)
+            .count();
+        Self::observe_density(&self.col_density, support, self.m);
+    }
+
     fn set_u_back_colscatter(&mut self, on: bool) {
         self.u_back_colscatter = on;
+    }
+}
+
+/// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the #1144
+/// class-routed [`Basis::ftran_sparse_col`]) — the routing predicates and class estimators differ
+/// per entry point; the dense fallback and the reachability solve are identical.
+impl SparseLu {
+    /// Dense fallback for a routed sparse-entry FTRAN: run the dense solve into the independent
+    /// `sparse_work` scratch (`self.ftran` borrows `self.work` internally), read the support out
+    /// into `out`, and feed the given **class** result-density estimator.
+    fn ftran_dense_fallback(
+        &self,
+        rhs: &super::SparseVec,
+        out: &mut super::SparseVec,
+        density: &std::cell::Cell<f64>,
+    ) {
+        let mut dense_out = self.sparse_work.borrow_mut();
+        self.ftran(&rhs.values, &mut dense_out);
+        out.scatter_from_dense(&dense_out);
+        Self::observe_density(density, out.index.len(), self.m);
+    }
+
+    /// The hyper-sparse FTRAN path body shared by the routed entry points: seed `out` in step
+    /// space from `rhs`, run the reachability LU solve (FT-aware, #164), and scatter back to
+    /// original column indices. Returns the step-support length — the caller's result-density
+    /// observation. `out` must be cleared on entry.
+    fn ftran_sparse_core(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) -> usize {
+        // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
+        // it with the RHS in step space: y[row_step[r]] = rhs[r]. The seed list and the returned
+        // support are reused scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation
+        // in the m-BTRAN DSE-recompute storm.
+        let mut step_seeds = self.step_seeds_buf.borrow_mut();
+        step_seeds.clear();
+        // #678 τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
+        // (Class-shared: with #1144 col routing armed, col-class seeds land here too.)
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for &r in &rhs.index {
+            let r = r as usize;
+            let step = self.row_step[r];
+            out.values[step] = rhs.values[r];
+            step_seeds.push(step);
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.tau_share_nanos
+            .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        let mut step_support = self.step_support_buf.borrow_mut();
+        self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+
+        // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
+        // then move it into the dual-form `out` (whose `values` we first zero over the step support).
+        let mut work = self.sparse_work.borrow_mut();
+        for &k in step_support.iter() {
+            work[self.piv_col[k]] = out.values[k];
+            out.values[k] = 0.0;
+        }
+        debug_assert!(out.index.is_empty());
+        for &k in step_support.iter() {
+            let col = self.piv_col[k];
+            out.push(col, work[col]);
+            work[col] = 0.0;
+        }
+        step_support.len()
     }
 }

@@ -156,6 +156,12 @@ pub struct Solution {
     /// counting it here would double-count a refactorize that both triggered and repaired (it does on
     /// `greenbea` at eta budget 100000). Diagnostics only.
     pub other_refactorizes: u64,
+    /// **#1144 class-routed entering-column FTRAN** — how many entering-column solves took the
+    /// hyper-sparse reachability path under
+    /// [`Options::ftran_col_routing`](crate::simplex::Options::ftran_col_routing). A guard-only
+    /// observable: `0` whenever the routing is off (the always-dense carry), so the routing gate's
+    /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
+    pub col_ftran_sparse_routes: u64,
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,

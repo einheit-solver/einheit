@@ -368,6 +368,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             xb_resyncs: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
+            col_ftran_sparse_routes: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -961,6 +962,8 @@ impl<
                 out_buf: vec![0.0; m],
                 e_buf: SparseVec::zeros(m),
                 rho_buf: SparseVec::zeros(m),
+                col_rhs_buf: SparseVec::zeros(m),
+                col_out_buf: SparseVec::zeros(m),
                 alpha_buf: vec![0.0; ntot],
                 row_view,
                 scatter_buf: Vec::new(),
@@ -982,6 +985,14 @@ impl<
                 entering_ftran_nanos: 0,
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
                 entering_ftran_calls: 0,
+                #[cfg(feature = "ftran-profile")]
+                col_ftran_result_hist: [0; 20],
+                #[cfg(feature = "ftran-profile")]
+                col_ftran_below_k: 0,
+                #[cfg(feature = "ftran-profile")]
+                col_ftran_input_nnz: 0,
+                #[cfg(feature = "ftran-profile")]
+                col_ftran_seq: Vec::new(),
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
                 factorize_nanos: 0,
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
