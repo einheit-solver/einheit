@@ -248,7 +248,15 @@ impl Basis for SparseLu {
     }
 
     fn needs_refactorize(&self) -> bool {
-        self.ft_etas.len() >= self.eta_budget
+        if self.ft_etas.len() >= self.eta_budget {
+            return true;
+        }
+        // #1131 synthetic clock (default None = the shipped count-budget carry): rebuild when the
+        // eta file's accumulated work (multiplier nnz — what every FTRAN/BTRAN streams on top of
+        // the base factor) exceeds α × the cached base fill (a fresh-rebuild cost estimate in the
+        // same units). Deterministic work units, one branch when disarmed.
+        self.refactor_clock_alpha
+            .is_some_and(|alpha| self.ft_etas.nnz() as f64 > alpha * self.base_fill as f64)
     }
 
     fn eta_count(&self) -> usize {

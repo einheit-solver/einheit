@@ -1663,6 +1663,9 @@ impl SparseLu {
         // structure derived from the now-step-indexed row views; the numeric values stay in the row
         // views. O(nnz(L)+nnz(U)) once per refactorize, off the Markowitz hot loop.
         self.build_transpose_adj();
+        // #1131: cache the fresh fill for the synthetic clock's denominator (base_lu_nnz is an
+        // O(m) sum — computed once per cold rebuild here, never per pivot).
+        self.base_fill = self.base_lu_nnz();
         self.factorized = true;
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();

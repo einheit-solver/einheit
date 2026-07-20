@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -149,6 +149,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--markowitz-limit",
     "--eta-budget",
     "--factorize-backend",
+    "--refactor-clock",
 ];
 
 /// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
@@ -238,6 +239,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
     // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
     let mut factorize_backend: Option<String> = None;
+    // #1131 synthetic-clock refactorize trigger (compiled default α=2, ADR 0017). Outer None =
+    // no flag (the clocked default); Some(Some(α)) = explicit ratio; Some(None) = `off`, the
+    // disarmed pre-#1131 carry — the ONLY way to reach that A arm (the --no-* family rule).
+    let mut refactor_clock: Option<Option<f64>> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -561,6 +566,29 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 factorize_backend = Some(value.to_string());
             }
+            // #1131: override the synthetic-clock refactorize trigger (eta-nnz > α × base fill;
+            // compiled default α=2, ADR 0017). `off` disarms to the pre-#1131 count-only carry.
+            "--refactor-clock" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --refactor-clock needs a value (alpha ratio, or `off`)");
+                    return ExitCode::FAILURE;
+                };
+                if value.eq_ignore_ascii_case("off") {
+                    refactor_clock = Some(None);
+                } else {
+                    let Ok(alpha) = value.parse::<f64>() else {
+                        eprintln!(
+                            "einheit lp: --refactor-clock '{value}' is not a number or `off`"
+                        );
+                        return ExitCode::FAILURE;
+                    };
+                    if !(alpha.is_finite() && alpha > 0.0) {
+                        eprintln!("einheit lp: --refactor-clock must be positive and finite");
+                        return ExitCode::FAILURE;
+                    }
+                    refactor_clock = Some(Some(alpha));
+                }
+            }
             "--presolve-implied-width-bar" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-implied-width-bar needs a value (box width)");
@@ -703,7 +731,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -782,6 +810,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             Some(name) => basis
                 .invert_backend(name)
                 .expect("backend validated at flag parse"),
+            None => basis,
+        };
+        // #1131: the synthetic-clock override chains AFTER construction; no flag = the compiled
+        // clocked default (α=2, ADR 0017), `off` = the disarmed pre-#1131 carry.
+        let basis = match refactor_clock {
+            Some(Some(alpha)) => basis.refactor_clock(alpha),
+            Some(None) => basis.refactor_clock_off(),
             None => basis,
         };
         // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the

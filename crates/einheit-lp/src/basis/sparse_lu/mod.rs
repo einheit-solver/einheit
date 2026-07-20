@@ -66,6 +66,13 @@ const ZERO_PIVOT: f64 = 1e-12;
 /// Raising this is therefore a conditioning-aware / per-instance change, not a global bump.
 const DEFAULT_ETA_BUDGET: usize = 200;
 
+/// Default synthetic-clock ratio (#1131, ADR 0017): refactorize when the eta file's accumulated
+/// multiplier nnz exceeds `α ×` the base fill. Promoted by the ship-gate (Sprint-ON B/A 0.9362 at
+/// α=2; the sweep's aggregate-best — 25fv47 −16% iterations at zero extra rebuilds). The count
+/// budget above and the residual trigger stay as the safety layers; `refactor_clock_off` disarms
+/// back to the pre-#1131 count-only carry (the A arm of history).
+const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
+
 /// Default Markowitz candidate cap (HiGHS's `searchLimit = min(nwork, 8)`; the `min` is implicit —
 /// fewer than 8 live candidates just exhausts the buckets). Math-signed as the #49 Part 2 default:
 /// stability is byte-identical to the exact search (the τ-threshold predicate and the
@@ -103,6 +110,10 @@ struct FtEtaFile {
     /// `(src, f)` forward-elimination multipliers (`src < target`) that cleared the bump row's
     /// sub-diagonal against the already-upper rows above it. Row `e` belongs to eta `e`.
     mults: FlatRows,
+    /// Running multiplier nnz across all etas (the #1131 synthetic-clock numerator) —
+    /// algorithm-essential decision state, O(1) maintained by [`push`](Self::push), reset by
+    /// [`clear`](Self::clear).
+    nnz: usize,
 }
 
 impl FtEtaFile {
@@ -110,6 +121,7 @@ impl FtEtaFile {
         Self {
             target: Vec::new(),
             mults: FlatRows::new(),
+            nnz: 0,
         }
     }
 
@@ -124,12 +136,22 @@ impl FtEtaFile {
     fn clear(&mut self) {
         self.target.clear();
         self.mults.clear();
+        self.nnz = 0;
     }
 
     /// Append one row eta (its multipliers in stored order).
     fn push(&mut self, target: usize, mults: &[(usize, f64)]) {
         self.target.push(target as u32);
         self.mults.push_row(mults);
+        self.nnz += mults.len();
+    }
+
+    /// Total multiplier nnz accumulated since the last rebuild — the #1131 synthetic clock's
+    /// work-unit numerator (O(1) maintained; every FTRAN/BTRAN streams these entries, so this IS
+    /// the marginal per-solve cost the eta chain has added).
+    #[inline]
+    fn nnz(&self) -> usize {
+        self.nnz
     }
 }
 
@@ -596,6 +618,17 @@ pub struct SparseLu {
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
     eta_budget: usize,
+    /// **#1131 synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR
+    /// 0017): `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds
+    /// `α × base_fill` — work units, not wall clocks, so the trigger is deterministic. `None`
+    /// (via [`refactor_clock_off`](Self::refactor_clock_off)) is the pre-#1131 count-budget-only
+    /// carry. Dense instances hit the clock early (frequent refreshes); hyper-sparse chains hit
+    /// it late (long chains).
+    refactor_clock_alpha: Option<f64>,
+    /// `nnz(L)+nnz(U)` cached at the end of the last successful from-scratch factorization — the
+    /// synthetic clock's denominator (a fresh-rebuild cost estimate in the same work units).
+    /// Cached because [`base_lu_nnz`](Self::base_lu_nnz) is an O(m) sum, too heavy per pivot.
+    base_fill: usize,
     /// Markowitz candidate cap for the bucketed pivot search (markowitz-candidate-limit):
     /// `None` (the default) is the **exact** bucketed search — provably the same pivot an
     /// exhaustive sweep picks under the pinned tie-break, certified by the debug per-step argmin
@@ -1194,6 +1227,8 @@ impl SparseLu {
             u_perm_inv: (0..m).collect(),
             ft_acc: vec![0.0; m],
             eta_budget: k.max(1),
+            refactor_clock_alpha: Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
+            base_fill: 0,
             search_limit: None,
             kernel: flat_csc::select_invert_kernel(),
             work: std::cell::RefCell::new(vec![0.0; m]),
@@ -1437,6 +1472,27 @@ impl SparseLu {
     #[must_use]
     pub fn eta_budget(mut self, k: usize) -> Self {
         self.eta_budget = k.max(1);
+        self
+    }
+
+    /// **#1131 — chainable synthetic-clock refactorize trigger override** (the compiled default is
+    /// `α = 2` since ADR 0017): refactorize when the accumulated eta-file multiplier nnz exceeds
+    /// `α × base_fill` (the fill cached at the last rebuild). Work units, not wall clocks:
+    /// deterministic, O(1) per pivot. The count budget ([`eta_budget`](Self::eta_budget)) and the
+    /// residual trigger stay as the safety layers. `α` must be positive and finite (clamped
+    /// defensively); [`refactor_clock_off`](Self::refactor_clock_off) disarms entirely.
+    #[must_use]
+    pub fn refactor_clock(mut self, alpha: f64) -> Self {
+        self.refactor_clock_alpha = Some(alpha.max(f64::MIN_POSITIVE));
+        self
+    }
+
+    /// **Disarm the #1131 synthetic clock** — the count-budget-only pre-#1131 carry, the A arm of
+    /// everything measured before ADR 0017 (gate wiring: the only way to reach that arm now that
+    /// the clock is the default — the `--no-*`-family rule).
+    #[must_use]
+    pub fn refactor_clock_off(mut self) -> Self {
+        self.refactor_clock_alpha = None;
         self
     }
 
