@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -146,6 +146,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--max-iters",
     "--time-limit",
     "--markowitz-limit",
+    "--eta-budget",
 ];
 
 /// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
@@ -227,6 +228,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
     let mut presolve_implied_width_bar: Option<f64> = None;
+    // #1115 eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
+    // built (the downward re-test lane — #512 only ever measured upward). None = untouched carry.
+    let mut eta_budget: Option<usize> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -494,6 +498,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // #1120: exempt doubleton substitutions from the matrix-wide net-fill cap.
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
             // #1121: the implied-bound width bar (propagation-phase materialization suppression).
+            // #1115: override the eta budget (refactorize-vs-drift trade; default 200).
+            "--eta-budget" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --eta-budget needs a value (eta count before forced rebuild)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(k) = value.parse::<usize>() else {
+                    eprintln!("einheit lp: --eta-budget '{value}' is not an integer");
+                    return ExitCode::FAILURE;
+                };
+                if k == 0 {
+                    eprintln!("einheit lp: --eta-budget must be >= 1");
+                    return ExitCode::FAILURE;
+                }
+                eta_budget = Some(k);
+            }
             "--presolve-implied-width-bar" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-implied-width-bar needs a value (box width)");
@@ -636,7 +658,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -703,6 +725,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
             Some(None) => SparseLu::with_exact_search(model.num_rows()),
             None => SparseLu::new(model.num_rows()),
+        };
+        // #1115: the eta-budget override chains AFTER construction so the no-flag path is untouched.
+        let basis = match eta_budget {
+            Some(k) => basis.eta_budget(k),
+            None => basis,
         };
         // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the
         // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).

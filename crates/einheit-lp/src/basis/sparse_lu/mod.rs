@@ -1351,6 +1351,18 @@ impl SparseLu {
         self
     }
 
+    /// **#1115 — chainable eta-budget override**, the second constructible axis (mirrors
+    /// [`markowitz_cap`](Self::markowitz_cap) so eta-budget × search-mode stays a buildable
+    /// cross-product). The eta budget trades refactorize cost against basis drift; #512 measured
+    /// only the UPWARD direction (200→500, a 29.6% loss) and the floor below 200 was never asked —
+    /// while #922 and #1085 have since made refactorizes materially cheaper, moving the optimum
+    /// down. `k` is clamped to ≥ 1 exactly as construction does.
+    #[must_use]
+    pub fn eta_budget(mut self, k: usize) -> Self {
+        self.eta_budget = k.max(1);
+        self
+    }
+
     /// **#322** count of exact-retries: capped-mode factorizations that reported singular and were
     /// recovered by re-factoring with exact Markowitz (a false singular from the cap's pivot order).
     /// Always `0` in exact mode. A test can assert this advances on the 25fv47-cap8 repro.
