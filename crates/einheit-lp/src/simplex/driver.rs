@@ -617,6 +617,48 @@ impl<
         if self.core.ftran_residual(q, &col) <= REFACTOR_RESIDUAL_TOL {
             return col;
         }
+        self.drift_refactorize_and_resolve(q, col)
+    }
+
+    /// **#1151 dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
+    /// sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the HiGHS
+    /// `updateVerify` scalar alpha cross-check. The cross-check compares the pivot element
+    /// computed two independent ways — `α_row = alpha[q]` from the pivot-row projection
+    /// (`ρᵀa_q`, read back from `alpha_buf`) and `α_col = col[p]` from the entering FTRAN — and
+    /// declares eta-chain drift when they disagree past [`NUMERICAL_TROUBLE_TOL`] (relative,
+    /// multiply form; ≥1 eta since the last rebuild, HiGHS's `update_count > 0`). Zero extra
+    /// linear algebra vs the residual sweep's O(nnz B) `B·col` product per pivot. Dual-only:
+    /// the primal loops FTRAN before the leaving row exists, so they call
+    /// `refactorize_if_drifted` directly.
+    pub(super) fn dual_drift_guard(&mut self, p: usize, q: usize, col: Vec<f64>) -> Vec<f64> {
+        if !self.core.opts.drift_check_alpha {
+            return self.refactorize_if_drifted(q, col);
+        }
+        // A freshly rebuilt factorization is exact — a mismatch there cannot be eta drift, and
+        // reinverting again would loop (HiGHS's `update_count > 0` guard).
+        if self.core.basis_fact.eta_count() == 0 {
+            return col;
+        }
+        let a_col = col[p].abs();
+        let a_row = self.core.alpha_buf[q].abs();
+        // The `debug.drift_alpha_tol` seam (test-only, `None` in production) lets the non-vacuity
+        // gate force-fire the predicate with a negative tolerance on a tiny fixture.
+        let tol = self
+            .core
+            .opts
+            .debug
+            .drift_alpha_tol
+            .unwrap_or(NUMERICAL_TROUBLE_TOL);
+        if (a_col - a_row).abs() <= tol * a_col.min(a_row) {
+            return col;
+        }
+        self.drift_refactorize_and_resolve(q, col)
+    }
+
+    /// The shared drift-recovery tail: count the trigger, rebuild the factorization, resync the
+    /// basic values, and re-FTRAN the entering column against the fresh factors. On a singular
+    /// rebuild (#210) the old column is returned — the loop exits gracefully at its next check.
+    fn drift_refactorize_and_resolve(&mut self, q: usize, col: Vec<f64>) -> Vec<f64> {
         // The drift trigger fired: count it (diagnostics only) before rebuilding.
         self.core.residual_refactorizes += 1;
         self.refactorize_basis();

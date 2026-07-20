@@ -396,6 +396,14 @@ pub struct DebugSeams {
     /// override must set the window *below* `ntot`, which `max(ntot, n)` could never do. Test-only (no
     /// CLI flag); production leaves it `None`, so the carry is unchanged.
     pub bound_flip_abandon_floor: Option<u64>,
+    /// **#1151 alpha cross-check tolerance override** (test seam, same shape as
+    /// [`dual_bland_iters`](Self::dual_bland_iters)). `None` (the default) uses
+    /// `NUMERICAL_TROUBLE_TOL` (HiGHS `kNumericalTroubleTolerance`, 1e-7). The non-vacuity gate
+    /// sets a **negative** tolerance, which makes the multiply-form predicate
+    /// `||α_col|−|α_row|| > tol·min` fire on every post-eta pivot deterministically (no
+    /// round-off lottery on a tiny fixture) — proving the cross-check is wired without waiting
+    /// for genuine drift. Test-only (no CLI flag); production leaves it `None`.
+    pub drift_alpha_tol: Option<f64>,
 }
 
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
@@ -467,6 +475,21 @@ pub struct Options {
     /// the triangular-solve arithmetic (a same-optimum path change, REQ-CORRECT-05).
     /// `--no-ftran-col-routing` is the A-arm off-switch (the default-flip drift-trap discipline).
     pub ftran_col_routing: bool,
+    /// **#1151 alpha cross-check drift signal (dual spine).** When `true`, the dual loop's
+    /// per-pivot drift guard is the HiGHS `updateVerify` scalar cross-check — compare the pivot
+    /// element computed row-wise (`α_row = alpha[q]` from the pivot-row projection) and
+    /// column-wise (`α_col = col[p]` from the entering FTRAN):
+    /// `||α_col| − |α_row|| > NUMERICAL_TROUBLE_TOL · min(|α_col|, |α_row|)` with ≥1 eta since
+    /// the last rebuild → refactorize (the carry's recovery path, unchanged). When `false`, the
+    /// pre-flip FTRAN-residual sweep runs instead (`ftran_residual`: an O(nnz B) `B·col` product
+    /// per pivot). **Default `true`** (ADR 0020): Sprint ship-gate B/A **0.9609**, all ten cells
+    /// < 1, iteration-identical everywhere except 25fv47 (whose lone residual firing reads
+    /// below-tolerance at the pivot element — the eta-budget rebuild absorbs it, same optimum).
+    /// NOT bit-identical on instances where either signal fires (refactorize timing moves — a
+    /// same-optimum path change, REQ-CORRECT-05). `--no-drift-check-alpha` is the A-arm
+    /// off-switch (the default-flip drift-trap discipline). Dual-only: the primal loops FTRAN
+    /// before the leaving row exists, so they keep the residual sweep either way.
+    pub drift_check_alpha: bool,
     /// **Test-only / debug seams** — the dual Bland trigger and the bound-flip abandon-window overrides
     /// a correctness gate uses to reach a fallback on a tiny instance (pluggability Phase 1, #848).
     /// Both default `None`; production never sets them, so the carry is unchanged.
@@ -539,6 +562,10 @@ impl Default for Options {
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
             ftran_col_routing: true,
+            // #1151 / ADR 0020: the alpha cross-check drift signal is ARMED — promoted on the
+            // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `--no-drift-check-alpha`
+            // reaches the pre-flip residual-sweep carry.
+            drift_check_alpha: true,
             // Test-only seams: both `None` in production (the correctness gate sets them per-test).
             debug: DebugSeams::default(),
             // #24 / ADR 0011: presolve default flipped Auto@2000 → On (the #321-sanctioned revisit —
@@ -644,10 +671,12 @@ mod tests {
                 },
             u_back_colscatter,
             ftran_col_routing,
+            drift_check_alpha,
             debug:
                 DebugSeams {
                     dual_bland_iters,
                     bound_flip_abandon_floor,
+                    drift_alpha_tol,
                 },
             presolve,
             scale,
@@ -685,9 +714,13 @@ mod tests {
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);
+        // #1151 / ADR 0020 — the alpha cross-check drift signal is armed (Sprint ship-gate
+        // B/A 0.9609, all ten cells < 1).
+        assert!(drift_check_alpha);
         // Test-only debug seams — production leaves them off.
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);
+        assert_eq!(drift_alpha_tol, None);
         // Preprocessing — #24 / ADR 0011: the compiled default flipped `Auto@2000` → `On`, so the
         // pinned carry is presolve-ON (the presolver is `DefaultPresolve::shipped()`, asserted
         // field-by-field in `shipped_default_matches_measured_b_arm`).

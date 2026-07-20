@@ -936,7 +936,7 @@ impl<
                     .col_ftran_seq
                     .push((self.core.cols[q].len() as u32, support as u32));
             }
-            let col = self.refactorize_if_drifted(q, col);
+            let col = self.dual_drift_guard(p, q, col);
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }

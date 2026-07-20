@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -55,6 +55,13 @@
 //!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
 //!   the triangular arithmetic → same-optimum path change), so math-gated.
 //!   `--no-ftran-col-routing` reaches the pre-flip always-dense A-arm (A-arm discipline).
+//! - `--drift-check-alpha`: the dual spine's per-pivot drift signal is the HiGHS `updateVerify`
+//!   scalar alpha cross-check (#1151 — compare the pivot element row-wise vs column-wise,
+//!   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
+//!   **the carry default since ADR 0020** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
+//!   bit-identical on instances where either signal fires (refactorize timing moves →
+//!   same-optimum path change), so math-gated. `--no-drift-check-alpha` reaches the residual-sweep
+//!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
 //!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
 //!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.
@@ -185,6 +192,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
+    let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // #22 productized smart trigger
@@ -369,6 +377,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // discipline).
             "--ftran-col-routing" => ftran_col_routing = true,
             "--no-ftran-col-routing" => ftran_col_routing = false,
+            // #1151 alpha cross-check drift signal (the carry default since ADR 0020). The
+            // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
+            "--drift-check-alpha" => drift_check_alpha = true,
+            "--no-drift-check-alpha" => drift_check_alpha = false,
             "--dual-pivot-growth" => {
                 // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
@@ -813,6 +825,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         },
         u_back_colscatter,
         ftran_col_routing,
+        drift_check_alpha,
         scale,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),

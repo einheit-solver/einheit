@@ -53,13 +53,27 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 /// then misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
 /// existential, so we check every iteration; the residual is a sparse `B·col` product (cost on the
 /// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
-/// [`Solver::refactorize_if_drifted`]). Itself a future hyper-sparse target.
+/// [`Solver::refactorize_if_drifted`]). Since ADR 0020 the **dual spine defaults away from this
+/// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
+/// the residual sweep remains the primal loops' guard and the dual's `--no-drift-check-alpha` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
 /// Don't bother measuring the residual until the eta chain is at least this long — a freshly
 /// refactorized basis (few etas) has negligible drift, so the check is pure overhead there. This
 /// keeps the common case (short chains right after a refactorize) free.
 const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
+
+/// **#1151 alpha cross-check tolerance** — HiGHS `kNumericalTroubleTolerance` (1e-7), the relative
+/// disagreement between the pivot element computed row-wise (`α_row = ρᵀa_q` from the pivot-row
+/// projection) and column-wise (`α_col = (B⁻¹a_q)_p` from the entering FTRAN) past which the eta
+/// chain is declared drifted and the basis refactorized (`HEkkDual::updateVerify` →
+/// `HEkk::reinvertOnNumericalTrouble`). Applied in the division-free multiply form
+/// `||α_col| − |α_row|| > tol · min(|α_col|, |α_row|)`, which matches HiGHS's `diff / min > tol`
+/// on every edge: both-zero → no trouble (NaN compare in HiGHS, `0 > 0` here — the zero pivot is
+/// refused downstream by `ZERO_PIVOT` anyway); one-zero → trouble (∞ in HiGHS, `diff > 0` here).
+/// Used by the dual spine when [`Options::drift_check_alpha`] is on, in place of the per-pivot
+/// [`SimplexCore::ftran_residual`] sweep.
+const NUMERICAL_TROUBLE_TOL: f64 = 1e-7;
 
 /// **Dual steepest-edge** weight floor (`kMinDualSteepestEdgeWeight`): the rank-1 update can drive a
 /// reference weight `wᵢ` arbitrarily small, and dividing the infeasibility by a near-zero norm would
