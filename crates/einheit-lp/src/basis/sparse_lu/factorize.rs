@@ -8,6 +8,7 @@
 //! See [[basis-factorization]], [[markowitz-candidate-limit]].
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
 
 /// "Not linked / list end" sentinel for [`CountLinks`].
 const NO_LINK: usize = usize::MAX;
@@ -566,6 +567,11 @@ pub(super) trait InvertKernel {
         search_limit: Option<usize>,
         out: &mut FactorArrays<'_>,
     ) -> bool;
+
+    /// The selector name of this backend (`markowitz` / `flat_csc` / `bump`) — configuration
+    /// reflection for the two-arm certs' non-vacuity checks (a gate asserts the arm it constructed
+    /// really carries the kernel it asked for). Cold; never on a solve path.
+    fn name(&self) -> &'static str;
 }
 
 /// The incumbent **bucketed-Markowitz** INVERT — the shipped carry (exact `search_limit = None` by
@@ -576,6 +582,10 @@ pub(super) trait InvertKernel {
 pub(super) struct MarkowitzInvert;
 
 impl InvertKernel for MarkowitzInvert {
+    fn name(&self) -> &'static str {
+        "markowitz"
+    }
+
     fn invert(
         &mut self,
         m: usize,
@@ -843,6 +853,266 @@ impl InvertKernel for MarkowitzInvert {
     }
 }
 
+/// The **#1124 peel + bump INVERT** — the HFactor `build` shape as a challenger [`InvertKernel`]
+/// arm (Phase 2 of the #1027 charter, default-off behind `EINHEIT_FACTORIZE=bump`).
+///
+/// HFactor's INVERT is two-phase: `buildSimple` peels the **triangular part** of the basis —
+/// column singletons and row singletons, eliminated **arithmetic-free** — and `buildKernel` runs
+/// Markowitz only on the small remaining *bump*. Our incumbent runs the full Markowitz machinery
+/// (stats maintenance, bucketed search, dense spread) for **all** `m` steps; on LP bases the
+/// triangular part is typically the large majority, so the peel removes most steps' bookkeeping
+/// and, more importantly, `ColStats` is built only over the bump's remainder.
+///
+/// **Not byte-identical to the carry** — the peel pivots singletons in worklist order, not the
+/// incumbent's `(score, row, col)` tie-break order, so the pivot sequence differs (same LU up to
+/// permutation, same solve semantics). Gated **same-optimum** (`invert_kernel_bump_gate` — the
+/// dense `Bᵨ = L·U` reconstruction check + the cross-kernel solver arms), never fingerprinted.
+/// The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the #1027 store — no
+/// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove,
+/// and the bump phase runs the ONE proven flat elimination loop ([`markowitz_eliminate_flat`],
+/// shared with `flat_csc_invert`) over the remainder.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct BumpInvert;
+
+impl InvertKernel for BumpInvert {
+    fn name(&self) -> &'static str {
+        "bump"
+    }
+
+    fn invert(
+        &mut self,
+        m: usize,
+        cols: &dyn BasisColumns,
+        search_limit: Option<usize>,
+        out: &mut FactorArrays<'_>,
+    ) -> bool {
+        debug_assert_eq!(cols.len(), m);
+        debug_assert!(
+            out.piv_row.is_empty() && out.diag.is_empty(),
+            "invert wants pre-cleared output arrays"
+        );
+
+        // The non-vacuity observable for the two-arm cert: proves this kernel actually ran under
+        // `EINHEIT_FACTORIZE=bump` and never runs under the carry. Measurement only, so gated.
+        #[cfg(feature = "stats")]
+        crate::canary::record_bump_invert();
+
+        // --- Phase A: the flat CSR active submatrix (two passes: count, then scatter) ---
+        // The `flat_csc_invert` build verbatim: one contiguous arena, rows filled in
+        // column-ascending order at zero relocation. `col_len` doubles as the peel's live count
+        // per column (a killed or absent column reads 0, so no separate liveness array).
+        let mut row_len = vec![0usize; m];
+        let mut col_len = vec![0usize; m];
+        for (j, cl) in col_len.iter_mut().enumerate() {
+            cols.column(j, &mut |i, v| {
+                if v != 0.0 {
+                    row_len[i] += 1;
+                    *cl += 1;
+                }
+            });
+        }
+        let mut rows = FlatRows::with_row_lens(&row_len);
+        for j in 0..m {
+            cols.column(j, &mut |i, v| {
+                if v != 0.0 {
+                    rows.append_entry(i, j, v);
+                }
+            });
+        }
+        // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no fill, so
+        // nothing is pushed after this build) and validated on read, entries going stale as rows
+        // die.
+        let mut col_rows = FlatLists::with_lens(&col_len, 0);
+        for i in 0..m {
+            for &ju in rows.row_idx(i) {
+                col_rows.push(ju as usize, i as u32);
+            }
+        }
+        let mut row_live = vec![true; m];
+        let mut col_count = col_len;
+
+        // ================= Phase B — the triangular PEEL =================
+        // Worklists of singleton candidates; stale entries are re-validated on pop (counts move
+        // while queued). Every peeled pivot is arithmetic-free: a column singleton has no other
+        // row to eliminate from; a row singleton's pivot row has no off-pivot columns to spread.
+        let mut col_q: Vec<usize> = (0..m).filter(|&j| col_count[j] == 1).collect();
+        let mut row_q: Vec<usize> = (0..m).filter(|&i| rows.row_len(i) == 1).collect();
+        let mut peeled = 0usize;
+        // Reused per-pivot scratch (the alloc discipline: zero steady-state allocation in the
+        // pivot loops; `push_row` copies out of these).
+        let mut l_scratch: Vec<(usize, f64)> = Vec::new();
+        let mut u_offdiag_scratch: Vec<(usize, f64)> = Vec::new();
+
+        // Unchecked-index precondition (#1023): every id below — worklist pops, adjacency entries,
+        // row payload columns — is a row/col id `< m` by construction (the build scattered only
+        // such ids), and `col_count`/`row_live`/`out.row_step`/`out.col_step` all have length `m`.
+        while let Some(pivot) = {
+            // Pop a validated singleton: columns first (HFactor's order), then rows.
+            let mut found: Option<(usize, usize, f64, bool)> = None; // (pr, pc, pval, is_col_singleton)
+            while let Some(j) = col_q.pop() {
+                if col_count.iget(j) != 1 {
+                    continue; // stale
+                }
+                // The sole live row holding j, via the validated adjacency; if every listed row
+                // is dead (fully stale), the count still promises a live entry — scan for it.
+                let hit = col_rows
+                    .list(j)
+                    .iter()
+                    .find_map(|&iu| {
+                        let i = iu as usize;
+                        (row_live.iget(i))
+                            .then(|| rows.get(i, j).map(|v| (i, v)))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (0..m).find_map(|i| {
+                            (row_live.iget(i))
+                                .then(|| rows.get(i, j).map(|v| (i, v)))
+                                .flatten()
+                        })
+                    });
+                if let Some((pr, pval)) = hit {
+                    found = Some((pr, j, pval, true));
+                    break;
+                }
+            }
+            if found.is_none() {
+                while let Some(i) = row_q.pop() {
+                    if !row_live.iget(i) || rows.row_len(i) != 1 {
+                        continue; // stale
+                    }
+                    let (ix, vx) = rows.row(i);
+                    found = Some((i, ix[0] as usize, vx[0], false));
+                    break;
+                }
+            }
+            found
+        } {
+            let (pr, pc, pval, is_col_singleton) = pivot;
+            if pval == 0.0 {
+                return false; // structurally singleton on an exact zero — singular
+            }
+            let step = peeled;
+            peeled += 1;
+            row_live.iset(pr, false);
+            l_scratch.clear();
+            let l_col = &mut l_scratch;
+            u_offdiag_scratch.clear();
+
+            if is_col_singleton {
+                // No other row holds pc — no elimination. One pass over the pivot row emits the
+                // off-diagonal U entries and retires their live counts; new column singletons
+                // join the worklist. The row's arena payload is abandoned in place (the arena is
+                // freed wholesale at drop), never rewritten or copied back.
+                let (ix, vx) = rows.row(pr);
+                for (&cu, &v) in ix.iter().zip(vx) {
+                    let c = cu as usize;
+                    if c == pc {
+                        continue;
+                    }
+                    u_offdiag_scratch.push((c, v));
+                    let cc = col_count.iget(c) - 1;
+                    col_count.iset(c, cc);
+                    if cc == 1 {
+                        col_q.push(c);
+                    }
+                }
+            } else {
+                // Row singleton: the pivot row has no off-pivot columns, so eliminating pc from
+                // the other rows is a pure entry DROP (mult recorded, no arithmetic elsewhere) —
+                // a swap-remove inside each row's arena slot, no reallocation.
+                for &iu in col_rows.list(pc) {
+                    let i = iu as usize;
+                    if !row_live.iget(i) || i == pr {
+                        continue;
+                    }
+                    let (ix, vx) = rows.row_mut(i);
+                    let Some(p) = ix.iter().position(|&c| c as usize == pc) else {
+                        continue; // stale adjacency entry
+                    };
+                    // `p` and `last` index the row's own slices, in range by `position`/`len`.
+                    let mult = vx.iget(p) / pval;
+                    if mult != 0.0 {
+                        l_col.push((i, mult));
+                    }
+                    let last = ix.len() - 1;
+                    ix.iset(p, ix.iget(last));
+                    vx.iset(p, vx.iget(last));
+                    rows.truncate_row(i, last);
+                    if last == 0 {
+                        return false; // a live row emptied → singular
+                    }
+                    if last == 1 {
+                        row_q.push(i);
+                    }
+                }
+                // Sort by row id so the L column is deterministic regardless of adjacency order
+                // (the incumbent's elim ordering discipline).
+                l_col.sort_unstable_by_key(|&(i, _)| i);
+            }
+            col_count.iset(pc, 0);
+
+            out.piv_row.push(pr);
+            out.piv_col.push(pc);
+            out.row_step.iset(pr, step);
+            out.col_step.iset(pc, step);
+            out.diag.push(pval);
+            out.u_rows.push_row(&u_offdiag_scratch);
+            out.l_cols.push_row(l_col);
+        }
+
+        // ================= Phase C — Markowitz on the BUMP =================
+        // The ONE proven flat elimination loop (`markowitz_eliminate_flat`, shared with
+        // `flat_csc_invert`), initialized over the REMAINDER only: `ColStats`, the adjacency
+        // arena, and the row buckets never see the peeled majority. The bump adjacency is
+        // rebuilt (the peel's lists carry dead ids), exact-sized from a count pass.
+        if peeled < m {
+            let mut bump_col_len = vec![0usize; m];
+            for (i, &live) in row_live.iter().enumerate() {
+                if live {
+                    for &ju in rows.row_idx(i) {
+                        bump_col_len[ju as usize] += 1;
+                    }
+                }
+            }
+            // 2 slots of slack per column so the first couple of fill entries land in place.
+            let mut bump_col_rows = FlatLists::with_lens(&bump_col_len, 2);
+            let mut stats = ColStats::new(m);
+            let mut row_links = CountLinks::new(m);
+            for (i, &live) in row_live.iter().enumerate() {
+                if !live {
+                    continue;
+                }
+                let (ix, vx) = rows.row(i);
+                for (&ju, &v) in ix.iter().zip(vx) {
+                    let j = ju as usize;
+                    stats.insert(j, v);
+                    bump_col_rows.push(j, i as u32);
+                }
+                row_links.link(i, rows.row_len(i));
+            }
+            let mut marks = ScanMarks::new(m);
+            if !markowitz_eliminate_flat(
+                m,
+                peeled,
+                &mut rows,
+                &mut row_live,
+                &mut stats,
+                &mut row_links,
+                &mut bump_col_rows,
+                &mut marks,
+                search_limit,
+                out,
+            ) {
+                return false;
+            }
+        }
+
+        remap_steps(m, out);
+        true
+    }
+}
+
 /// [`choose_pivot`] for the #1027 flat-CSC kernel: the identical bucketed Markowitz search, reading
 /// the active submatrix from the flat CSR arena (`rows: &FlatRows`) instead of the `Vec<Vec>`
 /// incumbent. Every candidate visited, every score computed, and every `(score, row, col)` tie-break
@@ -876,21 +1146,23 @@ fn choose_pivot_flat(
         }
 
         // --- columns of live count k ---
-        let mut j = stats.links.head[k];
+        // Unchecked-index precondition (#1023): bucket-walk ids and adjacency entries are live
+        // row/col ids `< m`; `r`/`w` index the list's own slice (`w <= r < len`).
+        let mut j = stats.links.head.iget(k);
         while j != NO_LINK {
             let epoch = marks.begin();
             let list = col_rows.list_mut(j);
             let mut w = 0;
             let mut pruned_any = false;
             for r in 0..list.len() {
-                let i = list[r] as usize;
-                if !row_live[i] || marks.seen[i] == epoch {
+                let i = list.iget(r) as usize;
+                if !row_live.iget(i) || marks.seen.iget(i) == epoch {
                     continue;
                 }
                 if let Some((bs, bi, bj, _)) = best {
                     let score = rows.row_len(i).saturating_sub(1) * (k - 1);
                     if (score, i, j) >= (bs, bi, bj) {
-                        list[w] = i as u32;
+                        list.iset(w, i as u32);
                         w += 1;
                         pruned_any = true;
                         continue;
@@ -899,10 +1171,10 @@ fn choose_pivot_flat(
                 let Some(v) = rows.get(i, j) else {
                     continue;
                 };
-                marks.seen[i] = epoch;
-                list[w] = i as u32;
+                marks.seen.iset(i, epoch);
+                list.iset(w, i as u32);
                 w += 1;
-                if admissible(v, stats.max[j]) {
+                if admissible(v, stats.max.iget(j)) {
                     let score = rows.row_len(i).saturating_sub(1) * (k - 1);
                     if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
                         best = Some((score, i, j, v));
@@ -921,22 +1193,22 @@ fn choose_pivot_flat(
             {
                 break 'levels;
             }
-            j = stats.links.next[j];
+            j = stats.links.next.iget(j);
         }
 
         // --- rows of live count k ---
-        let mut i = row_links.head[k];
+        let mut i = row_links.head.iget(k);
         while i != NO_LINK {
             let (ix, vx) = rows.row(i);
             for (&j2u, &v) in ix.iter().zip(vx) {
                 let j2 = j2u as usize;
-                let score = (k - 1) * stats.cnt[j2].saturating_sub(1);
+                let score = (k - 1) * stats.cnt.iget(j2).saturating_sub(1);
                 if let Some((bs, bi, bj, _)) = best
                     && (score, i, j2) >= (bs, bi, bj)
                 {
                     continue;
                 }
-                if admissible(v, stats.max[j2]) {
+                if admissible(v, stats.max.iget(j2)) {
                     best = Some((score, i, j2, v));
                 }
             }
@@ -947,7 +1219,7 @@ fn choose_pivot_flat(
             {
                 break 'levels;
             }
-            i = row_links.next[i];
+            i = row_links.next.iget(i);
         }
     }
 
@@ -1010,8 +1282,8 @@ fn assert_exact_pick_flat(
 /// built once by a two-pass count-then-scatter so each row is column-ascending) instead of a
 /// `Vec<Vec<(usize, f64)>>`. Every row scan — the pivot search, the column probe, the elimination —
 /// then walks contiguous arena memory instead of chasing `m` separate heap allocations (the
-/// pointer-chase the profiling isolated). The lazy column→rows adjacency (`col_rows`) stays a
-/// `Vec<Vec<usize>>` for this increment; flattening it to a CSC view is the byte-identical follow-up.
+/// pointer-chase the profiling isolated). The lazy column→rows adjacency is the flat `u32` CSC
+/// arena ([`FlatLists`], #1091) — same order, half the bytes per entry, one allocation.
 ///
 /// [`FlatCscInvert`]: super::flat_csc::FlatCscInvert
 pub(super) fn flat_csc_invert(
@@ -1080,6 +1352,63 @@ pub(super) fn flat_csc_invert(
     }
     let mut marks = ScanMarks::new(m);
 
+    if !markowitz_eliminate_flat(
+        m,
+        0,
+        &mut rows,
+        &mut row_live,
+        &mut stats,
+        &mut row_links,
+        &mut col_rows,
+        &mut marks,
+        search_limit,
+        out,
+    ) {
+        return false;
+    }
+    remap_steps(m, out);
+    true
+}
+
+/// Remap the factor arrays' stored original row/col ids to elimination steps — the shared epilogue
+/// of every flat INVERT path (the solve loops address `l_cols`/`u_rows` by step).
+fn remap_steps(m: usize, out: &mut FactorArrays<'_>) {
+    for k in 0..m {
+        for step in out.u_rows.row_idx_mut(k) {
+            *step = out.col_step[*step as usize] as u32;
+        }
+        for step in out.l_cols.row_idx_mut(k) {
+            *step = out.row_step[*step as usize] as u32;
+        }
+    }
+}
+
+/// The flat-CSC bucketed-Markowitz elimination loop over steps `start..m` — the ONE proven kernel
+/// body, shared by [`flat_csc_invert`] (`start = 0`, the byte-identity arm) and [`BumpInvert`]'s
+/// bump phase (`start = peeled`; its structures were built over the remainder the peel left live,
+/// so the loop never sees the peeled majority). Elimination only — the caller finishes with
+/// [`remap_steps`].
+#[allow(clippy::too_many_arguments)]
+fn markowitz_eliminate_flat(
+    m: usize,
+    start: usize,
+    rows: &mut FlatRows,
+    row_live: &mut [bool],
+    stats: &mut ColStats,
+    row_links: &mut CountLinks,
+    col_rows: &mut FlatLists,
+    marks: &mut ScanMarks,
+    search_limit: Option<usize>,
+    out: &mut FactorArrays<'_>,
+) -> bool {
+    // Unchecked-index precondition (#1023): every row/col id this loop touches is `< m` by
+    // construction (build-scattered ids, bucket-walk survivors, adjacency entries), and all the
+    // id-indexed arrays — `row_live`, `dense`, `in_row`, `out.row_step`, `out.col_step` — have
+    // length `m`. Asserted once here; the `iget`/`iset` sites cite this.
+    debug_assert_eq!(row_live.len(), m);
+    debug_assert_eq!(out.row_step.len(), m);
+    debug_assert_eq!(out.col_step.len(), m);
+
     // Per-step scratch (reused; the flat arena means the active-submatrix churn never allocates).
     let mut dense = vec![0.0; m];
     let mut in_row = vec![false; m];
@@ -1090,9 +1419,9 @@ pub(super) fn flat_csc_invert(
     let mut touched: Vec<usize> = Vec::new();
     let mut l_col: Vec<(usize, f64)> = Vec::new();
 
-    for step in 0..m {
+    for step in start..m {
         #[cfg(debug_assertions)]
-        stats.assert_consistent_flat(&rows, &row_live);
+        stats.assert_consistent_flat(rows, row_live);
         #[cfg(debug_assertions)]
         for (i, &live) in row_live.iter().enumerate() {
             if live {
@@ -1111,18 +1440,18 @@ pub(super) fn flat_csc_invert(
             return false; // empty live row → singular basis
         }
         let picked = choose_pivot_flat(
-            &rows,
+            rows,
             m,
-            &row_live,
-            &stats,
-            &row_links,
-            &mut col_rows,
-            &mut marks,
+            row_live,
+            stats,
+            row_links,
+            col_rows,
+            marks,
             search_limit,
         );
         #[cfg(debug_assertions)]
         if search_limit.is_none() {
-            assert_exact_pick_flat(picked, &rows, &row_live, &stats);
+            assert_exact_pick_flat(picked, rows, row_live, stats);
         }
         let pivot = picked.or_else(|| {
             let mut fallback: Option<(usize, usize, f64)> = None;
@@ -1157,7 +1486,7 @@ pub(super) fn flat_csc_invert(
         touched.clear();
         for &(j, v) in &u_row {
             if j != pc {
-                dense[j] = v;
+                dense.iset(j, v);
                 touched.push(j);
             }
         }
@@ -1168,7 +1497,7 @@ pub(super) fn flat_csc_invert(
         elim.clear();
         for &iu in col_rows.list(pc) {
             let i = iu as usize;
-            if !row_live[i] || i == pr {
+            if !row_live.iget(i) || i == pr {
                 continue;
             }
             if let Some(v) = rows.get(i, pc) {
@@ -1208,9 +1537,10 @@ pub(super) fn flat_csc_invert(
                     if j == pc {
                         continue; // eliminated to zero
                     }
-                    in_row[j] = true;
-                    if dense[j] != 0.0 {
-                        let nv = v - mult * dense[j];
+                    in_row.iset(j, true);
+                    let dj = dense.iget(j);
+                    if dj != 0.0 {
+                        let nv = v - mult * dj;
                         stats.remove(j, v);
                         if nv != 0.0 {
                             new_row.push((j, nv));
@@ -1222,8 +1552,8 @@ pub(super) fn flat_csc_invert(
                 }
                 // Fill: pivot-row columns the row lacked. Joins the column's lazy adjacency too.
                 for &j in &touched {
-                    if !in_row[j] {
-                        let nv = -mult * dense[j];
+                    if !in_row.iget(j) {
+                        let nv = -mult * dense.iget(j);
                         if nv != 0.0 {
                             new_row.push((j, nv));
                             stats.insert(j, nv);
@@ -1233,7 +1563,7 @@ pub(super) fn flat_csc_invert(
                 }
                 // Clear the per-row scratch over the OLD row (still in the arena until the write).
                 for &jj in ix {
-                    in_row[jj as usize] = false;
+                    in_row.iset(jj as usize, false);
                 }
             }
             row_links.relink(i, new_row.len());
@@ -1242,11 +1572,11 @@ pub(super) fn flat_csc_invert(
 
         // Clear the dense buffer.
         for &j in &touched {
-            dense[j] = 0.0;
+            dense.iset(j, 0.0);
         }
 
         // --- commit the step ---
-        row_live[pr] = false;
+        row_live.iset(pr, false);
         row_links.unlink(pr);
         for &(j, v) in &u_row {
             if j != pc {
@@ -1254,11 +1584,11 @@ pub(super) fn flat_csc_invert(
             }
         }
         stats.kill_col(pc);
-        stats.repair_flat(&rows, &row_live);
+        stats.repair_flat(rows, row_live);
         out.piv_row.push(pr);
         out.piv_col.push(pc);
-        out.row_step[pr] = step;
-        out.col_step[pc] = step;
+        out.row_step.iset(pr, step);
+        out.col_step.iset(pc, step);
         out.diag.push(pval);
         // #626: the diagonal `(pc, pval)` lives in `diag[step]` ONLY — `u_rows` is strictly off-diag.
         u_off.clear();
@@ -1269,16 +1599,6 @@ pub(super) fn flat_csc_invert(
         }
         out.u_rows.push_row(&u_off);
         out.l_cols.push_row(&l_col);
-    }
-
-    // Remap stored original row/col indices to elimination steps for the solve loops.
-    for k in 0..m {
-        for step in out.u_rows.row_idx_mut(k) {
-            *step = out.col_step[*step as usize] as u32;
-        }
-        for step in out.l_cols.row_idx_mut(k) {
-            *step = out.row_step[*step as usize] as u32;
-        }
     }
     true
 }
@@ -1553,5 +1873,244 @@ impl SparseLu {
             "rank-completion needs one redundant column per missing row"
         );
         redundant_cols.into_iter().zip(missing_rows).collect()
+    }
+}
+
+#[cfg(test)]
+mod bump_tests {
+    //! **#1124 BumpInvert gate — kernel level.** Byte-identity does NOT hold (the peel reorders
+    //! singleton pivots), so the arm is the dense reconstruction oracle: the factor arrays must
+    //! satisfy `B[piv_row[i]][piv_col[j]] = (L·U)[i][j]` on every basis — random dense-ish
+    //! (exercises the bump), triangular (all-peel; the arithmetic-free claim is checked exactly:
+    //! zero L fill), and bordered-triangular (BOTH phases — the peel→bump handoff). Solver-level
+    //! same-optimum rides the cross-process refactor-gate (`EINHEIT_FACTORIZE=bump`).
+
+    use super::super::FlatRows;
+    use super::{BumpInvert, FactorArrays, InvertKernel, MarkowitzInvert};
+    use crate::basis::BasisColumns;
+
+    /// Deterministic xorshift so trials never depend on ambient randomness.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn coeff(&mut self) -> f64 {
+            (self.below(9) as f64) - 4.0
+        }
+    }
+
+    /// Dense column-major basis with the `BasisColumns` view the kernels consume.
+    struct Dense {
+        m: usize,
+        a: Vec<f64>, // column-major
+    }
+    impl Dense {
+        fn zeros(m: usize) -> Self {
+            Self {
+                m,
+                a: vec![0.0; m * m],
+            }
+        }
+        fn at(&self, i: usize, j: usize) -> f64 {
+            self.a[j * self.m + i]
+        }
+        fn set(&mut self, i: usize, j: usize, v: f64) {
+            self.a[j * self.m + i] = v;
+        }
+    }
+    impl BasisColumns for Dense {
+        fn len(&self) -> usize {
+            self.m
+        }
+        fn column(&self, j: usize, f: &mut dyn FnMut(usize, f64)) {
+            for i in 0..self.m {
+                let v = self.at(i, j);
+                if v != 0.0 {
+                    f(i, v);
+                }
+            }
+        }
+    }
+
+    /// Random diagonally-dominant sparse basis (nonsingular, well-conditioned).
+    fn random_basis(rng: &mut Rng, m: usize) -> Dense {
+        let mut b = Dense::zeros(m);
+        for i in 0..m {
+            b.set(i, i, 6.0 + rng.below(4) as f64);
+            for _ in 0..2 {
+                let j = rng.below(m as u64) as usize;
+                if j != i {
+                    let v = rng.coeff();
+                    if v != 0.0 {
+                        b.set(i, j, v);
+                    }
+                }
+            }
+        }
+        b
+    }
+
+    /// Run a kernel and return the filled factor buffers.
+    #[allow(clippy::type_complexity)]
+    fn run(
+        kernel: &mut dyn InvertKernel,
+        b: &Dense,
+    ) -> Option<(Vec<usize>, Vec<usize>, FlatRows, FlatRows, Vec<f64>)> {
+        let m = b.m;
+        let (mut piv_row, mut piv_col) = (Vec::new(), Vec::new());
+        let (mut row_step, mut col_step) = (vec![0usize; m], vec![0usize; m]);
+        let mut l_cols = FlatRows::new();
+        let mut u_rows = FlatRows::new();
+        let mut diag = Vec::new();
+        let ok = kernel.invert(
+            m,
+            b,
+            None,
+            &mut FactorArrays {
+                piv_row: &mut piv_row,
+                piv_col: &mut piv_col,
+                row_step: &mut row_step,
+                col_step: &mut col_step,
+                l_cols: &mut l_cols,
+                u_rows: &mut u_rows,
+                diag: &mut diag,
+            },
+        );
+        ok.then_some((piv_row, piv_col, l_cols, u_rows, diag))
+    }
+
+    /// The oracle: `B[piv_row[i]][piv_col[j]] == (L·U)[i][j]` in step space.
+    fn assert_reconstructs(
+        b: &Dense,
+        out: &(Vec<usize>, Vec<usize>, FlatRows, FlatRows, Vec<f64>),
+    ) {
+        let (piv_row, piv_col, l_cols, u_rows, diag) = out;
+        let m = b.m;
+        assert_eq!(piv_row.len(), m, "every step must have pivoted");
+        // Dense step-space L (unit lower) and U (diag + off-diagonal rows).
+        let mut l = vec![0.0; m * m];
+        let mut u = vec![0.0; m * m];
+        for k in 0..m {
+            l[k * m + k] = 1.0;
+            u[k * m + k] = diag[k];
+            let (idx, val) = u_rows.row(k);
+            for (c, v) in idx.iter().zip(val) {
+                u[k * m + *c as usize] = *v;
+            }
+            let (idx, val) = l_cols.row(k);
+            for (r, v) in idx.iter().zip(val) {
+                l[(*r as usize) * m + k] = *v;
+            }
+        }
+        for i in 0..m {
+            for j in 0..m {
+                let want = b.at(piv_row[i], piv_col[j]);
+                let mut got = 0.0;
+                for (k, l_ik) in l[i * m..i * m + m].iter().enumerate() {
+                    got += l_ik * u[k * m + j];
+                }
+                assert!(
+                    (got - want).abs() <= 1e-9 * (1.0 + want.abs()),
+                    "reconstruction mismatch at step ({i},{j}): {got} vs {want} (m={m})"
+                );
+            }
+        }
+    }
+
+    /// Random bases: both phases exercised, bump vs the incumbent both reconstruct.
+    #[test]
+    fn bump_reconstructs_random_bases() {
+        let mut rng = Rng(0x1124_1124);
+        for _ in 0..60 {
+            let m = 2 + rng.below(22) as usize;
+            let b = random_basis(&mut rng, m);
+            let bump = run(&mut BumpInvert, &b).expect("bump must factor a nonsingular basis");
+            assert_reconstructs(&b, &bump);
+            let inc = run(&mut MarkowitzInvert, &b).expect("incumbent must factor it too");
+            assert_reconstructs(&b, &inc);
+        }
+    }
+
+    /// A pure upper-triangular basis is ALL peel — and the peel is arithmetic-free, so L must be
+    /// exactly the identity (zero stored multiplier fill). This is the peel's non-vacuity arm.
+    #[test]
+    fn triangular_basis_peels_with_zero_l_fill() {
+        let mut rng = Rng(0xfeed);
+        for _ in 0..20 {
+            let m = 3 + rng.below(20) as usize;
+            let mut b = Dense::zeros(m);
+            for i in 0..m {
+                b.set(i, i, 5.0 + rng.below(3) as f64);
+                for j in (i + 1)..m {
+                    if rng.below(3) == 0 {
+                        let v = rng.coeff();
+                        if v != 0.0 {
+                            b.set(i, j, v);
+                        }
+                    }
+                }
+            }
+            let out = run(&mut BumpInvert, &b).expect("triangular basis is nonsingular");
+            assert_reconstructs(&b, &out);
+            let total_l: usize = (0..m).map(|k| out.2.row(k).0.len()).sum();
+            assert_eq!(
+                total_l, 0,
+                "a triangular basis must peel with ZERO L fill (m={m})"
+            );
+        }
+    }
+
+    /// Bordered-triangular: a triangular top-left with a dense bottom-right corner — the peel
+    /// must hand a consistent remainder to the bump (the phase-handoff arm).
+    #[test]
+    fn bordered_triangular_exercises_the_handoff() {
+        let mut rng = Rng(0xbead);
+        for _ in 0..20 {
+            let t = 6 + rng.below(10) as usize; // triangular part
+            let c = 4; // dense corner
+            let m = t + c;
+            let mut b = Dense::zeros(m);
+            for i in 0..t {
+                b.set(i, i, 5.0);
+                if i + 1 < t {
+                    b.set(i, i + 1, rng.coeff());
+                }
+                // couple the triangular part into the corner so the peel's drops matter
+                b.set(i, t + rng.below(c as u64) as usize, rng.coeff());
+            }
+            for i in t..m {
+                for j in t..m {
+                    b.set(i, j, if i == j { 7.0 } else { rng.coeff() });
+                }
+            }
+            let out = run(&mut BumpInvert, &b).expect("bordered basis is nonsingular");
+            assert_reconstructs(&b, &out);
+        }
+    }
+
+    /// Singular detection parity: an exactly-zero column must fail BOTH kernels.
+    #[test]
+    fn zero_column_is_singular_in_both_kernels() {
+        let mut b = random_basis(&mut Rng(7), 12);
+        for i in 0..12 {
+            b.set(i, 5, 0.0);
+        }
+        assert!(
+            run(&mut BumpInvert, &b).is_none(),
+            "bump must report singular"
+        );
+        assert!(
+            run(&mut MarkowitzInvert, &b).is_none(),
+            "incumbent must report singular"
+        );
     }
 }

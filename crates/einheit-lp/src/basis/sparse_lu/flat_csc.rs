@@ -32,7 +32,7 @@
 //!
 //! [`FlatRows`]: super::FlatRows
 
-use super::factorize::{FactorArrays, InvertKernel, MarkowitzInvert, flat_csc_invert};
+use super::factorize::{BumpInvert, FactorArrays, InvertKernel, MarkowitzInvert, flat_csc_invert};
 use crate::basis::BasisColumns;
 use std::sync::OnceLock;
 
@@ -43,6 +43,9 @@ pub(super) enum FactorizeBackend {
     Markowitz,
     /// The #1027 Phase-1 flat-CSC challenger, byte-identical, default-off.
     FlatCsc,
+    /// The #1124 Phase-2 peel+bump challenger (HFactor `build` shape) — same-optimum (NOT
+    /// byte-identical: the peel reorders singleton pivots), default-off.
+    Bump,
 }
 
 impl FactorizeBackend {
@@ -58,6 +61,7 @@ impl FactorizeBackend {
             Ok(v) if v.eq_ignore_ascii_case("flat_csc") || v.eq_ignore_ascii_case("flatcsc") => {
                 FactorizeBackend::FlatCsc
             }
+            Ok(v) if v.eq_ignore_ascii_case("bump") => FactorizeBackend::Bump,
             _ => FactorizeBackend::Markowitz,
         })
     }
@@ -70,6 +74,22 @@ pub(super) fn select_invert_kernel() -> Box<dyn InvertKernel + Send> {
     match FactorizeBackend::from_env() {
         FactorizeBackend::Markowitz => Box::new(MarkowitzInvert),
         FactorizeBackend::FlatCsc => Box::new(FlatCscInvert::new()),
+        FactorizeBackend::Bump => Box::new(BumpInvert),
+    }
+}
+
+/// Construct a kernel **by selector name** (the `EINHEIT_FACTORIZE` vocabulary), for the explicit
+/// [`SparseLu::invert_backend`](super::SparseLu::invert_backend) seam — per-instance selection that
+/// the once-per-process env read cannot express. `None` on an unknown name.
+pub(super) fn kernel_by_name(name: &str) -> Option<Box<dyn InvertKernel + Send>> {
+    if name.eq_ignore_ascii_case("markowitz") {
+        Some(Box::new(MarkowitzInvert))
+    } else if name.eq_ignore_ascii_case("flat_csc") || name.eq_ignore_ascii_case("flatcsc") {
+        Some(Box::new(FlatCscInvert::new()))
+    } else if name.eq_ignore_ascii_case("bump") {
+        Some(Box::new(BumpInvert))
+    } else {
+        None
     }
 }
 
@@ -93,6 +113,10 @@ impl FlatCscInvert {
 }
 
 impl InvertKernel for FlatCscInvert {
+    fn name(&self) -> &'static str {
+        "flat_csc"
+    }
+
     fn invert(
         &mut self,
         m: usize,

@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -148,6 +148,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--time-limit",
     "--markowitz-limit",
     "--eta-budget",
+    "--factorize-backend",
 ];
 
 /// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
@@ -234,6 +235,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1115 eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
     // built (the downward re-test lane — #512 only ever measured upward). None = untouched carry.
     let mut eta_budget: Option<usize> = None;
+    // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
+    // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
+    let mut factorize_backend: Option<String> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so `benchmarks/campaign_gate.py` can compare a carry
@@ -537,6 +541,26 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 eta_budget = Some(k);
             }
+            // #1124 INVERT-backend selection (gate wiring: the B arm of the kernel ABBA). Chains
+            // `SparseLu::invert_backend` per constructed basis — no process-wide env, so presolve
+            // resizing and multi-solve paths all carry the selected kernel. Validated eagerly; a
+            // typo must fail the run, never silently solve on the carry.
+            "--factorize-backend" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --factorize-backend needs a value (markowitz|flat_csc|bump)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                if SparseLu::new(1).invert_backend(value).is_none() {
+                    eprintln!(
+                        "einheit lp: --factorize-backend '{value}' is not a known backend \
+                         (markowitz|flat_csc|bump)"
+                    );
+                    return ExitCode::FAILURE;
+                }
+                factorize_backend = Some(value.to_string());
+            }
             "--presolve-implied-width-bar" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-implied-width-bar needs a value (box width)");
@@ -679,7 +703,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -751,6 +775,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1115: the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
+            None => basis,
+        };
+        // #1124: explicit INVERT backend (validated at parse; expect can't fire).
+        let basis = match factorize_backend.as_deref() {
+            Some(name) => basis
+                .invert_backend(name)
+                .expect("backend validated at flag parse"),
             None => basis,
         };
         // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the

@@ -141,6 +141,15 @@ impl FtEtaFile {
 /// Index and value entries of a row sit at `idx[off..off+len]` / `val[off..off+len]`, in the same
 /// entry order the nested-`Vec` layout kept, so every float op runs in the same order on the same
 /// values — bit-identical to the layout it replaces.
+///
+/// **Arena invariant** (#1124 unchecked pass): `off.len() == len.len() == cap.len()`, and for every
+/// row `k`: `len[k] <= cap[k]` and `off[k] + cap[k] <= idx.len() == val.len()`. Every constructor
+/// and mutator preserves it (`push_row`/`append_entry`/`replace_row` reposition `off`/`cap` exactly
+/// at the arena tail they extend; `truncate_row` only shrinks `len`; `move_descriptor` copies a
+/// descriptor that already satisfies it). The accessors therefore index the arenas **unchecked** in
+/// release (the #1023 pattern: a `debug_assert!` on the row id at entry, the interior arithmetic
+/// in-range by this invariant) — these are the innermost loads of the factorize kernels and the
+/// triangular solves, where a bounds check per element is pure overhead.
 struct FlatRows {
     idx: Vec<u32>,
     val: Vec<f64>,
@@ -188,14 +197,21 @@ impl FlatRows {
     /// place when the slot has spare capacity; otherwise relocates the row's payload to the arena
     /// tail (with one extra slot of headroom so a re-grown row doesn't relocate every time).
     fn append_entry(&mut self, k: usize, i: usize, v: f64) {
-        let (off, len, cap) = (
-            self.off[k] as usize,
-            self.len[k] as usize,
-            self.cap[k] as usize,
-        );
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above; descriptor reads are in range by the arena invariant.
+        let (off, len, cap) = unsafe {
+            (
+                *self.off.get_unchecked(k) as usize,
+                *self.len.get_unchecked(k) as usize,
+                *self.cap.get_unchecked(k) as usize,
+            )
+        };
         if len < cap {
-            self.idx[off + len] = i as u32;
-            self.val[off + len] = v;
+            // SAFETY: `off + cap <= idx.len()` (arena invariant) and `len < cap`.
+            unsafe {
+                *self.idx.get_unchecked_mut(off + len) = i as u32;
+                *self.val.get_unchecked_mut(off + len) = v;
+            }
         } else {
             // Relocate to the tail: copy the payload, then push the new entry.
             let new_off = self.idx.len();
@@ -212,6 +228,7 @@ impl FlatRows {
     /// Replace row `k`'s contents from `(index, value)` pairs. Reuses the slot when the new row
     /// fits its capacity; otherwise the row moves to the arena tail.
     fn replace_row(&mut self, k: usize, entries: &[(usize, f64)]) {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
         let n = entries.len();
         if n > self.cap[k] as usize {
             self.off[k] = self.idx.len() as u32;
@@ -221,8 +238,11 @@ impl FlatRows {
         }
         let off = self.off[k] as usize;
         for (e, &(i, v)) in entries.iter().enumerate() {
-            self.idx[off + e] = i as u32;
-            self.val[off + e] = v;
+            // SAFETY: `e < n <= cap[k]` and `off + cap[k] <= idx.len()` (arena invariant).
+            unsafe {
+                *self.idx.get_unchecked_mut(off + e) = i as u32;
+                *self.val.get_unchecked_mut(off + e) = v;
+            }
         }
         self.len[k] = n as u32;
     }
@@ -230,9 +250,16 @@ impl FlatRows {
     /// The row's index and value slices, zipped by the caller.
     #[inline]
     fn row(&self, k: usize) -> (&[u32], &[f64]) {
-        let off = self.off[k] as usize;
-        let end = off + self.len[k] as usize;
-        (&self.idx[off..end], &self.val[off..end])
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len() == val.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            (
+                self.idx.get_unchecked(off..end),
+                self.val.get_unchecked(off..end),
+            )
+        }
     }
 
     /// Total live nonzero count over all rows: `Σ len[k]`. (`val.len()` over-counts — it includes
@@ -245,31 +272,52 @@ impl FlatRows {
     /// The row's index slice only (structure walks: reachability, adjacency builds).
     #[inline]
     fn row_idx(&self, k: usize) -> &[u32] {
-        let off = self.off[k] as usize;
-        &self.idx[off..off + self.len[k] as usize]
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked(off..end)
+        }
     }
 
     /// Mutable index slice + shared value slice (the post-factorization step remap).
     #[inline]
     fn row_idx_mut(&mut self, k: usize) -> &mut [u32] {
-        let off = self.off[k] as usize;
-        let end = off + self.len[k] as usize;
-        &mut self.idx[off..end]
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked_mut(off..end)
+        }
     }
 
     /// Mutable index and value slices (in-place compaction / relabel of one row).
     #[inline]
     fn row_mut(&mut self, k: usize) -> (&mut [u32], &mut [f64]) {
-        let off = self.off[k] as usize;
-        let end = off + self.len[k] as usize;
-        (&mut self.idx[off..end], &mut self.val[off..end])
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len() == val.len()` by the arena
+        // invariant. `idx` and `val` are distinct fields, so the two mutable borrows split.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            (
+                self.idx.get_unchecked_mut(off..end),
+                self.val.get_unchecked_mut(off..end),
+            )
+        }
     }
 
     /// Shrink row `k` to `new_len` entries (the prefix; capacity is retained).
     #[inline]
     fn truncate_row(&mut self, k: usize, new_len: usize) {
+        debug_assert!(k < self.len.len(), "row {k} out of bounds");
         debug_assert!(new_len <= self.len[k] as usize);
-        self.len[k] = new_len as u32;
+        // SAFETY: `k` asserted above; shrinking `len` preserves the arena invariant.
+        unsafe {
+            *self.len.get_unchecked_mut(k) = new_len as u32;
+        }
     }
 
     /// Point descriptor `dest` at row `src`'s payload (the FT cyclic rotation moves descriptors,
@@ -308,7 +356,9 @@ impl FlatRows {
     /// The live entry count of row `k` (its `len` descriptor).
     #[inline]
     fn row_len(&self, k: usize) -> usize {
-        self.len[k] as usize
+        debug_assert!(k < self.len.len(), "row {k} out of bounds");
+        // SAFETY: `k` asserted above.
+        unsafe { *self.len.get_unchecked(k) as usize }
     }
 
     /// The value of row `k`'s entry in column `col`, or `None` if the row holds no live entry there.
@@ -319,7 +369,10 @@ impl FlatRows {
     fn get(&self, k: usize, col: usize) -> Option<f64> {
         let (ix, vx) = self.row(k);
         let col = col as u32;
-        ix.iter().position(|&c| c == col).map(|p| vx[p])
+        // SAFETY: `position` returns `p < ix.len() == vx.len()` (the `row` slices share one length).
+        ix.iter()
+            .position(|&c| c == col)
+            .map(|p| unsafe { *vx.get_unchecked(p) })
     }
 }
 
@@ -342,6 +395,10 @@ impl FlatRows {
 /// Growth mirrors [`FlatRows`]: [`push`](Self::push) fills spare capacity in place and otherwise
 /// relocates the list's payload to the arena tail (the vacated slot is garbage until the next
 /// [`clear`](Self::clear)), so a list can grow without disturbing its neighbours.
+///
+/// **Arena invariant** (#1124 unchecked pass), mirroring [`FlatRows`]: for every list `k`,
+/// `len[k] <= cap[k]` and `off[k] + cap[k] <= idx.len()`; every constructor and mutator preserves
+/// it, so the accessors index the arena unchecked in release (the #1023 pattern).
 struct FlatLists {
     idx: Vec<u32>,
     off: Vec<u32>,
@@ -380,13 +437,20 @@ impl FlatLists {
     /// otherwise relocates the payload to the arena tail with one entry of headroom, so a list that
     /// grows repeatedly does not relocate on every push.
     fn push(&mut self, k: usize, v: u32) {
-        let (off, len, cap) = (
-            self.off[k] as usize,
-            self.len[k] as usize,
-            self.cap[k] as usize,
-        );
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: `k` asserted above; descriptor reads are in range by the arena invariant.
+        let (off, len, cap) = unsafe {
+            (
+                *self.off.get_unchecked(k) as usize,
+                *self.len.get_unchecked(k) as usize,
+                *self.cap.get_unchecked(k) as usize,
+            )
+        };
         if len < cap {
-            self.idx[off + len] = v;
+            // SAFETY: `off + cap <= idx.len()` (arena invariant) and `len < cap`.
+            unsafe {
+                *self.idx.get_unchecked_mut(off + len) = v;
+            }
         } else {
             let new_off = self.idx.len();
             self.idx.extend_from_within(off..off + len);
@@ -402,24 +466,37 @@ impl FlatLists {
     /// List `k`'s live entries.
     #[inline]
     fn list(&self, k: usize) -> &[u32] {
-        let off = self.off[k] as usize;
-        &self.idx[off..off + self.len[k] as usize]
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked(off..end)
+        }
     }
 
     /// List `k`'s live entries, mutable — for the search's in-place compaction, which rewrites the
     /// surviving prefix and then calls [`truncate`](Self::truncate).
     #[inline]
     fn list_mut(&mut self, k: usize) -> &mut [u32] {
-        let off = self.off[k] as usize;
-        let end = off + self.len[k] as usize;
-        &mut self.idx[off..end]
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked_mut(off..end)
+        }
     }
 
     /// Drop all but the first `new_len` entries of list `k`; the slot keeps its capacity.
     #[inline]
     fn truncate(&mut self, k: usize, new_len: usize) {
+        debug_assert!(k < self.len.len(), "list {k} out of bounds");
         debug_assert!(new_len <= self.len[k] as usize);
-        self.len[k] = new_len as u32;
+        // SAFETY: `k` asserted above; shrinking `len` preserves the arena invariant.
+        unsafe {
+            *self.len.get_unchecked_mut(k) = new_len as u32;
+        }
     }
 }
 
@@ -1361,6 +1438,30 @@ impl SparseLu {
     pub fn eta_budget(mut self, k: usize) -> Self {
         self.eta_budget = k.max(1);
         self
+    }
+
+    /// **#1124 — chainable explicit INVERT-backend selection**, bypassing the process-wide
+    /// `EINHEIT_FACTORIZE` selector (a measurement/test seam beside
+    /// [`markowitz_cap`](Self::markowitz_cap)/[`eta_budget`](Self::eta_budget)). The env selector
+    /// is read **once per process** (`OnceLock`), so a harness that wants the matched-basis
+    /// discipline — find the basis under the shipped carry, then time a challenger kernel at that
+    /// SAME basis — cannot express both arms through the env; this combinator pins the kernel per
+    /// instance. `name` speaks the selector's vocabulary (`markowitz` / `flat_csc` / `bump`,
+    /// ASCII-case-insensitive); `None` on an unknown name so a typo fails loudly instead of
+    /// silently timing the carry.
+    #[must_use]
+    pub fn invert_backend(mut self, name: &str) -> Option<Self> {
+        self.kernel = flat_csc::kernel_by_name(name)?;
+        Some(self)
+    }
+
+    /// The selector name of the INVERT backend this instance carries (`markowitz` / `flat_csc` /
+    /// `bump`) — the two-arm certs' non-vacuity observable: a gate asserts the arm it built really
+    /// holds the kernel it asked for (and that the no-flag default is still the carry, the
+    /// default-pinning arm). Cold reflection; never on a solve path.
+    #[must_use]
+    pub fn invert_backend_name(&self) -> &'static str {
+        self.kernel.name()
     }
 
     /// **#322** count of exact-retries: capped-mode factorizations that reported singular and were

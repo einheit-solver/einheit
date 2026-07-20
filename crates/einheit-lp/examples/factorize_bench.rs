@@ -76,9 +76,34 @@ fn main() {
         }
         _ => None,
     };
-    let new_lu = |m: usize| match limit {
-        Some(k) => SparseLu::with_search_limit(m, k),
-        None => SparseLu::new(m),
+    // The TIMED kernel arm (#1124): `EINHEIT_FACTORIZE_TIMED` selects the INVERT backend for the
+    // timed factorization ONLY (via the explicit `invert_backend` seam). The basis-finding solve
+    // below always runs the shipped carry, so every arm times the SAME basis — the matched-basis
+    // discipline, for the same reason the candidate limit is timed-arm-only. The process-wide
+    // `EINHEIT_FACTORIZE` is refused outright: its once-per-process read would flip the
+    // basis-finding solve too, and each arm would silently time a different basis.
+    if std::env::var_os("EINHEIT_FACTORIZE").is_some() {
+        eprintln!(
+            "factorize_bench: EINHEIT_FACTORIZE is set — use EINHEIT_FACTORIZE_TIMED instead \
+             (the process-wide selector would flip the basis-finding solve and break the \
+             matched-basis discipline)"
+        );
+        std::process::exit(2);
+    }
+    let timed_backend = std::env::var("EINHEIT_FACTORIZE_TIMED").ok();
+    let new_lu = |m: usize| {
+        let lu = match limit {
+            Some(k) => SparseLu::with_search_limit(m, k),
+            None => SparseLu::new(m),
+        };
+        match timed_backend.as_deref() {
+            Some(name) => lu.invert_backend(name).unwrap_or_else(|| {
+                panic!(
+                    "EINHEIT_FACTORIZE_TIMED: unknown backend {name:?} (markowitz|flat_csc|bump)"
+                )
+            }),
+            None => lu,
+        }
     };
 
     let mps_text = std::fs::read_to_string(mps_path).expect("read mps");
@@ -138,8 +163,9 @@ fn main() {
         best_ns = best_ns.min(ns);
     }
 
+    let backend = timed_backend.as_deref().unwrap_or("markowitz");
     println!(
-        "=== {name} === m={m} fill_nnz_LU={fill} factorize_ns={best_ns:.0} ({:.3} ms)",
+        "=== {name} === m={m} backend={backend} fill_nnz_LU={fill} factorize_ns={best_ns:.0} ({:.3} ms)",
         best_ns / 1e6
     );
     eprintln!("[{name}] checksum={:e}", black_box(checksum));

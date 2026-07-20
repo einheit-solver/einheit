@@ -36,3 +36,20 @@ pub(crate) fn record_flat_csc_invert() {
 pub fn flat_csc_inverts() -> u64 {
     FLAT_CSC_INVERTS.load(Ordering::Relaxed)
 }
+
+/// Times the #1124 peel+bump INVERT kernel has factorized a basis from scratch.
+static BUMP_INVERTS: AtomicU64 = AtomicU64::new(0);
+
+/// Record one peel+bump from-scratch INVERT. Called at the top of `BumpInvert::invert`.
+#[inline]
+pub(crate) fn record_bump_invert() {
+    BUMP_INVERTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many times the peel+bump INVERT kernel has run in this process.
+///
+/// The non-vacuity observable for the #1124 two-arm cert: under `EINHEIT_FACTORIZE=bump` a real
+/// solve must move this, and under the shipped Markowitz carry it must not move at all.
+pub fn bump_inverts() -> u64 {
+    BUMP_INVERTS.load(Ordering::Relaxed)
+}
