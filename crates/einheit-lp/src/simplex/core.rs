@@ -89,6 +89,14 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     ///
     /// [`rho_buf`]: Self::rho_buf
     pub(super) rho_row: Option<usize>,
+    /// **#1163 x_B generation counter.** Bumped by every **wholesale** rewrite of the basic
+    /// values or their feasibility frame (`recompute_basic_values`, the phase-1 synthetic-bound
+    /// swaps, the flip re-seats, the #322 repair evictions) — anything that can change row
+    /// feasibility *without* going through `apply_step`'s incremental column-support touches.
+    /// The dual CHUZR candidate set records the epoch it was built against and rebuilds on
+    /// mismatch (a rebuild is exactly today's full sweep — graceful degradation, never wrong).
+    /// Monotone; wrap is unreachable (`u64`).
+    pub(super) xb_epoch: u64,
     /// #1144 class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
     pub(super) col_rhs_buf: SparseVec,
@@ -246,6 +254,8 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// `x_B = B⁻¹ (−N x_N)` (an FTRAN), where `N x_N` is the contribution of the nonbasic columns
     /// to each row.
     pub(super) fn recompute_basic_values(&mut self) {
+        // #1163: a wholesale x_B rewrite — the CHUZR candidate set rebuilds on epoch mismatch.
+        self.xb_epoch += 1;
         // rhs_i = − Σ_{k nonbasic} a_{i,k} x_k   (the augmented system's RHS is 0)
         self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
         for k in 0..self.ntot {

@@ -477,6 +477,15 @@ impl<
         for (i, &c) in col_bfrt.iter().enumerate() {
             *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
         }
+        // #1163: the folded rows join the CHUZR candidate set (membership only — superset
+        // semantics; a separate gated pass so the disabled carry pays nothing above).
+        if self.dual.chuzr_set_enabled {
+            for (i, &c) in col_bfrt.iter().enumerate() {
+                if c != 0.0 {
+                    self.chuzr_touch_row(i);
+                }
+            }
+        }
         // Commit the nonbasic flips (value + side) now that x_B reflects them.
         for &(j, new_at, new_val) in &deltas {
             self.core.status.iset(j, VarStatus::Nonbasic(new_at));

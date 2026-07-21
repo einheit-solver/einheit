@@ -284,6 +284,27 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
     /// prior pass's proof no longer applies).
     pub(super) dual_taboo_rows: Vec<bool>,
+    /// **#1163 CHUZR candidate set** — ascending row indices **possibly** primal-infeasible since
+    /// the last rebuild (a *superset* of the truly infeasible rows: any row whose `x_B`/frame was
+    /// touched joins without a predicate evaluation; the scan re-checks the sweep's own predicate
+    /// per member and compacts healed rows in place). Scanned instead of the full `0..m` sweep by
+    /// [`dual_choose_leaving`](Solver::dual_choose_leaving) when
+    /// [`chuzr_set_enabled`](Self::chuzr_set_enabled) — the HiGHS `HEkkDualRHS::work_index`
+    /// idea, stored as a **row bitset** (`⌈m/64⌉` words): touch = set a bit (O(1), no sorted
+    /// insert), scan = word-walk via `trailing_zeros` (ascending for free), heal = clear the
+    /// bit in place. Ascending order + the exact predicate reproduce the sweep's strict-`>`
+    /// argmax tie-break, so the set arm is **byte-identical** to the sweep. Empty off the dual
+    /// path / when disabled.
+    pub(super) chuzr_bits: Vec<u64>,
+    /// **#1163** the [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
+    /// (`u64::MAX` = never built).
+    pub(super) chuzr_set_epoch: u64,
+    /// **#1163** resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
+    /// apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
+    pub(super) chuzr_set_enabled: bool,
+    /// **#1163** how many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
+    /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
+    pub(super) chuzr_set_scans: u64,
     /// **#343 visited-basis taboo — the deterministic anti-cycling backstop.** Incremental,
     /// order-independent hash of the **basic column set** (`{ basis[i] }`), maintained in O(1) per
     /// pivot: XORing each column's [`column_hash`] in on entry and out on exit (XOR is self-inverse,

@@ -169,6 +169,11 @@ pub struct Solution {
     /// scheme gate's non-vacuity arm can assert `on > 0 && off == 0` — proving the Options→basis
     /// routing genuinely engaged, not just that two identical carries agreed. Diagnostics only.
     pub append_updates: u64,
+    /// **#1163 index-driven dual CHUZR** — how many leaving-row choices ran on the maintained
+    /// candidate set under [`Options::chuzr_set`](crate::simplex::Options::chuzr_set). A
+    /// guard-only observable: `0` whenever the lever is off (the full-sweep carry), so the gate's
+    /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
+    pub chuzr_set_scans: u64,
     /// **#334** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's #338 per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,

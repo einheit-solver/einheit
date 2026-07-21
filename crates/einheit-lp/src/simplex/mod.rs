@@ -384,6 +384,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             other_refactorizes: 0,
             col_ftran_sparse_routes: 0,
             append_updates: 0,
+            chuzr_set_scans: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -981,6 +982,7 @@ impl<
                 e_buf: SparseVec::zeros(m),
                 rho_buf: SparseVec::zeros(m),
                 rho_row: None,
+                xb_epoch: 0,
                 col_rhs_buf: SparseVec::zeros(m),
                 col_out_buf: SparseVec::zeros(m),
                 col_seed_buf: Vec::new(),
@@ -1102,6 +1104,16 @@ impl<
                 bound_flip_handoff_cap: None,
                 dual_fresh_factors: false,
                 dual_taboo_rows: vec![false; m],
+                // #1163: the CHUZR candidate set — allocated only when armed (dual + opt-in);
+                // `chuzr_set_epoch: MAX` forces the first CHUZR to rebuild (= one full sweep).
+                chuzr_bits: if opts.driver == Driver::Dual && opts.chuzr_set {
+                    vec![0u64; m.div_ceil(64)]
+                } else {
+                    Vec::new()
+                },
+                chuzr_set_epoch: u64::MAX,
+                chuzr_set_enabled: opts.driver == Driver::Dual && opts.chuzr_set,
+                chuzr_set_scans: 0,
                 // #343 visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
                 // starting basis at dual-loop entry (`rehash_basis`); the visited set and the cycle-taboo
                 // mask are allocated empty here and only the dual driver ever touches them.

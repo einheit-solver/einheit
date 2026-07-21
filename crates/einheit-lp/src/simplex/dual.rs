@@ -1255,7 +1255,158 @@ impl<
     /// (Dantzig/DSE) max would have — the non-vacuity signal the validated wrapper folds into
     /// [`positive_edge_overrides`](DualSimplex::positive_edge_overrides). `false` whenever positive-edge is
     /// off, in the Bland path, or the compatible preference coincided with the base max.
-    pub(super) fn dual_choose_leaving(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
+    pub(super) fn dual_choose_leaving(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
+        // #1163: the index-driven arm (HiGHS `HEkkDualRHS` shape) — scan the maintained
+        // candidate set instead of all `m` rows. Byte-identical to the sweep: members re-check
+        // the sweep's exact predicate on the same floats in ascending order (non-members would
+        // `continue` in the sweep), so the candidate sequence — and the strict-`>` argmax pick —
+        // is the same. Default off (`Options::chuzr_set`); the sweep below is the carry.
+        if self.dual.chuzr_set_enabled {
+            if self.dual.chuzr_set_epoch != self.core.xb_epoch {
+                self.chuzr_set_rebuild();
+            }
+            self.dual.chuzr_set_scans += 1;
+            let picked = self.dual_choose_leaving_from_set();
+            // Differential net (debug builds, suite-wide): the post-scan set must still contain
+            // every genuinely infeasible row — a missed touch site fails here, at the step it
+            // happens, not as a silent wrong pick.
+            #[cfg(debug_assertions)]
+            {
+                let feas = self.core.opts.feasibility_tol;
+                for i in 0..self.core.m {
+                    let b = self.core.basis[i];
+                    let x = self.core.x[b];
+                    if self.core.lo[b] - x > feas || x - self.core.hi[b] > feas {
+                        debug_assert!(
+                            self.dual.chuzr_bits[i >> 6] & (1u64 << (i & 63)) != 0,
+                            "#1163 superset invariant violated: infeasible row {i} not in the \
+                             CHUZR candidate set (a missed x_B touch site)"
+                        );
+                    }
+                }
+            }
+            return picked;
+        }
+        self.dual_choose_leaving_sweep()
+    }
+
+    /// **#1163** rebuild the CHUZR candidate bitset from a full sweep of the current basic
+    /// values (exactly today's scan cost — the graceful-degradation path after any wholesale
+    /// x_B rewrite), and stamp the epoch it was built against.
+    fn chuzr_set_rebuild(&mut self) {
+        let feas = self.core.opts.feasibility_tol;
+        self.dual.chuzr_bits.iter_mut().for_each(|w| *w = 0);
+        for i in 0..self.core.m {
+            let b = self.core.basis[i];
+            let x = self.core.x[b];
+            if self.core.lo[b] - x > feas || x - self.core.hi[b] > feas {
+                self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+            }
+        }
+        self.dual.chuzr_set_epoch = self.core.xb_epoch;
+    }
+
+    /// **#1163** note that row `i`'s basic value (or its feasibility frame) changed — it joins
+    /// the CHUZR candidate set (no predicate evaluation: the scan re-checks; superset
+    /// semantics). One idempotent bit-OR; a stale set (epoch mismatch) skips — the next CHUZR
+    /// rebuilds wholesale.
+    #[inline]
+    pub(super) fn chuzr_touch_row(&mut self, i: usize) {
+        if self.dual.chuzr_set_epoch != self.core.xb_epoch {
+            return;
+        }
+        self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+    }
+
+    /// **#1163** the set-arm CHUZR body: scan the candidate set ascending, compacting healed
+    /// members in place (two-pointer write-back — zero extra passes), scoring survivors with the
+    /// sweep's exact arithmetic. Under Bland the first eligible member is recorded (not
+    /// early-returned, so the compaction still completes — same pick, ascending order = lowest
+    /// index). Taboo'd members keep their membership (their feasibility is not re-checked, the
+    /// sweep never checked it either — superset preserved).
+    fn dual_choose_leaving_from_set(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
+        let feas = self.core.opts.feasibility_tol;
+        let bland = self.dual_bland_active();
+        let pe_psi = if self.dual.positive_edge_compatible.is_empty() {
+            None
+        } else {
+            let psi = self
+                .core
+                .opts
+                .dual
+                .positive_edge
+                .psi
+                .unwrap_or(POSITIVE_EDGE_DEFAULT_PSI);
+            (psi < 1.0).then_some(psi)
+        };
+        let dse = !self.dual.dse_weight.is_empty();
+        let mut bland_pick: Option<(usize, NonbasicAt, f64)> = None;
+        let mut best_row = None;
+        let mut best_score = 0.0_f64;
+        let mut best_comp_row = None;
+        let mut best_comp_score = 0.0_f64;
+        // Word-walk the bitset: members ascend for free via `trailing_zeros`; a healed member is
+        // cleared in place (one AND on the stored word — the compaction). The snapshot copy `word`
+        // drives the iteration while `chuzr_bits[w]` takes the clears, so both stay consistent.
+        for w in 0..self.dual.chuzr_bits.len() {
+            let mut word = self.dual.chuzr_bits[w];
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                word &= word - 1;
+                let i = (w << 6) | bit;
+                if self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
+                    continue; // masked this pass — feasibility unknown, membership kept
+                }
+                let b = self.core.basis[i];
+                let x = self.core.x[b];
+                let below = self.core.lo[b] - x;
+                let above = x - self.core.hi[b];
+                let (viol, at, delta) = if below > feas {
+                    (below, NonbasicAt::Lower, self.core.lo[b] - x)
+                } else if above > feas {
+                    (above, NonbasicAt::Upper, self.core.hi[b] - x)
+                } else {
+                    self.dual.chuzr_bits[w] &= !(1u64 << bit); // healed — compacted out
+                    continue;
+                };
+                if bland {
+                    if bland_pick.is_none() {
+                        bland_pick = Some((i, at, delta));
+                    }
+                    continue;
+                }
+                let score = if dse {
+                    viol * viol / self.dual.dse_weight[i]
+                } else {
+                    viol
+                };
+                if score > best_score {
+                    best_score = score;
+                    best_row = Some((i, at, delta));
+                }
+                if pe_psi.is_some()
+                    && self.dual.positive_edge_compatible[i]
+                    && score > best_comp_score
+                {
+                    best_comp_score = score;
+                    best_comp_row = Some((i, at, delta));
+                }
+            }
+        }
+        if bland {
+            return bland_pick.map(|(i, at, delta)| (i, at, delta, false));
+        }
+        if let (Some(psi), Some(comp)) = (pe_psi, best_comp_row)
+            && best_comp_score >= psi * best_score
+        {
+            let pe_overrode = best_row.map(|(i, ..)| i) != Some(comp.0);
+            return Some((comp.0, comp.1, comp.2, pe_overrode));
+        }
+        best_row.map(|(i, at, delta)| (i, at, delta, false))
+    }
+
+    /// The full-`0..m` sweep CHUZR (the shipped carry; the #1163 set arm above is the opt-in).
+    fn dual_choose_leaving_sweep(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
         let feas = self.core.opts.feasibility_tol;
 
         // **Bland anti-cycling override** (#185, mirrors the primal [`price`](Self::price) Bland switch).

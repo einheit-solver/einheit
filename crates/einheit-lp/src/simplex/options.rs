@@ -481,6 +481,15 @@ pub struct Options {
     ///
     /// [`SparseLu`]: crate::basis::SparseLu
     pub ft_scheme_append: bool,
+    /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
+    /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
+    /// membership fed by every x_B write's support, superset semantics, ascending scan with
+    /// in-place compaction) instead of sweeping all `m` rows per call. **Byte-identical** to the
+    /// sweep (same predicate, same floats, same ascending candidate order ⇒ same strict-`>`
+    /// argmax) — the flip question is purely whether the O(touched) maintenance beats the
+    /// O(m − |set|) scan savings on wall. **Default `false`** (opt-in, measure-first) until the
+    /// Sprint ABBA verifies. Dual-only; the primal driver never reads it.
+    pub chuzr_set: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -579,6 +588,8 @@ impl Default for Options {
             // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
             // otherwise.
             ft_scheme_append: false,
+            // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
+            chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -692,6 +703,7 @@ mod tests {
                 },
             u_back_colscatter,
             ft_scheme_append,
+            chuzr_set,
             ftran_col_routing,
             drift_check_alpha,
             debug:
@@ -735,6 +747,8 @@ mod tests {
         assert!(!u_back_colscatter);
         // #1156 append updateFT scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
+        // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
+        assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

@@ -209,6 +209,7 @@ impl<
             other_refactorizes: 0,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
             append_updates: self.core.basis_fact.append_update_count(),
+            chuzr_set_scans: self.dual.chuzr_set_scans,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -255,6 +256,7 @@ impl<
             other_refactorizes: self.core.other_refactorizes,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
             append_updates: self.core.basis_fact.append_update_count(),
+            chuzr_set_scans: self.dual.chuzr_set_scans,
             dse_rechooses: self.dual.dse_rechooses,
             dse_recomputes: self.dual.dse_recomputes,
             dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -537,6 +539,22 @@ impl<
             self.core.x[q] += dir * t;
             for (i, &ci) in col.iter().enumerate() {
                 self.core.x[self.core.basis[i]] -= dir * ci * t;
+            }
+        }
+        // #1163: feed the CHUZR candidate set — the rows whose x_B just moved (the column's
+        // support) plus the pivot row (its basic variable is about to change identity). Touches
+        // are membership-only (superset semantics; no predicate evaluated here). A separate
+        // gated pass so the disabled carry pays zero cycles in the loop above.
+        if self.dual.chuzr_set_enabled {
+            if t != 0.0 {
+                for (i, &ci) in col.iter().enumerate() {
+                    if ci != 0.0 {
+                        self.chuzr_touch_row(i);
+                    }
+                }
+            }
+            if let Some((row, _, _)) = leave {
+                self.chuzr_touch_row(row);
             }
         }
 
@@ -885,6 +903,7 @@ impl<
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
                     append_updates: self.core.basis_fact.append_update_count(),
+                    chuzr_set_scans: self.dual.chuzr_set_scans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -932,6 +951,7 @@ impl<
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
                     append_updates: self.core.basis_fact.append_update_count(),
+                    chuzr_set_scans: self.dual.chuzr_set_scans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,

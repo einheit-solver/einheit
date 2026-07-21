@@ -192,6 +192,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
+    let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
@@ -398,6 +399,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ftran-col-routing" => ftran_col_routing = false,
             // #1151 alpha cross-check drift signal (the carry default since ADR 0020). The
             // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
+            // #1163 index-driven dual CHUZR (byte-identical opt-in, default off). The
+            // off-switch keeps a clean A-arm if the compiled default ever flips.
+            "--chuzr-set" => chuzr_set = true,
+            "--no-chuzr-set" => chuzr_set = false,
             "--drift-check-alpha" => drift_check_alpha = true,
             "--no-drift-check-alpha" => drift_check_alpha = false,
             "--dual-pivot-growth" => {
@@ -844,6 +849,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         },
         u_back_colscatter,
         ft_scheme_append,
+        chuzr_set,
         ftran_col_routing,
         drift_check_alpha,
         scale,
@@ -972,6 +978,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 other_refactorizes: 0,
                 col_ftran_sparse_routes: 0,
                 append_updates: 0,
+                chuzr_set_scans: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
                 dse_batched_recomputes: 0,
@@ -1093,6 +1100,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1156: append updateFT scheme firings (0 under the carry) — the labs harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
+        // #1163: set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
+        // --chuzr-set genuinely routed.
+        println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);
         // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
