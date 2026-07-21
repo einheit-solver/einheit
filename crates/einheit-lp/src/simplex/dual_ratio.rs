@@ -282,6 +282,14 @@ impl<
         let ip_t0 = std::time::Instant::now();
         let total_delta = delta_p.abs();
         let mut breakpoints: Vec<(usize, f64, f64)> = Vec::new(); // (j, ratio, |α_pj|)
+        // #1176: the standard test's incumbent, maintained inline over the identical candidate
+        // walk (same guards, same ascending-`j` order, same ratio/pivot expressions), so the
+        // empty-flip deferral below returns it in O(1) instead of re-scanning the row — the
+        // fallback re-test measured 9.6% of csched007's wall on 85% of its pivots
+        // (`csched-periter-1176`). The take-rule is `dual_consider_entering`'s with `bland`
+        // hard-false: BFRT already early-returned to the standard test under Bland above, so
+        // this closure never runs there.
+        let mut std_best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
         let mut collect = |j: usize, a: f64| {
             let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
                 return;
@@ -299,7 +307,18 @@ impl<
                 return;
             }
             let ratio = (d.iget(j) / sa).abs().max(0.0);
-            breakpoints.push((j, ratio, a.abs()));
+            let pivot = a.abs();
+            let take = match std_best {
+                None => true,
+                Some((_, best_ratio, best_pivot)) => {
+                    ratio < best_ratio - feas * (1.0 + best_ratio)
+                        || (ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+                }
+            };
+            if take {
+                std_best = Some((j, ratio, pivot));
+            }
+            breakpoints.push((j, ratio, pivot));
         };
         let sparse_alpha =
             !self.core.alpha_dense && self.core.alpha_touched.len() * 4 <= self.core.ntot;
@@ -520,7 +539,29 @@ impl<
         if flips.is_empty() {
             #[cfg(feature = "iter-profile")]
             let ip_t2 = std::time::Instant::now();
-            let fell_back = self.dual_ratio_test(leave_at, delta_p, alpha, d);
+            // #1176: under the default config the deferral is the incumbent the collect already
+            // maintained — no re-scan. A non-default largeAlpha config (`pivot_growth`) keeps the
+            // full re-test: its Harris band is not replayed by the inline incumbent.
+            let q = if self.core.opts.dual.ratio.pivot_growth.is_none() {
+                // The collect's incumbent replays `dual_consider_entering` bit-for-bit over the
+                // same candidates in the same order, so the picks can never differ — asserted
+                // against the genuine re-test on every debug-build call (the differential net).
+                #[cfg(debug_assertions)]
+                {
+                    let re_test = self
+                        .dual_ratio_test(leave_at, delta_p, alpha, d)
+                        .map(|r| r.0);
+                    assert_eq!(
+                        std_best.map(|b| b.0),
+                        re_test,
+                        "#1176 fused fallback diverged from the standard ratio test"
+                    );
+                }
+                std_best.map(|b| b.0)
+            } else {
+                self.dual_ratio_test(leave_at, delta_p, alpha, d)
+                    .map(|r| r.0)
+            };
             #[cfg(feature = "iter-profile")]
             {
                 self.dual
@@ -530,7 +571,7 @@ impl<
                     .ip_rtfb_calls
                     .set(self.dual.ip_rtfb_calls.get() + 1);
             }
-            let (q, _dir, _t) = fell_back?;
+            let q = q?;
             return Some((q, Vec::new()));
         }
 
