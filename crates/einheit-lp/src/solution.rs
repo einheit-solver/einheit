@@ -212,6 +212,14 @@ pub struct Solution {
     /// per CHUZR purely to size the #164 lever, so a default release build compiles it out entirely.
     #[cfg(feature = "stats")]
     pub validation_btran_count: u64,
+    /// **#1165 BFRT prefix probe (feature `stats`).** Total breakpoints the BFRT sorted vs the
+    /// prefix the walk consumed — `1 − consumed/total` is the heap-form's removable sort tail.
+    #[cfg(feature = "stats")]
+    pub bfrt_bp_total: u64,
+    #[cfg(feature = "stats")]
+    pub bfrt_bp_consumed: u64,
+    #[cfg(feature = "stats")]
+    pub bfrt_calls: u64,
     /// **#424** running sum of the validation BTRAN result support, so the **mean result density** is
     /// `validation_btran_support_sum / (validation_btran_count · m)`. Diagnostics only.
     #[cfg(feature = "stats")]

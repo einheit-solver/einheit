@@ -10,6 +10,17 @@
 //! so the release build drops the per-element bounds check while debug/CI keeps the `debug_assert`.
 
 use super::*;
+
+/// **#1165** router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
+/// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
+/// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
+/// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
+/// wall cost.
+const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
+
+/// **#1165** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
+/// the regime after a phase change).
+const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
 
 impl<
@@ -303,29 +314,98 @@ impl<
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal (#14)
         }
+        // #1165 probe (feature `stats`): total vs consumed sizes the lazy order's removed tail
+        // (the probe that motivated the heap form below). Compiles out of release.
+        #[cfg(feature = "stats")]
+        {
+            self.dual.bfrt_calls.set(self.dual.bfrt_calls.get() + 1);
+            self.dual
+                .bfrt_bp_total
+                .set(self.dual.bfrt_bp_total.get() + breakpoints.len() as u64);
+        }
 
-        // 2. Walk breakpoints smallest-ratio first. Sort by ratio; the largest-|α| stability pick is
-        //    applied *within* the stopping breakpoint group (a relative-tol band on the ratio).
-        breakpoints.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // 2. Walk breakpoints smallest-ratio first. #1165: the probe measured a 96.6–98.5%
+        //    sorted-but-unconsumed tail on the tail-dominated heavies (~3–8 of ~90–260 consumed
+        //    per pivot), so the full sort is replaced by a **lazy partial order**: heapify O(k),
+        //    pop exactly what the walk and its band lookahead need. The heap's total key —
+        //    ratio by `total_cmp`, ties by index — reproduces the retired stable sort's order
+        //    bit-for-bit (collection ascends `j`), so the walk below sees the identical prefix
+        //    and every pick is byte-identical (the #19/#83 refactor-gate class). An exhausted
+        //    walk (csched007's long flip runs) pops everything — the sort's cost, no worse.
+        // #1165 router: both arms produce the bit-identical ascending order (the debug
+        // differential below proves the heap arm against the sort arm every call), so the choice
+        // is answer-neutral — pick by the consumed-fraction regime. Low EWMA ⇒ lazy heap (the
+        // ~97%-tail heavies); high ⇒ one bulk sort (csched007's ~72%-consumed long-flip runs,
+        // where per-pop overhead loses — its first ABBA cell read 1.13 under heap-always).
+        let bp_total = breakpoints.len();
+        let use_heap = self.dual.bfrt_frac_ewma.get() <= K_BFRT_HEAP_FRAC_MAX;
+        // The heap arm's debug reference = the sort arm itself (the retired carry order).
+        #[cfg(debug_assertions)]
+        let reference: Vec<(usize, f64, f64)> = {
+            let mut r = breakpoints.clone();
+            r.sort_by(|a, b| a.1.total_cmp(&b.1));
+            r
+        };
+        let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<BfrtBp>> =
+            std::collections::BinaryHeap::new();
+        // `ordered` is the ascending prefix the walk reads: lazily popped under the heap arm,
+        // the whole sorted array under the sort arm (same slices, same group logic either way).
+        let mut ordered: Vec<(usize, f64, f64)>;
+        if use_heap {
+            heap.extend(
+                breakpoints
+                    .drain(..)
+                    .map(|bp| std::cmp::Reverse(BfrtBp(bp))),
+            );
+            ordered = Vec::new();
+        } else {
+            breakpoints.sort_by(|a, b| a.1.total_cmp(&b.1));
+            ordered = std::mem::take(&mut breakpoints);
+        }
 
         // 3. Accumulate absorbed primal motion `Σ |α_pj|·width_j` over flipped BOXED vars until it
         //    reaches `total_delta`. A non-boxed breakpoint cannot flip and ends the walk immediately.
         let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
         let mut absorbed = 0.0_f64;
         let mut entering: Option<usize> = None;
+        let mut consumed = bp_total; // an exhausted walk consumed everything (both arms)
         let mut idx = 0;
-        while idx < breakpoints.len() {
+        loop {
+            // Pop the group head (the globally next-smallest breakpoint) when the prefix is
+            // spent; under the sort arm the prefix IS the whole array, so spent means done.
+            if idx == ordered.len() {
+                match heap.pop() {
+                    Some(std::cmp::Reverse(BfrtBp(bp))) => ordered.push(bp),
+                    None => break, // every breakpoint consumed — the long-step tail below decides
+                }
+            }
             // The stopping group: all breakpoints whose ratio ties this one (relative band). The
             // entering variable, if the walk stops in this group, is its largest-|α| member.
-            let group_ratio = breakpoints.iget(idx).1;
+            let group_ratio = ordered.iget(idx).1;
             let band = feas * (1.0 + group_ratio);
-            let group_end = breakpoints[idx..]
-                .iter()
-                .position(|bp| bp.1 > group_ratio + band)
-                .map_or(breakpoints.len(), |off| idx + off);
+            // Band lookahead: under the heap arm, pop every breakpoint inside the band —
+            // exactly the members the sorted array's `position(> group_ratio + band)` boundary
+            // delimits, which is what the sort arm computes directly.
+            let group_end = if use_heap {
+                while let Some(std::cmp::Reverse(BfrtBp(top))) = heap.peek() {
+                    if top.1 > group_ratio + band {
+                        break;
+                    }
+                    let Some(std::cmp::Reverse(BfrtBp(bp))) = heap.pop() else {
+                        unreachable!("peek saw an element");
+                    };
+                    ordered.push(bp);
+                }
+                ordered.len()
+            } else {
+                ordered[idx..]
+                    .iter()
+                    .position(|bp| bp.1 > group_ratio + band)
+                    .map_or(ordered.len(), |off| idx + off)
+            };
 
             // Largest-|α| candidate in this group (the stability pick if the walk stops here).
-            let (best_j, _) = breakpoints[idx..group_end]
+            let (best_j, _) = ordered[idx..group_end]
                 .iter()
                 .map(|&(j, _, ap)| (j, ap))
                 .fold((usize::MAX, 0.0_f64), |(bj, bp), (j, ap)| {
@@ -334,12 +414,12 @@ impl<
 
             // Is every breakpoint in this group a boxed nonbasic we could flip past? If even one is
             // non-boxed, the walk MUST stop at this group (the non-boxed var has no opposite bound).
-            let all_boxed = breakpoints[idx..group_end]
+            let all_boxed = ordered[idx..group_end]
                 .iter()
                 .all(|&(j, _, _)| self.boxed_flip_side(j).is_some());
 
             // The additional primal motion flipping the WHOLE group would absorb.
-            let group_absorb: f64 = breakpoints[idx..group_end]
+            let group_absorb: f64 = ordered[idx..group_end]
                 .iter()
                 .map(|&(j, _, ap)| ap * self.box_width(j))
                 .sum();
@@ -347,11 +427,12 @@ impl<
             if !all_boxed || absorbed + group_absorb >= total_delta {
                 // Stop here: the largest-|α| member of this group is the entering variable.
                 entering = Some(best_j);
+                consumed = group_end;
                 break;
             }
 
             // Flip the whole group and keep extending the step.
-            for &(j, _, _) in &breakpoints[idx..group_end] {
+            for &(j, _, _) in &ordered[idx..group_end] {
                 if let Some(new_at) = self.boxed_flip_side(j) {
                     flips.push((j, new_at));
                     absorbed += alpha.iget(j).abs() * self.box_width(j);
@@ -364,13 +445,41 @@ impl<
         //    entering group (the long step reaches as far as the flips allow): its largest-|α| member
         //    enters and is removed from the speculative flip set. `breakpoints` is non-empty here (the
         //    empty case returned `None` above), so `last()` always yields.
-        if let (None, Some(&(last_j, last_ratio, _))) = (entering, breakpoints.last()) {
+        // Differential net (debug builds, suite-wide): the heap arm's lazily-materialized
+        // prefix must equal the sort arm's prefix element-for-element, indices AND bits — the
+        // whole answer-neutrality claim, checked at every call the heap arm serves.
+        #[cfg(debug_assertions)]
+        if use_heap {
+            for (k, (got, want)) in ordered.iter().zip(reference.iter()).enumerate() {
+                assert!(
+                    got.0 == want.0 && got.1.to_bits() == want.1.to_bits(),
+                    "#1165 lazy order diverged at prefix pos {k}: got (j={}, r={}), want (j={}, r={})",
+                    got.0,
+                    got.1,
+                    want.0,
+                    want.1
+                );
+            }
+        }
+        // #1165 router feedback: fold this call's consumed fraction into the regime EWMA (the
+        // stopping group's end, or everything on an exhausted walk — identical semantics in
+        // both arms). Deterministic; answer-neutral (it only picks the cheaper arm next call).
+        let frac = consumed as f64 / bp_total as f64;
+        self.dual.bfrt_frac_ewma.set(
+            K_BFRT_FRAC_DECAY * self.dual.bfrt_frac_ewma.get() + (1.0 - K_BFRT_FRAC_DECAY) * frac,
+        );
+        // #1165 probe (feature `stats`): consumed-vs-total across both arms.
+        #[cfg(feature = "stats")]
+        self.dual
+            .bfrt_bp_consumed
+            .set(self.dual.bfrt_bp_consumed.get() + consumed as u64);
+        if let (None, Some(&(last_j, last_ratio, _))) = (entering, ordered.last()) {
             let band = feas * (1.0 + last_ratio);
-            let start = breakpoints
+            let start = ordered
                 .iter()
                 .position(|bp| bp.1 >= last_ratio - band)
                 .unwrap_or(0);
-            let best_j = breakpoints[start..]
+            let best_j = ordered[start..]
                 .iter()
                 .map(|&(j, _, ap)| (j, ap))
                 .fold(
@@ -380,7 +489,7 @@ impl<
                     },
                 )
                 .0;
-            flips.retain(|&(j, _)| breakpoints[start..].iter().all(|&(bj, _, _)| bj != j));
+            flips.retain(|&(j, _)| ordered[start..].iter().all(|&(bj, _, _)| bj != j));
             entering = Some(best_j);
         }
 
@@ -492,5 +601,30 @@ impl<
             self.core.x.iset(j, new_val);
         }
         true
+    }
+}
+
+/// **#1165** the BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
+/// `total_cmp`, ties by index `j` — exactly the retired stable sort's order (collection ascends
+/// `j`; ratios are `|·|.max(0.0)`, so no ±0/NaN ambiguity). Min-heap via `Reverse`.
+struct BfrtBp((usize, f64, f64));
+
+impl PartialEq for BfrtBp {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for BfrtBp {}
+impl PartialOrd for BfrtBp {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for BfrtBp {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0
+            .1
+            .total_cmp(&other.0.1)
+            .then(self.0.0.cmp(&other.0.0))
     }
 }

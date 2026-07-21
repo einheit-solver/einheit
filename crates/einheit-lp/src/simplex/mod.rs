@@ -393,6 +393,12 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]
+            bfrt_bp_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_consumed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_calls: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
@@ -1053,6 +1059,13 @@ impl<
                 dse_max_divergence: 1.0,
                 #[cfg(feature = "stats")]
                 validation_btran_count: 0,
+                bfrt_frac_ewma: std::cell::Cell::new(0.0),
+                #[cfg(feature = "stats")]
+                bfrt_bp_total: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_bp_consumed: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_calls: std::cell::Cell::new(0),
                 #[cfg(feature = "stats")]
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]

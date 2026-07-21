@@ -218,6 +218,12 @@ impl<
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]
+            bfrt_bp_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_consumed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_calls: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
@@ -264,6 +270,12 @@ impl<
             positive_edge_overrides: self.dual.positive_edge_overrides,
             #[cfg(feature = "stats")]
             validation_btran_count: self.dual.validation_btran_count,
+            #[cfg(feature = "stats")]
+            bfrt_bp_total: self.dual.bfrt_bp_total.get(),
+            #[cfg(feature = "stats")]
+            bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
+            #[cfg(feature = "stats")]
+            bfrt_calls: self.dual.bfrt_calls.get(),
             #[cfg(feature = "stats")]
             validation_btran_support_sum: self.dual.validation_btran_support_sum,
             #[cfg(feature = "stats")]
@@ -912,6 +924,12 @@ impl<
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
                     #[cfg(feature = "stats")]
+                    bfrt_bp_total: self.dual.bfrt_bp_total.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_calls: self.dual.bfrt_calls.get(),
+                    #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
@@ -959,6 +977,12 @@ impl<
                     positive_edge_overrides: self.dual.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_total: self.dual.bfrt_bp_total.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_calls: self.dual.bfrt_calls.get(),
                     #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]

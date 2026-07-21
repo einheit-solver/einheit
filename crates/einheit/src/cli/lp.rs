@@ -987,6 +987,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 #[cfg(feature = "stats")]
                 validation_btran_count: 0,
                 #[cfg(feature = "stats")]
+                bfrt_bp_total: 0,
+                #[cfg(feature = "stats")]
+                bfrt_bp_consumed: 0,
+                #[cfg(feature = "stats")]
+                bfrt_calls: 0,
+                #[cfg(feature = "stats")]
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
@@ -1129,6 +1135,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 "stats.validation_btran_count={}",
                 sol.validation_btran_count
             );
+            // #1165 BFRT prefix probe: total-vs-consumed breakpoints (the removable sort tail).
+            println!("stats.bfrt_bp_total={}", sol.bfrt_bp_total);
+            println!("stats.bfrt_bp_consumed={}", sol.bfrt_bp_consumed);
+            println!("stats.bfrt_calls={}", sol.bfrt_calls);
             println!(
                 "stats.validation_btran_support_sum={}",
                 sol.validation_btran_support_sum

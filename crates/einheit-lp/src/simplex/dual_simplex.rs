@@ -96,6 +96,27 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// of a default release build entirely.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_count: u64,
+    /// **#1165 router state (release — algorithm decision state, the `ftran_density` pattern).**
+    /// EWMA of the BFRT walk's consumed-fraction (`consumed/total` per call): low ⇒ the lazy
+    /// heap pays (the 96.6–98.5%-tail regime); high ⇒ the full sort pays (csched007's ~72%-
+    /// consumed long-flip regime, where per-pop heap overhead loses to one bulk sort). Both arms
+    /// produce the bit-identical order (differential-proven), so the router is answer-neutral —
+    /// it only decides which arm pays less wall. Deterministic per run (fed by deterministic
+    /// counts). Seed `0.0` ⇒ the heap arm until a dense-consumption regime declares itself.
+    pub(super) bfrt_frac_ewma: std::cell::Cell<f64>,
+    /// **#1165 BFRT prefix probe (feature `stats`).** Total eligible breakpoints collected across
+    /// all BFRT calls — the denominator of the removable-sort-tail fraction (the full sort
+    /// orders ALL of these; the walk consumes only a prefix). Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_bp_total: std::cell::Cell<u64>,
+    /// **#1165** breakpoints actually consumed before the walk stopped (the prefix the sort
+    /// genuinely needed, summed across calls). `total − consumed` is the sorted-but-unconsumed
+    /// tail — the #1165 heap-form's prize. Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_bp_consumed: std::cell::Cell<u64>,
+    /// **#1165** BFRT calls that reached the sort (breakpoints non-empty). Measurement only.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_calls: std::cell::Cell<u64>,
     /// **#424** running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
     /// mean result density is `validation_btran_support_sum / (validation_btran_count · m)`. Observation only.
     #[cfg(feature = "stats")]
