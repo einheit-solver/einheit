@@ -1074,7 +1074,7 @@ impl<
                 chuzr_sweep_calls: 0,
                 #[cfg(feature = "stats")]
                 chuzr_sweep_nanos: 0,
-                #[cfg(feature = "ftran-profile")]
+                #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
                 tau_ftran_nanos: 0,
                 #[cfg(feature = "ftran-profile")]
                 validation_btran_nanos: 0,
@@ -1082,6 +1082,32 @@ impl<
                 dse_recompute_nanos: 0,
                 #[cfg(feature = "ftran-profile")]
                 dse_recompute_samples: Vec::new(),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_project_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_collect_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_walk_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_rtfb_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_rtfb_calls: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_flip_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_pivot_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_upd_duals_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_dse_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_xfold_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_ftupd_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_ptail_nanos: std::cell::Cell::new(0),
                 bound_flips: 0,
                 bound_flip_steps: 0,
                 farkas_seed: None,

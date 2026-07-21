@@ -29,6 +29,7 @@ einheit-mip = { path = "../einheit-mip" }
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
 ftran-profile = ["einheit-lp/ftran-profile"]
+iter-profile = ["einheit-lp/iter-profile"]
 lane2-profile = ["einheit-lp/lane2-profile"]
 phase1-probe = ["einheit-lp/phase1-probe"]
 presolve-profile = ["einheit-lp/presolve-profile"]

@@ -25,6 +25,13 @@ ftran-profile = []
 # inner instrumentation, so their per-op reading is a CLEAN cross-solver comparison (no differential
 # instrumentation overhead). The same code fires under `ftran-profile` too; this gate builds it alone.
 lane2-profile = []
+# Measurement-only (#1176): per-component wall timers inside the dual phase-2 loop (CHUZR, pivot-row
+# projection, τ-FTRAN, BFRT collect / walk / empty-flip fallback, flip fold, entering FTRAN via
+# `lane2-profile`'s timer, pivot commit, reduced-cost update, DSE sweep), printed to stderr at solve
+# end — the per-pivot µs decomposition that sizes which component owns a per-iteration-cost cell
+# (csched007: iteration near-parity with HiGHS, so the 7.60× is ~all per-pivot work). Two `Instant`
+# reads per component per pivot; gated so the default release build is byte-for-byte clean.
+iter-profile = []
 # Measurement-only (#29): per-phase wall timers inside the presolve fixpoint (`run_default`), printed
 # to stderr at presolve end — sizes WHERE the aggregator candidate-search pass spends its time
 # (substitution scan vs dependent-equation rebuild vs propagate vs dominated) so the #28

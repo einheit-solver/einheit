@@ -775,7 +775,14 @@ impl<
             //    weight thus self-corrects exactly when it would wrongly win selection. Under Dantzig the
             //    validate loop is a single pass (no DSE state). On accept, `ρ` is live in `rho_buf`.
             //    Taboo rows (#14) are skipped inside `dual_choose_leaving`.
-            let Some((p, leave_at, infeas)) = self.dual_choose_leaving_validated() else {
+            #[cfg(feature = "iter-profile")]
+            let ip_t = std::time::Instant::now();
+            let chosen = self.dual_choose_leaving_validated();
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_nanos
+                .set(self.dual.ip_chuzr_nanos.get() + ip_t.elapsed().as_nanos() as u64);
+            let Some((p, leave_at, infeas)) = chosen else {
                 // No leaving candidate. On exact (fresh) data with no taboo masking, that means primal
                 // feasible ⇒ optimal (HiGHS's `row_out == kNoRowChosen ⇒ cleanup ⇒ OPTIMAL`). But if a
                 // taboo masked the only infeasible row(s), or the data may be drifted, we must NOT
@@ -789,14 +796,20 @@ impl<
             // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j — projected from the `ρ` the
             //    accepting BTRAN already left in `rho_buf` (no repeat BTRAN).
             let mut alpha = std::mem::take(&mut self.core.alpha_buf);
+            #[cfg(feature = "iter-profile")]
+            let ip_t = std::time::Instant::now();
             self.core.project_pivot_row(&mut alpha);
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_project_nanos
+                .set(self.dual.ip_project_nanos.get() + ip_t.elapsed().as_nanos() as u64);
 
             // DSE: form the DSE column `τ = B⁻¹ρ` (one extra FTRAN — DSE's whole marginal cost over
             // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
-            #[cfg(feature = "ftran-profile")]
+            #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             let tau_t0 = std::time::Instant::now();
             self.dse_form_tau();
-            #[cfg(feature = "ftran-profile")]
+            #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             {
                 self.dual.tau_ftran_nanos += tau_t0.elapsed().as_nanos() as u64;
             }
@@ -821,7 +834,13 @@ impl<
                 // Apply the boxed flips first (a guard-fallback to a single pivot if a flip target is
                 // non-finite — should never fire). Then the residual the pivot must still drive out is
                 // `bound_p − x[basis[p]]` against the updated `x_B`.
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
                 let pivot_only = !self.apply_bound_flips(&flips);
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_flip_nanos
+                    .set(self.dual.ip_flip_nanos.get() + ip_t.elapsed().as_nanos() as u64);
                 if !flips.is_empty() && !pivot_only {
                     self.dual.bound_flips += flips.len() as u64;
                     self.dual.bound_flip_steps += 1;
@@ -954,7 +973,14 @@ impl<
             if t <= 1e-12 {
                 PROBE_DEGEN_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            if !self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at))) {
+            #[cfg(feature = "iter-profile")]
+            let ip_t = std::time::Instant::now();
+            let committed = self.apply_step(q, dir, t, &col, Some((p, col[p], leave_at)));
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_pivot_nanos
+                .set(self.dual.ip_pivot_nanos.get() + ip_t.elapsed().as_nanos() as u64);
+            if !committed {
                 return Status::Optimal;
             }
             if self.core.singular_basis {
@@ -968,7 +994,13 @@ impl<
             // `alpha_buf`. Skipped if a mid-step refactorize (drift guard / eta budget) already
             // invalidated them — the loop top recomputes.
             if self.dual.dual_d_valid {
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
                 self.dual_update_reduced_costs(q, leaving_var);
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_upd_duals_nanos
+                    .set(self.dual.ip_upd_duals_nanos.get() + ip_t.elapsed().as_nanos() as u64);
             }
             // No pricer notify (#202): the dual loop never reads the primal pricer
             // (`dual_choose_leaving` is Dantzig-by-infeasibility, the ratio test consults nothing,
@@ -1001,7 +1033,13 @@ impl<
                     // the cert's non-vacuity observable for the sweep half of the lever.
                     self.dual.dse_refactor_sweeps += 1;
                 }
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
                 self.dse_update(p, &col, skip_sweep);
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_dse_nanos
+                    .set(self.dual.ip_dse_nanos.get() + ip_t.elapsed().as_nanos() as u64);
                 // #22 weight-rot guard. The refactorize layer (3) is handled in `refactorize_basis`; here
                 // we apply the per-pivot layers: the explicit fixed-interval probe
                 // (`dse.recompute_interval`, the measurement seam) and/or the smart trigger

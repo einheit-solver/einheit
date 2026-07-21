@@ -278,6 +278,8 @@ impl<
         //    and sign rules as `dual_consider_entering`, but we keep ALL of them (not just the min) to
         //    walk smallest-first. `total_delta = |delta_p|` is the leaving variable's full primal motion
         //    the flips + final pivot must jointly absorb.
+        #[cfg(feature = "iter-profile")]
+        let ip_t0 = std::time::Instant::now();
         let total_delta = delta_p.abs();
         let mut breakpoints: Vec<(usize, f64, f64)> = Vec::new(); // (j, ratio, |α_pj|)
         let mut collect = |j: usize, a: f64| {
@@ -311,6 +313,12 @@ impl<
                 collect(j, a);
             }
         }
+        #[cfg(feature = "iter-profile")]
+        self.dual
+            .ip_collect_nanos
+            .set(self.dual.ip_collect_nanos.get() + ip_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "iter-profile")]
+        let ip_t1 = std::time::Instant::now();
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal (#14)
         }
@@ -505,8 +513,24 @@ impl<
         // `dual_consider_entering`'s running-incumbent rule, so defer to the standard pick whenever the
         // flip set is empty. (With flips, the long step legitimately changes the entering variable; that
         // path is validated by the same-optimum gate.)
+        #[cfg(feature = "iter-profile")]
+        self.dual
+            .ip_walk_nanos
+            .set(self.dual.ip_walk_nanos.get() + ip_t1.elapsed().as_nanos() as u64);
         if flips.is_empty() {
-            let (q, _dir, _t) = self.dual_ratio_test(leave_at, delta_p, alpha, d)?;
+            #[cfg(feature = "iter-profile")]
+            let ip_t2 = std::time::Instant::now();
+            let fell_back = self.dual_ratio_test(leave_at, delta_p, alpha, d);
+            #[cfg(feature = "iter-profile")]
+            {
+                self.dual
+                    .ip_rtfb_nanos
+                    .set(self.dual.ip_rtfb_nanos.get() + ip_t2.elapsed().as_nanos() as u64);
+                self.dual
+                    .ip_rtfb_calls
+                    .set(self.dual.ip_rtfb_calls.get() + 1);
+            }
+            let (q, _dir, _t) = fell_back?;
             return Some((q, Vec::new()));
         }
 

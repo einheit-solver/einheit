@@ -151,7 +151,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
     /// can't give: a dense τ that is a small wall slice is not worth a #430-style reroute even where
     /// recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
-    #[cfg(feature = "ftran-profile")]
+    #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
     pub(super) tau_ftran_nanos: u64,
     /// **#581 τ-tax wall attribution — the second DSE leg (feature `ftran-profile`).** Total nanoseconds
     /// spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
@@ -179,6 +179,45 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// prize. Printed to stderr at solve end alongside the sum.
     #[cfg(feature = "ftran-profile")]
     pub(super) dse_recompute_samples: Vec<u64>,
+    /// **#1176 per-pivot decomposition (feature `iter-profile`).** Total nanoseconds per dual phase-2
+    /// component, accumulated across the solve and printed at solve end — the direct µs-by-component
+    /// split for a per-iteration-cost cell (csched007). `Cell` because the BFRT sites record from
+    /// `&self` (the [`bfrt_frac_ewma`](Self::bfrt_frac_ewma) pattern). Components: CHUZR (the
+    /// validated leaving choice incl. its BTRAN), the pivot-row projection, the BFRT breakpoint
+    /// collect, the BFRT walk (heap/sort + group logic), the empty-flip fallback re-test (+ its call
+    /// count), the flip fold (`apply_bound_flips`: one FTRAN + O(m) fold), the pivot commit
+    /// (`apply_step`: FT update + basis swap), the reduced-cost update, and the DSE rank-1 sweep.
+    /// τ-FTRAN and entering-FTRAN ride the existing `ftran-profile`/`lane2-profile` timers.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_project_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_collect_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_walk_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_rtfb_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_rtfb_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_flip_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_pivot_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_upd_duals_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_dse_nanos: std::cell::Cell<u64>,
+    /// **#1176** — the [`ip_pivot_nanos`](Self::ip_pivot_nanos) sub-split: the dense O(m) `x_B`
+    /// fold, the FT update proper, and the post-update tail (eta-budget rebuild / long-chain +
+    /// periodic `recompute_basic_values` resyncs). `pivot − (xfold + ftupd + ptail)` is swap
+    /// bookkeeping.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_xfold_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ftupd_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ptail_nanos: std::cell::Cell<u64>,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`DualRatioConfig::bound_flip`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With

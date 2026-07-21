@@ -548,10 +548,16 @@ impl<
     ) -> bool {
         // Update primal values: entering moves by dir*t, each basic by −dir*col[i]*t.
         if t != 0.0 {
+            #[cfg(feature = "iter-profile")]
+            let ip_t = std::time::Instant::now();
             self.core.x[q] += dir * t;
             for (i, &ci) in col.iter().enumerate() {
                 self.core.x[self.core.basis[i]] -= dir * ci * t;
             }
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_xfold_nanos
+                .set(self.dual.ip_xfold_nanos.get() + ip_t.elapsed().as_nanos() as u64);
         }
         // #1163: feed the CHUZR candidate set — the rows whose x_B just moved (the column's
         // support) plus the pivot row (its basic variable is about to change identity). Touches
@@ -597,6 +603,8 @@ impl<
                 // handshake), hand it through — the carry scheme ignores it; the HFactor
                 // `updateFT` scheme consumes it as the PF eta. Consumed either way: ρ is never
                 // valid across a pivot.
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
                 let updated = if self.core.rho_row == Some(row) {
                     self.core.basis_fact.update_with_pivot_row(
                         row,
@@ -607,8 +615,14 @@ impl<
                 } else {
                     self.core.basis_fact.update(row, col, &self.core.cols[q])
                 };
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_ftupd_nanos
+                    .set(self.dual.ip_ftupd_nanos.get() + ip_t.elapsed().as_nanos() as u64);
                 self.core.rho_row = None;
                 self.dual.ft_update_rejected = !updated; // #844 sustain reads this at the sweep decision
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
                 if !updated || self.core.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
@@ -642,6 +656,10 @@ impl<
                     // Periodic resync: cheap common-case path — every 64 pivots on a short chain.
                     self.core.recompute_basic_values();
                 }
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_ptail_nanos
+                    .set(self.dual.ip_ptail_nanos.get() + ip_t.elapsed().as_nanos() as u64);
                 true
             }
         }
@@ -781,6 +799,39 @@ impl<
             eprintln!(
                 "ftran-profile: entering_ftran_nanos={} calls={calls} per_op_ns={per_op}",
                 self.core.entering_ftran_nanos
+            );
+        }
+        // #1176 per-pivot decomposition: total nanos by dual phase-2 component (÷ iters = per-pivot).
+        // `rt_fallback` is the empty-flip re-test inside the BFRT (also counted in calls); `tau_ftran`
+        // rides the shared #581 timer; the entering FTRAN comes from `lane2-profile`'s print. The
+        // residual vs `stats.wall_secs` is the un-timed rest (refactorize, x_B resync, phase 1,
+        // presolve — the CHUZR-internal BTRAN is *inside* `chuzr`).
+        #[cfg(feature = "iter-profile")]
+        {
+            let it = self.core.iters.max(1);
+            let line = |name: &str, nanos: u64| {
+                eprintln!(
+                    "iter-profile: {name}_nanos={nanos} per_iter_ns={}",
+                    nanos / it
+                );
+            };
+            line("chuzr", self.dual.ip_chuzr_nanos.get());
+            line("project", self.dual.ip_project_nanos.get());
+            line("tau_ftran", self.dual.tau_ftran_nanos);
+            line("bfrt_collect", self.dual.ip_collect_nanos.get());
+            line("bfrt_walk", self.dual.ip_walk_nanos.get());
+            line("rt_fallback", self.dual.ip_rtfb_nanos.get());
+            line("flip_fold", self.dual.ip_flip_nanos.get());
+            line("pivot", self.dual.ip_pivot_nanos.get());
+            line("pivot_xfold", self.dual.ip_xfold_nanos.get());
+            line("pivot_ftupd", self.dual.ip_ftupd_nanos.get());
+            line("pivot_tail", self.dual.ip_ptail_nanos.get());
+            line("upd_duals", self.dual.ip_upd_duals_nanos.get());
+            line("dse_update", self.dual.ip_dse_nanos.get());
+            eprintln!(
+                "iter-profile: iters={} rt_fallback_calls={}",
+                self.core.iters,
+                self.dual.ip_rtfb_calls.get()
             );
         }
         // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
