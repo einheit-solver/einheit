@@ -296,6 +296,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// argmax tie-break, so the set arm is **byte-identical** to the sweep. Empty off the dual
     /// path / when disabled.
     pub(super) chuzr_bits: Vec<u64>,
+    /// **#1163 v3 (the fused violation cache — the full HiGHS `work_infeasibility` form, #1167).**
+    /// One **signed bound gap** per row, refreshed at every x_B/frame write site with the sweep's
+    /// exact expressions: `d = lo[b]−x` when `below > feas` (the sweep's priority), else
+    /// `d = hi[b]−x` when `above > feas`, else `0.0`. CHUZR derives the sweep's exact triple from
+    /// `d` alone (`at` from the sign, `viol = |d|`, `delta = d`; DSE score `d·d/w`) — no
+    /// `basis/x/lo/hi` loads at scan time, and the derivation stays byte-identical (IEEE negation
+    /// is exact, so `|hi−x| ≡ x−hi` bitwise). Length `m` when armed; `0.0` elsewhere.
+    pub(super) chuzr_viol: Vec<f64>,
     /// **#1163** the [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
     /// (`u64::MAX` = never built).
     pub(super) chuzr_set_epoch: u64,

@@ -1111,6 +1111,11 @@ impl<
                 } else {
                     Vec::new()
                 },
+                chuzr_viol: if opts.driver == Driver::Dual && opts.chuzr_set {
+                    vec![0.0; m]
+                } else {
+                    Vec::new()
+                },
                 chuzr_set_epoch: u64::MAX,
                 chuzr_set_enabled: opts.driver == Driver::Dual && opts.chuzr_set,
                 chuzr_set_scans: 0,

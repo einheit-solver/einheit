@@ -1294,28 +1294,45 @@ impl<
     /// values (exactly today's scan cost — the graceful-degradation path after any wholesale
     /// x_B rewrite), and stamp the epoch it was built against.
     fn chuzr_set_rebuild(&mut self) {
-        let feas = self.core.opts.feasibility_tol;
         self.dual.chuzr_bits.iter_mut().for_each(|w| *w = 0);
-        for i in 0..self.core.m {
-            let b = self.core.basis[i];
-            let x = self.core.x[b];
-            if self.core.lo[b] - x > feas || x - self.core.hi[b] > feas {
-                self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
-            }
-        }
+        // Stamp the epoch FIRST so the notes below pass their staleness guard.
         self.dual.chuzr_set_epoch = self.core.xb_epoch;
+        for i in 0..self.core.m {
+            self.chuzr_note_row(i);
+        }
     }
 
-    /// **#1163** note that row `i`'s basic value (or its feasibility frame) changed — it joins
-    /// the CHUZR candidate set (no predicate evaluation: the scan re-checks; superset
-    /// semantics). One idempotent bit-OR; a stale set (epoch mismatch) skips — the next CHUZR
-    /// rebuilds wholesale.
+    /// **#1163 v3** note that row `i`'s basic value (or its feasibility frame) changed:
+    /// recompute its **signed bound gap** with the sweep's exact expressions (the fused
+    /// `work_infeasibility` maintenance, #1167 — the row's `x[b]`/bounds are cache-hot at every
+    /// call site), store it in the violation cache, and set/clear its candidate bit. The set is
+    /// therefore *exact* at write time; the scan derives the sweep's triple from the cache alone.
+    /// A stale set (epoch mismatch) skips — the next CHUZR rebuilds wholesale. Called with `i`
+    /// in `0..m` and a settled `basis[i]`/`x` (after the swap on the pivot row).
     #[inline]
-    pub(super) fn chuzr_touch_row(&mut self, i: usize) {
+    pub(super) fn chuzr_note_row(&mut self, i: usize) {
         if self.dual.chuzr_set_epoch != self.core.xb_epoch {
             return;
         }
-        self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+        let feas = self.core.opts.feasibility_tol;
+        let b = self.core.basis[i];
+        let x = self.core.x[b];
+        let below = self.core.lo[b] - x;
+        let above = x - self.core.hi[b];
+        // The sweep's priority order: below first, then above; else feasible (gap 0.0).
+        let d = if below > feas {
+            self.core.lo[b] - x
+        } else if above > feas {
+            self.core.hi[b] - x
+        } else {
+            0.0
+        };
+        self.dual.chuzr_viol[i] = d;
+        if d == 0.0 {
+            self.dual.chuzr_bits[i >> 6] &= !(1u64 << (i & 63));
+        } else {
+            self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+        }
     }
 
     /// **#1163** the set-arm CHUZR body: scan the candidate set ascending, compacting healed
@@ -1357,18 +1374,40 @@ impl<
                 if self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                     continue; // masked this pass — feasibility unknown, membership kept
                 }
-                let b = self.core.basis[i];
-                let x = self.core.x[b];
-                let below = self.core.lo[b] - x;
-                let above = x - self.core.hi[b];
-                let (viol, at, delta) = if below > feas {
-                    (below, NonbasicAt::Lower, self.core.lo[b] - x)
-                } else if above > feas {
-                    (above, NonbasicAt::Upper, self.core.hi[b] - x)
-                } else {
+                // v3 (#1167): the fused violation cache — one load replaces the basis/x/lo/hi
+                // derivation. `d`'s sign encodes the side; `|hi−x| ≡ x−hi` bitwise (IEEE negation
+                // is exact), so (viol, at, delta) — and the DSE score — stay byte-identical to
+                // the sweep's floats. The heal branch is defensive (notes keep the set exact).
+                let d = self.dual.chuzr_viol[i];
+                if d.abs() <= feas {
                     self.dual.chuzr_bits[w] &= !(1u64 << bit); // healed — compacted out
                     continue;
+                }
+                let (viol, at, delta) = if d > 0.0 {
+                    (d, NonbasicAt::Lower, d)
+                } else {
+                    (-d, NonbasicAt::Upper, d)
                 };
+                #[cfg(debug_assertions)]
+                {
+                    let b = self.core.basis[i];
+                    let x = self.core.x[b];
+                    let below = self.core.lo[b] - x;
+                    let above = x - self.core.hi[b];
+                    let (fviol, fat, fdelta) = if below > feas {
+                        (below, NonbasicAt::Lower, self.core.lo[b] - x)
+                    } else if above > feas {
+                        (above, NonbasicAt::Upper, self.core.hi[b] - x)
+                    } else {
+                        panic!("#1163 v3: cached member row {i} is fresh-feasible — stale cache");
+                    };
+                    debug_assert!(
+                        fviol.to_bits() == viol.to_bits()
+                            && fat == at
+                            && fdelta.to_bits() == delta.to_bits(),
+                        "#1163 v3: cached derivation diverged from the fresh sweep at row {i}"
+                    );
+                }
                 if bland {
                     if bland_pick.is_none() {
                         bland_pick = Some((i, at, delta));

@@ -545,16 +545,11 @@ impl<
         // support) plus the pivot row (its basic variable is about to change identity). Touches
         // are membership-only (superset semantics; no predicate evaluated here). A separate
         // gated pass so the disabled carry pays zero cycles in the loop above.
-        if self.dual.chuzr_set_enabled {
-            if t != 0.0 {
-                for (i, &ci) in col.iter().enumerate() {
-                    if ci != 0.0 {
-                        self.chuzr_touch_row(i);
-                    }
+        if self.dual.chuzr_set_enabled && t != 0.0 {
+            for (i, &ci) in col.iter().enumerate() {
+                if ci != 0.0 {
+                    self.chuzr_note_row(i);
                 }
-            }
-            if let Some((row, _, _)) = leave {
-                self.chuzr_touch_row(row);
             }
         }
 
@@ -578,6 +573,11 @@ impl<
                 // q enters the basis in this row.
                 self.core.basis[row] = q;
                 self.core.status[q] = VarStatus::Basic;
+                // #1163 v3: re-derive the pivot row's cached gap AFTER the swap — its basic
+                // variable (and value) just changed identity.
+                if self.dual.chuzr_set_enabled {
+                    self.chuzr_note_row(row);
+                }
                 // Update the factorization with the product-form (eta) update around the pivot
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.

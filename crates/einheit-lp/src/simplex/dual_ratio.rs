@@ -482,7 +482,7 @@ impl<
         if self.dual.chuzr_set_enabled {
             for (i, &c) in col_bfrt.iter().enumerate() {
                 if c != 0.0 {
-                    self.chuzr_touch_row(i);
+                    self.chuzr_note_row(i);
                 }
             }
         }
