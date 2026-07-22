@@ -203,6 +203,10 @@ pub struct PresolveResult {
     pub model: Lp,
     /// The reversible reduction log mapping the reduced model back to the input.
     pub reductions: Reductions,
+    /// **#1188** — how many outer fixpoint passes the reduction took. The node-leg drip's tell
+    /// (binkar10_1's root measured 201 passes under the one-forcing-row-per-pass carry) and the
+    /// forcing-drain gate's engagement observable. `0` for the identity/infeasible paths.
+    pub passes: u32,
 }
 
 impl PresolveResult {
@@ -226,6 +230,7 @@ impl PresolveResult {
             nnz_before: orig.nnz(),
             nnz_after: self.model.nnz(),
             fixed_columns: self.reductions.fixed_columns(),
+            passes: self.passes,
         }
     }
 }
@@ -237,6 +242,8 @@ impl PresolveResult {
 pub struct PresolveStats {
     /// Row count before and after the pass.
     pub rows_before: usize,
+    /// **#1188** outer fixpoint passes the reduction took (the drip's tell).
+    pub passes: u32,
     /// Row count in the reduced model.
     pub rows_after: usize,
     /// Column count before and after the pass.
@@ -281,6 +288,7 @@ impl Presolver for IdentityPresolve {
             status: PresolveStatus::Reduced,
             model: lp.clone(),
             reductions: Reductions::identity(lp.num_cols()),
+            passes: 0,
         }
     }
 }
@@ -380,6 +388,18 @@ pub struct DefaultPresolve {
     /// folds are NOT affected (those are real constraints, not implications). `None` (default) is
     /// the byte-identical carry.
     implied_width_bar: Option<f64>,
+    /// **#1188 revert-arm substitution mode** (`false` — the byte-identical carry). The #30
+    /// gate's REVERT arm re-runs presolve pinned to `DefaultPresolve::default()`'s
+    /// **single-substitution** fixpoint: one doubleton substitution per outer pass, every rule
+    /// re-swept per pass. On B&B-node shapes that is the **fixpoint drip** — binkar10_1's root
+    /// (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured **201 passes, 98.7 ms**
+    /// to drain 200 doubleton substitutions the aggressive arm's multi-sub drained in 2 passes
+    /// (`2026-07-22-node-phase-map`, #1186). With this on, the revert arm inherits the shipped
+    /// [`multi_substitution`](Self::multi_substitution) + [`drain_cursor`](Self::drain_cursor)
+    /// drain — the #31/#1137 machinery already same-optimum-gated on the aggressive path —
+    /// still under the strict carry fill rules, so the revert arm's zero-fill-risk character is
+    /// unchanged. A same-optimum (order-may-differ) semantics change, gated two-arm.
+    revert_multi_sub: bool,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -443,6 +463,7 @@ impl DefaultPresolve {
             drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
+            revert_multi_sub: false,
         }
     }
 
@@ -465,6 +486,7 @@ impl DefaultPresolve {
             drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
+            revert_multi_sub: false,
         }
     }
 
@@ -503,6 +525,14 @@ impl DefaultPresolve {
         self
     }
 
+    /// **#1188 revert-arm substitution mode** (builder). See [`Self::revert_multi_sub`].
+    /// `false` (default) is the byte-identical carry.
+    #[must_use]
+    pub fn revert_multi_sub(mut self, on: bool) -> Self {
+        self.revert_multi_sub = on;
+        self
+    }
+
     /// **#1120 doubleton fill exemption** (builder). When on, doubleton substitutions bypass the
     /// matrix-wide net-fill cap on **every** path — including the #30 gate's carry-strict REVERT,
     /// which is where degen3 (1.1% reduction, under the 0.20 threshold) actually runs. See
@@ -526,6 +556,10 @@ impl DefaultPresolve {
         Self::with_aggregator_fill(5, 20)
             .multi_substitution(true)
             .aggregator_row_gate(Some(0.20))
+            // #1188: the revert arm inherits the multi-substitution drain — the node-leg
+            // fixpoint-drip fix (binkar10_1 root 201 passes/120 ms → 2 passes/20 ms; node
+            // ladders B/A 0.9556, Sprint control 0.9902 — verified both suites).
+            .revert_multi_sub(true)
     }
 }
 
@@ -590,7 +624,10 @@ impl Presolver for DefaultPresolve {
                 doubleton_uncapped: self.fill.doubleton_uncapped,
                 ..FillRules::strict()
             },
-            false,
+            // #1188: the revert arm's substitution mode. The carry pins it to the
+            // single-per-pass `default()` fixpoint; the lever lets it inherit the shipped
+            // multi-substitution drain (strict fill rules unchanged) — the node-leg drip's fix.
+            self.revert_multi_sub && self.multi_substitution,
             self.drain_cursor,
             self.implied_width_bar,
         )
@@ -758,7 +795,9 @@ fn run_default(
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
 
+    let mut passes: u32 = 0;
     loop {
+        passes += 1;
         #[cfg(feature = "presolve-profile")]
         pprof::bump_pass();
         let mut changed = false;
@@ -900,6 +939,7 @@ fn run_default(
             kept_cols,
             steps,
         },
+        passes,
     }
 }
 
@@ -1826,6 +1866,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         status: PresolveStatus::Infeasible,
         model: Lp::default(),
         reductions: Reductions::identity(orig_num_cols),
+        passes: 0,
     }
 }
 
@@ -1857,6 +1898,10 @@ mod tests {
             s.aggregator_row_gate,
             Some(0.20),
             "total-reduction gate (--presolve-agg-gate 0.20)"
+        );
+        assert!(
+            s.revert_multi_sub,
+            "revert arm drains multi-substitution (#1188 flip)"
         );
     }
 }

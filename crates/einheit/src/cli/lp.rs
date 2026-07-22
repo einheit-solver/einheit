@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -164,6 +164,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--factorize-backend",
     "--refactor-clock",
     "--presolve-drain",
+    "--presolve-revert-sub",
 ];
 
 /// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
@@ -250,6 +251,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1137 drain-cursor seam (gate wiring): Some(true)=cursor, Some(false)=rescan (the pre-#1137
     // carry), None = the compiled default.
     let mut presolve_drain: Option<bool> = None;
+    // #1188 revert-arm substitution seam (gate wiring): Some(true)=multi (the drip fix),
+    // Some(false)=single (the one-substitution-per-pass carry). No flag = the compiled default.
+    let mut presolve_revert_sub: Option<bool> = None;
     // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
@@ -594,6 +598,23 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
+            // #1188: the #30-gate revert arm's substitution mode (multi drains the drip).
+            "--presolve-revert-sub" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-revert-sub needs a value (multi|single)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_revert_sub = match value {
+                    v if v.eq_ignore_ascii_case("multi") => Some(true),
+                    v if v.eq_ignore_ascii_case("single") => Some(false),
+                    _ => {
+                        eprintln!(
+                            "einheit lp: --presolve-revert-sub '{value}' is not multi|single"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // #1121: the implied-bound width bar (propagation-phase materialization suppression).
             // #1115: override the eta budget (refactorize-vs-drift trade; default 200).
             "--eta-budget" => {
@@ -798,7 +819,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -954,6 +975,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1137: the drain-scan override chains AFTER construction; no flag = the compiled default.
     let presolver = match presolve_drain {
         Some(on) => presolver.drain_cursor(on),
+        None => presolver,
+    };
+    // #1188: the revert-sub override chains AFTER construction; no flag = the compiled default.
+    let presolver = match presolve_revert_sub {
+        Some(on) => presolver.revert_multi_sub(on),
         None => presolver,
     };
     let (sol, presolve_stats) = if presolve_enabled {
@@ -1206,6 +1232,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             nnz_before,
             nnz_after,
             fixed_columns,
+            passes,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");
@@ -1215,6 +1242,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.nnz_before={nnz_before}");
             println!("stats.presolve.nnz_after={nnz_after}");
             println!("stats.presolve.fixed_columns={fixed_columns}");
+            println!("stats.presolve.passes={passes}");
         }
     }
 

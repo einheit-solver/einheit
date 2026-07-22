@@ -1,0 +1,207 @@
+//! **#1188 revert-arm substitution mode — correctness gate.** The #30 gate\'s REVERT arm re-runs
+//! presolve pinned to the **single-substitution-per-pass** fixpoint — one doubleton substitution,
+//! then every rule re-swept, per outer pass. On B&B-node shapes that is the **fixpoint drip**:
+//! binkar10_1\'s root (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured 201 passes /
+//! 98.7 ms to drain 200 substitutions the aggressive arm\'s multi-sub took in 2 passes
+//! (`2026-07-22-node-phase-map`, #1186). The lever ([`DefaultPresolve::revert_multi_sub`] /
+//! `--presolve-revert-sub multi|single`) lets the revert arm inherit the shipped
+//! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — the #31/#1137
+//! same-fixpoint-family argument, so a same-optimum (order-may-differ) change, gated two-arm:
+//!
+//! * **Reduction-power parity + same-optimum** — both arms reach the same reduced dimensions and
+//!   the identical optimum end-to-end, on a crafted revert-triggering doubleton chain and the
+//!   Netlib roster.
+//! * **Non-vacuity** — on the crafted chain the multi arm must take strictly FEWER outer passes
+//!   (`PresolveResult::passes`, the #1188 observable); equal counts mean the seam is dead.
+//! * **Default pinning** — the no-flag `shipped()` config equals the single arm bit-for-bit (the
+//!   pre-#1188 carry) until a deliberate flip changes it.
+
+use einheit_lp::model::{Lp, Sense, VarType};
+use einheit_lp::mps::parse_mps;
+use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::simplex::{Options, PresolveMode};
+use einheit_lp::solution::Status;
+use einheit_lp::{Devex, SparseLu, simplex};
+
+mod common;
+use common::fixture;
+
+const OPT_TOL: f64 = 1e-6;
+const INF: f64 = f64::INFINITY;
+
+/// Presolve with the given revert-sub arm and solve the reduced model (presolve OFF — the
+/// reduced model IS the arm\'s product). Returns (reduced-rows, reduced-cols, passes, objective).
+fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
+    let result = DefaultPresolve::shipped()
+        .revert_multi_sub(multi)
+        .presolve(lp);
+    assert!(
+        matches!(result.status, PresolveStatus::Reduced),
+        "presolve must not decide the instance here"
+    );
+    let reduced = &result.model;
+    if reduced.num_rows() == 0 {
+        return (
+            0,
+            reduced.num_cols(),
+            result.passes,
+            reduced.obj_offset - lp.obj_offset,
+        );
+    }
+    let opts = Options {
+        presolve: PresolveMode::Off,
+        ..Options::default()
+    };
+    let sol = simplex::solve_with_pricing(
+        reduced,
+        &opts,
+        SparseLu::new(reduced.num_rows()),
+        Devex::new(),
+    );
+    assert_eq!(sol.status, Status::Optimal);
+    (
+        reduced.num_rows(),
+        reduced.num_cols(),
+        result.passes,
+        sol.objective + reduced.obj_offset - lp.obj_offset,
+    )
+}
+
+/// A minimization LP that (a) triggers the #30 REVERT (aggressive row reduction < 20%) and
+/// (b) carries a CHAIN of doubleton equalities the revert arm must substitute one-per-pass.
+/// Ten chain links `x_k − x_{k+1} = 1` (each a doubleton substitution) + fifty independent
+/// two-var inequality rows that no rule reduces, so the reduction fraction is ~10/60 ≈ 17%.
+fn revert_doubleton_chain_lp() -> Lp {
+    let chain = 11usize; // x0..x10 — ten doubleton equality links
+    let pad_rows = 50usize;
+    let n = chain + 2 * pad_rows;
+    let mut obj = vec![0.0; n];
+    obj[0] = 1.0;
+    let mut col_lower = vec![0.0; n];
+    let mut col_upper = vec![INF; n];
+    // The chain tail anchors the chain\'s value; pad vars live in wide boxes.
+    col_lower[chain - 1] = 0.0;
+    col_upper[chain - 1] = 100.0;
+    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
+    for k in 0..chain - 1 {
+        let mut c = vec![0.0; n];
+        c[k] = 1.0;
+        c[k + 1] = -1.0;
+        rows.push((c, 1.0, 1.0)); // x_k − x_{k+1} = 1
+    }
+    for r in 0..pad_rows {
+        let (a, b) = (chain + 2 * r, chain + 2 * r + 1);
+        let mut c = vec![0.0; n];
+        c[a] = 1.0;
+        c[b] = 1.0;
+        rows.push((c, 1.0, INF)); // x_a + x_b >= 1 — irreducible, keeps the fraction low
+        col_upper[a] = 10.0;
+        col_upper[b] = 10.0;
+        obj[a] = 1.0;
+        obj[b] = 2.0;
+    }
+    let m = rows.len();
+    let mut col_ptr = vec![0usize; n + 1];
+    let mut row_idx = Vec::new();
+    let mut val = Vec::new();
+    for j in 0..n {
+        for (i, (coeffs, _, _)) in rows.iter().enumerate() {
+            if coeffs[j] != 0.0 {
+                row_idx.push(i);
+                val.push(coeffs[j]);
+            }
+        }
+        col_ptr[j + 1] = row_idx.len();
+    }
+    Lp {
+        name: "revert-doubleton-chain".to_string(),
+        sense: Sense::Minimize,
+        obj,
+        obj_offset: 0.0,
+        col_ptr,
+        row_idx,
+        val,
+        col_lower,
+        col_upper,
+        row_lower: rows.iter().map(|r| r.1).collect(),
+        row_upper: rows.iter().map(|r| r.2).collect(),
+        col_type: Vec::<VarType>::new(),
+        col_names: (0..n).map(|j| format!("x{j}")).collect(),
+        row_names: (0..m).map(|i| format!("r{i}")).collect(),
+    }
+}
+
+/// **Parity + same-optimum + non-vacuity on the crafted revert chain.**
+#[test]
+fn revert_arms_agree_and_multi_takes_fewer_passes() {
+    let lp = revert_doubleton_chain_lp();
+    let (rows_s, cols_s, passes_s, obj_s) = arm(&lp, false);
+    let (rows_m, cols_m, passes_m, obj_m) = arm(&lp, true);
+    assert_eq!(rows_s, rows_m, "reduction power must match (rows)");
+    assert_eq!(cols_s, cols_m, "reduction power must match (cols)");
+    assert!(
+        (obj_s - obj_m).abs() <= OPT_TOL * (1.0 + obj_s.abs()),
+        "same optimum: single={obj_s} multi={obj_m}"
+    );
+    assert!(
+        passes_m < passes_s,
+        "non-vacuity: the multi revert arm must take strictly fewer outer passes \
+         (single={passes_s}, multi={passes_m}); equal counts mean the seam is dead \
+         (either the LP did not trigger the revert, or the lever is not wired)"
+    );
+    // The crafted chain has ten links — the single arm must actually drip (≥ 10 passes), or
+    // the fixture no longer exercises the drip and the comparison above is weak.
+    assert!(
+        passes_s > 10,
+        "fixture integrity: the single arm should drip one link per pass (passes={passes_s})"
+    );
+}
+
+/// **Parity + same-optimum, Netlib roster** (mostly a no-regression arm: on instances the #30
+/// gate KEEPs, the revert arm never runs and both configs are identical by construction).
+#[test]
+fn revert_arms_reach_the_same_optimum_on_the_roster() {
+    for name in [
+        "afiro.mps",
+        "adlittle.mps",
+        "maximize.mps",
+        "node-lp-root-sct2.mps",
+    ] {
+        let lp = parse_mps(&fixture(name)).unwrap();
+        let (rows_s, cols_s, _, obj_s) = arm(&lp, false);
+        let (rows_m, cols_m, _, obj_m) = arm(&lp, true);
+        assert_eq!(rows_s, rows_m, "{name}: reduction power must match (rows)");
+        assert_eq!(cols_s, cols_m, "{name}: reduction power must match (cols)");
+        assert!(
+            (obj_s - obj_m).abs() <= OPT_TOL * (1.0 + obj_s.abs()),
+            "{name}: same optimum: single={obj_s} multi={obj_m}"
+        );
+    }
+}
+
+/// **Default pinning** — since the #1188 flip the no-flag shipped config IS the
+/// multi-substitution revert arm, bit-for-bit; `--presolve-revert-sub single` remains the
+/// reachable A arm of history (the default-flip drift trap's escape hatch).
+#[test]
+fn shipped_default_is_the_multi_sub_revert_arm() {
+    let lp = revert_doubleton_chain_lp();
+    let noflag = DefaultPresolve::shipped().presolve(&lp);
+    let multi = DefaultPresolve::shipped()
+        .revert_multi_sub(true)
+        .presolve(&lp);
+    let single = DefaultPresolve::shipped()
+        .revert_multi_sub(false)
+        .presolve(&lp);
+    assert_eq!(
+        noflag.passes, multi.passes,
+        "no-flag default must equal the multi-substitution arm (#1188 flip)"
+    );
+    assert_eq!(
+        noflag.model.val, multi.model.val,
+        "reduced matrix must be byte-identical to the multi arm"
+    );
+    assert!(
+        single.passes > noflag.passes,
+        "the single arm must remain reachable and distinct (drift-trap escape hatch)"
+    );
+}
