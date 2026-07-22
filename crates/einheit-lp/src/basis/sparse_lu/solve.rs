@@ -104,23 +104,11 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.l_leg_nanos
             .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
-        // Gather the L output from base (L) step order into U step order: U-step `k` reads the L
-        // output of base step `u_perm[k]`. Identity (a no-op) until an FT update permutes the U side.
-        if !self.ft_etas.is_empty() {
-            #[cfg(feature = "ftran-profile")]
-            let g_t0 = std::time::Instant::now();
-            let mut work = self.work.borrow_mut();
-            for k in 0..m {
-                // SAFETY: `k < m`; `u_perm[k]` is a base step in `0..m` by construction; `work` is
-                // the `m`-length scratch. `u_perm.len() == m` whenever `ft_etas` is non-empty, which
-                // is the branch condition here.
-                work.iset(k, out.iget(self.u_perm.iget(k)));
-            }
-            out[..m].copy_from_slice(&work[..m]);
-            #[cfg(feature = "ftran-profile")]
-            self.scatter_nanos
-                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
-        }
+        // **#1136 base-frame stores.** The L output already lives in the base (L) step frame and
+        // stays there through the whole solve — the U-side stores (`u_rows` entries, the FT eta
+        // targets/sources) are base column ids, so the U leg reads/writes `out` at base indices
+        // directly and the old O(m) base→U gather pass is gone. The U back-solve visits U-positions
+        // via the order array `u_perm` (identity until an FT update permutes the U side).
         // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
         // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
         // (ft-update-design). No-op when there are no FT updates.
@@ -142,13 +130,13 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
-        // Back solve U (Qᵀ x) = y, in elimination order; the result is step-indexed. **#19: fuse the
-        // permutation scatter into the back-solve.** Each `out[k]` is finalized from `out[step>k]`
-        // (already done this loop), so the moment it is final we can also place it at its original column
-        // index in `work` — `work[piv_col[k]] = out[k]`. This drops the standalone O(m) snapshot pass the
-        // old two-pass scatter needed only to break the in-place permutation alias; the back-solve still
-        // writes `out[k]` step-indexed for later iterations to read. Byte-identical (same arithmetic,
-        // same order). One final `copy_from_slice` lands the original-indexed result in the caller's `out`.
+        // Back solve U (Qᵀ x) = y in elimination order (descending U-position `i`), writing the
+        // finalized `x` at the **base** index `b = u_perm[i]` (so `out` never leaves the base frame)
+        // and — **#19: fuse the permutation scatter** — at the original column `piv_col[i]` in `work`.
+        // Each `out[b]` is final the moment it is computed (its off-diagonals reference higher
+        // U-positions, already done this loop), so later iterations read it directly. Byte-identical
+        // (same arithmetic, same order — only the index frame moved, #1136). One final
+        // `copy_from_slice` lands the original-indexed result in the caller's `out`.
         // #620: time the U-leg arithmetic loop (the back-solve + the #19 fused per-element scatter store).
         #[cfg(feature = "ftran-profile")]
         let mut rebuild_dt: u64 = 0;
@@ -189,14 +177,17 @@ impl SparseLu {
             self.colscatter_ftran_hits
                 .set(self.colscatter_ftran_hits.get() + 1);
             let adj = self.u_col_adj.borrow();
-            for k in (0..m).rev() {
-                let xk = out[k] / self.diag[k];
-                out[k] = xk; // finalized; remaining (smaller-k) columns read it via the scatter below
-                work[self.piv_col[k]] = xk; // #19 fused permutation scatter to the original column index
+            for i in (0..m).rev() {
+                let b = self.u_perm[i];
+                let xk = out[b] / self.diag[i];
+                out[b] = xk; // finalized; remaining columns read it via the scatter below
+                work[self.piv_col[b]] = xk; // #19 fused permutation scatter (piv_col is base-indexed)
                 if xk != 0.0 {
-                    let (ix, vx) = (adj.row(k), adj.row_vals(k));
+                    // #1136: `u_col_adj` is base-column indexed, its rows are U-positions; scatter to
+                    // each referencing row's base index `u_perm[row]`.
+                    let (ix, vx) = (adj.row(b), adj.row_vals(b));
                     for (&row, &uik) in ix.iter().zip(vx) {
-                        out[row as usize] -= uik * xk;
+                        out[self.u_perm[row as usize]] -= uik * xk;
                     }
                 }
             }
@@ -206,21 +197,23 @@ impl SparseLu {
             // maintenance gates on consumption).
             self.u_col_adj_hot.set(true);
         } else {
-            for k in (0..m).rev() {
-                // SAFETY (this loop): `k < m` by the range; `diag`/`piv_col` are length `>= m` and
-                // `piv_col[k]` is an original column index in `0..m`, both by the entry precondition
-                // and factorization construction.
-                let mut acc = out.iget(k);
-                let (ix, vx) = self.u_rows.row(k);
+            for i in (0..m).rev() {
+                // SAFETY (this loop): `i < m` by the range; `u_perm`/`diag`/`piv_col` are length
+                // `>= m`; `b = u_perm[i]` and `piv_col[i]` are in `0..m` by factorization
+                // construction; `u_rows[i]` entries are base column ids in `0..m` (#1136).
+                let b = self.u_perm.iget(i);
+                let mut acc = out.iget(b);
+                let (ix, vx) = self.u_rows.row(i);
                 #[cfg(feature = "solve-fma-count")]
                 self.bump_fma(ix.len());
-                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
-                for (&step, &val) in ix.iter().zip(vx) {
-                    acc -= val * solve_get(out, step as usize);
+                // #626: `u_rows[i]` is off-diagonals only → branchless. #1136: entries are base ids,
+                // read `out` at the base index directly.
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    acc -= val * solve_get(out, cb as usize);
                 }
-                let xk = acc / self.diag.iget(k);
-                out.iset(k, xk); // keep step-indexed for the remaining (smaller-k) iterations' reads
-                work.iset(self.piv_col.iget(k), xk); // …and scatter to the original column index, fused
+                let xk = acc / self.diag.iget(i);
+                out.iset(b, xk); // keep in the base frame for the remaining iterations' reads
+                work.iset(self.piv_col.iget(b), xk); // …and scatter to the original column (piv_col is base-indexed), fused
             }
         }
         #[cfg(feature = "ftran-profile")]
@@ -254,12 +247,15 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         // (L U)ᵀ = Uᵀ Lᵀ. Solve Uᵀ s = Qᵀ·rhs (forward), then Lᵀ w = s (back).
-        // s lives in `out` indexed by step.
+        // #1136: `s` lives in `out` in the **base** frame throughout — the U leg visits U-positions
+        // via `u_perm` and reads/writes `out` at base indices, so the old U→base scatter is gone.
         // #641: time the every-solve permutation seed (mirror of `lu_ftran`).
         #[cfg(feature = "ftran-profile")]
         let seed_t0 = std::time::Instant::now();
-        for k in 0..m {
-            out[k] = rhs[self.piv_col[k]];
+        // #1136: seed at base indices directly — `piv_col` is base-indexed, so base row `b` owns
+        // original column `piv_col[b]`. (Order over `b` is immaterial; every base row is seeded.)
+        for b in 0..m {
+            out[b] = rhs[self.piv_col[b]];
         }
         #[cfg(feature = "ftran-profile")]
         self.seed_nanos
@@ -271,17 +267,19 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let l_t0 = std::time::Instant::now();
         for k in 0..m {
-            let sk = out[k] / self.diag[k];
-            out[k] = sk;
+            let b = self.u_perm[k];
+            let sk = out[b] / self.diag[k];
+            out[b] = sk;
             if sk != 0.0 {
-                // u_rows[k] holds entries (step, val) in U's row k → in Uᵀ these are column k's
-                // entries, contributing to s at later steps `step > k`.
-                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element `step != k` test).
+                // u_rows[k] holds entries (col, val) in U's row k → in Uᵀ these are column k's
+                // entries, contributing to s at later U-positions. #1136: entries are base column
+                // ids, so scatter to the base index directly.
+                // #626: `u_rows[k]` is off-diagonals only → branchless (no per-element diagonal test).
                 let (ix, vx) = self.u_rows.row(k);
                 #[cfg(feature = "solve-fma-count")]
                 self.bump_fma(ix.len());
-                for (&step, &val) in ix.iter().zip(vx) {
-                    *solve_get_mut(out, step as usize) -= val * sk;
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, cb as usize) -= val * sk;
                 }
             }
         }
@@ -307,20 +305,9 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
-        // Scatter from U step order back to base (L) step order — the transpose of FTRAN's gather:
-        // U-step `k`'s value belongs to base step `u_perm[k]` for the Lᵀ solve. No-op until FT.
-        if !self.ft_etas.is_empty() {
-            #[cfg(feature = "ftran-profile")]
-            let g_t0 = std::time::Instant::now();
-            let mut work = self.work.borrow_mut();
-            for k in 0..m {
-                work[self.u_perm[k]] = out[k];
-            }
-            out[..m].copy_from_slice(&work[..m]);
-            #[cfg(feature = "ftran-profile")]
-            self.scatter_nanos
-                .set(self.scatter_nanos.get() + g_t0.elapsed().as_nanos() as u64);
-        }
+        // #1136: no U→base scatter — `out` is already in the base frame (the forward Uᵀ leg wrote
+        // finalized values at `u_perm[k]`, the etas above ran on base indices), so the Lᵀ back-solve
+        // reads it directly.
         // Back Lᵀ w = s: Lᵀ is upper-triangular in step order. l_cols[k] holds (step, mult) with
         // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
         // **#19: fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
@@ -418,16 +405,19 @@ impl SparseLu {
             // unit `e_{i0+l}` in step space: `Qᵀ e_i` puts 1.0 at step `col_step[i0+l]`.
             block[..m * B].fill(0.0);
             for l in 0..lanes {
-                let step = self.col_step[i0 + l];
-                block[step * B + l] = 1.0;
+                // #1136: `col_step` is base-indexed, so it names the base row of column `i0+l`
+                // directly — seed the unit `e_{i0+l}` there.
+                let base_row = self.col_step[i0 + l];
+                block[base_row * B + l] = 1.0;
             }
 
-            // --- Forward Uᵀ s = d: sₖ = block[k]/diag[k], scatter −val·sₖ to steps > k. A step
-            // whose whole B-lane row is still zero contributes nothing (0/diag = 0, then −val·0), so
-            // skip it — this is what keeps the pass off an O(m²) division-of-zero floor on a
-            // hyper-sparse solution. Bit-identical to sweeping every step. ---
+            // --- Forward Uᵀ s = d: sₖ = block[b]/diag[k] at base index `b = u_perm[k]`, scatter
+            // −val·sₖ to the base column ids in u_rows[k]. A row whose whole B-lane is still zero
+            // contributes nothing (0/diag = 0, then −val·0), so skip it — this keeps the pass off an
+            // O(m²) division-of-zero floor on a hyper-sparse solution. #1136: base-indexed block. ---
             for k in 0..m {
-                let base = k * B;
+                let b = self.u_perm[k];
+                let base = b * B;
                 if !block[base..base + B].iter().any(|&x| x != 0.0) {
                     continue;
                 }
@@ -439,8 +429,8 @@ impl SparseLu {
                     src[l] = v;
                 }
                 let (ix, vx) = self.u_rows.row(k);
-                for (&step, &val) in ix.iter().zip(vx) {
-                    let sb = step as usize * B;
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    let sb = cb as usize * B;
                     let tgt = &mut block[sb..sb + B];
                     for l in 0..B {
                         tgt[l] -= val * src[l];
@@ -464,23 +454,15 @@ impl SparseLu {
                         }
                     }
                 }
-                // Scatter U frame → base (L) frame: base step `u_perm[k]` takes U-step k's value
-                // (transpose of FTRAN's gather). Uses a second block-sized scratch; only touched when
-                // an eta file is active (mid-solve recompute) — the layer-3 fresh-factor case skips it.
-                let mut perm = self.dse_batch_perm.borrow_mut();
-                perm.clear();
-                perm.resize(m * B, 0.0);
-                for k in 0..m {
-                    let db = self.u_perm[k] * B;
-                    let sb = k * B;
-                    perm[db..db + B].copy_from_slice(&block[sb..sb + B]);
-                }
-                block[..m * B].copy_from_slice(&perm[..m * B]);
+                // #1136: no U→base scatter — the block is already base-indexed (the forward Uᵀ leg
+                // wrote at base positions, the etas ran on base indices), so the Lᵀ back-solve reads
+                // it directly.
             }
 
             // --- Back Lᵀ w = s: acc = block[k]; acc −= mult·block[step] for (step, mult) in
             // l_cols[k] (step > k, already finalized). Fill propagates step→k, so every step is live;
-            // no skip (mirrors `lu_btran`'s dense back-solve). ---
+            // no skip (mirrors `lu_btran`'s dense back-solve). L is base-framed — block indices are
+            // base steps throughout. ---
             for k in (0..m).rev() {
                 let base = k * B;
                 let mut acc = [0.0f64; B];
@@ -496,8 +478,10 @@ impl SparseLu {
                 block[base..base + B].copy_from_slice(&acc);
             }
 
-            // --- Row norm: permutation-invariant, so sum squares of the step-indexed solution
-            // directly (no un-permute to original row indices). ---
+            // --- Row norm: permutation-invariant, so sum squares of the solution directly. #1136:
+            // the block is base-indexed throughout (the carry scattered U→base *before* this sum, so
+            // it too accumulated in base order `0..m`) — sum in the same base order to stay
+            // byte-identical. ---
             norms[i0..i0 + lanes].fill(0.0);
             for k in 0..m {
                 let row = &block[k * B..k * B + B];
@@ -650,23 +634,10 @@ impl SparseLu {
             sp_t = Self::sp_bump(&self.sp_l_num_nanos, sp_t);
         }
 
-        // --- Forrest–Tomlin chain (#164): the dense FTRAN gathers base→U frame (`u_perm`) and then
-        // applies the FT row etas forward, both between the L and U passes — mirror that sparsely.
+        // --- Forrest–Tomlin chain (#164): the dense FTRAN applies the FT row etas forward between
+        // the L and U passes — mirror that sparsely. #1136: the etas are base-indexed and `out` is
+        // in the base frame, so the L→U value conversion is gone; the support stays base.
         if !self.ft_etas.is_empty() {
-            // Gather the support into the U frame: dense reads `out[u_perm[k]]` for all k; the
-            // sparse form writes only the support, via the inverse (`u_perm_inv[base] = k`).
-            let mut work = self.sparse_work.borrow_mut();
-            for &b in l_support.iter() {
-                work[b] = out[b];
-                out[b] = 0.0;
-            }
-            for b in l_support.iter_mut() {
-                let k = self.u_perm_inv[*b];
-                out[k] = work[*b];
-                work[*b] = 0.0;
-                *b = k; // the support now lives in the U frame
-            }
-            drop(work);
             // Row etas forward, in eta order (an eta's `src` may be an earlier eta's `target`, so
             // membership must accumulate as we walk): `out[target] -= Σ f·out[src]`. An eta whose
             // target and sources are all outside the support is a structural no-op (every operand
@@ -724,32 +695,41 @@ impl SparseLu {
         // update, so only a structure something reads is worth maintaining).
         self.u_col_adj_hot.set(true);
         let u_adj = self.u_col_adj.borrow();
-        Self::reach_dfs(&mut reach, l_support.iter().copied(), |s, push| {
-            for &k in u_adj.row(s) {
-                push(k as usize);
-            }
-        });
+        // #1136: `u_col_adj` is base-column indexed and its rows are U-positions. The L-support is in
+        // the base frame; seed the reach at the matching U-positions (`u_perm_inv`) and expand a
+        // U-position `i` through its base column `u_perm[i]`. The reach set is U-positions.
+        Self::reach_dfs(
+            &mut reach,
+            l_support.iter().map(|&b| self.u_perm_inv[b]),
+            |i, push| {
+                for &k in u_adj.row(self.u_perm[i]) {
+                    push(k as usize);
+                }
+            },
+        );
         drop(u_adj);
         #[cfg(feature = "ftran-profile")]
         {
             sp_t = Self::sp_bump(&self.sp_u_reach_nanos, sp_t);
         }
         reach.topo.sort_unstable();
-        // Descending step order is the valid topological order for the back solve.
+        // Descending U-position is the valid topological order for the back solve.
         for idx in (0..reach.topo.len()).rev() {
-            let k = reach.topo[idx];
-            let mut acc = out[k];
-            // #626: `u_rows[k]` is off-diagonals only → branchless.
-            let (ix, vx) = self.u_rows.row(k);
+            let i = reach.topo[idx];
+            let b = self.u_perm[i];
+            let mut acc = out[b];
+            // #626: `u_rows[i]` is off-diagonals only → branchless. #1136: base entries.
+            let (ix, vx) = self.u_rows.row(i);
             #[cfg(feature = "solve-fma-count")]
             self.bump_fma(ix.len());
-            for (&step, &val) in ix.iter().zip(vx) {
-                acc -= val * solve_get(out, step as usize);
+            for (&cb, &val) in ix.iter().zip(vx) {
+                acc -= val * solve_get(out, cb as usize);
             }
-            out[k] = acc / self.diag[k];
+            out[b] = acc / self.diag[i];
         }
         support.clear();
-        support.extend_from_slice(&reach.topo);
+        // Return the support in the base frame (the caller scatters via base-indexed `piv_col`).
+        support.extend(reach.topo.iter().map(|&i| self.u_perm[i]));
         #[cfg(feature = "ftran-profile")]
         {
             let _ = Self::sp_bump(&self.sp_u_num_nanos, sp_t);
@@ -768,38 +748,45 @@ impl SparseLu {
     ) {
         let mut reach = self.reach.borrow_mut();
 
-        // --- Forward Uᵀ s = d: s[k] = d[k]/diag[k], then scatter s[k] to steps>k that reference
-        // column-step k (i.e. (step in rows whose u_rows contains k)). The dense loop is
-        // out[step] -= val·sk for (step,val) in u_rows[k]; reachable set over edges k→step. ---
-        // #626: `u_rows[k]` is off-diagonals only → every entry is a genuine `k → step` edge / off-diagonal.
-        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
-            for &step in self.u_rows.row_idx(k) {
-                push(step as usize);
-            }
-        });
+        // --- Forward Uᵀ s = d: sₖ = d/diag at base index `b = u_perm[i]`, then scatter to the base
+        // column ids in u_rows[i]. #1136: nodes are U-positions; the base seeds (`rhs_steps`, in the
+        // base frame under Z) map in via `u_perm_inv`, and a U-position `i` expands through its base
+        // column entries (`u_perm_inv[cb]`). ---
+        // #626: `u_rows[i]` is off-diagonals only → every entry is a genuine off-diagonal edge.
+        Self::reach_dfs(
+            &mut reach,
+            rhs_steps.iter().map(|&b| self.u_perm_inv[b]),
+            |i, push| {
+                for &cb in self.u_rows.row_idx(i) {
+                    push(self.u_perm_inv[cb as usize]);
+                }
+            },
+        );
         reach.topo.sort_unstable();
         for idx in 0..reach.topo.len() {
-            let k = reach.topo[idx];
-            let sk = out[k] / self.diag[k];
-            out[k] = sk;
+            let i = reach.topo[idx];
+            let b = self.u_perm[i];
+            let sk = out[b] / self.diag[i];
+            out[b] = sk;
             if sk != 0.0 {
-                let (ix, vx) = self.u_rows.row(k);
+                let (ix, vx) = self.u_rows.row(i);
                 #[cfg(feature = "solve-fma-count")]
                 self.bump_fma(ix.len());
-                for (&step, &val) in ix.iter().zip(vx) {
-                    *solve_get_mut(out, step as usize) -= val * sk;
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    *solve_get_mut(out, cb as usize) -= val * sk;
                 }
             }
         }
         // Reused scratch (a per-call `reach.topo.clone()` before): distinct `RefCell` from `reach`,
-        // held borrowed alongside it the way `sparse_work` is distinct from `work`.
+        // held borrowed alongside it the way `sparse_work` is distinct from `work`. The support is
+        // carried in the base frame (the eta and Lᵀ legs are base-indexed).
         let mut u_support = self.solve_support_buf.borrow_mut();
         u_support.clear();
-        u_support.extend_from_slice(&reach.topo);
+        u_support.extend(reach.topo.iter().map(|&i| self.u_perm[i]));
 
         // --- Forrest–Tomlin chain (#164): the dense BTRAN applies the row etas reversed+transposed
-        // and then scatters U frame → base frame (`u_perm`), both between the Uᵀ and Lᵀ passes —
-        // mirror that sparsely.
+        // between the Uᵀ and Lᵀ passes — mirror that sparsely. #1136: the etas are base-indexed and
+        // `out`/`u_support` are already in the base frame, so the U→base scatter is gone.
         if !self.ft_etas.is_empty() {
             // Etas reversed: `out[src] -= f·out[target]` — the sources join the support when the
             // target carries a nonzero (the dense loop's own `yt != 0.0` guard; a zero target
@@ -830,20 +817,6 @@ impl SparseLu {
                     }
                 }
             }
-            // Scatter the support from the U frame to the base (L) frame: base step `u_perm[k]`
-            // takes U-step `k`'s value (the transpose of FTRAN's gather).
-            let mut work = self.sparse_work.borrow_mut();
-            for &k in u_support.iter() {
-                work[k] = out[k];
-                out[k] = 0.0;
-            }
-            for k in u_support.iter_mut() {
-                let b = self.u_perm[*k];
-                out[b] = work[*k];
-                work[*k] = 0.0;
-                *k = b; // the support now lives in the base frame
-            }
-            drop(work);
         }
 
         // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill

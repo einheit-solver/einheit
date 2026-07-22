@@ -583,24 +583,30 @@ const AP_TOMBSTONE: u32 = u32::MAX;
 pub struct SparseLu {
     m: usize,
 
-    // --- the LU, in elimination order (step k = 0..m) ---
-    /// Original basis row chosen as pivot at step `k`.
+    // --- the LU. `L` is indexed by **base step** (`0..m`, the fixed L elimination order); the U
+    //     row store is indexed by **U-position** (its own elimination order, rotated by FT updates)
+    //     but its column *entries* / `piv_col` / `col_step` are **base ids** — π-invariant (#1136),
+    //     so an FT update never relabels them. `u_perm[i]` maps a U-position to its base row. ---
+    /// Original basis row chosen as pivot at base step `b`.
     piv_row: Vec<usize>,
-    /// Original basis column chosen as pivot at step `k`.
+    /// **Base-indexed** (#1136): original basis column owned by base row `b` (`piv_col[b]`). The
+    /// entering variable reuses the leaving variable's slot, so this is π-invariant under an FT update.
     piv_col: Vec<usize>,
-    /// `row_step[orig_row] = k` — the elimination step at which `orig_row` was the pivot row.
+    /// `row_step[orig_row] = b` — the base step at which `orig_row` was the pivot row.
     row_step: Vec<usize>,
-    /// `col_step[orig_col] = k` — the elimination step at which `orig_col` was the pivot col.
+    /// **Base-indexed** (#1136): `col_step[orig_col] = b`, the base row owning `orig_col`. π-invariant.
     col_step: Vec<usize>,
-    /// L multipliers below the pivot at step `k`: `(elimination step of the eliminated row,
+    /// L multipliers below the pivot at base step `b`: `(base step of the eliminated row,
     /// multiplier)`. Unit diagonal is implicit. Flat CSR (#83) — static between refactorizes
     /// (FT updates never touch `L`).
     l_cols: FlatRows,
-    /// U pivot row at step `k`: `(elimination step of the column, value)`. Includes the diagonal
-    /// pivot at its own step `k`. Flat CSR (#83); FT updates mutate rows in place over the bump
-    /// range, rotate descriptors, and append relocated/bump rows at the arena tail.
+    /// U pivot row at **U-position** `i`: off-diagonal `(base column id, value)` pairs (#626/#1136 —
+    /// the diagonal lives in [`diag`](Self::diag) only; entries are base ids). Flat CSR (#83); FT
+    /// updates rewrite the bump rows' content and rotate descriptors, but the base column entries are
+    /// π-invariant (no relabel). The solves visit U-positions via [`u_perm`](Self::u_perm).
     u_rows: FlatRows,
-    /// Diagonal pivot value at step `k` (`u_rows[k]`'s entry at column-step `k`).
+    /// Diagonal pivot value at U-position `i` (the U-position's own pivot). Position-indexed —
+    /// maintained by the FT update's bump/rotation, read as `diag[i]` at U-position `i`.
     diag: Vec<f64>,
 
     // --- transpose adjacency for the hyper-sparse back-solves (column views) ---
@@ -610,16 +616,17 @@ pub struct SparseLu {
     // (column) view — "which steps reference column-step `s`". We build these once after each
     // refactorize (and never touch the Markowitz loop, which the perf pass owns). Only the structure
     // is stored; the numeric values stay in the row views.
-    /// `u_col_adj.row(s)` = the steps `k` with `s ∈ u_rows[k]` (`s ≠ k`) — U's column view, the
-    /// FTRAN U-back-solve reachability graph (`s → k`). **Only** the sparse FTRAN reads it (the
-    /// sparse BTRAN's Uᵀ forward pass walks `u_rows` directly), so under an FT chain it is kept
-    /// current **lazily** (#164): every `ft_update` commit flips `u_col_adj_valid` and a chained
-    /// sparse FTRAN rebuilds on demand — behind a `RefCell` so the `&self` solve can. The dense
-    /// paths never read it. **Flat CSR, reused buffers (#1145)**: the previous `Vec<Vec<usize>>`
-    /// form paid m inner-Vec drops + re-allocations on every rebuild, and the rebuild runs once
-    /// per (update, sparse-call) window — measured at **79–95% of the whole sparse path's cost**
-    /// (greenbea 1000 rebuilds × 10.3µs per solve). The flat form rebuilds into retained buffers
-    /// with zero steady-state allocation and the identical per-column edge order.
+    /// `u_col_adj.row(bc)` = the U-positions `i` with base column `bc ∈ u_rows[i]` — U's column
+    /// view, **base-column indexed with U-position rows** (#1136). It is the FTRAN U-back-solve
+    /// reachability graph and the dense colscatter's column source. Under an FT chain it is kept
+    /// current across an FT chain by the **#1145 incremental commit-patch** (`adj_rebuilds → 0`):
+    /// each `ft_update` maintains it in place through the rewrite (#1136 base frame — base columns
+    /// are π-invariant, so the patch is class-4 `remove` + class-3 U-position `decrement` +
+    /// `clear_col(bump_base)` + class-2/5 `insert_sorted`, no column rotation). A consumption-hot
+    /// gate + a cost guard fall back to a lazy invalidate + on-demand rebuild when patching would not
+    /// pay. **Flat CSR, reused buffers (#1145)**: rebuilds into retained buffers with zero
+    /// steady-state allocation and a deterministic per-column edge order (U-position ascending); a
+    /// debug differential check asserts the patch equals a fresh rebuild after every commit.
     u_col_adj: std::cell::RefCell<FlatAdj>,
     /// Whether `u_col_adj` matches the current (possibly FT-rewritten) `U` (#164).
     u_col_adj_valid: std::cell::Cell<bool>,
@@ -654,16 +661,18 @@ pub struct SparseLu {
     /// Forrest–Tomlin row etas (the "R matrix"), in application order. `B = Pᵀ L R U` with `R` the
     /// product of these. Applied inside the step-space LU solves (FTRAN before `U`, BTRAN after `Uᵀ`).
     ft_etas: FtEtaFile,
-    /// **U-position → L-step** gather, reconciling the FT column permutation with the fixed base `L`.
-    /// An FT update permutes only the U/column side (`piv_col`, `u_rows`, `diag`); `L` (`l_cols`,
-    /// `piv_row`) stays the base order so its triangularity is preserved. `u_perm[k]` is the base
-    /// (L) step whose L-solve output seeds U-step `k`; the solves gather `out[u_perm[k]]` between the
-    /// L and U passes. Identity after a refactorize (no FT updates yet); a no-op then.
+    /// **U-position → base-row order array** (#1136). An FT update permutes only the U/column side;
+    /// `L` (`l_cols`, `piv_row`) and the base-indexed U stores (`u_rows` entries, `piv_col`,
+    /// `col_step`, the FT etas) stay in the **base (L) frame**, which is π-invariant — so the U-side
+    /// permutation lives *only* here. `u_perm[i]` is the base row solved at U elimination position
+    /// `i`; the whole solve stays in the base frame (`out[u_perm[i]]`) with **no gather** — the U
+    /// legs merely visit positions `i` in order and index `out`/`diag` accordingly. Identity after a
+    /// refactorize (no FT updates yet).
     u_perm: Vec<usize>,
-    /// Inverse of [`u_perm`](Self::u_perm): `u_perm_inv[base] = k` with `u_perm[k] = base`. The
-    /// FT-aware **sparse** FTRAN needs it to map the L-solve support into the U frame (the dense
-    /// gather reads `out[u_perm[k]]` for all `k`; the sparse one writes only the support, which
-    /// requires the inverse direction). Maintained alongside `u_perm` (#164).
+    /// Inverse of [`u_perm`](Self::u_perm): `u_perm_inv[base] = i` with `u_perm[i] = base`. The
+    /// solves use it to map a base-frame support / seed to its U-position (the sparse reach order, the
+    /// dense bump-row's U-position sort) and the FT update to find the leaving column's U-position.
+    /// Maintained alongside `u_perm` (#164).
     u_perm_inv: Vec<usize>,
     /// Dense accumulator for the FT update's single bump pivot row, length `m`. Only the bump row is
     /// densified (the rest of the `[s, t]` range is a sparse relabel), so the update is `O(bump nnz)`
@@ -673,16 +682,15 @@ pub struct SparseLu {
     /// **#1025** the FT update's remaining per-pivot buffers, pooled on the `ft_acc` pattern
     /// (taken at entry, handed back at every exit — the hot cadence allocates nothing):
     /// the dense spike (cleared to zeros on take — the same memset the fresh alloc paid; the
-    /// saving is malloc/free plus the swapped-out buffer's drop), the U-frame gather (fully
-    /// overwritten, no zeroing), the bump-row support / shifted-diagonal / eta-multiplier /
-    /// bump-row builders (`clear()`ed on take), and the `[s, t]` window snapshots.
+    /// saving is malloc/free plus the swapped-out buffer's drop), the bump-row support /
+    /// shifted-diagonal / eta-multiplier / bump-row builders (`clear()`ed on take), and the
+    /// `[s, t]` `u_perm` window snapshot. (#1136 dropped the U-frame gather and the `piv_col`
+    /// snapshot: the spike stays base-framed and `piv_col` is π-invariant, so neither exists.)
     ft_spike: Vec<f64>,
-    ft_gather: Vec<f64>,
     ft_acc_support: Vec<usize>,
     ft_shifted_meta: Vec<(usize, f64)>,
     ft_mults: Vec<(usize, f64)>,
     ft_bump_row: Vec<(usize, f64)>,
-    ft_old_piv_col: Vec<usize>,
     ft_old_u_perm: Vec<usize>,
     // --- the #1156 append FT-update scheme (active only under `FtScheme::Append`) ---
     /// Which FT-update scheme this instance runs. [`FtScheme::Carry`] (the default) leaves every
@@ -977,9 +985,6 @@ pub struct SparseLu {
     /// Reusable `m·`[`DSE_BATCH_LANES`] working block for [`btran_row_norms_batched`](Self::btran_row_norms_batched)
     /// (allocated on first batched recompute; empty and free when the routing is off).
     dse_batch_block: std::cell::RefCell<Vec<f64>>,
-    /// Second block-sized scratch for the U→base permutation in the batched kernel — only allocated
-    /// when a mid-solve recompute runs against an active FT eta file.
-    dse_batch_perm: std::cell::RefCell<Vec<f64>>,
     /// Tile width (unit-RHS lanes per blocked pass) for the #922 batched recompute — the sizing knob
     /// (`--dse-batch-tile`, default [`DSE_BATCH_LANES`]). Dispatched to a const-generic kernel, so
     /// only the compiled-in widths are reachable; any other value falls back to the default.
@@ -1387,7 +1392,8 @@ impl FlatAdj {
 
     /// Sorted-insert `(k, v)` into column `s`'s list. In place (shift the tail right) while the
     /// slot has spare capacity; otherwise relocate the list to the arena tail with one slot of
-    /// headroom. `k` must not already be present.
+    /// headroom. `k` must not already be present. (#1145 incremental patch, #1136 base-frame:
+    /// `s` is a base column, `k` a U-position row label.)
     fn insert_sorted(&mut self, s: usize, k: u32, v: f64) {
         let off = self.off[s] as usize;
         let n = self.len[s] as usize;
@@ -1431,9 +1437,9 @@ impl FlatAdj {
         self.len[s] -= 1;
     }
 
-    /// Rewrite the value `k` to `k − 1` in column `s`'s list. Sortedness is the caller's
-    /// argument: at the FT commit every window row in `[s+1, t]` decrements together and no
-    /// value `s` remains (the class-4 removals ran first), so no ordering can break.
+    /// Rewrite the U-position row label `k` to `k − 1` in column `s`'s list. Sortedness is the
+    /// caller's argument: at the FT commit every window row in `[s+1, t]` decrements together and no
+    /// label `s` remains (the class-4 removals ran first), so no ordering can break.
     fn decrement(&mut self, s: usize, k: u32) {
         let off = self.off[s] as usize;
         let n = self.len[s] as usize;
@@ -1445,24 +1451,9 @@ impl FlatAdj {
         self.idx[off + pos] = k - 1;
     }
 
-    /// Empty column `s`'s list (capacity retained — the rotated-in successor reuses the slot).
+    /// Empty column `s`'s list (capacity retained — a successor reuses the slot).
     fn clear_col(&mut self, s: usize) {
         self.len[s] = 0;
-    }
-
-    /// Rotate the per-column descriptors over `[s, t]` by the FT commit's cyclic π (old column
-    /// `c` → `c − 1` for `c ∈ (s, t]`, old `s` → `t`) — this IS the column-relabel for every
-    /// row's in-range entries at once. Payloads never move; O(t − s) descriptor moves.
-    fn rotate_cols(&mut self, s: usize, t: usize) {
-        let (o, l, c) = (self.off[s], self.len[s], self.cap[s]);
-        for x in s..t {
-            self.off[x] = self.off[x + 1];
-            self.len[x] = self.len[x + 1];
-            self.cap[x] = self.cap[x + 1];
-        }
-        self.off[t] = o;
-        self.len[t] = l;
-        self.cap[t] = c;
     }
 }
 
@@ -1589,12 +1580,10 @@ impl SparseLu {
             u_perm_inv: (0..m).collect(),
             ft_acc: vec![0.0; m],
             ft_spike: Vec::new(),
-            ft_gather: Vec::new(),
             ft_acc_support: Vec::new(),
             ft_shifted_meta: Vec::new(),
             ft_mults: Vec::new(),
             ft_bump_row: Vec::new(),
-            ft_old_piv_col: Vec::new(),
             ft_old_u_perm: Vec::new(),
             ft_scheme: FtScheme::Carry,
             ap_seq_rows: Vec::new(),
@@ -1694,7 +1683,6 @@ impl SparseLu {
             btran_cost_model: std::cell::Cell::new(false),
             dse_recompute_batched: std::cell::Cell::new(true),
             dse_batch_block: std::cell::RefCell::new(Vec::new()),
-            dse_batch_perm: std::cell::RefCell::new(Vec::new()),
             dse_batch_tile: std::cell::Cell::new(DSE_BATCH_LANES),
             exact_retries: 0,
         }
@@ -2204,16 +2192,19 @@ mod uleg_diagonal_layout_tests {
                 "{what}: diag[{k}] = {pivot:e} is not a usable pivot — the diagonal must live in \
                  diag[], nonzero (a zero here means the pivot was lost, not just moved out of u_rows)"
             );
+            // #1136: `u_rows[k]` entries are base column ids; U-position `k`'s diagonal is base
+            // `u_perm[k]`, so no off-diagonal entry may equal it.
+            let diag_base = lu.u_perm[k];
             let (ix, vx) = lu.u_rows.row(k);
-            for (&step, &val) in ix.iter().zip(vx) {
+            for (&cb, &val) in ix.iter().zip(vx) {
                 assert_ne!(
-                    step as usize, k,
-                    "{what}: u_rows[{k}] contains its own diagonal entry (step == {k}, val = {val:e}) \
-                     — #626 requires u_rows to be STRICTLY OFF-DIAGONAL. The diagonal must live in \
-                     diag[{k}] ONLY. A producer (refactorize push_row / ft_update bump replace_row) \
-                     left the pivot in the stored row; the branchless U-solve loops then double-count \
-                     it (no `step != k` skip), a silent valid-but-wrong solve the optimum hides \
-                     (REQ-CORRECT-05)."
+                    cb as usize, diag_base,
+                    "{what}: u_rows[{k}] contains its own diagonal entry (col == u_perm[{k}] = \
+                     {diag_base}, val = {val:e}) — #626 requires u_rows to be STRICTLY OFF-DIAGONAL. \
+                     The diagonal must live in diag[{k}] ONLY. A producer (refactorize push_row / \
+                     ft_update bump replace_row) left the pivot in the stored row; the branchless \
+                     U-solve loops then double-count it, a silent valid-but-wrong solve the optimum \
+                     hides (REQ-CORRECT-05)."
                 );
                 offdiag_nnz += 1;
             }
