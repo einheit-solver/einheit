@@ -400,6 +400,18 @@ pub struct DefaultPresolve {
     /// still under the strict carry fill rules, so the revert arm's zero-fill-risk character is
     /// unchanged. A same-optimum (order-may-differ) semantics change, gated two-arm.
     revert_multi_sub: bool,
+    /// **#1193 parallel-row merge** (`false` — the byte-identical carry). Generalizes the
+    /// dependent-equation rule to ALL row types: two live rows with identical support and
+    /// proportional coefficients (`a_i = λ·a_j`) constrain the same linear form, so row `i`
+    /// folds into row `j` by **bound intersection** (`[lo_j, hi_j] ∩ [lo_i, hi_i]/λ`, sides
+    /// swapped for `λ < 0`); an empty intersection is infeasibility. The #9 verdict measured
+    /// this "a near-no-op" — on the classic Netlib heavies, which have ~no such pairs; the
+    /// B&B-node corpus is the regime it was built for: ic97_potential's root carries **523
+    /// duplicate inequality pairs** our equality-only rule cannot see (HiGHS removes exactly
+    /// those; `2026-07-22-glop-iteration-split`, #1193). When on, this rule **replaces** the
+    /// equality-only dependent-equation pass (equality pairs are the point-intersection
+    /// special case). Same-optimum class, gated two-arm.
+    parallel_rows: bool,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -464,6 +476,7 @@ impl DefaultPresolve {
             aggregator_row_gate: None,
             implied_width_bar: None,
             revert_multi_sub: false,
+            parallel_rows: false,
         }
     }
 
@@ -487,6 +500,7 @@ impl DefaultPresolve {
             aggregator_row_gate: None,
             implied_width_bar: None,
             revert_multi_sub: false,
+            parallel_rows: false,
         }
     }
 
@@ -533,6 +547,14 @@ impl DefaultPresolve {
         self
     }
 
+    /// **#1193 parallel-row merge** (builder). See [`Self::parallel_rows`]. `false` (default)
+    /// is the byte-identical carry.
+    #[must_use]
+    pub fn parallel_rows(mut self, on: bool) -> Self {
+        self.parallel_rows = on;
+        self
+    }
+
     /// **#1120 doubleton fill exemption** (builder). When on, doubleton substitutions bypass the
     /// matrix-wide net-fill cap on **every** path — including the #30 gate's carry-strict REVERT,
     /// which is where degen3 (1.1% reduction, under the 0.20 threshold) actually runs. See
@@ -560,6 +582,10 @@ impl DefaultPresolve {
             // fixpoint-drip fix (binkar10_1 root 201 passes/120 ms → 2 passes/20 ms; node
             // ladders B/A 0.9556, Sprint control 0.9902 — verified both suites).
             .revert_multi_sub(true)
+            // #1193: the generalized parallel-row merge (ic97's 523 inequality twins; node
+            // ladders B/A 0.9622, ic97 0.8024, Sprint control 0.9979 — verified both suites;
+            // deactivates after its first dry pass so no-pair instances pay one scan).
+            .parallel_rows(true)
     }
 }
 
@@ -575,6 +601,7 @@ impl Presolver for DefaultPresolve {
                 self.multi_substitution,
                 self.drain_cursor,
                 self.implied_width_bar,
+                self.parallel_rows,
             );
         };
 
@@ -598,6 +625,7 @@ impl Presolver for DefaultPresolve {
             self.multi_substitution,
             self.drain_cursor,
             self.implied_width_bar,
+            self.parallel_rows,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
@@ -630,6 +658,7 @@ impl Presolver for DefaultPresolve {
             self.revert_multi_sub && self.multi_substitution,
             self.drain_cursor,
             self.implied_width_bar,
+            self.parallel_rows,
         )
     }
 }
@@ -744,6 +773,7 @@ mod pprof {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the presolve config axes; the builder is the struct form
 fn run_default(
     lp: &Lp,
     aggregator: bool,
@@ -751,6 +781,7 @@ fn run_default(
     multi_substitution: bool,
     drain_cursor: bool,
     implied_width_bar: Option<f64>,
+    parallel_rows: bool,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
@@ -796,6 +827,7 @@ fn run_default(
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
 
     let mut passes: u32 = 0;
+    let mut parallel_rows_live = parallel_rows;
     loop {
         passes += 1;
         #[cfg(feature = "presolve-profile")]
@@ -904,7 +936,22 @@ fn run_default(
         //     constraint; dropping it shrinks the basis the solver must maintain).
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _de = remove_dependent_equations(&mut w);
+        // #1193: the generalized parallel-row merge subsumes the equality-only pass while it
+        // still fires; twins are structural (present in the input), so a DRY pass deactivates
+        // it for the rest of the fixpoint and the cheaper equality-only pass resumes — the
+        // no-pair instances then pay one hash-grouped scan total, not one per pass. (A twin
+        // pair a later substitution manufactures is missed — accepted; the equality pass still
+        // covers the dependent-equality case the fixpoint originally handled.) Off is the
+        // byte-identical carry.
+        let _de = if parallel_rows_live {
+            let r = merge_parallel_rows(&mut w);
+            if matches!(r, Ok(false)) {
+                parallel_rows_live = false;
+            }
+            r
+        } else {
+            remove_dependent_equations(&mut w)
+        };
         #[cfg(feature = "presolve-profile")]
         pprof::add("g-depeq", _t.elapsed());
         match _de {
@@ -1649,6 +1696,110 @@ const DEP_TOL: f64 = 1e-8;
 ///
 /// Restricted to equality rows (`lower == upper`) because the range-inequality
 /// implication requires a fuller analysis that is beyond this pass's scope.
+/// **#1193 parallel-row merge** — the generalization of [`remove_dependent_equations`] to ALL
+/// row types (runs INSTEAD of it under [`DefaultPresolve::parallel_rows`]). Two live rows with
+/// identical column support and proportional coefficients (`a_i = λ·a_j`, `|λ| > DEP_TOL`)
+/// constrain the same linear form `y = a_j·x`: row `i` contributes `y ∈ [lo_i, hi_i]/λ` (sides
+/// swapped for `λ < 0`), so it folds into row `j` by bound **intersection** and drops. An empty
+/// intersection (beyond `DEP_TOL`, relative) is infeasibility. The equality–equality case is
+/// the point-intersection special case of this rule (same verdicts as the equality-only pass).
+/// Dropping a row needs no reduction-log step — postsolve reconstructs primal `x` from column
+/// reductions only, and a merged row constrains the surviving twin identically.
+fn merge_parallel_rows(w: &mut Working) -> Result<bool, ()> {
+    let m = w.row_lower.len();
+    // Collect live rows with their sorted entry snapshots (any row type, not just equalities).
+    let mut rows: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+    for i in 0..m {
+        if !w.row_alive[i] {
+            continue;
+        }
+        let mut ents: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(j, _)| w.cols[j].is_some())
+            .copied()
+            .collect();
+        if ents.is_empty() {
+            continue; // empty rows handled by the empty-row pass
+        }
+        ents.sort_unstable_by_key(|&(j, _)| j);
+        rows.push((i, ents));
+    }
+
+    // Group by a deterministic hash of the column support (no per-row key allocation; a hash
+    // collision only creates a mixed group whose pairs then FAIL the `ci == cj` proportional
+    // check below — correctness never rests on the hash). Only same-support pairs can be
+    // proportional, and a row's aliveness is only mutated from within its group.
+    let support_hash = |ents: &[(usize, f64)]| -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (ents.len() as u64);
+        for &(j, _) in ents {
+            h ^= j as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    };
+    let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (k, (_, ents)) in rows.iter().enumerate() {
+        let g = *group_of.entry(support_hash(ents)).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(k);
+    }
+
+    let mut changed = false;
+    for group in &groups {
+        for (a, &ki) in group.iter().enumerate() {
+            for &kj in &group[a + 1..] {
+                let (ri, ref ents_i) = rows[ki];
+                let (rj, ref ents_j) = rows[kj];
+                if !w.row_alive[ri] || !w.row_alive[rj] {
+                    continue; // one was already merged away in this scan
+                }
+                // Proportionality scalar from the first entry pair; a near-zero λ would blow
+                // the folded bounds up to ±huge for nothing — skip like a zero pivot.
+                let lambda = match (ents_i.first(), ents_j.first()) {
+                    (Some(&(_, ai0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ai0 / aj0,
+                    _ => continue,
+                };
+                if !(lambda.is_finite() && lambda.abs() > DEP_TOL) {
+                    continue;
+                }
+                let proportional = ents_i.len() == ents_j.len()
+                    && ents_i
+                        .iter()
+                        .zip(ents_j.iter())
+                        .all(|(&(ci, ai), &(cj, aj))| {
+                            ci == cj && (ai - lambda * aj).abs() <= DEP_TOL * (1.0 + ai.abs())
+                        });
+                if !proportional {
+                    continue;
+                }
+                // Row i in y = a_j·x units: divide its bounds by λ, swapping sides for λ < 0.
+                let (yi_lo, yi_hi) = if lambda > 0.0 {
+                    (w.row_lower[ri] / lambda, w.row_upper[ri] / lambda)
+                } else {
+                    (w.row_upper[ri] / lambda, w.row_lower[ri] / lambda)
+                };
+                let new_lo = w.row_lower[rj].max(yi_lo);
+                let new_hi = w.row_upper[rj].min(yi_hi);
+                if new_lo > new_hi + DEP_TOL * (1.0 + new_hi.abs()) {
+                    return Err(()); // disjoint twin constraints — infeasible
+                }
+                if new_lo > w.row_lower[rj] {
+                    w.row_lower[rj] = new_lo;
+                }
+                if new_hi < w.row_upper[rj] {
+                    w.row_upper[rj] = new_hi;
+                }
+                drop_row(w, ri);
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
 fn remove_dependent_equations(w: &mut Working) -> Result<bool, ()> {
     let m = w.row_lower.len();
     // Collect live equality-row indices with their sorted entry snapshots.
@@ -1903,5 +2054,6 @@ mod tests {
             s.revert_multi_sub,
             "revert arm drains multi-substitution (#1188 flip)"
         );
+        assert!(s.parallel_rows, "parallel-row merge on (#1193 flip)");
     }
 }
