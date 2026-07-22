@@ -134,6 +134,10 @@ impl SparseLu {
     pub(super) fn ft_update(&mut self, leaving: usize, entering_col: &[(usize, f64)]) -> bool {
         let m = self.m;
         debug_assert!(self.factorized, "FT update against an unfactorized basis");
+        // #1182 phase decomposition: one Instant per phase seam, accumulated into the ftp_*
+        // cells and printed at drop. Compiles out of a default build with the feature.
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = std::time::Instant::now();
 
         // --- spike₀ = L⁻¹ P a_q : forward-solve the base L against the raw entering column, in
         //     step space. (P maps original row → step via `row_step`.) ---
@@ -186,6 +190,12 @@ impl SparseLu {
             }
             spike[target] = acc;
         }
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = {
+            self.ftp_spike_nanos
+                .set(self.ftp_spike_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
 
         // The leaving column is owned by elimination step `s`; the spike replaces U's column `s`.
         // The spike's entry at `s` may be (structurally) zero — that is exactly the bump the cyclic
@@ -307,6 +317,12 @@ impl SparseLu {
             return false; // the retriangularized pivot collapsed — refactorize instead
         }
 
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = {
+            self.ftp_elim_nanos
+                .set(self.ftp_elim_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         // --- Commit (all mutation of the factorization happens from here on — the bail above
         //     left it untouched). Rewrite the `U` rows in place, rotate the `[s, t]` descriptors,
         //     relabel `piv_col` / `u_perm`, refresh `col_step`, and π-relabel the prior FT etas. ---
@@ -335,6 +351,8 @@ impl SparseLu {
         if !patch_adj {
             self.u_col_adj_valid.set(false);
         }
+        #[cfg(feature = "iter-profile")]
+        let ftc_t = std::time::Instant::now();
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
             // Class 4 — the old pivot row `s` leaves every list it is in (`adj[c] ∋ s ⇔ c ∈
@@ -357,6 +375,12 @@ impl SparseLu {
             adj.clear_col(s);
             adj.rotate_cols(s, t);
         }
+        #[cfg(feature = "iter-profile")]
+        let ftc_t = {
+            self.ftp_adjpatch_nanos
+                .set(self.ftp_adjpatch_nanos.get() + ftc_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         // #1155: the colscatter U back-solve now consumes the SAME maintained store (the value
         // lane rides the five classes above, #1154) — the retired lazy `u_cols` transpose paid an
         // O(nnz U) rebuild here on every (update, dense-solve) window.
@@ -368,14 +392,36 @@ impl SparseLu {
         for (k, &v) in spike.iter().enumerate().take(s) {
             let (ix, vx) = self.u_rows.row_mut(k);
             let mut w = 0;
+            // #1182 probe: does this row actually change? (an s-drop, an in-range relabel, or a
+            // spike append) — sizes the skip-untouched-rows family. Measured 26–31% edited —
+            // but a read-only guard pass LOST (+15% on this very timer): the rows are 1–4
+            // entries, so a second per-row pass's fixed overhead swamps the saved self-copy
+            // writes. Keep the single fused pass; the counters stay to document the bound.
+            #[cfg(feature = "iter-profile")]
+            let mut edited = v != 0.0;
             for r in 0..ix.len() {
                 let col = ix[r] as usize;
                 if col == s {
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        edited = true;
+                    }
                     continue; // the old column-s entry is replaced by the spike
+                }
+                #[cfg(feature = "iter-profile")]
+                if col > s && col <= t {
+                    edited = true;
                 }
                 ix[w] = new_step(col) as u32;
                 vx[w] = vx[r];
                 w += 1;
+            }
+            #[cfg(feature = "iter-profile")]
+            {
+                self.ftp_abover_rows.set(self.ftp_abover_rows.get() + 1);
+                if edited {
+                    self.ftp_abover_edited.set(self.ftp_abover_edited.get() + 1);
+                }
             }
             self.u_rows.truncate_row(k, w);
             if v != 0.0 {
@@ -386,6 +432,11 @@ impl SparseLu {
                     self.u_col_adj.borrow_mut().insert_sorted(t, k as u32, v);
                 }
             }
+        }
+        #[cfg(feature = "iter-profile")]
+        {
+            self.ftp_abover_nanos
+                .set(self.ftp_abover_nanos.get() + ftc_t.elapsed().as_nanos() as u64);
         }
         // Shifted rows (old steps `s+1..=t` → positions `s..t-1`): π-relabel each in place and
         // append its spike sub-diagonal entry (→ above-diagonal at column `t`), then rotate the
@@ -418,6 +469,12 @@ impl SparseLu {
         for &(dest, diag_k) in &shifted_meta {
             self.diag[dest] = diag_k;
         }
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = {
+            self.ftp_commit_nanos
+                .set(self.ftp_commit_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         // Relabel `piv_col` / `u_perm` over `[s, t]` by π and refresh `col_step`.
         let mut old_piv_col = std::mem::take(&mut self.ft_old_piv_col);
         old_piv_col.clear();
@@ -443,6 +500,12 @@ impl SparseLu {
         for k in s..=t {
             self.u_perm_inv[self.u_perm[k]] = k;
         }
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = {
+            self.ftp_perm_nanos
+                .set(self.ftp_perm_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         // Write the new bump pivot row (position `t`) from `acc`, in ascending column order, and
         // clear the scratch back to all-zero as we read it.
         // **#626: the new diagonal `acc[t]` goes to `diag[t]` ONLY — it is EXCLUDED from the stored
@@ -471,6 +534,12 @@ impl SparseLu {
                 adj.insert_sorted(c, t as u32, v);
             }
         }
+        #[cfg(feature = "iter-profile")]
+        let ftp_t = {
+            self.ftp_bumprow_nanos
+                .set(self.ftp_bumprow_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         self.ft_acc = acc; // return the (now all-zero) scratch
         // Relabel the prior FT etas' step indices by π (only steps in `[s, t]` move; `new_step` is
         // the identity outside the range).
@@ -481,7 +550,19 @@ impl SparseLu {
             *src = new_step(*src as usize) as u32;
         }
         // Append the new row eta (target = the bump pivot step `t`).
+        #[cfg(feature = "iter-profile")]
+        self.ftp_eta_idx.set(
+            self.ftp_eta_idx.get()
+                + self.ft_etas.target.len() as u64
+                + self.ft_etas.mults.idx.len() as u64,
+        );
         self.ft_etas.push(t, &mults);
+        #[cfg(feature = "iter-profile")]
+        {
+            self.ftp_eta_nanos
+                .set(self.ftp_eta_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
+            self.ftp_updates.set(self.ftp_updates.get() + 1);
+        }
         // Hand every pooled per-pivot buffer back (#1025) — the hot cadence allocates nothing.
         self.ft_spike = spike;
         self.ft_acc_support = acc_support;

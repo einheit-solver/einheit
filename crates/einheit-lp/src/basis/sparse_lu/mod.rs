@@ -892,6 +892,38 @@ pub struct SparseLu {
     #[cfg(feature = "ftran-profile")]
     ft_alloc_nanos: std::cell::Cell<u64>,
 
+    /// **#1182 FT-update phase decomposition (feature `iter-profile`).** Total nanoseconds per
+    /// `ft_update` phase, printed at drop — sizes which phase owns the per-pivot FT-update cost
+    /// (12.5–16% of wall, `csched-periter-1176`) before any lever is built: the spike solve
+    /// (L-solve + `u_perm` gather + R-eta application), the bump extent+elimination, the
+    /// row-store commit (adjacency patches + row compaction/relabel + descriptor rotation), the
+    /// permutation relabels (the #1182 loop-split target), the bump-row write, and the prior-eta
+    /// π-relabel + push (`ftp_eta_idx` counts the relabeled indices — the O(chain-nnz) suspicion).
+    #[cfg(feature = "iter-profile")]
+    ftp_spike_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_elim_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_commit_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_perm_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_adjpatch_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_abover_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_abover_rows: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_abover_edited: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_bumprow_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_eta_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_eta_idx: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_updates: std::cell::Cell<u64>,
+
     /// **#678 τ-share sizing (feature `ftran-profile`).** Nanoseconds spent in the two permutation
     /// scatter passes a GLOP-style `RightSolveForTau` permutation-share would eliminate: the sparse
     /// **BTRAN scatter-out** (step→original via `piv_row`, `btran_sparse` tail) plus the sparse
@@ -1096,6 +1128,7 @@ fn dump_density_profile(tag: &str, p: &BtranProfile, kname: &str, k: f64) {
 #[cfg(any(
     feature = "btran-profile",
     feature = "ftran-profile",
+    feature = "iter-profile",
     feature = "ustruct-probe"
 ))]
 impl Drop for SparseLu {
@@ -1266,6 +1299,29 @@ impl Drop for SparseLu {
                     "ftran-profile: ft_update_nanos={ft_upd} ft_alloc_nanos={ft_alloc} \
                      ft_alloc_share={:.4}",
                     ft_alloc as f64 / ft_upd as f64,
+                );
+            }
+        }
+        // #1182 FT-update phase decomposition (nanos totals; ÷ updates for per-update).
+        // `eta_idx` = prior-eta indices π-relabeled across the solve (the O(chain-nnz) tell).
+        #[cfg(feature = "iter-profile")]
+        {
+            let upd = self.ftp_updates.get();
+            if upd > 0 {
+                eprintln!(
+                    "iter-profile: ftp updates={upd} spike={} elim={} commit={} perm={} \
+                     bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} abover_edited={}",
+                    self.ftp_spike_nanos.get(),
+                    self.ftp_elim_nanos.get(),
+                    self.ftp_commit_nanos.get(),
+                    self.ftp_perm_nanos.get(),
+                    self.ftp_bumprow_nanos.get(),
+                    self.ftp_eta_nanos.get(),
+                    self.ftp_eta_idx.get(),
+                    self.ftp_adjpatch_nanos.get(),
+                    self.ftp_abover_nanos.get(),
+                    self.ftp_abover_rows.get(),
+                    self.ftp_abover_edited.get(),
                 );
             }
         }
@@ -1593,6 +1649,30 @@ impl SparseLu {
             ft_update_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             ft_alloc_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_spike_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_elim_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_commit_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_perm_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_adjpatch_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_abover_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_abover_rows: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_abover_edited: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_bumprow_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_eta_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_eta_idx: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_updates: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             tau_share_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
