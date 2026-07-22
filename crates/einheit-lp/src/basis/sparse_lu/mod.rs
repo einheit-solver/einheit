@@ -698,6 +698,20 @@ pub struct SparseLu {
     /// per-pivot update to [`ap_update`](Self::ap_update) and the four solves to the sequence-order
     /// arms in the `append` module.
     ft_scheme: FtScheme,
+    /// **#1136 Commit B** — when `true`, the carry FT update ([`ft_update`](Self::ft_update)) drops
+    /// the leaving column from the above-bump rows by enumerating the maintained column store
+    /// (`u_col_adj[bump_base]`) instead of scanning every above-window row. Default `false` (the
+    /// row-driven scan ships); byte-identical when on. Set via [`set_ft_update_column_u`].
+    ///
+    /// [`set_ft_update_column_u`]: crate::basis::Basis::set_ft_update_column_u
+    ft_update_column_u: bool,
+    /// Scratch for the #1136 Commit B column-driven drop: the leaving column's row list, captured
+    /// from `u_col_adj[bump_base]` before the commit empties it. Pooled (#1025).
+    ft_col_drop: Vec<u32>,
+    /// **#1136 Commit B non-vacuity counter** — FT updates whose above-window delete bookkeeping took
+    /// the column-driven path (`> 0` only when the opt-in is on AND the store was valid; the firing
+    /// canary the gate's non-vacuity arm asserts on).
+    col_u_updates: std::cell::Cell<u64>,
     /// The **pivot sequence**: `ap_seq_rows[pos]` = the U pivot-row id (base elimination step,
     /// `0..m`) pivotal at sequence position `pos`, or [`AP_TOMBSTONE`] for a deleted position.
     /// Positions `0..m` are the base factorization (identity at refactorize); each update
@@ -1586,6 +1600,9 @@ impl SparseLu {
             ft_bump_row: Vec::new(),
             ft_old_u_perm: Vec::new(),
             ft_scheme: FtScheme::Carry,
+            ft_update_column_u: false,
+            ft_col_drop: Vec::new(),
+            col_u_updates: std::cell::Cell::new(0),
             ap_seq_rows: Vec::new(),
             ap_seq_pivots: Vec::new(),
             ap_row_pos: Vec::new(),
@@ -1725,6 +1742,14 @@ impl SparseLu {
     #[must_use]
     pub fn colscatter_ftran_count(&self) -> u64 {
         self.colscatter_ftran_hits.get()
+    }
+
+    /// **#1136 Commit B** — cumulative count of FT updates whose above-window delete bookkeeping took
+    /// the column-driven path (the non-vacuity observable: `> 0` only when `ft_update_column_u` is on
+    /// AND the maintained store was valid at the update).
+    #[must_use]
+    pub fn col_u_update_count(&self) -> u64 {
+        self.col_u_updates.get()
     }
 
     /// Cumulative count of `ftran_sparse_col` calls that took the sparse reachability path — the

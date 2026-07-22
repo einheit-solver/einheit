@@ -360,6 +360,15 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **#1136 Commit B** — arm the column-driven FT-update delete bookkeeping (drop the leaving
+    /// column via the maintained `u_col_adj` instead of scanning every above-window row). Default
+    /// no-op (only [`SparseLu`] carries the variant); the driver calls it once from
+    /// [`Options`](crate::simplex::Options) at construction. **Byte-identical** when on (per-row
+    /// content preserved); default off, carry sacrosanct.
+    fn set_ft_update_column_u(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).

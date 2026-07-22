@@ -913,6 +913,9 @@ impl<
         // #1156: thread the opt-in append updateFT scheme the same way (default off — the carry's
         // bump retriangularization ships; the scheme is the raced challenger).
         basis_fact.set_ft_scheme_append(opts.ft_scheme_append);
+        // #1136 Commit B: arm the column-driven FT-update delete bookkeeping (default off — the
+        // row-driven carry ships; byte-identical when on).
+        basis_fact.set_ft_update_column_u(opts.ft_update_column_u);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)

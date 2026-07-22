@@ -361,6 +361,10 @@ impl Basis for SparseLu {
             FtScheme::Carry
         };
     }
+
+    fn set_ft_update_column_u(&mut self, on: bool) {
+        self.ft_update_column_u = on;
+    }
 }
 
 /// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the #1144

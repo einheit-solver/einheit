@@ -268,6 +268,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
+    let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
@@ -458,6 +459,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
             "--no-u-back-colscatter" => u_back_colscatter = false,
+            // #1136 Commit B column-driven FT-update delete bookkeeping (byte-identical opt-in,
+            // default off). The off-switch keeps a clean A-arm if the compiled default ever flips
+            // (default-flip-drift-trap-16 discipline).
+            "--ft-update-column-u" => ft_update_column_u = true,
+            "--no-ft-update-column-u" => ft_update_column_u = false,
             // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
             // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
@@ -965,6 +971,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         },
         u_back_colscatter,
         ft_scheme_append,
+        ft_update_column_u,
         chuzr_set,
         ftran_col_routing,
         drift_check_alpha,

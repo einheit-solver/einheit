@@ -330,6 +330,29 @@ impl SparseLu {
         // and 3 run here at OLD labels/rows, before any `u_rows` mutation; class 2 rides the spike
         // appends and class 5 the bump-row write. A debug differential check asserts the patched
         // structure equals a fresh rebuild.
+        // #1136 Commit B (opt-in): drop the leaving column from the above-bump rows by enumerating
+        // the maintained column store instead of scanning every above-window row — but only when the
+        // store is VALID here (else its `bump_base` list is not trustworthy; fall back to the scan).
+        // `u_col_adj[bump_base]` lists exactly the rows referencing the leaving column, all above the
+        // bump (its diagonal is at U-position `s`). Capture that list NOW, before `clear_col` empties
+        // it. The value lane is not needed for the drop (adjacency only); it rides the #1145 patch.
+        let col_driven = self.ft_update_column_u && self.u_col_adj_valid.get();
+        if col_driven {
+            let mut drop_rows = std::mem::take(&mut self.ft_col_drop);
+            drop_rows.clear();
+            drop_rows.extend_from_slice(self.u_col_adj.borrow().row(bump_base));
+            self.ft_col_drop = drop_rows;
+            self.col_u_updates.set(self.col_u_updates.get() + 1);
+        }
+        // The column-driven delete is itself a **consumer** of the maintained store — every update
+        // reads `u_col_adj[bump_base]` — so under the lever the store is hot every update. Arm the hot
+        // signal so the #1145 patch keeps it valid across the chain (the delete needs it valid next
+        // update); without this the store lapses cold on dense-dominated instances (the sparse path
+        // rarely consumes it there) and the lever falls back to the row-driven scan. Byte-identical
+        // either way — the patch keeps `u_col_adj` equal to a rebuild.
+        if self.ft_update_column_u {
+            self.u_col_adj_hot.set(true);
+        }
         let patch_adj = self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
             // Patch only when clearly cheaper than the on-demand rebuild it replaces (a wide bump's
             // class-3 sweep approaches full-rebuild work with worse constants). `idx.len()`
@@ -376,42 +399,71 @@ impl SparseLu {
         // above-diagonal entry at `bump_base`. #1136: `u_rows` entries are base column ids and base
         // is π-invariant, so there is **no column relabel** — only the leaving-column drop and the
         // spike append (entry order preserved). The spike value for row `k` reads at base `u_perm[k]`.
-        for k in 0..s {
-            let bk = self.u_perm[k];
-            let v = spike[bk];
-            let (ix, vx) = self.u_rows.row_mut(k);
-            let mut w = 0;
-            #[cfg(feature = "iter-profile")]
-            let mut edited = v != 0.0;
-            for r in 0..ix.len() {
-                let col = ix[r] as usize;
-                if col == bump_base {
-                    #[cfg(feature = "iter-profile")]
-                    {
-                        edited = true;
+        if col_driven {
+            // #1136 Commit B — column-driven: drop the leaving column only from the rows that
+            // reference it (the list captured from `u_col_adj[bump_base]`), then inject the spike
+            // into its above-window support. Byte-identical to the scan below — `remove_entry`
+            // left-shifts (order preserved) and the spike is appended at the row tail either way —
+            // but it skips the ~95% of above-window rows that neither drop nor inject.
+            let drop_rows = std::mem::take(&mut self.ft_col_drop);
+            for &j in &drop_rows {
+                let ok = self.u_rows.remove_entry(j as usize, bump_base);
+                debug_assert!(
+                    ok,
+                    "u_col_adj[bump_base] named row {j} without the leaving-column entry"
+                );
+            }
+            self.ft_col_drop = drop_rows;
+            for k in 0..s {
+                let v = spike[self.u_perm[k]];
+                if v != 0.0 {
+                    self.u_rows.append_entry(k, bump_base, v);
+                    // Class 2 — the injected spike entry (`k` ascending keeps the inserts ascending).
+                    if patch_adj {
+                        self.u_col_adj
+                            .borrow_mut()
+                            .insert_sorted(bump_base, k as u32, v);
                     }
-                    continue; // the old leaving-column entry is replaced by the spike
-                }
-                ix[w] = ix[r];
-                vx[w] = vx[r];
-                w += 1;
-            }
-            #[cfg(feature = "iter-profile")]
-            {
-                self.ftp_abover_rows.set(self.ftp_abover_rows.get() + 1);
-                if edited {
-                    self.ftp_abover_edited.set(self.ftp_abover_edited.get() + 1);
                 }
             }
-            self.u_rows.truncate_row(k, w);
-            if v != 0.0 {
-                self.u_rows.append_entry(k, bump_base, v);
-                // Class 2 — the above-window row `k` gains a spike entry at the (cleared) base column
-                // `bump_base`; `k` ascending across this loop keeps the inserts ascending.
-                if patch_adj {
-                    self.u_col_adj
-                        .borrow_mut()
-                        .insert_sorted(bump_base, k as u32, v);
+        } else {
+            for k in 0..s {
+                let bk = self.u_perm[k];
+                let v = spike[bk];
+                let (ix, vx) = self.u_rows.row_mut(k);
+                let mut w = 0;
+                #[cfg(feature = "iter-profile")]
+                let mut edited = v != 0.0;
+                for r in 0..ix.len() {
+                    let col = ix[r] as usize;
+                    if col == bump_base {
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            edited = true;
+                        }
+                        continue; // the old leaving-column entry is replaced by the spike
+                    }
+                    ix[w] = ix[r];
+                    vx[w] = vx[r];
+                    w += 1;
+                }
+                #[cfg(feature = "iter-profile")]
+                {
+                    self.ftp_abover_rows.set(self.ftp_abover_rows.get() + 1);
+                    if edited {
+                        self.ftp_abover_edited.set(self.ftp_abover_edited.get() + 1);
+                    }
+                }
+                self.u_rows.truncate_row(k, w);
+                if v != 0.0 {
+                    self.u_rows.append_entry(k, bump_base, v);
+                    // Class 2 — the above-window row `k` gains a spike entry at the (cleared) base
+                    // column `bump_base`; `k` ascending across this loop keeps the inserts ascending.
+                    if patch_adj {
+                        self.u_col_adj
+                            .borrow_mut()
+                            .insert_sorted(bump_base, k as u32, v);
+                    }
                 }
             }
         }

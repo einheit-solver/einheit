@@ -481,6 +481,15 @@ pub struct Options {
     ///
     /// [`SparseLu`]: crate::basis::SparseLu
     pub ft_scheme_append: bool,
+    /// **#1136 Commit B — column-driven FT-update delete bookkeeping.** When `true`, the carry FT
+    /// update drops the leaving column from the above-bump rows by enumerating the maintained column
+    /// store (`u_col_adj[bump_base]`) instead of scanning every above-window row — `O(nnz leaving
+    /// column)` in place of `O(nnz above-window)` (the sizing measured the scan 94.6–98.6% wasted).
+    /// The rest of the update (spike solve, bump elimination, rotation, bump row, eta) is the carry's
+    /// exact code, and the per-row content is preserved, so the flip is **byte-identical**. **Default
+    /// `false`** (opt-in, carry sacrosanct) until the Sprint ship-gate promotes it; falls back to the
+    /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
+    pub ft_update_column_u: bool,
     /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
     /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
     /// membership fed by every x_B write's support, superset semantics, ascending scan with
@@ -588,6 +597,9 @@ impl Default for Options {
             // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
             // otherwise.
             ft_scheme_append: false,
+            // #1136 Commit B: column-driven FT-update delete bookkeeping — byte-identical opt-in,
+            // off until the Sprint ship-gate verifies the wall win.
+            ft_update_column_u: false,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -703,6 +715,7 @@ mod tests {
                 },
             u_back_colscatter,
             ft_scheme_append,
+            ft_update_column_u,
             chuzr_set,
             ftran_col_routing,
             drift_check_alpha,
@@ -747,6 +760,8 @@ mod tests {
         assert!(!u_back_colscatter);
         // #1156 append updateFT scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
+        // #1136 Commit B column-driven FT-update — byte-identical opt-in, off until the ship-gate.
+        assert!(!ft_update_column_u);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
