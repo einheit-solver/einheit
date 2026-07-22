@@ -224,6 +224,12 @@ impl<
             #[cfg(feature = "stats")]
             bfrt_calls: 0,
             #[cfg(feature = "stats")]
+            bfrt_g1_nonboxed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_g1_absorb: 0,
+            #[cfg(feature = "stats")]
+            bfrt_multi_group: 0,
+            #[cfg(feature = "stats")]
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
@@ -276,6 +282,12 @@ impl<
             bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
             #[cfg(feature = "stats")]
             bfrt_calls: self.dual.bfrt_calls.get(),
+            #[cfg(feature = "stats")]
+            bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
+            #[cfg(feature = "stats")]
+            bfrt_g1_absorb: self.dual.bfrt_g1_absorb.get(),
+            #[cfg(feature = "stats")]
+            bfrt_multi_group: self.dual.bfrt_multi_group.get(),
             #[cfg(feature = "stats")]
             validation_btran_support_sum: self.dual.validation_btran_support_sum,
             #[cfg(feature = "stats")]
@@ -981,6 +993,12 @@ impl<
                     #[cfg(feature = "stats")]
                     bfrt_calls: self.dual.bfrt_calls.get(),
                     #[cfg(feature = "stats")]
+                    bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_g1_absorb: self.dual.bfrt_g1_absorb.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_multi_group: self.dual.bfrt_multi_group.get(),
+                    #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
@@ -1034,6 +1052,12 @@ impl<
                     bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
                     #[cfg(feature = "stats")]
                     bfrt_calls: self.dual.bfrt_calls.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_g1_absorb: self.dual.bfrt_g1_absorb.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_multi_group: self.dual.bfrt_multi_group.get(),
                     #[cfg(feature = "stats")]
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]

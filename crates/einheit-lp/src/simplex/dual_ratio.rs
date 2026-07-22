@@ -290,6 +290,10 @@ impl<
         // hard-false: BFRT already early-returned to the standard test under Bland above, so
         // this closure never runs there.
         let mut std_best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
+        // #1176 walk-skip: the smallest collected ratio — the walk's first-group anchor,
+        // tracked here so the pre-walk band check below needs no sort. Same bits as the sorted
+        // head (ratios are `.abs()`-nonnegative, so `<` and `total_cmp` agree).
+        let mut t_min = f64::INFINITY;
         let mut collect = |j: usize, a: f64| {
             let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
                 return;
@@ -317,6 +321,9 @@ impl<
             };
             if take {
                 std_best = Some((j, ratio, pivot));
+            }
+            if ratio < t_min {
+                t_min = ratio;
             }
             breakpoints.push((j, ratio, pivot));
         };
@@ -365,6 +372,37 @@ impl<
         // ~97%-tail heavies); high ⇒ one bulk sort (csched007's ~72%-consumed long-flip runs,
         // where per-pop overhead loses — its first ABBA cell read 1.13 under heap-always).
         let bp_total = breakpoints.len();
+        // #1176 walk-skip pre-check: the walk stops at its FIRST group whenever that group holds
+        // a non-boxed member — and a first-group stop takes no flips, so its entering pick is
+        // discarded in favour of the fused deferral below. Both facts are decidable from the
+        // unsorted breakpoints in one O(k) pass: band membership (`ratio ≤ t_min + band`, the
+        // walk's exact expressions) and boxed-ness are per-element predicates, so the whole
+        // heapify/sort + group walk is skippable byte-identically (measured 64% of csched007
+        // walks, 21–39% on the heavies — `csched-periter-1176`). Only the non-boxed cause is
+        // decidable order-free: an absorption stop compares a sum the walk accumulates in sorted
+        // order, so those calls keep the walk. `consumed` gets the identical band count the walk
+        // would report, so the router EWMA sees the same fraction. Debug builds run the full walk
+        // instead and assert this prediction against it (the differential net).
+        let g1_bound = t_min + feas * (1.0 + t_min);
+        let mut g1_end = 0usize;
+        let mut g1_nonboxed = false;
+        for &(j, r, _) in &breakpoints {
+            if r <= g1_bound {
+                g1_end += 1;
+                if !g1_nonboxed && self.boxed_flip_side(j).is_none() {
+                    g1_nonboxed = true;
+                }
+            }
+        }
+        let g1_skip = !cfg!(debug_assertions) && g1_nonboxed;
+        // #1176 walk-skip probe (feature `stats`): a skipped call is a first-group non-boxed
+        // stop — the walk's own stop-site counter never runs for it.
+        #[cfg(feature = "stats")]
+        if g1_skip {
+            self.dual
+                .bfrt_g1_nonboxed
+                .set(self.dual.bfrt_g1_nonboxed.get() + 1);
+        }
         let use_heap = self.dual.bfrt_frac_ewma.get() <= K_BFRT_HEAP_FRAC_MAX;
         // The heap arm's debug reference = the sort arm itself (the retired carry order).
         #[cfg(debug_assertions)]
@@ -377,17 +415,19 @@ impl<
             std::collections::BinaryHeap::new();
         // `ordered` is the ascending prefix the walk reads: lazily popped under the heap arm,
         // the whole sorted array under the sort arm (same slices, same group logic either way).
-        let mut ordered: Vec<(usize, f64, f64)>;
-        if use_heap {
-            heap.extend(
-                breakpoints
-                    .drain(..)
-                    .map(|bp| std::cmp::Reverse(BfrtBp(bp))),
-            );
-            ordered = Vec::new();
-        } else {
-            breakpoints.sort_by(|a, b| a.1.total_cmp(&b.1));
-            ordered = std::mem::take(&mut breakpoints);
+        // A #1176-skipped call builds neither — it flows straight to the empty-flip deferral.
+        let mut ordered: Vec<(usize, f64, f64)> = Vec::new();
+        if !g1_skip {
+            if use_heap {
+                heap.extend(
+                    breakpoints
+                        .drain(..)
+                        .map(|bp| std::cmp::Reverse(BfrtBp(bp))),
+                );
+            } else {
+                breakpoints.sort_by(|a, b| a.1.total_cmp(&b.1));
+                ordered = std::mem::take(&mut breakpoints);
+            }
         }
 
         // 3. Accumulate absorbed primal motion `Σ |α_pj|·width_j` over flipped BOXED vars until it
@@ -395,15 +435,28 @@ impl<
         let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
         let mut absorbed = 0.0_f64;
         let mut entering: Option<usize> = None;
-        let mut consumed = bp_total; // an exhausted walk consumed everything (both arms)
+        // An exhausted walk consumed everything (both arms); a #1176-skipped call consumed
+        // exactly the first band group — the same count the walk would have reported.
+        let mut consumed = if g1_skip { g1_end } else { bp_total };
         let mut idx = 0;
-        loop {
+        // The condition is deliberately loop-invariant: the #1176 skip decision is made once,
+        // before the walk; the walk itself always exits via `break`.
+        #[allow(clippy::while_immutable_condition)]
+        while !g1_skip {
             // Pop the group head (the globally next-smallest breakpoint) when the prefix is
             // spent; under the sort arm the prefix IS the whole array, so spent means done.
             if idx == ordered.len() {
                 match heap.pop() {
                     Some(std::cmp::Reverse(BfrtBp(bp))) => ordered.push(bp),
-                    None => break, // every breakpoint consumed — the long-step tail below decides
+                    None => {
+                        // Every breakpoint consumed — the long-step tail below decides.
+                        // #1176 walk-skip probe: an exhausted walk needed the full order.
+                        #[cfg(feature = "stats")]
+                        self.dual
+                            .bfrt_multi_group
+                            .set(self.dual.bfrt_multi_group.get() + 1);
+                        break;
+                    }
                 }
             }
             // The stopping group: all breakpoints whose ratio ties this one (relative band). The
@@ -452,6 +505,18 @@ impl<
                 .sum();
 
             if !all_boxed || absorbed + group_absorb >= total_delta {
+                // #1176 walk-skip probe: which class stopped this walk (see the field docs).
+                #[cfg(feature = "stats")]
+                {
+                    let cnt = if idx != 0 {
+                        &self.dual.bfrt_multi_group
+                    } else if !all_boxed {
+                        &self.dual.bfrt_g1_nonboxed
+                    } else {
+                        &self.dual.bfrt_g1_absorb
+                    };
+                    cnt.set(cnt.get() + 1);
+                }
                 // Stop here: the largest-|α| member of this group is the entering variable.
                 entering = Some(best_j);
                 consumed = group_end;
@@ -487,6 +552,18 @@ impl<
                     want.1
                 );
             }
+        }
+        // #1176 walk-skip differential net (debug builds run the full walk instead of skipping):
+        // a predicted first-group non-boxed stop must be exactly what the walk did — no flips,
+        // and the consumed prefix equal to the pre-check's band count (which pins the EWMA
+        // fraction the release skip feeds). Asserted on every call the prediction fires for.
+        #[cfg(debug_assertions)]
+        if g1_nonboxed {
+            assert!(
+                flips.is_empty() && consumed == g1_end,
+                "#1176 walk-skip prediction diverged: flips={} consumed={consumed} band={g1_end}",
+                flips.len()
+            );
         }
         // #1165 router feedback: fold this call's consumed fraction into the regime EWMA (the
         // stopping group's end, or everything on an exhausted walk — identical semantics in

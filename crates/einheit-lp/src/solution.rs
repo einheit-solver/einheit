@@ -220,6 +220,15 @@ pub struct Solution {
     pub bfrt_bp_consumed: u64,
     #[cfg(feature = "stats")]
     pub bfrt_calls: u64,
+    /// **#1176 walk-skip probe (feature `stats`).** BFRT walk stop-cause split: first-group stop
+    /// with a non-boxed member (order-independent — the skippable class) / first-group stop by
+    /// absorption (needs the sorted sum) / walked past group 1 or exhausted.
+    #[cfg(feature = "stats")]
+    pub bfrt_g1_nonboxed: u64,
+    #[cfg(feature = "stats")]
+    pub bfrt_g1_absorb: u64,
+    #[cfg(feature = "stats")]
+    pub bfrt_multi_group: u64,
     /// **#424** running sum of the validation BTRAN result support, so the **mean result density** is
     /// `validation_btran_support_sum / (validation_btran_count · m)`. Diagnostics only.
     #[cfg(feature = "stats")]

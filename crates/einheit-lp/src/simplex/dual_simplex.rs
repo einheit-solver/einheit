@@ -117,6 +117,19 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **#1165** BFRT calls that reached the sort (breakpoints non-empty). Measurement only.
     #[cfg(feature = "stats")]
     pub(super) bfrt_calls: std::cell::Cell<u64>,
+    /// **#1176 walk-skip probe (feature `stats`).** BFRT walks that stopped at the FIRST group
+    /// because it held a non-boxed member — the class a pre-sort O(k) check could answer without
+    /// the sort+walk (the predicate is order-independent, unlike the absorption sum). Sizes the
+    /// walk-skip lever against [`bfrt_g1_absorb`](Self::bfrt_g1_absorb) (first-group stop by
+    /// absorption — NOT skippable byte-identically: the walk sums `Σ|α|·width` in sorted order)
+    /// and [`bfrt_multi_group`](Self::bfrt_multi_group) (walked past group 1 or exhausted — the
+    /// sort is genuinely needed). Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_g1_nonboxed: std::cell::Cell<u64>,
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_g1_absorb: std::cell::Cell<u64>,
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_multi_group: std::cell::Cell<u64>,
     /// **#424** running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
     /// mean result density is `validation_btran_support_sum / (validation_btran_count · m)`. Observation only.
     #[cfg(feature = "stats")]

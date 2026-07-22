@@ -993,6 +993,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 #[cfg(feature = "stats")]
                 bfrt_calls: 0,
                 #[cfg(feature = "stats")]
+                bfrt_g1_nonboxed: 0,
+                #[cfg(feature = "stats")]
+                bfrt_g1_absorb: 0,
+                #[cfg(feature = "stats")]
+                bfrt_multi_group: 0,
+                #[cfg(feature = "stats")]
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
@@ -1139,6 +1145,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.bfrt_bp_total={}", sol.bfrt_bp_total);
             println!("stats.bfrt_bp_consumed={}", sol.bfrt_bp_consumed);
             println!("stats.bfrt_calls={}", sol.bfrt_calls);
+            // #1176 walk-skip probe: BFRT walk stop-cause split.
+            println!("stats.bfrt_g1_nonboxed={}", sol.bfrt_g1_nonboxed);
+            println!("stats.bfrt_g1_absorb={}", sol.bfrt_g1_absorb);
+            println!("stats.bfrt_multi_group={}", sol.bfrt_multi_group);
             println!(
                 "stats.validation_btran_support_sum={}",
                 sol.validation_btran_support_sum
