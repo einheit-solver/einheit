@@ -329,7 +329,7 @@ impl Presolver for IdentityPresolve {
 /// doubletons), the "reduction count ≠ wall win" trap. Kept behind the seam so it
 /// is ready to flip on once the per-pivot factorization cost drops (Forrest–Tomlin
 /// / Markowitz ordering) makes the iteration win cashable.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DefaultPresolve {
     /// Enable the longer aggregator / free-column equality substitution (default
     /// off — doubletons only; see the type docs for the measured rationale).
@@ -425,7 +425,7 @@ pub struct DefaultPresolve {
 /// length-2 rows; the [`with_aggregator_fill`](DefaultPresolve::with_aggregator_fill)
 /// lever exposes that so the aggregator reaches HiGHS-grade reduction — measured
 /// against the broad-9 wall before any default flip (ADR 0002).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FillRules {
     /// Maximum *net* new nonzeros a substitution may add matrix-wide (HiGHS default `+10`).
     pub cap: isize,

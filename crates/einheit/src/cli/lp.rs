@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -168,6 +168,80 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve-parallel-rows",
 ];
 
+/// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
+/// single testable unit. `Default` IS the no-flag CLI invocation — the pin test asserts it builds
+/// exactly [`DefaultPresolve::shipped()`], which is what catches the next default-flip drift
+/// (#1196: a plain on-switch chained unconditionally re-applied its local `false` and un-shipped
+/// the flipped `parallel_rows` default on every no-flag run; the library-side pin cannot see that).
+#[derive(Default)]
+struct PresolveFlags {
+    strict: bool,
+    fill: Option<(isize, usize)>,
+    aggregator: bool,
+    multi_sub: bool,
+    agg_gate: Option<f64>,
+    doubleton_uncapped: bool,
+    implied_width_bar: Option<f64>,
+    drain: Option<bool>,
+    revert_sub: Option<bool>,
+    parallel_rows: Option<bool>,
+}
+
+impl PresolveFlags {
+    /// Map the parsed flags onto a presolver. The module-doc contract ("every flag defaults to the
+    /// shipped carry") holds only if a field is applied **when its flag was passed** — an
+    /// unconditional setter call re-applies the CLI's local default over whatever the library
+    /// ships (#1196), so every override below chains on `Some`/`true`.
+    fn build(&self) -> DefaultPresolve {
+        // #24 / ADR 0011: with NO presolve-config flags the base is the shipped aggressive config
+        // (`DefaultPresolve::shipped()` — fill 5/20 + multi-sub + gate 0.20, the #24 ABBA's B arm,
+        // identical to `solve_with_presolve`'s library default). `--presolve-strict` forces the
+        // pre-#24 doubleton-only carry; any explicit aggressor flag builds from the given values.
+        let no_config_flags =
+            self.fill.is_none() && !self.aggregator && !self.multi_sub && self.agg_gate.is_none();
+        let presolver = if self.strict {
+            DefaultPresolve::default()
+        } else if no_config_flags {
+            DefaultPresolve::shipped()
+        } else {
+            match (self.fill, self.aggregator) {
+                (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
+                (None, true) => DefaultPresolve::with_aggregator(),
+                (None, false) => DefaultPresolve::default(),
+            }
+            .multi_substitution(self.multi_sub)
+            .aggregator_row_gate(self.agg_gate)
+        };
+        // #1120: chained only when the switch was passed — `doubleton_uncapped(false)` over a
+        // future flipped shipped default would be the same clobber.
+        let presolver = if self.doubleton_uncapped {
+            presolver.doubleton_uncapped(true)
+        } else {
+            presolver
+        };
+        // #1121: ditto — a CLI `None` means "flag unset", never "explicitly no bar".
+        let presolver = match self.implied_width_bar {
+            Some(bar) => presolver.implied_width_bar(Some(bar)),
+            None => presolver,
+        };
+        // #1137: the drain-scan override chains AFTER construction; no flag = the compiled default.
+        let presolver = match self.drain {
+            Some(on) => presolver.drain_cursor(on),
+            None => presolver,
+        };
+        // #1188: the revert-sub override chains AFTER construction; no flag = the compiled default.
+        let presolver = match self.revert_sub {
+            Some(on) => presolver.revert_multi_sub(on),
+            None => presolver,
+        };
+        // #1193/#1196: ditto for the parallel-row merge.
+        match self.parallel_rows {
+            Some(on) => presolver.parallel_rows(on),
+            None => presolver,
+        }
+    }
+}
+
 /// Run `einheit lp` over `argv` (the arguments after the subcommand, or the whole command line when
 /// the mode came from auto-detection).
 ///
@@ -255,8 +329,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1188 revert-arm substitution seam (gate wiring): Some(true)=multi (the drip fix),
     // Some(false)=single (the one-substitution-per-pass carry). No flag = the compiled default.
     let mut presolve_revert_sub: Option<bool> = None;
-    // #1193 parallel-row merge (plain switch; default off = the byte-identical carry).
-    let mut presolve_parallel_rows = false;
+    // #1193 parallel-row merge (gate wiring): Some(true)=merge, Some(false)=the equality-only
+    // pre-flip carry (the A arm — `off` is the only route to it now that the shipped default
+    // merges). No flag = the compiled default. A plain on-switch here clobbered the flipped
+    // shipped default back to off on every no-flag run (#1196).
+    let mut presolve_parallel_rows: Option<bool> = None;
     // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
@@ -586,8 +663,21 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--presolve-multi-sub" => presolve_multi_sub = true,
             // #1120: exempt doubleton substitutions from the matrix-wide net-fill cap.
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
-            // #1193: the generalized parallel-row merge (all row types; default off).
-            "--presolve-parallel-rows" => presolve_parallel_rows = true,
+            // #1193: the generalized parallel-row merge; `off` reaches the equality-only A arm.
+            "--presolve-parallel-rows" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-parallel-rows needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_parallel_rows = match value {
+                    v if v.eq_ignore_ascii_case("on") => Some(true),
+                    v if v.eq_ignore_ascii_case("off") => Some(false),
+                    _ => {
+                        eprintln!("einheit lp: --presolve-parallel-rows '{value}' is not on|off");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // #1137: select the multi-substitution drain scan (cursor vs the rescan carry).
             "--presolve-drain" => {
                 let Some(value) = args.next() else {
@@ -824,7 +914,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -954,40 +1044,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
     let t0 = Instant::now();
-    // #24 / ADR 0011: with NO presolve-config flags the default presolver is the shipped aggressive
-    // config (`DefaultPresolve::shipped()` — fill 5/20 + multi-sub + gate 0.20, the #24 ABBA's B arm,
-    // identical to `solve_with_presolve`'s library default). `--presolve-strict` forces the pre-#24
-    // doubleton-only carry; any explicit aggressor flag builds from the given values.
-    let no_config_flags = presolve_fill.is_none()
-        && !presolve_aggregator
-        && !presolve_multi_sub
-        && presolve_agg_gate.is_none();
-    let presolver = if presolve_strict {
-        DefaultPresolve::default()
-    } else if no_config_flags {
-        DefaultPresolve::shipped()
-    } else {
-        match (presolve_fill, presolve_aggregator) {
-            (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
-            (None, true) => DefaultPresolve::with_aggregator(),
-            (None, false) => DefaultPresolve::default(),
-        }
-        .multi_substitution(presolve_multi_sub)
-        .aggregator_row_gate(presolve_agg_gate)
+    let presolver = PresolveFlags {
+        strict: presolve_strict,
+        fill: presolve_fill,
+        aggregator: presolve_aggregator,
+        multi_sub: presolve_multi_sub,
+        agg_gate: presolve_agg_gate,
+        doubleton_uncapped: presolve_doubleton_uncapped,
+        implied_width_bar: presolve_implied_width_bar,
+        drain: presolve_drain,
+        revert_sub: presolve_revert_sub,
+        parallel_rows: presolve_parallel_rows,
     }
-    .doubleton_uncapped(presolve_doubleton_uncapped)
-    .implied_width_bar(presolve_implied_width_bar);
-    // #1137: the drain-scan override chains AFTER construction; no flag = the compiled default.
-    let presolver = match presolve_drain {
-        Some(on) => presolver.drain_cursor(on),
-        None => presolver,
-    };
-    // #1188: the revert-sub override chains AFTER construction; no flag = the compiled default.
-    let presolver = match presolve_revert_sub {
-        Some(on) => presolver.revert_multi_sub(on),
-        None => presolver,
-    };
-    let presolver = presolver.parallel_rows(presolve_parallel_rows);
+    .build();
     let (sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
@@ -1253,4 +1322,33 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lever-gate CLI pin (#1196): the no-flag invocation IS the shipped carry, field for
+    /// field. This is the arm the library-side `shipped_default_matches_measured_b_arm` cannot
+    /// see — the CLI's own mapping used to clobber the flipped `parallel_rows` default back to
+    /// off, so the shipped default existed only at the library layer while every no-flag run
+    /// (the standings included) measured the pre-flip carry.
+    #[test]
+    fn no_flag_presolver_is_the_shipped_default() {
+        assert_eq!(PresolveFlags::default().build(), DefaultPresolve::shipped());
+    }
+
+    /// `off` must reach the equality-only A arm (the default-flip drift rule: an off-switch is
+    /// the only route back to a pre-flip carry once a default ships ON) and must differ from the
+    /// shipped default — which proves the flag is genuinely applied, not swallowed.
+    #[test]
+    fn parallel_rows_off_reaches_the_a_arm() {
+        let off = PresolveFlags {
+            parallel_rows: Some(false),
+            ..Default::default()
+        }
+        .build();
+        assert_eq!(off, DefaultPresolve::shipped().parallel_rows(false));
+        assert_ne!(off, DefaultPresolve::shipped());
+    }
 }
