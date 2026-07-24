@@ -23,8 +23,12 @@ impl Basis for SparseLu {
         false
     }
 
-    fn dependent_pivots(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
-        self.dependent_pivots_impl(cols)
+    fn dependent_pivots(
+        &self,
+        cols: &dyn BasisColumns,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Vec<(usize, usize)>> {
+        self.dependent_pivots_impl(cols, deadline)
     }
 
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {

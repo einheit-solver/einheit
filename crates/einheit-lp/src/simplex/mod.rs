@@ -546,6 +546,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             composition: "",
             // Presolve-proven infeasible — no crash construction ran (#1203).
             crash_seated: 0,
+            crash_abandoned: false, // #1226: no crash ran
             // Presolve-proven infeasible — the selector never ran (#1203 inc2).
             node_shape_route: NodeShapeRoute::Off,
         },
@@ -1170,6 +1171,8 @@ impl<
                 factorize_samples: Vec::new(),
                 singular_basis: false,
                 crash_seated: 0, // #1203: set by construct_crash_start when --start-crash arms it
+                crash_no_repair: false, // #1226: armed only around the crash startup factorize
+                crash_abandoned: false, // #1226: set if a singular crash basis is abandoned
                 phases: PhaseBreakdown::default(),
             },
             // The primal backend's strategies + per-pivot views (#819 Phase 4). Same initial

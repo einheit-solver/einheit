@@ -229,9 +229,20 @@ pub trait Basis {
     /// Pairing the *redundant column* with the *missing row* (not, naïvely, the dependent row's own
     /// position) is what makes the repair correct: evicting an arbitrary column would destroy a pivot
     /// some other row needs (the `dependent_rows`-evict-own-position attempt left the basis singular).
-    fn dependent_pivots(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
-        let _ = cols;
-        Vec::new()
+    ///
+    /// `deadline` bounds the O(m³) exact elimination against the solve's resource cap (#1226): armed
+    /// and reached, the analysis returns `None` — the driver treats that exactly like an unrepairable
+    /// singular and stops with the resource-limit status. `Some(vec)` is a completed analysis (an
+    /// empty `vec` = actually full-rank / no analysis offered). A `None` deadline, or one never
+    /// reached, yields the byte-identical result of the unbounded search. The default offers no
+    /// analysis, so it ignores the deadline and returns `Some(empty)`.
+    fn dependent_pivots(
+        &self,
+        cols: &dyn BasisColumns,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Vec<(usize, usize)>> {
+        let _ = (cols, deadline);
+        Some(Vec::new())
     }
 
     /// FTRAN: solve `B x = rhs`, writing `x` into `out` (length `m`).

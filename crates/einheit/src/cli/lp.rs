@@ -1195,6 +1195,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 composition: "",
                 // Presolve-proven infeasible — no crash construction ran (#1203).
                 crash_seated: 0,
+                crash_abandoned: false, // #1226: no crash ran
                 // Presolve-proven infeasible — the selector never ran (#1203 inc2).
                 node_shape_route: NodeShapeRoute::Off,
             },
@@ -1284,6 +1285,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // node-ladder ABBA read to prove the crash engaged (a silent no-op crash would make a
         // same-optimum pass vacuous). Costs nothing in a normal solve (one usize on the Solution).
         println!("stats.crash_seated={}", sol.crash_seated);
+        // #1226: whether a singular crash basis was abandoned to the all-logical start (the wedge
+        // fix). `1` only when a mis-routed crash's basis factorized singular. The safety gate reads it.
+        println!("stats.crash_abandoned={}", u8::from(sol.crash_abandoned));
         // #1203 increment 2: how the node-shape selector routed this solve (Off unless
         // --node-shape-select; else Carry|Crash). The non-vacuity / carry-tax observable — a
         // benchmark or gate reads it to prove the selector routed to crash on a network shape and

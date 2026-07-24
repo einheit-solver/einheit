@@ -371,6 +371,13 @@ pub struct Solution {
     /// guard-only observable: `> 0` proves the crash fired and seated a nonzero number of structural
     /// columns with the lever on, `0` without. Set once at solve start, never per-pivot.
     pub crash_seated: usize,
+    /// **#1226 crash-abandon observable.** `true` when a #1203 start-construction crash produced a
+    /// singular basis and was **abandoned** to the all-logical start (a plain-primal fallback that
+    /// pays none of the O(m³) #322 repair — the safety fix for the seymour/uct-subprob wedges). `false`
+    /// on every solve where the crash either was not run, ran successfully, or was not armed. The
+    /// safety gate reads it to prove the abandon path fired on a wedge-shape instance. Set once at
+    /// solve start, never per-pivot.
+    pub crash_abandoned: bool,
     /// **#1203 increment 2 — how the node-shape selector routed this solve** (`Off` unless
     /// [`node_shape_select`](crate::simplex::Options::node_shape_select) was armed). The
     /// non-vacuity / carry-tax observable — see [`NodeShapeRoute`]. Set once by the [`solve`] entry

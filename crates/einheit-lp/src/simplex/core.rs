@@ -247,6 +247,17 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
     /// gate asserts on it), so un-gated per the instrumentation rule.
     pub(super) crash_seated: usize,
+    /// **#1226 crash-abandon guard.** When `true`, a singular basis reported by `refactorize`
+    /// skips the O(m³) #322 rank-completion repair and sets `singular_basis` directly, so the crash
+    /// startup can abandon to the all-logical basis instead of paying the unbounded repair. Armed
+    /// **only** around the #1203 crash's startup factorize (cleared immediately after), so every
+    /// other refactorize keeps the repair path byte-identically. Never surfaced.
+    pub(super) crash_no_repair: bool,
+    /// **#1226 crash-abandon observable.** `true` when a #1203 crash basis factorized singular and
+    /// was abandoned to the all-logical start (a plain-primal fallback). `0`/false on every other
+    /// solve. Surfaced on [`Solution::crash_abandoned`] so the safety gate can prove the abandon
+    /// path fired on the wedge instances (and stayed dark elsewhere). Set once at solve start.
+    pub(super) crash_abandoned: bool,
 }
 
 impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {

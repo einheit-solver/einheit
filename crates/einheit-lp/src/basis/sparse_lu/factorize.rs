@@ -1699,11 +1699,21 @@ impl SparseLu {
     /// full-rank (a false capped-mode singular the exact pass factors fine — no repair needed).
     ///
     /// Inherent helper behind the [`Basis::dependent_pivots`] trait forwarder below.
-    pub(super) fn dependent_pivots_impl(&self, cols: &dyn BasisColumns) -> Vec<(usize, usize)> {
+    ///
+    /// `deadline` bounds the O(m³) exact elimination (#1226): when a resource deadline is armed and
+    /// reached, the search returns `None` mid-way, and the caller treats that exactly like an
+    /// unrepairable singular (stops with the resource-limit status). When `deadline` is `None` (a
+    /// library caller with no limit) or is never reached, the result is byte-identical to the
+    /// unbounded search — the bound is invisible unless it bites.
+    pub(super) fn dependent_pivots_impl(
+        &self,
+        cols: &dyn BasisColumns,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Vec<(usize, usize)>> {
         let m = self.m;
         debug_assert_eq!(cols.len(), m);
         if m == 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
 
         // Active submatrix as sparse rows in **original-row** coordinates (rows stay original
@@ -1733,6 +1743,14 @@ impl SparseLu {
         let mut missing_rows: Vec<usize> = Vec::new();
 
         for _ in 0..m {
+            // #1226: bound the exact repair by the solve's resource deadline. This outer loop runs up
+            // to `m` times and each pass is O(m²) (the Markowitz search plus the elimination spread),
+            // so the O(m³) worst case is *unbounded* by `max_iters` — a deadline check here caps the
+            // overrun at one pass. Read only when a deadline is armed (`None` short-circuits) and only
+            // once per pass, off the per-pivot hot path, so the zero-overhead policy is untouched.
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return None;
+            }
             // --- pick a pivot: exact minimum-degree (Markowitz) over the live submatrix ---
             // (score, row, col, value) under the pinned `(score, row, col)` tie-break, matching the
             // factorization's exact order so the dependent set is the one a full exact factor exposes.
@@ -1877,7 +1895,7 @@ impl SparseLu {
             missing_rows.len(),
             "rank-completion needs one redundant column per missing row"
         );
-        redundant_cols.into_iter().zip(missing_rows).collect()
+        Some(redundant_cols.into_iter().zip(missing_rows).collect())
     }
 }
 

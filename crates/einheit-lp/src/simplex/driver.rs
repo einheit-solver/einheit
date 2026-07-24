@@ -40,18 +40,27 @@ impl<
         if crashed {
             self.core.init_nonbasic_at_bounds();
             self.core.crash_seated = self.construct_crash_start();
+            // #1226: arm the crash-abandon guard so a singular crash basis skips the O(m³) #322
+            // repair (unbounded, 97s on seymour) and is abandoned to the all-logical start instead.
+            self.core.crash_no_repair = true;
         }
 
         // Factorize the starting basis (`B = −I` for the all-logical / no-crash start, else the
         // crash basis) before the first solve. The all-logical `B = −I` is never singular, so
         // `singular_basis` can only be set there by a code bug (e.g. a column that lacks its own
-        // slack entry) — a hard failure. A crash basis, unlike `B = −I`, *can* be singular; the
-        // #322 rank-completion repair inside `refactorize_basis` is the safety net, and an
-        // unrepairable crash basis bails safely (never a wrong answer — the charter's parking signal).
+        // slack entry) — a hard failure. A crash basis, unlike `B = −I`, *can* be singular; under the
+        // #1226 guard a singular crash basis is abandoned (below), never repaired.
         self.refactorize_basis();
+        self.core.crash_no_repair = false; // the guard is crash-startup-only
         if crashed {
             if self.core.singular_basis {
-                return self.finish(Status::IterationLimit);
+                // #1226 abandon-to-all-slack: the crash basis was singular — a mis-route onto a
+                // non-network shape. Discard the crash and restart from the all-logical basis (a
+                // plain primal solve: same optimum, bounded time, no exact repair). `crash_seated`
+                // stays as recorded (the crash fired); `crash_abandoned` flags it was discarded.
+                self.core.singular_basis = false;
+                self.core.crash_abandoned = true;
+                self.abandon_crash_to_all_logical();
             }
         } else {
             assert!(
@@ -65,6 +74,15 @@ impl<
             self.core.init_nonbasic_at_bounds();
         }
         self.core.recompute_basic_values();
+
+        // #1226 pre-loop resource-limit check (the contract bug — every driver path): the startup
+        // setup above (crash construction, factorize, abandon-reset) runs *outside* the simplex
+        // loops, which are the only places `hit_resource_limit` was consulted. So a solve whose
+        // `--time-limit`/`--max-iters` is already spent by the time the loops would start must bail
+        // here, before dispatch — otherwise the resource cap is not honored on the pre-loop path.
+        if self.hit_resource_limit() {
+            return self.finish(Status::IterationLimit);
+        }
 
         // Dual driver (#131): keep the basis dual-feasible and drive out primal infeasibility. The
         // cold all-logical basis is generally **not** dual-feasible, so dual **phase 1** (#141) first
@@ -270,6 +288,7 @@ impl<
             basic_vars: Vec::new(),
             var_status,
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+            crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             composition: Self::composition(),
         }
@@ -335,10 +354,35 @@ impl<
             // presolve-proven conclusion.
             var_status: Vec::new(),
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+            crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             composition: Self::composition(),
         }
     }
+    /// **#1226 abandon-to-all-slack.** Discard a singular #1203 crash basis and restart from the
+    /// all-logical (all-slack) basis — the trivial start every non-crash solve uses — then factorize
+    /// it (`B = −I`, never singular). The subsequent plain primal reaches the same optimum in bounded
+    /// time, paying none of the O(m³) #322 exact repair. A clean full reset (not a mid-construction
+    /// abandon): every logical becomes basic in its own row, every structural nonbasic at a bound.
+    fn abandon_crash_to_all_logical(&mut self) {
+        let n = self.core.n;
+        let m = self.core.m;
+        for i in 0..m {
+            self.core.basis[i] = n + i;
+            self.core.status[n + i] = VarStatus::Basic;
+        }
+        for s in &mut self.core.status[..n] {
+            *s = VarStatus::Nonbasic(NonbasicAt::Lower);
+        }
+        // Seat the nonbasics at their preferred bounds, then factorize the never-singular B = −I.
+        self.core.init_nonbasic_at_bounds();
+        self.refactorize_basis();
+        debug_assert!(
+            !self.core.singular_basis,
+            "#1226: the all-logical basis B = −I is never singular"
+        );
+    }
+
     /// Rebuild the basis factorization from the current `basis[i]` columns of `[A | −I]`. Used at
     /// startup and whenever the factorization asks to refactorize (eta budget / accuracy) or an
     /// update reports a singular pivot.
@@ -360,6 +404,17 @@ impl<
             self.core.factorize_samples.push(dt);
         }
         if !ok {
+            // #1226 crash-abandon guard: when the #1203 crash's startup factorize finds the crash
+            // basis singular, do NOT pay the #322 rank-completion repair — its `dependent_pivots`
+            // exact elimination is O(m³) and *unbounded by the resource cap* (seymour: 97s). A
+            // mis-routed crash has already lost the bet, so the repair is sunk cost; signal singular
+            // and let the caller abandon to the all-logical start (a cheap plain-primal solve). Only
+            // the crash startup sets this flag, so every other refactorize (residual/eta/mid-solve)
+            // keeps the repair path byte-identically.
+            if self.core.crash_no_repair {
+                self.core.singular_basis = true;
+                return;
+            }
             // Mid-solve singular basis (#210): a rank-deficient basis the LU cannot factor. The
             // **#322 exact-retry** lives *inside* `refactorize` (a capped-Markowitz false singular
             // already retried with exact search), so reaching here means the basis is singular under
@@ -486,7 +541,18 @@ impl<
             cols: &self.core.cols,
             basis: &self.core.basis,
         };
-        let pivots = self.core.basis_fact.dependent_pivots(&view);
+        let Some(pivots) = self
+            .core
+            .basis_fact
+            .dependent_pivots(&view, self.core.deadline)
+        else {
+            // #1226: the exact rank-completion repair hit the solve's resource deadline. Treat it
+            // exactly like an unrepairable singular — decline, and the caller stops with
+            // `IterationLimit` (the same status the normal resource-limit check produces; the Status
+            // taxonomy deliberately collapses the time cap and the iteration cap into one — a distinct
+            // `TimeLimit` is tracked as a follow-up in #1229, not this PR).
+            return false;
+        };
         if pivots.is_empty() {
             // No dependent set (a factorization with no singularity analysis, or a false singular the
             // exact pass actually factors) — nothing to substitute. Decline; the caller stops safely.
@@ -1044,6 +1110,7 @@ impl<
                     basic_vars,
                     var_status,
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+                    crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     composition: Self::composition(),
                 }
@@ -1107,6 +1174,7 @@ impl<
                     basic_vars,
                     var_status,
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+                    crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     composition: Self::composition(),
                 }
