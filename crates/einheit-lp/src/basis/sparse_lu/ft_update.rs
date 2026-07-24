@@ -353,20 +353,67 @@ impl SparseLu {
         if self.ft_update_column_u {
             self.u_col_adj_hot.set(true);
         }
+        // #1215 wide-bump-probe: capture the width factors before the guard consumes them — the
+        // window edge count (also the class-3 sweep length), the nnz(U) arena length (the guard's
+        // denominator), the row width `t − s`, and whether the store was already invalid at entry
+        // (a staleness update whose Commit B delete falls back to the scan).
+        #[cfg(feature = "wide-bump-probe")]
+        let (wbp_window_nnz, wbp_nnz_u, wbp_live_nnz, wbp_cold_entry) = (
+            ((s + 1)..=t)
+                .map(|k| self.u_rows.row_idx(k).len())
+                .sum::<usize>(),
+            self.u_col_adj.borrow().idx.len(),
+            self.u_rows.total_nnz(),
+            !self.u_col_adj_valid.get(),
+        );
+        // #1215: band on the LIVE nnz (the rebuild's actual edge count) so bands are commensurable
+        // across guard multiples — the arena `idx.len()` inflates with insert headroom under a
+        // force-patch run, which would otherwise make the ratio bands incomparable between runs.
+        #[cfg(feature = "wide-bump-probe")]
+        let wbp_band_idx = wbp_band(wbp_window_nnz, wbp_live_nnz);
         let patch_adj = self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
             // Patch only when clearly cheaper than the on-demand rebuild it replaces (a wide bump's
             // class-3 sweep approaches full-rebuild work with worse constants). `idx.len()`
             // over-approximates the live nnz, which only makes the guard more permissive.
             let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
-            window_nnz * 3 <= self.u_col_adj.borrow().idx.len()
+            let nnz_u = self.u_col_adj.borrow().idx.len();
+            // #1215: under the probe the `× 3` multiple is env-tunable so a run can force-patch every
+            // width (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
+            #[cfg(feature = "wide-bump-probe")]
+            let ok = window_nnz as f64 * self.probe_guard_mult <= nnz_u as f64;
+            #[cfg(not(feature = "wide-bump-probe"))]
+            let ok = window_nnz * 3 <= nnz_u;
+            ok
         };
         // Consume the hot signal: one patch per consumption window.
         self.u_col_adj_hot.set(false);
         if !patch_adj {
             self.u_col_adj_valid.set(false);
         }
+        // #1215 wide-bump-probe: record this committed update in its width band (patched or declined).
+        #[cfg(feature = "wide-bump-probe")]
+        {
+            let mut p = self.wbp.borrow_mut();
+            p.updates_total += 1;
+            if wbp_cold_entry {
+                p.cold_updates += 1;
+            }
+            p.count[wbp_band_idx] += 1;
+            p.win_nnz[wbp_band_idx] += wbp_window_nnz as u64;
+            p.bump_width[wbp_band_idx] += (t - s) as u64;
+            p.nnz_u[wbp_band_idx] += wbp_nnz_u as u64;
+            p.live_nnz[wbp_band_idx] += wbp_live_nnz as u64;
+            if patch_adj {
+                p.patched[wbp_band_idx] += 1;
+                p.patched_win_nnz[wbp_band_idx] += wbp_window_nnz as u64;
+            }
+        }
         #[cfg(feature = "iter-profile")]
         let ftc_t = std::time::Instant::now();
+        // #1215 wide-bump-probe: time the width-dependent adjacency sweep (class-4 remove + class-3
+        // decrement + class-1b clear) — the term that grows with `window_nnz` and races the rebuild.
+        #[cfg(feature = "wide-bump-probe")]
+        let wbp_sweep_t0 = std::time::Instant::now();
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
             // Class 4 — the old bump-pivot row (U-position `s`) leaves every column it is in
@@ -387,6 +434,11 @@ impl SparseLu {
             // list (every above-window row drops its old entry there), then class 2 re-inserts the
             // spike entries below. **No column rotation** — base columns are π-invariant.
             adj.clear_col(bump_base);
+        }
+        #[cfg(feature = "wide-bump-probe")]
+        if patch_adj {
+            self.wbp.borrow_mut().patch_nanos[wbp_band_idx] +=
+                wbp_sweep_t0.elapsed().as_nanos() as u64;
         }
         #[cfg(feature = "iter-profile")]
         let ftc_t = {
@@ -423,6 +475,10 @@ impl SparseLu {
                         self.u_col_adj
                             .borrow_mut()
                             .insert_sorted(bump_base, k as u32, v);
+                        #[cfg(feature = "wide-bump-probe")]
+                        {
+                            self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                        }
                     }
                 }
             }
@@ -463,6 +519,10 @@ impl SparseLu {
                         self.u_col_adj
                             .borrow_mut()
                             .insert_sorted(bump_base, k as u32, v);
+                        #[cfg(feature = "wide-bump-probe")]
+                        {
+                            self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                        }
                     }
                 }
             }
@@ -487,6 +547,10 @@ impl SparseLu {
                     self.u_col_adj
                         .borrow_mut()
                         .insert_sorted(bump_base, (k - 1) as u32, sv);
+                    #[cfg(feature = "wide-bump-probe")]
+                    {
+                        self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                    }
                 }
             }
         }
@@ -551,11 +615,23 @@ impl SparseLu {
         // Class 5 — the new bump row (U-position `t`) enters each of its columns' lists. The columns
         // are base ids all `> t` (outside the rotated window, so their labels are final); the
         // retriangularized values land here (#1154 value lane).
+        #[cfg(feature = "wide-bump-probe")]
+        let wbp_c5_t0 = std::time::Instant::now();
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
             for &(c, v) in &bump_row {
                 adj.insert_sorted(c, t as u32, v);
             }
+        }
+        // #1215 wide-bump-probe: the class-5 bump-row inserts — width-INDEPENDENT (bounded by the
+        // bump row's nnz), so this bounds the per-insert cost the class-2 `inserts` counts scale.
+        #[cfg(feature = "wide-bump-probe")]
+        if patch_adj {
+            let n = bump_row.len() as u64;
+            let mut p = self.wbp.borrow_mut();
+            p.class5_nanos += wbp_c5_t0.elapsed().as_nanos() as u64;
+            p.class5_inserts += n;
+            p.inserts[wbp_band_idx] += n;
         }
         #[cfg(feature = "iter-profile")]
         let ftp_t = {

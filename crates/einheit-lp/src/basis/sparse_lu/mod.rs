@@ -712,6 +712,16 @@ pub struct SparseLu {
     /// the column-driven path (`> 0` only when the opt-in is on AND the store was valid; the firing
     /// canary the gate's non-vacuity arm asserts on).
     col_u_updates: std::cell::Cell<u64>,
+    /// **#1215 wide-bump patch-economics probe** (feature `wide-bump-probe`). The #1145 adjacency
+    /// guard multiple, read once from `EINHEIT_UCOLADJ_GUARD_MULT` at construction (default `3.0` —
+    /// the shipped `window_nnz × 3 ≤ nnz(U)`). A probe run sweeps it to force-patch (`0`) or
+    /// force-decline (large), so the patch cost is timed across the full bump-width range the
+    /// shipped guard never patches; the store stays byte-identical to a rebuild at every multiple.
+    #[cfg(feature = "wide-bump-probe")]
+    probe_guard_mult: f64,
+    /// **#1215** per-band bump-width histogram + rebuild/read/staleness aggregates, dumped at `Drop`.
+    #[cfg(feature = "wide-bump-probe")]
+    wbp: std::cell::RefCell<WideBumpProbe>,
     /// The **pivot sequence**: `ap_seq_rows[pos]` = the U pivot-row id (base elimination step,
     /// `0..m`) pivotal at sequence position `pos`, or [`AP_TOMBSTONE`] for a deleted position.
     /// Positions `0..m` are the base factorization (identity at refactorize); each update
@@ -1211,6 +1221,77 @@ impl Drop for SparseLu {
             // L: column k entry count (the L-leg's per-step work; the forward-solve mirror).
             dump("L", &|k| self.l_cols.row_idx(k).len());
         }
+        // #1215 wide-bump patch-economics probe: the per-band bump-width histogram + the whole-solve
+        // rebuild/read/staleness aggregates. One header line + one line per non-empty band; parse the
+        // `key=value` fields. `rebuild_ns_per_edge` × `mean_win_nnz` is the rebuild a band's decline
+        // would force; `patch_ns_per_update` is what patching it costs — their crossover is the guard.
+        #[cfg(feature = "wide-bump-probe")]
+        {
+            let p = self.wbp.borrow();
+            let reb_per_edge = if p.rebuild_nnz_u > 0 {
+                p.rebuild_nanos as f64 / p.rebuild_nnz_u as f64
+            } else {
+                0.0
+            };
+            let ins_per_call = if p.class5_inserts > 0 {
+                p.class5_nanos as f64 / p.class5_inserts as f64
+            } else {
+                0.0
+            };
+            eprintln!(
+                "wide-bump-probe: guard_mult={} updates={} cold_updates={} store_reads={} \
+                 cold_reads={} cold_read_frac={:.4} rebuild_calls={} rebuild_nanos={} \
+                 rebuild_nnz_u={} rebuild_ns_per_edge={reb_per_edge:.5} \
+                 insert_ns_per_call={ins_per_call:.4} band_edges=[0.1,0.2,0.333,0.5,0.75,1.0,inf]",
+                self.probe_guard_mult,
+                p.updates_total,
+                p.cold_updates,
+                p.store_reads,
+                p.cold_reads,
+                if p.store_reads > 0 {
+                    p.cold_reads as f64 / p.store_reads as f64
+                } else {
+                    0.0
+                },
+                p.rebuild_calls,
+                p.rebuild_nanos,
+                p.rebuild_nnz_u,
+            );
+            for b in 0..WBP_NBANDS {
+                if p.count[b] == 0 {
+                    continue;
+                }
+                let mean_win = p.win_nnz[b] as f64 / p.count[b] as f64;
+                let mean_bw = p.bump_width[b] as f64 / p.count[b] as f64;
+                let mean_nnzu = p.nnz_u[b] as f64 / p.count[b] as f64;
+                let mean_live = p.live_nnz[b] as f64 / p.count[b] as f64;
+                let patch_per_upd = if p.patched[b] > 0 {
+                    p.patch_nanos[b] as f64 / p.patched[b] as f64
+                } else {
+                    0.0
+                };
+                let patch_per_edge = if p.patched_win_nnz[b] > 0 {
+                    p.patch_nanos[b] as f64 / p.patched_win_nnz[b] as f64
+                } else {
+                    0.0
+                };
+                let win_over_live = if mean_live > 0.0 {
+                    mean_win / mean_live
+                } else {
+                    0.0
+                };
+                let count = p.count[b];
+                let patched = p.patched[b];
+                let inserts = p.inserts[b];
+                eprintln!(
+                    "wide-bump-probe: band={b} count={count} patched={patched} \
+                     mean_win_nnz={mean_win:.1} mean_live_nnz={mean_live:.1} \
+                     win_over_live={win_over_live:.4} mean_bump_width={mean_bw:.1} \
+                     mean_arena_nnz={mean_nnzu:.1} patch_ns_per_update={patch_per_upd:.1} \
+                     patch_ns_per_edge={patch_per_edge:.4} inserts={inserts}"
+                );
+            }
+        }
         #[cfg(feature = "btran-profile")]
         dump_density_profile(
             "btran-profile",
@@ -1471,6 +1552,69 @@ impl FlatAdj {
     }
 }
 
+/// **#1215 wide-bump patch-economics probe state** (feature `wide-bump-probe`). Every committed FT
+/// update is bucketed by the ratio `window_nnz / nnz(U)` — the quantity the #1145 guard trades on —
+/// and the class-3/4/1b adjacency sweep is timed per band; alongside are the whole-solve
+/// rebuild/read/staleness aggregates that price the *invalidation* a decline forces. Dumped in
+/// `Drop`; the whole struct + its scans compile out of a default build.
+#[cfg(feature = "wide-bump-probe")]
+#[derive(Default)]
+struct WideBumpProbe {
+    /// Committed updates whose ratio lands in each band (patched or declined).
+    count: [u64; WBP_NBANDS],
+    /// Σ `window_nnz` per band (the class-3 sweep edge count — the width-dependent patch term).
+    win_nnz: [u64; WBP_NBANDS],
+    /// Σ bump width in rows (`t − s`, the descriptor-rotation term #1136's base frame removed).
+    bump_width: [u64; WBP_NBANDS],
+    /// Σ `nnz(U)` **arena** length (`idx.len()`, the guard's O(1) denominator — drifts up with
+    /// insert headroom between rebuilds; ÷count = the band's mean arena length).
+    nnz_u: [u64; WBP_NBANDS],
+    /// Σ **live** `nnz(U)` (`u_rows.total_nnz()`, the edges a rebuild actually processes — the
+    /// regime-robust denominator the bands are bucketed on; ÷count = the band's mean live nnz).
+    live_nnz: [u64; WBP_NBANDS],
+    /// Patched updates per band (`patch_nanos`/`patched` = per-update sweep cost).
+    patched: [u64; WBP_NBANDS],
+    /// Σ `window_nnz` over PATCHED updates only (`patch_nanos`/`patched_win_nnz` = per-edge cost).
+    patched_win_nnz: [u64; WBP_NBANDS],
+    /// Σ class-4 remove + class-3 decrement + class-1b clear nanos over patched updates in the band.
+    patch_nanos: [u64; WBP_NBANDS],
+    /// Σ class-2 + class-5 sorted-insert calls per band (the width-INDEPENDENT spike-inject term).
+    inserts: [u64; WBP_NBANDS],
+    /// Whole-solve class-5 bump-row insert nanos + call count (÷ = per-insert ns, bounds `inserts`).
+    class5_nanos: u64,
+    class5_inserts: u64,
+    /// On-demand `rebuild_u_col_adj` calls / nanos / Σ live nnz(U) processed (the invalidation cost).
+    rebuild_calls: u64,
+    rebuild_nanos: u64,
+    rebuild_nnz_u: u64,
+    /// Store reads (colscatter U back-solve + sparse-reachability U solve) and the fraction that hit
+    /// a cold store (triggered a rebuild) — the read cadence + staleness the amortization turns on.
+    store_reads: u64,
+    cold_reads: u64,
+    /// Committed FT updates total, and those that entered with the store already invalid (the
+    /// column-driven Commit B delete fell back to the row scan — the staleness window).
+    updates_total: u64,
+    cold_updates: u64,
+}
+
+/// #1215 ratio-band upper edges for `window_nnz / nnz(U)`. The #1145 guard patches ratio ≤ 1/3
+/// (bands 0–2) and declines the rest (bands 3–6), so the economics crossover sits at a band edge.
+#[cfg(feature = "wide-bump-probe")]
+const WBP_BAND_EDGES: [f64; 6] = [0.1, 0.2, 1.0 / 3.0, 0.5, 0.75, 1.0];
+#[cfg(feature = "wide-bump-probe")]
+const WBP_NBANDS: usize = 7;
+#[cfg(feature = "wide-bump-probe")]
+fn wbp_band(window_nnz: usize, nnz_u: usize) -> usize {
+    if nnz_u == 0 {
+        return 0;
+    }
+    let r = window_nnz as f64 / nnz_u as f64;
+    WBP_BAND_EDGES
+        .iter()
+        .position(|&e| r < e)
+        .unwrap_or(WBP_NBANDS - 1)
+}
+
 struct Frame {
     /// The step this frame is exploring.
     node: usize,
@@ -1603,6 +1747,14 @@ impl SparseLu {
             ft_update_column_u: false,
             ft_col_drop: Vec::new(),
             col_u_updates: std::cell::Cell::new(0),
+            #[cfg(feature = "wide-bump-probe")]
+            probe_guard_mult: std::env::var("EINHEIT_UCOLADJ_GUARD_MULT")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(3.0),
+            #[cfg(feature = "wide-bump-probe")]
+            wbp: std::cell::RefCell::new(WideBumpProbe::default()),
             ap_seq_rows: Vec::new(),
             ap_seq_pivots: Vec::new(),
             ap_row_pos: Vec::new(),

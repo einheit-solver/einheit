@@ -36,6 +36,7 @@ presolve-profile = ["einheit-lp/presolve-profile"]
 solve-fma-count = ["einheit-lp/solve-fma-count"]
 stats = ["einheit-lp/stats"]
 ustruct-probe = ["einheit-lp/ustruct-probe"]
+wide-bump-probe = ["einheit-lp/wide-bump-probe"]
 
 [lints]
 workspace = true

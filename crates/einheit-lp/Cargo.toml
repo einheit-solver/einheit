@@ -73,6 +73,16 @@ ustruct-probe = []
 # the default release build is byte-for-byte unaffected (the field, the `+=`, and the accessor all
 # compile out entirely, like `ftran-profile`).
 solve-fma-count = []
+# Measurement-only (#1215): the wide-bump patch-economics probe. Adds an env-tunable override of the
+# #1145 adjacency-patch width guard (`EINHEIT_UCOLADJ_GUARD_MULT`, default 3.0 = the shipped
+# `window_nnz × 3 ≤ nnz(U)`; `0` force-patches every width, a large value force-declines) plus a
+# per-FT-update bump-width histogram and whole-solve rebuild/read/staleness aggregates dumped in
+# `Drop`. The override keeps the store byte-identical to a rebuild at every multiple (the patch is a
+# pure economics choice, not a correctness one), so a probe run only changes WHERE the store is warm,
+# never the answer. Two `Instant` reads per patched update + one per on-demand rebuild; gated so the
+# default release build is byte-for-byte clean (the field, the guard override, and every scan compile
+# out entirely, like `ftran-profile`).
+wide-bump-probe = []
 
 [lints]
 workspace = true

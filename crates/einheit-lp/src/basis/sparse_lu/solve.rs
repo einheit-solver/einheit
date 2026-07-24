@@ -159,11 +159,25 @@ impl SparseLu {
             // ascending-row order per column, so this swap is byte-identical to the old source;
             // the on-demand rebuild below now runs only when the store went genuinely stale (a
             // cold start / a patch-declined window), not once per (update, solve) window.
+            // #1215 wide-bump-probe: this colscatter U back-solve is a store consumer — count it as a
+            // read, and if it finds the store cold, count the rebuild it forces (the invalidation a
+            // declined wide bump paid for).
+            #[cfg(feature = "wide-bump-probe")]
+            let wbp_cold = !self.u_col_adj_valid.get();
             if !self.u_col_adj_valid.get() {
                 drop(work);
                 #[cfg(feature = "ftran-profile")]
                 let r_t0 = std::time::Instant::now();
+                #[cfg(feature = "wide-bump-probe")]
+                let wbp_rt0 = std::time::Instant::now();
                 self.rebuild_u_col_adj();
+                #[cfg(feature = "wide-bump-probe")]
+                {
+                    let mut p = self.wbp.borrow_mut();
+                    p.rebuild_calls += 1;
+                    p.rebuild_nanos += wbp_rt0.elapsed().as_nanos() as u64;
+                    p.rebuild_nnz_u += self.u_rows.total_nnz() as u64;
+                }
                 #[cfg(feature = "ftran-profile")]
                 {
                     rebuild_dt = r_t0.elapsed().as_nanos() as u64;
@@ -173,6 +187,14 @@ impl SparseLu {
                         .set(self.uleg_rebuild_calls.get() + 1);
                 }
                 work = self.work.borrow_mut();
+            }
+            #[cfg(feature = "wide-bump-probe")]
+            {
+                let mut p = self.wbp.borrow_mut();
+                p.store_reads += 1;
+                if wbp_cold {
+                    p.cold_reads += 1;
+                }
             }
             self.colscatter_ftran_hits
                 .set(self.colscatter_ftran_hits.get() + 1);
@@ -682,12 +704,33 @@ impl SparseLu {
         // view: s → {k : s ∈ u_rows[k]}, a superset of the true edges under an active chain —
         // every FT commit invalidates it, and the first sparse FTRAN after the update pays this
         // full O(nnz U) rebuild on demand) from the L-support gives U's fill; process descending. ---
+        // #1215 wide-bump-probe: the sparse-reachability U solve is the other store consumer — count
+        // the read and any cold-store rebuild it forces (same accounting as the colscatter path).
+        #[cfg(feature = "wide-bump-probe")]
+        let wbp_cold_sp = !self.u_col_adj_valid.get();
         if !self.u_col_adj_valid.get() {
+            #[cfg(feature = "wide-bump-probe")]
+            let wbp_rt0 = std::time::Instant::now();
             self.rebuild_u_col_adj();
+            #[cfg(feature = "wide-bump-probe")]
+            {
+                let mut p = self.wbp.borrow_mut();
+                p.rebuild_calls += 1;
+                p.rebuild_nanos += wbp_rt0.elapsed().as_nanos() as u64;
+                p.rebuild_nnz_u += self.u_rows.total_nnz() as u64;
+            }
             #[cfg(feature = "ftran-profile")]
             {
                 self.sp_adj_rebuilds.set(self.sp_adj_rebuilds.get() + 1);
                 sp_t = Self::sp_bump(&self.sp_adj_rebuild_nanos, sp_t);
+            }
+        }
+        #[cfg(feature = "wide-bump-probe")]
+        {
+            let mut p = self.wbp.borrow_mut();
+            p.store_reads += 1;
+            if wbp_cold_sp {
+                p.cold_reads += 1;
             }
         }
         // #1145: mark the adjacency HOT — a consumption since the last update licenses the next
