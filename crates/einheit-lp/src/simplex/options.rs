@@ -589,6 +589,22 @@ pub struct Options {
     /// vertex, never the answer (REQ-CORRECT-05). The CLI exposes `--start-crash`. Ignored by the
     /// dual driver.
     pub start_crash: bool,
+    /// **#1203 increment 2 — the node-shape method selector.** When `true`, the default [`solve`]
+    /// entry scans the (post-presolve) model for **network-likeness** and routes a network-like model
+    /// to the **primal + [`start_crash`](Self::start_crash)** configuration, leaving everything else on
+    /// the **dual carry**. A pure *routing* choice (ADR 0007 / the soul's *"Many approaches, raced"* —
+    /// a statically-selected variant): the answer is the same whichever side runs it; only the pivot
+    /// path differs. The detector is `node_shape_route` — 2-entry-column share ≥ threshold **and** max
+    /// constraint-row degree ≤ threshold, O(nnz), the field's network-detection signal — validated to
+    /// route the network-like node roots to the crash (where it wins) and everything else (the
+    /// Sprint/Cruise cross-section, the non-network node LPs, the crash-hostile shapes) to the carry,
+    /// with **zero false positives** on the validated corpus. **Default `false`** (opt-in, carry
+    /// sacrosanct): off, the selector never runs and the shipped path is byte-identical. The routing
+    /// decision is surfaced on [`Solution::node_shape_route`](crate::solution::Solution::node_shape_route)
+    /// (the non-vacuity / carry-tax observable) and the CLI `--node-shape-select`. Honored only by the
+    /// default [`solve`] entry (and the CLI); the `solve_with*` strategy entries run the composition
+    /// they are handed.
+    pub node_shape_select: bool,
 }
 
 impl Default for Options {
@@ -665,6 +681,9 @@ impl Default for Options {
             // node-shape method race, charter #1203). The dual carry never reads it; the no-crash
             // primal is byte-identical. `--start-crash` arms it under `--driver primal`.
             start_crash: false,
+            // #1203 increment 2: the node-shape selector is a default-off routing policy (carry
+            // sacrosanct). Off, `solve` never scans and dispatches exactly as before.
+            node_shape_select: false,
         }
     }
 }
@@ -769,6 +788,7 @@ mod tests {
             presolve,
             scale,
             start_crash,
+            node_shape_select,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -826,6 +846,8 @@ mod tests {
         assert!(scale); // #682: residual-gated scaling armed in the carry (default-on, verified)
         // #1203: the primal start-construction crash is a default-off race component (carry sacrosanct).
         assert!(!start_crash);
+        // #1203 increment 2: the node-shape selector is a default-off routing policy (carry sacrosanct).
+        assert!(!node_shape_select);
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);

@@ -37,7 +37,7 @@ use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
 use crate::scaling::Scaler;
-use crate::solution::{PhaseBreakdown, PhaseStats, Solution, Status};
+use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
@@ -249,6 +249,28 @@ const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
 /// roots this targets carry ±1 incidence entries, orders of magnitude above it.
 const CRASH_PIVOT_TOL: f64 = 1e-7;
 
+/// **#1203 increment-2 node-shape selector — minimum 2-entry-column share.** The
+/// [`node_shape_route`] detector routes a model to primal+crash only when at least this fraction of
+/// its structural columns have exactly two nonzeros (the network-edge share — the field's
+/// network-detection signal; a spanning-forest crash needs a majority of forest-edge columns). The
+/// #1203 predictor validation clusters the crash winners at 0.72–1.00 and the crash losers /
+/// carry-favorable shapes at ≤ 0.66 (`tr12-30`), so `0.70` sits in that gap. Necessary but **not
+/// sufficient** — a random matrix (`rmatr100-p10`, 0.97 share) is network-like by this signal yet a
+/// 28× crash *loss*, which is why the second clause ([`NODE_SHAPE_MAX_ROW_DEGREE`]) is required.
+const NODE_SHAPE_MIN_2ENTRY_SHARE: f64 = 0.70;
+
+/// **#1203 increment-2 node-shape selector — maximum constraint-row degree.** The detector routes to
+/// primal+crash only when **every** constraint row has at most this many structural nonzeros — i.e.
+/// the matrix is uniformly sparse, a genuine network where the spanning-forest crash lands a
+/// near-optimal vertex. The **true max** (not a percentile) is load-bearing: `rmatr100-p10` has
+/// 2-entry share 0.97 and 99th-percentile row degree 3, yet a single degree-100 coupling row makes
+/// its crash a 28× loss — one dense row is enough to break the forest. Every #1203 crash winner has
+/// max row degree ≤ 6; the losers and crash-hostile shapes (including the two wedge instances
+/// `seymour`/`uct-subprob`) all exceed it or fail the share clause, so `10` clears the winners with
+/// margin and rejects every validated loser/wedge with **zero false positives** across the node
+/// corpus + the Sprint/Cruise cross-section.
+const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
+
 /// Solve configuration: the pluggable-strategy selectors and the [`Options`] tunables struct.
 /// Carved into [`options`] (issue #563) — pure config, no solve logic — and re-exported flat so
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
@@ -323,9 +345,95 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
         PresolveMode::On => true,
         PresolveMode::Auto => lp.num_rows() >= PRESOLVE_AUTO_ROWS_THRESHOLD,
     };
-    solve_with_presolve(lp, enabled, |model| {
-        solve_with(model, opts, SparseLu::new(model.num_rows()))
-    })
+    // #1203 increment 2: the node-shape method selector (default-off). When armed, decide the route
+    // on the **ORIGINAL** model — its network character is what predicts the crash win, and presolve
+    // reshapes the matrix (e.g. #1193 collapses ic97's 2-entry columns), so a post-presolve scan
+    // mispredicts. The crash still runs on the reduced model; only the *decision* reads the raw
+    // structure. A network-like model routes to primal + start-crash, everything else to the dual
+    // carry — a pure routing choice (same optimum either way), stamped on the Solution. Off, this is
+    // byte-identical to the pre-inc2 dispatch (`route` is `None`, `use_opts` is `opts`).
+    let route = opts.node_shape_select.then(|| node_shape_route(lp));
+    let routed; // owns the primal+crash opts on the crash route; lives as long as `use_opts`
+    let use_opts = match route {
+        Some(NodeShapeRoute::Crash) => {
+            routed = Options {
+                driver: Driver::Primal,
+                start_crash: true,
+                ..opts.clone()
+            };
+            &routed
+        }
+        _ => opts,
+    };
+    let mut sol = solve_with_presolve(lp, enabled, |model| {
+        solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+    });
+    if let Some(r) = route {
+        sol.node_shape_route = r;
+    }
+    sol
+}
+
+/// **#1203 increment-2 node-shape detector.** Classify `lp` as **network-like** (route to the primal +
+/// start-construction crash) or not (route to the dual carry) from a cheap structural scan — the
+/// static shape selector of the node-shape method race ([[2026-07-24-racing-charter-node-shape-1203]]).
+/// One O(nnz) pass over the CSC matrix: the **2-entry-column share** (network-edge fraction) and the
+/// **max constraint-row degree**. Network-like ⟺ share ≥ `NODE_SHAPE_MIN_2ENTRY_SHARE` (0.70) **and**
+/// every row degree ≤ `NODE_SHAPE_MAX_ROW_DEGREE` (10).
+///
+/// Both clauses are load-bearing (the #1203 predictor validation): high 2-entry share is the
+/// network-edge signal (necessary — a spanning-forest crash needs forest-edge columns), but it is **not
+/// sufficient** — a random matrix (`rmatr100-p10`, share 0.97) is network-like by share alone yet a 28×
+/// crash *loss*, distinguished only by its one dense coupling row (max degree 100 vs every winner ≤ 6).
+/// Validated to route the network-like node roots to the crash and **everything else** — the
+/// Sprint/Cruise cross-section, the non-network node LPs, the crash-hostile shapes (including the wedge
+/// instances) — to the carry, with zero false positives. Returns [`NodeShapeRoute::Carry`] or
+/// [`NodeShapeRoute::Crash`] (never `Off`); a caller stamps `Off` when the selector is disarmed.
+#[must_use]
+pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute {
+    let (share, max_deg) = node_shape_metrics(lp);
+    if share >= NODE_SHAPE_MIN_2ENTRY_SHARE && max_deg <= NODE_SHAPE_MAX_ROW_DEGREE {
+        NodeShapeRoute::Crash
+    } else {
+        NodeShapeRoute::Carry
+    }
+}
+
+/// **#1203 increment-2 node-shape metrics** — the two structural signals [`node_shape_route`]
+/// thresholds: the **2-entry-column share** (network-edge fraction over non-empty structural columns)
+/// and the **max constraint-row degree**. One O(nnz) pass over the CSC matrix. Exposed so a benchmark
+/// / diagnostic (the CLI `--stats`) can read what the detector saw on the *post-presolve* model — the
+/// model the crash actually operates on, whose structure differs from the raw MPS. `(0.0, 0)` for an
+/// empty model.
+#[must_use]
+pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
+    let n = lp.num_cols();
+    let m = lp.num_rows();
+    if n == 0 || m == 0 {
+        return (0.0, 0);
+    }
+    let mut two_entry = 0usize;
+    let mut nonempty = 0usize;
+    let mut row_deg = vec![0u32; m];
+    for j in 0..n {
+        let nnz = lp.col_ptr[j + 1] - lp.col_ptr[j];
+        if nnz > 0 {
+            nonempty += 1;
+        }
+        if nnz == 2 {
+            two_entry += 1;
+        }
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            row_deg[lp.row_idx[k]] += 1;
+        }
+    }
+    if nonempty == 0 {
+        return (0.0, 0);
+    }
+    #[allow(clippy::cast_precision_loss)] // counts are far below f64's exact-integer range
+    let share = two_entry as f64 / nonempty as f64;
+    let max_deg = row_deg.iter().copied().max().unwrap_or(0);
+    (share, max_deg)
 }
 
 /// The named structural **approaches** registry (ADR 0007,
@@ -438,6 +546,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             composition: "",
             // Presolve-proven infeasible — no crash construction ran (#1203).
             crash_seated: 0,
+            // Presolve-proven infeasible — the selector never ran (#1203 inc2).
+            node_shape_route: NodeShapeRoute::Off,
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);

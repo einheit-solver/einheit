@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -38,6 +38,11 @@
 //!   cascade) before the first factorization. Default-off race component (the node-shape method
 //!   race); meaningful only under `--driver primal`, ignored by the dual carry. `--no-start-crash`
 //!   is the OFF arm.
+//! - `--node-shape-select`: **#1203 increment 2** — the node-shape method selector. Scans the
+//!   post-presolve model for network-likeness (2-entry-column share + max row degree) and routes a
+//!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
+//!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
+//!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
 //!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
@@ -133,7 +138,7 @@ use std::time::Instant;
 use einheit_lp::model::Lp;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
-use einheit_lp::solution::{PhaseBreakdown, Solution, Status};
+use einheit_lp::solution::{NodeShapeRoute, PhaseBreakdown, Solution, Status};
 use einheit_lp::{
     Dantzig, Devex, GeometricMean, Scaler, SparseLu, VERSION, fnv1a_f64s, fnv1a_usizes, simplex,
 };
@@ -272,6 +277,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut start_crash = defaults.start_crash; // #1203 primal start-construction crash (default-off, --start-crash)
+    let mut node_shape_select = defaults.node_shape_select; // #1203 inc2 node-shape selector (default-off)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
@@ -467,6 +473,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // ignores it. `--no-start-crash` keeps a clean OFF arm for the verdict ABBA.
             "--start-crash" => start_crash = true,
             "--no-start-crash" => start_crash = false,
+            // #1203 increment 2: the node-shape method selector — route network-like models to
+            // primal+crash, everything else to the dual carry (a pure routing choice). Default-off;
+            // when on it OVERRIDES --driver/--start-crash per instance (it is the routing policy).
+            // `--no-node-shape-select` keeps a clean OFF arm for the verdict ABBA.
+            "--node-shape-select" => node_shape_select = true,
+            "--no-node-shape-select" => node_shape_select = false,
             // #663 column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
@@ -936,7 +948,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1008,6 +1020,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         drift_check_alpha,
         scale,
         start_crash,
+        node_shape_select,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1017,6 +1030,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
     // sparse-LU basis (ADR 0002); only the entering rule varies. `opts.driver` (primal/dual)
     // composes with either pricer through the shared `solve_with*` path.
+    // #1203 inc2: decide the node-shape route on the **RAW** (pre-presolve) model — its network
+    // character predicts the crash win even after presolve reshapes the matrix (a post-presolve scan
+    // mispredicts: #1193 collapses ic97's 2-entry columns, yet its crash still wins). Build the
+    // effective opts once (primal + start-crash on the crash route); the crash still RUNS on the
+    // reduced model. `node_route` is `None` when the selector is disarmed, so `eff_opts` == `opts`
+    // and the path is byte-identical. `shape_metrics` are the raw-model signals for `--stats`.
+    let node_route = node_shape_select.then(|| simplex::node_shape_route(&lp));
+    // The raw-model signals are a `--stats`-only diagnostic (gated so a normal solve pays no scan).
+    let shape_metrics = stats.then(|| simplex::node_shape_metrics(&lp));
+    let eff_opts = match node_route {
+        Some(NodeShapeRoute::Crash) => simplex::Options {
+            driver: simplex::Driver::Primal,
+            start_crash: true,
+            ..opts.clone()
+        },
+        _ => opts.clone(),
+    };
+
     // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
     // own basis from the model it is handed (#27 presolve choke-point contract).
     let inner_solve = |model: &Lp| -> Solution {
@@ -1054,9 +1085,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         if let Some(lanes) = dse_batch_tile {
             basis.set_dse_batch_tile(lanes);
         }
+        // `eff_opts` already carries the #1203 inc2 routing decision (computed on the RAW model
+        // above — its network character predicts the crash win even after presolve reshapes it).
         match pricer {
-            "dantzig" => simplex::solve_with_pricing(model, &opts, basis, Dantzig),
-            _ => simplex::solve_with_pricing(model, &opts, basis, Devex::new()),
+            "dantzig" => simplex::solve_with_pricing(model, &eff_opts, basis, Dantzig),
+            _ => simplex::solve_with_pricing(model, &eff_opts, basis, Devex::new()),
         }
     };
     // #103/#672: when `--scale` is on, scale the (presolved) model with the geometric-mean scaler
@@ -1096,7 +1129,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         parallel_rows: presolve_parallel_rows,
     }
     .build();
-    let (sol, presolve_stats) = if presolve_enabled {
+    let (mut sol, presolve_stats) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
@@ -1162,6 +1195,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 composition: "",
                 // Presolve-proven infeasible — no crash construction ran (#1203).
                 crash_seated: 0,
+                // Presolve-proven infeasible — the selector never ran (#1203 inc2).
+                node_shape_route: NodeShapeRoute::Off,
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -1180,6 +1215,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let sol = simplex::solve_with_presolve(&lp, false, solve_fn);
         (sol, None)
     };
+    // #1203 inc2: stamp the routing DECISION (made on the raw model above) onto the result — the CLI
+    // solve path does not thread it through `solve_with_pricing`, so record it here. `None` (selector
+    // disarmed) leaves the default `Off`.
+    if let Some(r) = node_route {
+        sol.node_shape_route = r;
+    }
     let wall_secs = t0.elapsed().as_secs_f64();
 
     let status = match sol.status {
@@ -1243,6 +1284,25 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // node-ladder ABBA read to prove the crash engaged (a silent no-op crash would make a
         // same-optimum pass vacuous). Costs nothing in a normal solve (one usize on the Solution).
         println!("stats.crash_seated={}", sol.crash_seated);
+        // #1203 increment 2: how the node-shape selector routed this solve (Off unless
+        // --node-shape-select; else Carry|Crash). The non-vacuity / carry-tax observable — a
+        // benchmark or gate reads it to prove the selector routed to crash on a network shape and
+        // to carry everywhere else. Non-numeric like stats.composition (the harness's numeric regex
+        // skips it), so it never enters an aggregate.
+        println!(
+            "stats.node_shape_route={}",
+            match sol.node_shape_route {
+                NodeShapeRoute::Off => "off",
+                NodeShapeRoute::Carry => "carry",
+                NodeShapeRoute::Crash => "crash",
+            }
+        );
+        // #1203 inc2: the two structural signals the detector thresholds, measured on the RAW
+        // (pre-presolve) model — what the selector actually reads — for calibrating / auditing it.
+        if let Some((net_share, net_maxdeg)) = shape_metrics {
+            println!("stats.net_2entry_share={net_share:.4}");
+            println!("stats.net_max_row_degree={net_maxdeg}");
+        }
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);

@@ -48,6 +48,25 @@ pub enum BasisStatus {
     NonbasicFree,
 }
 
+/// **#1203 increment 2 — how the node-shape selector routed this solve.** Surfaced on
+/// [`Solution::node_shape_route`]; the non-vacuity / carry-tax observable of
+/// [`node_shape_select`](crate::simplex::Options::node_shape_select). `Off` when the selector was
+/// not armed (the shipped default); `Carry` / `Crash` name which whole configuration the detector
+/// chose when it was. The correctness gate reads it two ways: `Crash` must fire on network-like
+/// fixtures (non-vacuity), and it MUST be `Carry` on every non-network shape (the carry-tax guard —
+/// a `Crash` route on a Sprint/Cruise instance would be a false-positive tax).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NodeShapeRoute {
+    /// The selector was not armed (`node_shape_select == false`) — the shipped default; the solve ran
+    /// whatever composition `Options` named, exactly as before.
+    #[default]
+    Off,
+    /// The selector ran and routed to the **dual carry** (the model is not network-like).
+    Carry,
+    /// The selector ran and routed to **primal + start-construction crash** (a network-like model).
+    Crash,
+}
+
 /// Telemetry of one solve **phase** (#274): iterations, wall seconds, and from-scratch
 /// refactorizes attributed to that phase. Diagnostics only — the solve is identical whatever
 /// these read; the cost is two counter reads and one `Instant` per phase *boundary* (never
@@ -352,4 +371,11 @@ pub struct Solution {
     /// guard-only observable: `> 0` proves the crash fired and seated a nonzero number of structural
     /// columns with the lever on, `0` without. Set once at solve start, never per-pivot.
     pub crash_seated: usize,
+    /// **#1203 increment 2 — how the node-shape selector routed this solve** (`Off` unless
+    /// [`node_shape_select`](crate::simplex::Options::node_shape_select) was armed). The
+    /// non-vacuity / carry-tax observable — see [`NodeShapeRoute`]. Set once by the [`solve`] entry
+    /// (or the CLI), never per-pivot; `Off` on every other entry point.
+    ///
+    /// [`solve`]: crate::simplex::solve
+    pub node_shape_route: NodeShapeRoute,
 }

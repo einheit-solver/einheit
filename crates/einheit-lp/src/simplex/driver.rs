@@ -270,6 +270,7 @@ impl<
             basic_vars: Vec::new(),
             var_status,
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+            node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             composition: Self::composition(),
         }
     }
@@ -334,6 +335,7 @@ impl<
             // presolve-proven conclusion.
             var_status: Vec::new(),
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+            node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             composition: Self::composition(),
         }
     }
@@ -1042,6 +1044,7 @@ impl<
                     basic_vars,
                     var_status,
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+                    node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     composition: Self::composition(),
                 }
             }
@@ -1104,6 +1107,7 @@ impl<
                     basic_vars,
                     var_status,
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
+                    node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     composition: Self::composition(),
                 }
             }
