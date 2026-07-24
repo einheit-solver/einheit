@@ -406,4 +406,188 @@ impl<
             f64::INFINITY
         }
     }
+
+    // --- #1203 start-construction (crash) --------------------------------------------------
+
+    /// **#1203 primal start-construction — the structural crash.** Rebuild the all-logical starting
+    /// basis (`s` basic, every structural nonbasic at a bound) into a **nonsingular structural crash
+    /// basis** by seating structural columns into a triangular / spanning-forest structure, and
+    /// return how many were seated (the [`crash_seated`](crate::simplex) non-vacuity count). Called
+    /// from [`run`](Self::run) under `--driver primal --start-crash` **before** the first
+    /// factorization; the caller then factorizes the result and recomputes the basic values.
+    ///
+    /// **The mechanism ([[2026-07-24-racing-charter-node-shape-1203]]).** Our own primal from the
+    /// all-logical (all-slack) start pays a huge phase-1 arc on network-like node roots (`ic97` 970
+    /// iters, 899 in phase 1): the all-lower point is deeply primal-infeasible (`ic97` 522/1046 rows
+    /// violated) because *no* structural absorbs the row activity. Seating structural columns into a
+    /// **spanning** basis lets the basic structurals take up that activity, so the recomputed `x_B`
+    /// starts far closer to feasible — the mechanism GLOP's triangular crash exploits to solve the
+    /// same root in **0** iterations, and it is robust to cost (GLOP reaches 0 under `initial_basis
+    /// NONE` *and* `TRIANGULAR`), so this first slice is **cost-agnostic** (the spanning structure is
+    /// the load-bearing half; a reduced-cost-sign column priority is a later refinement).
+    ///
+    /// **The construction (a nonsingular triangular crash — the classic Hellerman–Rarick / LTSF
+    /// singleton cascade, bootstrapped by a network spanning forest).** The greedy "seat every column
+    /// in some free row" transversal is *not* rank-safe: on `ic97` it seats a linearly-dependent
+    /// basis whose #322 exact rank-completion repair costs ~4 s (a 1046-row exact elimination). This
+    /// construction is **nonsingular by construction** instead, so the factorize is a normal cheap LU
+    /// and the repair never fires. Each column tracks its **free-row count** (support rows, within
+    /// [`CRASH_PIVOT_TOL`], still covered by their slack). Two seat rules, driven by a work-queue that
+    /// re-examines a column each time one of its rows is covered:
+    /// - **singleton** (free-count 1): the column pivots on its unique free row, all its other
+    ///   entries in already-covered rows — an **upper-triangular** column (no entry in a later-covered
+    ///   row), so it can never break rank.
+    /// - **forest edge** (free-count 2): the column joins two free rows in **different** union-find
+    ///   components (a cycle — same component — is skipped), pivoting the larger-magnitude of the two;
+    ///   a forest of such edges is linearly independent (graphic matroid), and covering one endpoint
+    ///   cascades neighbours down toward the singleton rule.
+    ///
+    /// A column whose free-count never falls to 1 or 2 stays nonbasic at its bound (exactly the
+    /// all-logical seat), so the crash only ever *improves* on all-slack. Same-optimum by construction
+    /// — the crash changes only the starting vertex (REQ-CORRECT-05); the caller's factorization +
+    /// #322 repair remain the correctness backstop for any residual dependency, and the
+    /// [`crash_seated`](crate::simplex) gate reads `singular_repairs == 0` to confirm the construction
+    /// stayed rank-safe.
+    pub(super) fn construct_crash_start(&mut self) -> usize {
+        use std::collections::VecDeque;
+        let n = self.core.n;
+        let m = self.core.m;
+        // `covered[r]`: row r now carries a structural pivot (its slack has left the basis).
+        let mut covered = vec![false; m];
+        // `free_count[j]`: how many of column j's tol-passing support rows are still free. Plus a
+        // row → incident-structural-columns adjacency, so covering a row cheaply decrements its
+        // neighbours (the cascade). Both built in one O(nnz) pass.
+        let mut free_count = vec![0u32; n];
+        // Total tol-passing arity (the initial free-count) — the forest-edge rule is restricted to
+        // **pure 2-entry** columns (arity 2), the only ones a graphic-matroid forest keeps
+        // independent; a higher-arity column with an entry in an already-covered row is NOT a graph
+        // edge (its covered-row component can coincide with another column's and inject a dependency,
+        // the #1203 `singular_repairs` bug), so it only ever seats through the upper-triangular
+        // singleton rule once the cascade drops its free-count to 1.
+        let mut arity = vec![0u32; n];
+        let mut row_cols: Vec<Vec<usize>> = vec![Vec::new(); m];
+        for j in 0..n {
+            for &(row, val) in &self.core.cols[j] {
+                if val.abs() > CRASH_PIVOT_TOL {
+                    free_count[j] += 1;
+                    row_cols[row].push(j);
+                }
+            }
+            arity[j] = free_count[j];
+        }
+        let mut seated_col = vec![false; n];
+        // Union-find over rows for the forest cycle test (path-halving find + size-agnostic union).
+        let mut uf: Vec<usize> = (0..m).collect();
+        // Seed the queue with every column already eligible (free-count 1 or 2), ascending index for
+        // determinism (ADR 0003). Covering a row re-enqueues its neighbours as they become eligible.
+        let mut queue: VecDeque<usize> = (0..n)
+            .filter(|&j| free_count[j] == 1 || free_count[j] == 2)
+            .collect();
+        let mut seated = 0usize;
+        while let Some(j) = queue.pop_front() {
+            if seated_col[j] {
+                continue; // already seated via an earlier (fresher) queue entry
+            }
+            // Decide the pivot row from the *current* free-count (rows may have been covered since
+            // this entry was enqueued, so re-read it rather than trust the enqueue-time class).
+            let pivot = match free_count[j] {
+                1 => {
+                    // Singleton: the unique free row. Upper-triangular — always rank-safe.
+                    let mut p = None;
+                    for &(row, val) in &self.core.cols[j] {
+                        if !covered[row] && val.abs() > CRASH_PIVOT_TOL {
+                            p = Some(row);
+                            break;
+                        }
+                    }
+                    p
+                }
+                2 if arity[j] == 2 => {
+                    // Forest edge (pure 2-entry column): its two free rows. Seat iff they are in
+                    // different components (else the edge closes a cycle → linearly dependent →
+                    // skip). Pivot the larger. Higher-arity columns at free-count 2 fall through to
+                    // the `_` arm and wait for the cascade to make them singletons (rank safety).
+                    let mut rr = [(usize::MAX, 0.0f64); 2];
+                    let mut k = 0;
+                    for &(row, val) in &self.core.cols[j] {
+                        if !covered[row] && val.abs() > CRASH_PIVOT_TOL {
+                            rr[k] = (row, val.abs());
+                            k += 1;
+                            if k == 2 {
+                                break;
+                            }
+                        }
+                    }
+                    let (r1, r2) = (rr[0].0, rr[1].0);
+                    if uf_find(&mut uf, r1) == uf_find(&mut uf, r2) {
+                        None // cycle — leave it; it may become a singleton once a row is covered
+                    } else {
+                        uf_union(&mut uf, r1, r2);
+                        Some(if rr[0].1 >= rr[1].1 { r1 } else { r2 })
+                    }
+                }
+                _ => None, // free-count 0 (over-covered) or ≥3 (not eligible yet)
+            };
+            let Some(row) = pivot else {
+                continue;
+            };
+            self.crash_seat(j, row);
+            seated_col[j] = true;
+            seated += 1;
+            covered[row] = true;
+            // Cascade: covering `row` drops the free-count of each unseated column incident to it;
+            // any that reaches the eligible band (1 or 2) is (re-)enqueued.
+            for &j2 in &row_cols[row] {
+                if seated_col[j2] || free_count[j2] == 0 {
+                    continue;
+                }
+                free_count[j2] -= 1;
+                if free_count[j2] == 1 || free_count[j2] == 2 {
+                    queue.push_back(j2);
+                }
+            }
+        }
+        seated
+    }
+
+    /// Seat structural column `j` basic in `row`, displacing that row's logical (`n + row`) to a
+    /// finite bound (or 0 if free). The crash only ever pivots an **uncovered** row, whose basic
+    /// variable is still its own logical by the all-logical-start invariant. A #1203 helper for
+    /// [`construct_crash_start`](Self::construct_crash_start).
+    fn crash_seat(&mut self, j: usize, row: usize) {
+        let logical = self.core.n + row;
+        debug_assert_eq!(
+            self.core.basis[row], logical,
+            "#1203: a free row's basic variable must still be its logical slack"
+        );
+        let at = if self.core.lo[logical].is_finite() {
+            NonbasicAt::Lower
+        } else if self.core.hi[logical].is_finite() {
+            NonbasicAt::Upper
+        } else {
+            NonbasicAt::Zero
+        };
+        self.core.status[logical] = VarStatus::Nonbasic(at);
+        self.core.x[logical] = self.core.nonbasic_value(logical, at);
+        self.core.status[j] = VarStatus::Basic;
+        self.core.basis[row] = j;
+    }
+}
+
+/// Union-find `find` with path halving — the #1203 crash's forest cycle test (rows as nodes).
+fn uf_find(uf: &mut [usize], mut x: usize) -> usize {
+    while uf[x] != x {
+        uf[x] = uf[uf[x]];
+        x = uf[x];
+    }
+    x
+}
+
+/// Union-find `union` (attach the root of `a`'s tree under `b`'s root) for the #1203 crash forest.
+fn uf_union(uf: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(uf, a);
+    let rb = uf_find(uf, b);
+    if ra != rb {
+        uf[ra] = rb;
+    }
 }

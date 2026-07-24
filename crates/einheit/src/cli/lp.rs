@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -33,6 +33,11 @@
 //! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); carry `devex`.
 //! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); **carry `dual`** (#131,
 //!   promoted in #16). `primal` selects the cross-check driver.
+//! - `--start-crash`: **#1203 primal start-construction** — replace the all-logical start with a
+//!   nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
+//!   cascade) before the first factorization. Default-off race component (the node-shape method
+//!   race); meaningful only under `--driver primal`, ignored by the dual carry. `--no-start-crash`
+//!   is the OFF arm.
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
 //!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
@@ -266,6 +271,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dual_perturb = defaults.dual.perturb;
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
+    let mut start_crash = defaults.start_crash; // #1203 primal start-construction crash (default-off, --start-crash)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
@@ -456,6 +462,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // an in-binary OFF arm for the verdict ABBA (the default-flip off-switch discipline).
             "--scale" => scale = true,
             "--no-scale" => scale = false,
+            // #1203 primal start-construction (crash): a default-off race component (the node-shape
+            // method race, charter #1203). Meaningful only under `--driver primal`; the dual carry
+            // ignores it. `--no-start-crash` keeps a clean OFF arm for the verdict ABBA.
+            "--start-crash" => start_crash = true,
+            "--no-start-crash" => start_crash = false,
             // #663 column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
@@ -925,7 +936,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -996,6 +1007,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         ftran_col_routing,
         drift_check_alpha,
         scale,
+        start_crash,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1148,6 +1160,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 var_status: Vec::new(),
                 // Presolve proved infeasibility structurally — no simplex composition ran (#1034).
                 composition: "",
+                // Presolve-proven infeasible — no crash construction ran (#1203).
+                crash_seated: 0,
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -1223,6 +1237,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // it never enters an aggregate. Printed first so it heads the block it describes.
         println!("stats.composition={}", sol.composition);
         println!("stats.iters={}", sol.iters);
+        // #1203 primal start-construction (crash) non-vacuity signal: how many structural columns
+        // the crash seated into the starting basis. `0` unless `--driver primal --start-crash` ran
+        // and the construction fired — the guard-only observable the correctness gate + the
+        // node-ladder ABBA read to prove the crash engaged (a silent no-op crash would make a
+        // same-optimum pass vacuous). Costs nothing in a normal solve (one usize on the Solution).
+        println!("stats.crash_seated={}", sol.crash_seated);
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
@@ -1233,6 +1253,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #731: the uncategorized-trigger bucket that completes the choke-point trigger partition
         // (refactorizes == 1 + residual + eta_budget + other; singular_repairs is an overlay).
         println!("stats.other_refactorizes={}", sol.other_refactorizes);
+        // #322 rank-completion repairs — an overlay on the trigger partition. Load-bearing for the
+        // #1203 crash: a rank-deficient crash basis is repaired here (each is an exact dependent-set
+        // analysis), so a nonzero count on a `--start-crash` run flags a non-triangular construction.
+        println!("stats.singular_repairs={}", sol.singular_repairs);
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
         println!(
             "stats.col_ftran_sparse_routes={}",

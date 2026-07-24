@@ -31,19 +31,39 @@ impl<
             return self.solve_no_rows();
         }
 
-        // Factorize the all-logical starting basis (`B = −I`) before the first solve. The
-        // all-logical `B = −I` is never singular, so `singular_basis` can only be set here by a
-        // code bug (e.g. a column that lacks its own slack entry). Treat that as a hard failure.
-        self.refactorize_basis();
-        assert!(
-            !self.core.singular_basis,
-            "startup refactorize on the all-logical basis (B = −I) returned singular — \
-             this is a code bug: the logical basis is always nonsingular"
-        );
+        // #1203 primal start-construction (crash), default-off + primal-only. When armed, seat
+        // structural columns into the starting basis before the first factorization (init the
+        // nonbasic bound seats first — the crash reads them), then fall through to the shared
+        // factorize + recompute below. The dual carry and the no-crash primal never enter this
+        // branch, so their startup sequence stays byte-identical to the pre-#1203 path.
+        let crashed = self.core.opts.driver == Driver::Primal && self.core.opts.start_crash;
+        if crashed {
+            self.core.init_nonbasic_at_bounds();
+            self.core.crash_seated = self.construct_crash_start();
+        }
 
-        // Park every nonbasic structural/logical variable at a finite bound (or 0 if free), then
-        // set the basic logicals to satisfy `A x − I s = 0`.
-        self.core.init_nonbasic_at_bounds();
+        // Factorize the starting basis (`B = −I` for the all-logical / no-crash start, else the
+        // crash basis) before the first solve. The all-logical `B = −I` is never singular, so
+        // `singular_basis` can only be set there by a code bug (e.g. a column that lacks its own
+        // slack entry) — a hard failure. A crash basis, unlike `B = −I`, *can* be singular; the
+        // #322 rank-completion repair inside `refactorize_basis` is the safety net, and an
+        // unrepairable crash basis bails safely (never a wrong answer — the charter's parking signal).
+        self.refactorize_basis();
+        if crashed {
+            if self.core.singular_basis {
+                return self.finish(Status::IterationLimit);
+            }
+        } else {
+            assert!(
+                !self.core.singular_basis,
+                "startup refactorize on the all-logical basis (B = −I) returned singular — \
+                 this is a code bug: the logical basis is always nonsingular"
+            );
+            // Park every nonbasic structural/logical variable at a finite bound (or 0 if free), then
+            // set the basic logicals to satisfy `A x − I s = 0`. (The crash path already seated the
+            // nonbasic bounds above.)
+            self.core.init_nonbasic_at_bounds();
+        }
         self.core.recompute_basic_values();
 
         // Dual driver (#131): keep the basis dual-feasible and drive out primal infeasibility. The
@@ -249,6 +269,7 @@ impl<
             dse_weights: None,
             basic_vars: Vec::new(),
             var_status,
+            crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             composition: Self::composition(),
         }
     }
@@ -312,6 +333,7 @@ impl<
             // per-variable statement exists (statuses were never assigned). Empty, like a
             // presolve-proven conclusion.
             var_status: Vec::new(),
+            crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             composition: Self::composition(),
         }
     }
@@ -1019,6 +1041,7 @@ impl<
                     dse_weights,
                     basic_vars,
                     var_status,
+                    crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     composition: Self::composition(),
                 }
             }
@@ -1080,6 +1103,7 @@ impl<
                     dse_weights,
                     basic_vars,
                     var_status,
+                    crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     composition: Self::composition(),
                 }
             }

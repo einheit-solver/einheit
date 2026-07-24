@@ -239,6 +239,14 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
     /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
     pub(super) singular_basis: bool,
+    /// **#1203 crash non-vacuity counter.** How many structural columns the primal
+    /// start-construction crash ([`construct_crash_start`](crate::simplex)) seated into the starting
+    /// basis (displacing their pivot-row logical). `0` on every solve where the crash did not run
+    /// (the dual carry, the no-crash primal) — a guard-only observable the correctness gate reads to
+    /// prove the crash actually fired (`> 0` with `--start-crash`, `0` without). Set **once** at
+    /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
+    /// gate asserts on it), so un-gated per the instrumentation rule.
+    pub(super) crash_seated: usize,
 }
 
 impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {

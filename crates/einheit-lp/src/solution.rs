@@ -345,4 +345,11 @@ pub struct Solution {
     /// Empty when no simplex ran (presolve proved infeasibility structurally). One pointer store per
     /// *solve*, never per pivot.
     pub composition: &'static str,
+    /// **#1203 primal start-construction (crash) non-vacuity counter.** How many structural columns
+    /// the [`start_crash`](crate::simplex::Options::start_crash) construction seated into the starting
+    /// basis before the first solve. `0` on every solve that did not run the crash — the dual carry,
+    /// the no-crash primal, a presolve-proven conclusion. The correctness gate reads it as the crash's
+    /// guard-only observable: `> 0` proves the crash fired and seated a nonzero number of structural
+    /// columns with the lever on, `0` without. Set once at solve start, never per-pivot.
+    pub crash_seated: usize,
 }

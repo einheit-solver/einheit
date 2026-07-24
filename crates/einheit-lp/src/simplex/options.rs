@@ -574,6 +574,21 @@ pub struct Options {
     /// units). Gated off until the Sprint ABBA earns it. The CLI exposes `--scale`/`--no-scale`.
     /// Composes with presolve: the reduced model is scaled, so both run.
     pub scale: bool,
+    /// **#1203 primal start-construction (crash).** When `true` **and** the [`Driver::Primal`] driver
+    /// runs, the solve replaces the all-logical starting basis with a **nonsingular structural crash
+    /// basis** — a network spanning forest (pure 2-entry columns, union-find) bootstrapping a
+    /// Hellerman–Rarick / LTSF singleton cascade — before the first factorization, so the primal
+    /// starts far closer to feasible (on `ic97` the crash lands the exact optimal structural basis, 0
+    /// iterations, matching GLOP). The load-bearing half of the node-shape method race
+    /// ([[2026-07-24-racing-charter-node-shape-1203]]): our own primal is *worse* than our dual on
+    /// network-like node roots (`ic97` 970 iters) without the start, while GLOP's structural crash
+    /// solves the same root in 0 iterations. **Default `false`** (opt-in, carry sacrosanct): the dual
+    /// carry never reads it and the no-crash primal is byte-identical (the branch is not taken). A
+    /// crash basis can be singular, unlike `B = −I`; the existing #322 rank-completion repair is the
+    /// correctness safety net. Same-optimum by construction — the crash only changes the starting
+    /// vertex, never the answer (REQ-CORRECT-05). The CLI exposes `--start-crash`. Ignored by the
+    /// dual driver.
+    pub start_crash: bool,
 }
 
 impl Default for Options {
@@ -646,6 +661,10 @@ impl Default for Options {
             // the flip moves no Flats fingerprint (refactor-gate stays green). `--no-scale` is the
             // explicit off-switch. The [[carry-identity guard]] pins this default on.
             scale: true,
+            // #1203: the primal start-construction crash is a default-off race component (the
+            // node-shape method race, charter #1203). The dual carry never reads it; the no-crash
+            // primal is byte-identical. `--start-crash` arms it under `--driver primal`.
+            start_crash: false,
         }
     }
 }
@@ -749,6 +768,7 @@ mod tests {
                 },
             presolve,
             scale,
+            start_crash,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -804,6 +824,8 @@ mod tests {
         // field-by-field in `shipped_default_matches_measured_b_arm`).
         assert_eq!(presolve, PresolveMode::On);
         assert!(scale); // #682: residual-gated scaling armed in the carry (default-on, verified)
+        // #1203: the primal start-construction crash is a default-off race component (carry sacrosanct).
+        assert!(!start_crash);
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);

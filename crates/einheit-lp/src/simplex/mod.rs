@@ -239,6 +239,16 @@ const HANDOFF_ABANDON_FLOOR: u64 = 20_000;
 /// against the measured Flats / degenerate split, not per-run.
 const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
 
+/// **#1203 crash pivot-stability floor.** A structural column is only seated basic in a free row
+/// whose coefficient magnitude exceeds this — the classic threshold-pivoting guard that keeps the
+/// crash basis well-conditioned (a near-zero pivot would make the from-scratch LU factor of the
+/// crash basis ill-conditioned, or singular, forcing a #322 repair that undoes the crash). The crash
+/// picks the *largest*-magnitude free-row entry of each column, so this only rejects a column all of
+/// whose free-row entries are numerically negligible (it stays a nonbasic at its bound, like the
+/// all-logical start). Absolute, matching the feasibility scale — the network/difference-constraint
+/// roots this targets carry ±1 incidence entries, orders of magnitude above it.
+const CRASH_PIVOT_TOL: f64 = 1e-7;
+
 /// Solve configuration: the pluggable-strategy selectors and the [`Options`] tunables struct.
 /// Carved into [`options`] (issue #563) — pure config, no solve logic — and re-exported flat so
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
@@ -426,6 +436,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             var_status: Vec::new(),
             // Presolve proved infeasibility structurally — no simplex composition ran (#1034).
             composition: "",
+            // Presolve-proven infeasible — no crash construction ran (#1203).
+            crash_seated: 0,
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -1047,6 +1059,7 @@ impl<
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
                 factorize_samples: Vec::new(),
                 singular_basis: false,
+                crash_seated: 0, // #1203: set by construct_crash_start when --start-crash arms it
                 phases: PhaseBreakdown::default(),
             },
             // The primal backend's strategies + per-pivot views (#819 Phase 4). Same initial
