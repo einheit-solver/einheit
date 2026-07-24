@@ -162,6 +162,14 @@ pub struct Solution {
     /// observable: `0` whenever the routing is off (the always-dense carry), so the routing gate's
     /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub col_ftran_sparse_routes: u64,
+    /// **#1215 consumption-aware adjacency guard** — how many FT commits the relaxed live-nnz guard
+    /// patched where the shipped `× 3`-on-arena guard would have declined, under the paired
+    /// [`Options::ft_update_column_u`](crate::simplex::Options::ft_update_column_u) +
+    /// [`Options::adj_guard_consumption`](crate::simplex::Options::adj_guard_consumption) config. A
+    /// guard-only observable: `0` whenever the paired lever is off (the shipped guard), so the gate's
+    /// non-vacuity arm can assert `on > 0 && off == 0` — proving the relaxed guard genuinely rescued
+    /// wide bumps, not just that two identical carries agreed. Diagnostics only.
+    pub adj_guard_relaxed_patches: u64,
     /// **#1156 append `updateFT` scheme** — how many per-pivot basis updates ran the sequence-end
     /// delete/append kernel under
     /// [`Options::ft_scheme_append`](crate::simplex::Options::ft_scheme_append). A guard-only

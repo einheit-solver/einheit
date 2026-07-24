@@ -383,6 +383,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: 0,
+            adj_guard_relaxed_patches: 0,
             append_updates: 0,
             chuzr_set_scans: 0,
             dse_rechooses: 0,
@@ -916,6 +917,16 @@ impl<
         // #1136 Commit B: arm the column-driven FT-update delete bookkeeping (default off — the
         // row-driven carry ships; byte-identical when on).
         basis_fact.set_ft_update_column_u(opts.ft_update_column_u);
+        // #1215: arm the consumption-aware adjacency guard (no-op unless the column-driven delete is
+        // also on — it is the every-update consumer the relaxed guard is tuned for). The orphan form
+        // (guard on, delete off) is inert; the CLI rejects it loudly, and this documents the invariant
+        // for any programmatic caller so a silently-inert config can't hide (the flag-pinning rule).
+        debug_assert!(
+            !opts.adj_guard_consumption || opts.ft_update_column_u,
+            "adj_guard_consumption requires ft_update_column_u — the relaxed patch guard is inert \
+             without the column-driven delete it is tuned for"
+        );
+        basis_fact.set_adj_guard_consumption(opts.adj_guard_consumption);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)

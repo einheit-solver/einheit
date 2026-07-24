@@ -324,6 +324,10 @@ impl Basis for SparseLu {
         SparseLu::append_update_count(self)
     }
 
+    fn adj_guard_relaxed_count(&self) -> u64 {
+        self.adj_guard_relaxed_patches.get()
+    }
+
     fn col_route_sparse(&self, rhs_nnz: usize) -> bool {
         // Must mirror `ftran_sparse_col`'s predicate exactly: the class ceiling AND the strict
         // per-call input gate (`is_sparse` is a strict `<` on `nnz/m`).
@@ -364,6 +368,10 @@ impl Basis for SparseLu {
 
     fn set_ft_update_column_u(&mut self, on: bool) {
         self.ft_update_column_u = on;
+    }
+
+    fn set_adj_guard_consumption(&mut self, on: bool) {
+        self.adj_guard_consumption = on;
     }
 }
 

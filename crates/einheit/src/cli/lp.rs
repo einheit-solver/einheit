@@ -269,6 +269,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
+    let mut adj_guard_consumption = defaults.adj_guard_consumption; // #1215 consumption-aware guard
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
@@ -464,6 +465,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // (default-flip-drift-trap-16 discipline).
             "--ft-update-column-u" => ft_update_column_u = true,
             "--no-ft-update-column-u" => ft_update_column_u = false,
+            // #1215 consumption-aware adjacency guard — no-op unless --ft-update-column-u is also on
+            // (the paired race config); the off-switch keeps a clean A-arm.
+            "--adj-guard-consumption" => adj_guard_consumption = true,
+            "--no-adj-guard-consumption" => adj_guard_consumption = false,
             // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
             // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
@@ -925,6 +930,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    // #1215: the consumption-aware guard is inert without the column-driven delete it is tuned for
+    // (its FT-commit branch requires `ft_update_column_u`). Reject the orphan form LOUDLY rather than
+    // swallowing it — a silently-inert flag would let a future ABBA pass the guard alone and measure
+    // carry-vs-carry ≈ 1.00× (the flag-pinning trap). Both-on or both-off (or `--adj-guard-consumption`
+    // with `--ft-update-column-u`, or Commit-B-alone via `--no-adj-guard-consumption`) are all valid.
+    if adj_guard_consumption && !ft_update_column_u {
+        eprintln!(
+            "einheit lp: --adj-guard-consumption requires --ft-update-column-u — the relaxed patch \
+             guard is tuned for that every-update consumer and is inert without it; pass both, or \
+             neither, or add --no-adj-guard-consumption for Commit-B-alone"
+        );
+        return ExitCode::FAILURE;
+    }
+
     // Auto-detection already read this instance — reuse that parse rather than paying for a second
     // one. Anything else (an explicit subcommand, or a path this parser resolved differently) loads
     // here; `super::load` owns the by-extension format routing both modes share.
@@ -972,6 +991,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         u_back_colscatter,
         ft_scheme_append,
         ft_update_column_u,
+        adj_guard_consumption,
         chuzr_set,
         ftran_col_routing,
         drift_check_alpha,
@@ -1085,6 +1105,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 singular_repairs: 0,
                 other_refactorizes: 0,
                 col_ftran_sparse_routes: 0,
+                adj_guard_relaxed_patches: 0,
                 append_updates: 0,
                 chuzr_set_scans: 0,
                 dse_rechooses: 0,

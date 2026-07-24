@@ -705,6 +705,19 @@ pub struct SparseLu {
     ///
     /// [`set_ft_update_column_u`]: crate::basis::Basis::set_ft_update_column_u
     ft_update_column_u: bool,
+    /// **#1215 consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on,
+    /// the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
+    /// (`window_nnz × [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped
+    /// `window_nnz × 3 ≤ arena idx.len()`. Rationale (#1215 probe): under the column-driven delete
+    /// the store is consumed *every* update, so a wide-bump decline forces a per-update fallback (not
+    /// just an occasional rebuild) — patch far more aggressively, and trade on **live** nnz so the
+    /// guard is self-capping (the arena inflates with insert headroom under patching → a multiple on
+    /// it runs away). Default `false`; **no effect** unless [`ft_update_column_u`] is also on, so the
+    /// carry path stays byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
+    ///
+    /// [`ft_update_column_u`]: Self::ft_update_column_u
+    /// [`set_adj_guard_consumption`]: crate::basis::Basis::set_adj_guard_consumption
+    adj_guard_consumption: bool,
     /// Scratch for the #1136 Commit B column-driven drop: the leaving column's row list, captured
     /// from `u_col_adj[bump_base]` before the commit empties it. Pooled (#1025).
     ft_col_drop: Vec<u32>,
@@ -712,6 +725,11 @@ pub struct SparseLu {
     /// the column-driven path (`> 0` only when the opt-in is on AND the store was valid; the firing
     /// canary the gate's non-vacuity arm asserts on).
     col_u_updates: std::cell::Cell<u64>,
+    /// **#1215 consumption-aware guard non-vacuity counter** — FT commits where the relaxed live-nnz
+    /// guard patched a bump the shipped `× 3`-on-arena guard would have declined (`> 0` only when
+    /// [`adj_guard_consumption`](Self::adj_guard_consumption) + [`ft_update_column_u`](Self::ft_update_column_u)
+    /// are on AND a genuinely wide bump was rescued; the firing canary the gate asserts on).
+    adj_guard_relaxed_patches: std::cell::Cell<u64>,
     /// **#1215 wide-bump patch-economics probe** (feature `wide-bump-probe`). The #1145 adjacency
     /// guard multiple, read once from `EINHEIT_UCOLADJ_GUARD_MULT` at construction (default `3.0` —
     /// the shipped `window_nnz × 3 ≤ nnz(U)`). A probe run sweeps it to force-patch (`0`) or
@@ -1446,6 +1464,17 @@ impl Drop for SparseLu {
 /// set (`off`/`len`/`cap`) indexes both lanes; label rewrites (`decrement`) and descriptor moves
 /// (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
 /// solves still consume the index lane only — the value lane's consumer is phase 2 (#1155).
+/// **#1215 consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven
+/// delete consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
+/// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff
+/// `window_nnz × 1.4 ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71`
+/// (the #1215 break-even band) and declines only the near-full bumps — a wash to patch and the
+/// arena-bloat source. Integer form keeps the guard exact and branch-cheap; `1.4` is central in the
+/// probe's per-instance break-even (rebuild ns/edge ÷ patch ns/edge ∈ [1.1, 1.4] on the heavies,
+/// `< 1` on the small dense cells).
+const ADJ_GUARD_CONSUMPTION_NUM: usize = 7;
+const ADJ_GUARD_CONSUMPTION_DEN: usize = 5;
+
 #[derive(Default)]
 struct FlatAdj {
     /// Edge targets (the steps `k`), slotted arena (relocated slots leave garbage until `clear`).
@@ -1458,6 +1487,13 @@ struct FlatAdj {
     len: Vec<u32>,
     /// Per-column slot capacity (`cap[s] ≥ len[s]`); a fresh rebuild has `cap == len`.
     cap: Vec<u32>,
+    /// **#1215** running total live edge count — the invariant `live == Σ len[s]` (= the live
+    /// off-diagonal nnz of `U` when the store is valid, since the patch keeps `u_col_adj` equal to a
+    /// rebuild of `u_rows`). Maintained O(1) at every `len[s]` change so the consumption-aware guard
+    /// can trade on live nnz — the regime-robust denominator — without an `O(m)` `total_nnz` scan on
+    /// the hot path (the arena `idx.len()` inflates with insert headroom and cannot serve). A fresh
+    /// [`clear`](Self::clear)/`rebuild_u_col_adj` resets it; `decrement` leaves it unchanged.
+    live: usize,
 }
 
 impl FlatAdj {
@@ -1483,6 +1519,7 @@ impl FlatAdj {
         self.off.clear();
         self.len.clear();
         self.cap.clear();
+        self.live = 0; // #1215: no live edges after a clear
     }
 
     /// Sorted-insert `(k, v)` into column `s`'s list. In place (shift the tail right) while the
@@ -1516,6 +1553,7 @@ impl FlatAdj {
             self.cap[s] = (n + 2) as u32;
         }
         self.len[s] += 1;
+        self.live += 1; // #1215: one edge added
     }
 
     /// Remove `k` from column `s`'s list (shift the tail left; capacity retained).
@@ -1530,6 +1568,7 @@ impl FlatAdj {
         self.idx.copy_within(off + pos + 1..off + n, off + pos);
         self.val.copy_within(off + pos + 1..off + n, off + pos);
         self.len[s] -= 1;
+        self.live -= 1; // #1215: one edge removed
     }
 
     /// Rewrite the U-position row label `k` to `k − 1` in column `s`'s list. Sortedness is the
@@ -1548,6 +1587,7 @@ impl FlatAdj {
 
     /// Empty column `s`'s list (capacity retained — a successor reuses the slot).
     fn clear_col(&mut self, s: usize) {
+        self.live -= self.len[s] as usize; // #1215: whole list's edges leave
         self.len[s] = 0;
     }
 }
@@ -1745,8 +1785,10 @@ impl SparseLu {
             ft_old_u_perm: Vec::new(),
             ft_scheme: FtScheme::Carry,
             ft_update_column_u: false,
+            adj_guard_consumption: false,
             ft_col_drop: Vec::new(),
             col_u_updates: std::cell::Cell::new(0),
+            adj_guard_relaxed_patches: std::cell::Cell::new(0),
             #[cfg(feature = "wide-bump-probe")]
             probe_guard_mult: std::env::var("EINHEIT_UCOLADJ_GUARD_MULT")
                 .ok()

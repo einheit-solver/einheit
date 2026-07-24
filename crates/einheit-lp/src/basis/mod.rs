@@ -369,6 +369,16 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **#1215 consumption-aware adjacency guard** — arm the relaxed live-nnz patch guard used by the
+    /// FT commit when [`set_ft_update_column_u`](Self::set_ft_update_column_u) is also on (the
+    /// column-driven delete is the every-update consumer it is tuned for). Default no-op (only
+    /// [`SparseLu`] carries the guard); the driver calls it once from
+    /// [`Options`](crate::simplex::Options) at construction. **No effect** unless the column-driven
+    /// delete is on, so the carry path keeps the shipped `× 3` guard byte-for-byte; default off.
+    fn set_adj_guard_consumption(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).
@@ -384,6 +394,15 @@ pub trait Basis {
     }
 
     fn sparse_col_ftran_count(&self) -> u64 {
+        0
+    }
+
+    /// **#1215** — how many FT commits the consumption-aware guard patched where the shipped `× 3`
+    /// guard would have declined (the paired-config non-vacuity observable). Defaults to `0` (the
+    /// carry, and any factorization without the guard); `> 0` only when the paired
+    /// `ft_update_column_u + adj_guard_consumption` config actually rescued a wide bump. Surfaced on
+    /// [`Solution::adj_guard_relaxed_patches`](crate::solution::Solution).
+    fn adj_guard_relaxed_count(&self) -> u64 {
         0
     }
 

@@ -490,6 +490,19 @@ pub struct Options {
     /// `false`** (opt-in, carry sacrosanct) until the Sprint ship-gate promotes it; falls back to the
     /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
     pub ft_update_column_u: bool,
+    /// **#1215 consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
+    /// FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
+    /// (`window_nnz × 1.4 ≤ live nnz(U)`) instead of the shipped `window_nnz × 3 ≤ arena idx.len()`.
+    /// The #1215 probe measured the shipped guard stale (it declines the mid-width band that is worth
+    /// patching), and under the column-driven delete the store is consumed every update so a decline
+    /// forces a per-update fallback — the mechanism of Commit B's dense-leg regression. Trades on
+    /// live nnz (self-capping; the arena inflates under patching). **Default `false`**, and a **no-op
+    /// unless [`ft_update_column_u`] is also on**, so the carry path stays byte-for-byte the shipped
+    /// guard. Raced as the paired configuration `ft_update_column_u + adj_guard_consumption` vs the
+    /// carry (#1215 re-race of #1214). Affects only [`SparseLu`].
+    ///
+    /// [`ft_update_column_u`]: Self::ft_update_column_u
+    pub adj_guard_consumption: bool,
     /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
     /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
     /// membership fed by every x_B write's support, superset semantics, ascending scan with
@@ -600,6 +613,9 @@ impl Default for Options {
             // #1136 Commit B: column-driven FT-update delete bookkeeping — byte-identical opt-in,
             // off until the Sprint ship-gate verifies the wall win.
             ft_update_column_u: false,
+            // #1215: consumption-aware adjacency guard — off (no-op unless ft_update_column_u is on),
+            // raced as the paired config until the Sprint+Cruise ship-gate verifies the wall.
+            adj_guard_consumption: false,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -716,6 +732,7 @@ mod tests {
             u_back_colscatter,
             ft_scheme_append,
             ft_update_column_u,
+            adj_guard_consumption,
             chuzr_set,
             ftran_col_routing,
             drift_check_alpha,
@@ -762,6 +779,8 @@ mod tests {
         assert!(!ft_scheme_append);
         // #1136 Commit B column-driven FT-update — byte-identical opt-in, off until the ship-gate.
         assert!(!ft_update_column_u);
+        // #1215 consumption-aware adjacency guard — off (no-op unless ft_update_column_u is on).
+        assert!(!adj_guard_consumption);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,

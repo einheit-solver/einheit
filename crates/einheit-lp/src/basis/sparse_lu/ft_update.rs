@@ -79,6 +79,8 @@ impl SparseLu {
                 *c += 1;
             }
         }
+        // #1215: a fresh rebuild packs exactly `acc` live edges (cap == len, no headroom yet).
+        adj.live = acc as usize;
         drop(cur);
         drop(adj);
         self.u_col_adj_valid.set(true);
@@ -93,6 +95,17 @@ impl SparseLu {
     /// U-position row labels — the comparison is frame-agnostic.)
     #[cfg(debug_assertions)]
     pub(super) fn verify_u_col_adj_matches_rebuild(&self) {
+        // #1215: the maintained `live` counter must equal `Σ len[s]` (the invariant the
+        // consumption-aware guard trades on). Checked here before the rebuild resets it, so every
+        // FT-exercising test also gates the counter's incremental maintenance.
+        {
+            let adj = self.u_col_adj.borrow();
+            let sum_len: usize = adj.len.iter().map(|&l| l as usize).sum();
+            assert_eq!(
+                adj.live, sum_len,
+                "u_col_adj.live diverged from Σ len[s] (#1215 counter maintenance)"
+            );
+        }
         let patched: Vec<(Vec<u32>, Vec<u64>)> = {
             let adj = self.u_col_adj.borrow();
             (0..self.m)
@@ -376,14 +389,38 @@ impl SparseLu {
             // class-3 sweep approaches full-rebuild work with worse constants). `idx.len()`
             // over-approximates the live nnz, which only makes the guard more permissive.
             let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
-            let nnz_u = self.u_col_adj.borrow().idx.len();
-            // #1215: under the probe the `× 3` multiple is env-tunable so a run can force-patch every
-            // width (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
-            #[cfg(feature = "wide-bump-probe")]
-            let ok = window_nnz as f64 * self.probe_guard_mult <= nnz_u as f64;
-            #[cfg(not(feature = "wide-bump-probe"))]
-            let ok = window_nnz * 3 <= nnz_u;
-            ok
+            let adj = self.u_col_adj.borrow();
+            if self.ft_update_column_u && self.adj_guard_consumption {
+                // #1215 consumption-aware guard: the column-driven delete consumes the store EVERY
+                // update, so a wide-bump decline forces Commit B's per-update fallback (not just an
+                // occasional rebuild) — patch far more aggressively. Trade on LIVE nnz (`adj.live`,
+                // exact here since the store is valid), NOT the arena `idx.len()`: the arena inflates
+                // ~10× with insert headroom under patching, so a multiple on it runs away (the #1215
+                // degen3 force-patch blowup). Live nnz is self-capping — `window_nnz ≤ live` always,
+                // so `K = 1.4` declines exactly the top ~29% width (near-full bumps).
+                let relaxed =
+                    window_nnz * ADJ_GUARD_CONSUMPTION_NUM <= adj.live * ADJ_GUARD_CONSUMPTION_DEN;
+                // Non-vacuity canary: count only the bumps the relaxed guard *rescued* — patched here
+                // where the shipped `× 3`-on-arena guard would have declined and invalidated the store.
+                if relaxed && window_nnz * 3 > adj.idx.len() {
+                    self.adj_guard_relaxed_patches
+                        .set(self.adj_guard_relaxed_patches.get() + 1);
+                }
+                relaxed
+            } else {
+                // Carry: the shipped width guard on the arena length (byte-for-byte unchanged).
+                let nnz_u = adj.idx.len();
+                // #1215 probe: the `× 3` multiple is env-tunable under `wide-bump-probe` so a run can
+                // force-patch (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
+                #[cfg(feature = "wide-bump-probe")]
+                {
+                    window_nnz as f64 * self.probe_guard_mult <= nnz_u as f64
+                }
+                #[cfg(not(feature = "wide-bump-probe"))]
+                {
+                    window_nnz * 3 <= nnz_u
+                }
+            }
         };
         // Consume the hot signal: one patch per consumption window.
         self.u_col_adj_hot.set(false);
