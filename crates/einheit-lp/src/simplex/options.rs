@@ -610,12 +610,17 @@ impl Default for Options {
             // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
             // otherwise.
             ft_scheme_append: false,
-            // #1136 Commit B: column-driven FT-update delete bookkeeping — byte-identical opt-in,
-            // off until the Sprint ship-gate verifies the wall win.
-            ft_update_column_u: false,
-            // #1215: consumption-aware adjacency guard — off (no-op unless ft_update_column_u is on),
-            // raced as the paired config until the Sprint+Cruise ship-gate verifies the wall.
-            adj_guard_consumption: false,
+            // #1136 Commit B + #1215 consumption-aware guard: PROMOTED together as one configuration
+            // (ADR 0023). The paired config won the ship-gate two-binary ABBA — Sprint B/A 0.9957,
+            // Cruise B/A 0.9894, iteration-identical — recovering Commit B's dense-leg regression
+            // (ran14x18-disj-8 +5.8% → wash). Both are byte-identical to the prior carry (the
+            // refactor-gate full tier certifies the goldens are unchanged), so this flip is a pure
+            // mechanical win. The old carry stays reachable for a future A-arm via
+            // `--no-ft-update-column-u --no-adj-guard-consumption` (default-flip-drift-trap-16).
+            ft_update_column_u: true,
+            // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
+            // (the every-update consumer it is tuned for). No-op if that is turned back off.
+            adj_guard_consumption: true,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -777,10 +782,11 @@ mod tests {
         assert!(!u_back_colscatter);
         // #1156 append updateFT scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
-        // #1136 Commit B column-driven FT-update — byte-identical opt-in, off until the ship-gate.
-        assert!(!ft_update_column_u);
-        // #1215 consumption-aware adjacency guard — off (no-op unless ft_update_column_u is on).
-        assert!(!adj_guard_consumption);
+        // #1136 Commit B + #1215 consumption-aware guard — PROMOTED to the default as one
+        // configuration (ADR 0023, won the ship-gate two-binary ABBA). The old carry is
+        // `--no-ft-update-column-u --no-adj-guard-consumption`.
+        assert!(ft_update_column_u);
+        assert!(adj_guard_consumption);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,

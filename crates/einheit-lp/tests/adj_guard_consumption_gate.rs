@@ -161,8 +161,13 @@ fn paired_is_bit_identical_through_an_ft_chain() {
 fn paired_fires_and_is_bit_identical_on_hard_instances() {
     for name in ["degen3.mps", "25fv47.mps", "greenbea.mps"] {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
+        // The OFF control must be the OLD CARRY (both flags off) — explicitly, since ADR 0023 made
+        // `Options::default()` the paired config (both ON), which would otherwise make this control
+        // fire the guard too and collapse the ON-vs-OFF non-vacuity.
         let opts_off = Options {
             presolve: PresolveMode::On,
+            ft_update_column_u: false,
+            adj_guard_consumption: false,
             ..Options::default()
         };
         let opts_on = Options {

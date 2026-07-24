@@ -22,6 +22,10 @@ fn solve_arm(lp: &Lp, col_u: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_update_column_u: col_u,
+        // Isolate Commit B: the #1215 consumption-aware guard is default-ON post-ADR-0023, so pin it
+        // OFF here (else the col_u=false arm is an orphan config — guard on, delete off — and the arms
+        // would measure paired-vs-carry, which is `adj_guard_consumption_gate`'s job, not this one).
+        adj_guard_consumption: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -162,6 +166,7 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
         let opts_off = Options {
             presolve: PresolveMode::On,
             ft_update_column_u: false,
+            adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023)
             ..Options::default()
         };
         let opts_on = Options {

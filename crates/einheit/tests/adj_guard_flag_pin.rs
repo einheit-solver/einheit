@@ -31,15 +31,18 @@ fn run_lp(args: &[&str]) -> std::process::Output {
         .unwrap_or_else(|e| panic!("failed to run {bin}: {e}"))
 }
 
-/// **The orphan form is rejected.** `--adj-guard-consumption` without `--ft-update-column-u` must exit
-/// non-zero with a message naming the missing flag — never a silent success that a future ABBA could
-/// mistake for a carry-vs-carry wash.
+/// **The orphan form is rejected.** The guard on with the delete off must exit non-zero with a message
+/// naming the missing flag — never a silent success a future ABBA could mistake for a carry-vs-carry
+/// wash. Post-flip (ADR 0023, both default ON) the orphan is reached by turning the delete off while
+/// the guard stays default-on: `--no-ft-update-column-u` alone. This is exactly the mistake the
+/// flag-pinning rule guards against once the default carries both flags.
 #[test]
 fn orphan_adj_guard_consumption_is_rejected() {
-    let out = run_lp(&["--adj-guard-consumption"]);
+    let out = run_lp(&["--no-ft-update-column-u"]);
     assert!(
         !out.status.success(),
-        "--adj-guard-consumption alone must exit non-zero (it is inert without --ft-update-column-u)"
+        "--no-ft-update-column-u alone (guard still default-on) must exit non-zero — the guard is \
+         inert without --ft-update-column-u"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -48,19 +51,25 @@ fn orphan_adj_guard_consumption_is_rejected() {
     );
 }
 
-/// **The valid paired form is accepted.** Both flags together is the race configuration — it must
-/// solve, not trip the orphan guard.
+/// **Both valid directions are accepted.** The paired race config (both explicit on) and the old carry
+/// (both explicit off) must each solve, not trip the orphan guard — the old A-arm stays reachable
+/// post-flip (default-flip-drift-trap-16).
 #[test]
-fn paired_flags_are_accepted() {
-    let out = run_lp(&["--ft-update-column-u", "--adj-guard-consumption"]);
-    assert!(
-        out.status.success(),
-        "the paired --ft-update-column-u --adj-guard-consumption must solve; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("Model status: Optimal"),
-        "paired config should reach Optimal on afiro; stdout:\n{stdout}"
-    );
+fn both_directions_are_accepted() {
+    for arm in [
+        &["--ft-update-column-u", "--adj-guard-consumption"][..],
+        &["--no-ft-update-column-u", "--no-adj-guard-consumption"][..],
+    ] {
+        let out = run_lp(arm);
+        assert!(
+            out.status.success(),
+            "config {arm:?} must solve; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Model status: Optimal"),
+            "config {arm:?} should reach Optimal on afiro; stdout:\n{stdout}"
+        );
+    }
 }

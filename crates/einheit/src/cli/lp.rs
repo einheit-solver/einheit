@@ -1238,6 +1238,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.col_ftran_sparse_routes={}",
             sol.col_ftran_sparse_routes
         );
+        // #1215: consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
+        // have declined). `> 0` on the flipped default (both flags on) — the #1196 CLI-delivery
+        // canary reads this off the no-flag binary to prove the flip reaches the timed binary; `== 0`
+        // only under `--no-ft-update-column-u --no-adj-guard-consumption` (the old carry).
+        println!(
+            "stats.adj_guard_relaxed_patches={}",
+            sol.adj_guard_relaxed_patches
+        );
         // #1156: append updateFT scheme firings (0 under the carry) — the labs harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
