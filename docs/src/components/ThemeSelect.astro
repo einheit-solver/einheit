@@ -1,0 +1,145 @@
+---
+/**
+ * Starlight's theme picker, overridden to offer **Dark and Light only — no "Auto".**
+ *
+ * Two reasons, and the second is the one that actually bit:
+ *
+ * 1. This site has an opinionated dark identity, and it hands off to a rustdoc reference built
+ *    `--default-theme dark`. A mode that silently follows the OS makes the two halves disagree.
+ *
+ * 2. Upstream, "Auto" is stored as an EMPTY STRING, which is indistinguishable from "never chose".
+ *    Its `loadTheme()` therefore coerces no-preference to `'auto'` and re-resolves it against
+ *    `prefers-color-scheme` *after* hydration — overriding whatever `ThemeProvider` set. Making
+ *    dark the default in the provider alone does nothing; the picker undoes it a moment later.
+ *    Dropping "Auto" removes the ambiguity: every stored value is a real theme, and nothing stored
+ *    means dark.
+ *
+ * Derived from `@astrojs/starlight/components/ThemeSelect.astro` and its internal `Select.astro`
+ * (inlined here — `Select` is not part of Starlight's public surface). Re-check on upgrade.
+ */
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<starlight-theme-select>
+  <label style="--sl-select-width: 5.5em">
+    <span class="sr-only">Select theme</span>
+    <Icon name="moon" class="icon label-icon" />
+    <select autocomplete="off">
+      <option value="dark" selected>Dark</option>
+      <option value="light">Light</option>
+    </select>
+    <Icon name="down-caret" class="icon caret" />
+  </label>
+</starlight-theme-select>
+
+{/* Inlined to avoid a flash of the wrong theme. Uses the global from ThemeProvider.astro. */}
+<script is:inline>
+  StarlightThemeProvider.updatePickers();
+</script>
+
+<script>
+  type Theme = 'dark' | 'light';
+
+  // Set on `window` by the inline script in ThemeProvider.astro. Starlight declares this global in
+  // its own ambient types, which an override in user-land does not pick up — declare it here.
+  declare const StarlightThemeProvider: { updatePickers(theme?: string): void };
+
+  const storageKey = 'starlight-theme';
+
+  /** Anything that is not an explicit 'light' is dark — including no stored preference at all. */
+  const parseTheme = (theme: unknown): Theme => (theme === 'light' ? 'light' : 'dark');
+
+  const loadTheme = (): Theme =>
+    parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(storageKey));
+
+  function storeTheme(theme: Theme): void {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, theme);
+  }
+
+  function onThemeChange(theme: Theme): void {
+    StarlightThemeProvider.updatePickers(theme);
+    document.documentElement.dataset.theme = theme;
+    storeTheme(theme);
+  }
+
+  class StarlightThemeSelect extends HTMLElement {
+    constructor() {
+      super();
+      // Reflect the stored choice without writing one back, so a first visit stays "unset" (dark)
+      // until the reader actually picks something.
+      const current = loadTheme();
+      StarlightThemeProvider.updatePickers(current);
+      document.documentElement.dataset.theme = current;
+
+      this.querySelector('select')?.addEventListener('change', (e) => {
+        if (e.currentTarget instanceof HTMLSelectElement) {
+          onThemeChange(parseTheme(e.currentTarget.value));
+        }
+      });
+    }
+  }
+  customElements.define('starlight-theme-select', StarlightThemeSelect);
+</script>
+
+<style>
+  @layer starlight.core {
+    label {
+      --sl-label-icon-size: 0.875rem;
+      --sl-caret-size: 1.25rem;
+      --sl-inline-padding: 0.5rem;
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      color: var(--sl-color-gray-2);
+    }
+
+    label:hover {
+      color: var(--sl-color-white);
+    }
+
+    .icon {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+
+    select {
+      border: 0;
+      padding-block: 0.625rem;
+      padding-inline: calc(var(--sl-label-icon-size) + var(--sl-inline-padding) + 0.25rem)
+        calc(var(--sl-caret-size) + var(--sl-inline-padding) + 0.25rem);
+      margin-inline: calc(var(--sl-inline-padding) * -1);
+      width: calc(var(--sl-select-width) + var(--sl-inline-padding) * 2);
+      background-color: transparent;
+      text-overflow: ellipsis;
+      color: inherit;
+      cursor: pointer;
+      appearance: none;
+    }
+
+    option {
+      background-color: var(--sl-color-bg-nav);
+      color: var(--sl-color-gray-1);
+    }
+
+    @media (min-width: 50rem) {
+      select {
+        font-size: var(--sl-text-sm);
+      }
+    }
+  }
+
+  @layer starlight.components {
+    .label-icon {
+      font-size: var(--sl-label-icon-size);
+      inset-inline-start: 0;
+    }
+
+    .caret {
+      font-size: var(--sl-caret-size);
+      inset-inline-end: 0;
+    }
+  }
+</style>

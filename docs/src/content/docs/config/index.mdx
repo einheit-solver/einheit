@@ -1,0 +1,214 @@
+---
+title: How configuration works
+description: The three layers of Einheit's configuration, the one rule that makes them readable, and what the reference badges mean.
+sidebar:
+  order: 1
+---
+
+import B from '../../../components/B.astro';
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Einheit's option surface is large — around ninety knobs across five config structs, sixty-odd CLI
+flags, a dozen compile-time features, and a handful of environment variables. Read this page once
+and the rest of the reference becomes a lookup table.
+
+## The one rule
+
+<Aside type="danger" title="`Options::default()` is the configuration. An enum's own `Default` is not.">
+Every strategy selector in the LP engine derives `Default` to **the variant it was introduced
+against** — the historical baseline, so that a lever's own tests can name the pre-lever behaviour.
+`Options::default()` then overrides all of them with the values that actually ship.
+
+```rust
+// The historical baselines — what these knobs looked like BEFORE their levers landed.
+assert_eq!(Driver::default(),         Driver::Primal);
+assert_eq!(EdgeWeightMode::default(), EdgeWeightMode::DualDantzig);
+assert_eq!(DualPhase1Mode::default(), DualPhase1Mode::CostShift);
+assert_eq!(PresolveMode::default(),   PresolveMode::Auto);
+
+// What the binary actually runs.
+let o = Options::default();
+assert_eq!(o.driver,       Driver::Dual);
+assert_eq!(o.edge_weight,  EdgeWeightMode::DualSteepestEdge);
+assert_eq!(o.dual_phase1,  DualPhase1Mode::BoundFlip);
+assert_eq!(o.presolve,     PresolveMode::On);
+```
+
+**Read `Options::default()`, never `Enum::default()`, to learn what runs.** Throughout this
+reference the shipped value is marked <B k="carry">like this</B>.
+</Aside>
+
+The two are pinned separately and on purpose, by two tests that fail loudly if either drifts:
+`carry_identity_is_pinned` holds the `Options` **values**, and `carry_composition_pin` holds the
+strategy **identity** those values erase to. Neither can move silently.
+
+## The three layers
+
+<CardGrid>
+  <Card title="1. Compile time" icon="seti:config">
+    Cargo features gate pure **measurement** instrumentation. Every one is off in a default release
+    build and compiles out entirely — not "a cheap branch", zero cycles.
+
+    [Cargo features →](/einheit/config/features/)
+  </Card>
+  <Card title="2. Library" icon="document">
+    The `Options` struct tree is the whole runtime surface: tolerances, resource caps, strategy
+    selectors, and the nested per-strategy configs.
+
+    [Every option at a glance →](/einheit/config/cheatsheet/)
+  </Card>
+  <Card title="3. Command line" icon="laptop">
+    Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
+    on.
+
+    [`einheit lp` →](/einheit/cli/lp/)
+  </Card>
+</CardGrid>
+
+### The CLI never hardcodes a default
+
+`einheit lp` seeds every parsed value from `Options::default()` before looking at a single flag:
+
+```rust
+let defaults = simplex::Options::default();
+let mut driver = defaults.driver;
+let mut edge_weight = defaults.edge_weight;
+// …
+```
+
+So `einheit lp model.mps` with no flags runs **exactly** the compiled configuration, and a flag only
+ever overrides it. This matters more than it sounds: hardcoding CLI defaults once let the library
+default and the binary drift apart, so a default flip in the library changed nothing about what the
+binary measured.
+
+<Aside type="caution" title="Two knobs where the library and CLI defaults genuinely differ">
+Not everything lives on `Options`. A few factorization knobs are runtime setters on the basis
+object, so they are outside the seeded-defaults mechanism:
+
+- **Batched DSE recompute** — `SparseLu` defaults it **off**; the CLI turns it **on** (it won its
+  gate). `--no-dse-recompute-batched` reaches the library default.
+- **Markowitz search** — `SparseLu::new` runs the **exact** bucketed search; the CLI leaves it
+  alone, so `einheit lp` is exact too. `--markowitz-limit 8` opts into the capped mode.
+
+Folding these setters into a construction config is tracked as `TODO(#910)`.
+</Aside>
+
+## The `--no-…` discipline
+
+Once a lever wins its gate and becomes the default, the no-flag binary *is* the new behaviour — so
+measuring the old behaviour again needs an explicit way back. Every default-on lever therefore keeps
+a matching off-switch:
+
+| Default-on lever | Off-switch |
+| --- | --- |
+| Geometric-mean scaling | `--no-scale` |
+| Bound-flipping ratio test | `--no-bound-flip-ratio` |
+| DSE smart refresh | `--no-dse-smart-refresh` |
+| DSE sustain schedule | `--no-dse-sustain` |
+| Batched DSE recompute | `--no-dse-recompute-batched` |
+| Column-driven FT update | `--no-ft-update-column-u` |
+| Consumption-aware adjacency guard | `--no-adj-guard-consumption` |
+| Class-routed entering-column FTRAN | `--no-ftran-col-routing` |
+| Alpha cross-check drift signal | `--no-drift-check-alpha` |
+| Synthetic refactorize clock | `--refactor-clock off` |
+| Aggressive presolve | `--presolve-strict` |
+| Parallel-row merge | `--presolve-parallel-rows off` |
+| Multi-substitution drain cursor | `--presolve-drain rescan` |
+
+If you are comparing two configurations, pass the switch explicitly on **both** arms. A bare
+"default vs default" comparison measures nothing.
+
+## What the badges mean
+
+<table>
+<thead><tr><th>Badge</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr>
+  <td><B k="carry">carry</B></td>
+  <td>The value the shipped binary runs. "Carry" is the project's word for the proven configuration a challenger has to beat.</td>
+</tr>
+<tr>
+  <td><B k="off">opt-in</B></td>
+  <td>Off by default. Either a challenger still being raced, or a measurement seam.</td>
+</tr>
+<tr>
+  <td><B k="identical">byte-identical</B></td>
+  <td>Flipping it changes <em>how</em> the work is done but not a single float: same pivot sequence, same answer, bit for bit. Purely a performance question.</td>
+</tr>
+<tr>
+  <td><B k="path">path change</B></td>
+  <td>Flipping it reassociates arithmetic or re-routes a decision, so the <em>pivot path</em> differs and you may land on a different — equally valid — optimal vertex. The objective value is the same to tolerance. Never a wrong answer.</td>
+</tr>
+<tr>
+  <td><B k="test">test-only</B></td>
+  <td>A seam that exists so a correctness test can reach a fallback the production window makes unreachable. Production leaves it unset; there is no CLI flag.</td>
+</tr>
+</tbody>
+</table>
+
+<Aside type="tip" title="Why 'path change' is safe">
+The solver's correctness requirement is *the objective value of the returned optimum*, not the
+identity of the vertex it sits on. A degenerate LP has many optimal bases; two arms that reassociate
+a triangular solve by one ulp can legitimately break a ratio-test tie differently and stop at
+different vertices with the same objective. Levers in that class are gated by a **same-optimum
+oracle** (objective matches the lever-off arm within tolerance, point feasible and consistent)
+rather than a bit-for-bit comparison.
+</Aside>
+
+## The config tree
+
+Options are nested by the strategy that owns them, not piled into one flat bag:
+
+```text
+Options
+├── feasibility_tol, optimality_tol            → Limits & tolerances
+├── max_iters, time_limit                      → Limits & tolerances
+├── driver, edge_weight                        → Driver & pricing
+├── dual_phase1, phase1_strategy               → Dual simplex tuning
+├── dual: DualConfig
+│   ├── dse: DseConfig                         → Dual simplex tuning
+│   ├── ratio: DualRatioConfig                 → Dual simplex tuning
+│   ├── positive_edge: PositiveEdgeConfig      → Dual simplex tuning
+│   └── perturb                                → Dual simplex tuning
+├── u_back_colscatter, ft_scheme_append,
+│   ft_update_column_u, adj_guard_consumption,
+│   chuzr_set, ftran_col_routing,
+│   drift_check_alpha                          → Factorization
+├── presolve                                   → Presolve
+├── scale                                      → Scaling
+├── start_crash, node_shape_select             → Start construction & routing
+└── debug: DebugSeams                          → Debug seams
+
+DefaultPresolve  (a separate presolver object)  → Presolve
+MipOptions       (wraps an Options in .lp)      → MIP options
+SparseLu         (runtime setters + builders)   → Factorization
+```
+
+Every `Default` in that tree is the shipped carry arm, so `Options::default()` composes them without
+you having to name a single field.
+
+## Composing options in code
+
+```rust
+use einheit_lp::simplex::{DualConfig, DseConfig, Options, PresolveMode, solve};
+
+// Start from the carry and override only what you mean to change.
+let opts = Options {
+    presolve: PresolveMode::Off,
+    time_limit: Some(60.0),
+    dual: DualConfig {
+        dse: DseConfig { sustain: false, ..Default::default() },
+        ..Default::default()
+    },
+    ..Options::default()
+};
+```
+
+The `..Options::default()` tail is not optional style — it is how you avoid silently reverting
+every other lever to a historical baseline.
+
+## Start reading
+
+- [Every option at a glance](/einheit/config/cheatsheet/) — the whole surface in one table.
+- [Limits & tolerances](/einheit/config/limits/) — the knobs most users actually need.
+- [Presolve](/einheit/config/presolve/) — the biggest single lever on wall time.

@@ -1,0 +1,160 @@
+---
+title: Cargo features
+description: Compile-time measurement gates — every one off by default, and every one compiles out completely.
+sidebar:
+  order: 11
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Every Cargo feature in the solver is **measurement-only**. None changes what the solver computes;
+each adds instrumentation that would otherwise cost cycles on the hot path.
+
+<Aside type="tip" title="The rule they all follow">
+Pure measurement instrumentation MUST compile out of a default release build — not "a cheap
+branch", **zero cycles when off**.
+
+That means the *scan* is gated, not just the increment: a gated `+=` sitting over an ungated `O(n)`
+scan still pays the scan. The counter, the struct field, every initialisation site, the recording
+site, and the printing site all go behind the same `#[cfg(feature = …)]`.
+</Aside>
+
+## Enabling one
+
+Features are declared on `einheit-lp` and re-exported by the `einheit` binary crate, so you can turn
+them on from either:
+
+```sh
+cargo build --release -p einheit --features stats
+cargo build --release -p einheit --features "stats,iter-profile"
+cargo build --release -p einheit-lp --features btran-profile
+```
+
+Most write to **stderr** at solve (or drop) time, so they do not disturb the stdout contract the
+benchmark harness parses.
+
+## The features
+
+### `stats`
+
+Lever-sizing counters that do no functional work but would otherwise run a scan or branch on the hot
+path. Turning it on adds extra `stats.*` keys to `--stats` output:
+
+```text
+stats.validation_btran_count=…
+stats.validation_btran_support_sum=…
+stats.validation_btran_sparse_routable=…
+stats.bfrt_bp_total=…            # BFRT breakpoints collected
+stats.bfrt_bp_consumed=…         # …and how many the walk actually used
+stats.bfrt_calls=…
+stats.bfrt_g1_nonboxed=…         # BFRT walk stop-cause split
+stats.bfrt_g1_absorb=…
+stats.bfrt_multi_group=…
+stats.chuzr_sweep_calls=…        # CHUZR sweeps run (× m = total row visits)
+stats.chuzr_sweep_nanos=…        # and their wall share
+```
+
+New pure-measurement instrumentation goes behind this gate rather than becoming always-on.
+
+<Aside type="caution" title="Beware of default flips">
+A counter that was cold under one configuration can become always-on when a compiled default
+changes. Measurement cost is audited against the *current* configuration, not the one the counter
+was written under.
+</Aside>
+
+### `btran-profile`
+
+Per-call BTRAN result-density histogram plus the sparse-vs-dense routing decision, dumped to stderr
+at solve end. Answers "is `ρ` intrinsically dense, or sparse-yet-forced-dense?".
+
+### `ftran-profile`
+
+The symmetric sibling for the τ-FTRAN leg (`τ = B⁻¹ρ`) — the per-pivot cost the dual steepest edge
+adds over Dantzig.
+
+### `lane2-profile`
+
+Two direct per-call wall timers — from-scratch factorize, and entering-column FTRAN — **without** the
+heavy inner instrumentation of `ftran-profile`. That keeps the per-operation reading a clean
+cross-solver comparison with no differential instrumentation overhead. The same code also fires
+under `ftran-profile`; this gate builds it alone.
+
+### `iter-profile`
+
+Per-component wall timers inside the dual phase-2 loop: CHUZR, pivot-row projection, τ-FTRAN, the
+BFRT collect / walk / fallback legs, flip fold, entering FTRAN, pivot commit, reduced-cost update,
+DSE sweep. Two `Instant` reads per component per pivot — the decomposition that tells you which
+component owns a per-iteration cost gap.
+
+### `presolve-profile`
+
+Per-phase wall timers inside the presolve fixpoint: substitution scan vs dependent-equation rebuild
+vs propagate vs dominated. Presolve runs once, off the simplex hot path, so the timers are
+negligible — still gated so the release build stays byte-for-byte clean.
+
+### `phase1-probe`
+
+Bound-flip phase-1 **entry structure**: wrong-signed nonbasic counts by true-bound class
+(fixed / boxed / lower-only / upper-only / free), plus a per-round line with flips, dual-loop
+iterations, and residual dual infeasibilities.
+
+### `dse-trip-probe`
+
+Divergence-trip anatomy. Per trip-level CHUZR observation — side, cheap weight, exact weight,
+at-floor, whether the candidate was already repaired this CHUZR — and, inside each full recompute, a
+rot-breadth histogram (rows with a cheap/exact ratio > 2, > 9, > 100, > 1e4, and the max). This is
+what discriminates *narrow* rot, where a single-row repair suffices, from *broad* rot, where a full
+refresh is justified.
+
+### `ustruct-probe`
+
+At solve end, the final U-factor row-length distribution (a histogram of `nnz(U[k,:])` over all
+steps) plus the L-factor mirror. The structural metric that decides whether a U-leg loop-shape lever
+can bite at all: long U-rows mean there is a serial-reduction chain to break; hyper-sparse 1–4-entry
+rows mean there is nothing to break. Walks the private factors once in `Drop`, never on the hot
+path.
+
+### `solve-fma-count`
+
+Count the multiply-adds each triangular solve executes, split by leg (L / U / eta) and path (dense /
+sparse). Quantifies how many operations a dense sweep performs over the hyper-sparse reachable
+minimum on a given basis — the "are we over-processing structural zeros?" question. A per-outer-step
+`+= row.len()`, so it exactly counts inner multiply-adds.
+
+### `wide-bump-probe`
+
+The wide-bump patch-economics probe. Adds an env-tunable override of the adjacency-patch width guard
+(`EINHEIT_UCOLADJ_GUARD_MULT`, default `3.0`; `0` force-patches every width, a large value
+force-declines), plus a per-update bump-width histogram and whole-solve rebuild / read / staleness
+aggregates dumped in `Drop`.
+
+## Non-solver features
+
+| Feature | Crate | What it is |
+| --- | --- | --- |
+| `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration. Off by default so a plain build does not pull good_lp's and lp-solvers' transitive dependencies. |
+| `extension-module` | `einheit-py` | Tells PyO3 to leave the CPython symbols unresolved for the host interpreter to supply. Correct for a maturin wheel build; it makes a standalone `cargo build`/`test` **fail to link**. Off by default; maturin turns it on for the wheel. |
+
+<Aside type="caution" title="Why `--all-features` is not used here">
+`einheit-py`'s `extension-module` makes PyO3 leave libpython unresolved — correct for wheels, fatal
+for a bare `cargo build` on macOS arm64. Workspace builds enumerate the one feature that matters
+(`-F einheit-good-lp/good_lp`) instead of using `--all-features`.
+</Aside>
+
+## Verifying a feature really compiled out
+
+Instrumentation that "should" compile out is worth checking, and the check must be **two-sided** —
+absent by default *and* present under the feature:
+
+```sh
+# Build both arms into isolated target dirs so they do not clobber each other.
+CARGO_TARGET_DIR=/tmp/ein-off cargo build --release -p einheit-lp
+CARGO_TARGET_DIR=/tmp/ein-on  cargo build --release -p einheit-lp --features stats
+
+# A format string unique to the instrumentation should appear in ONE of them.
+strings /tmp/ein-off/release/libeinheit_lp.rlib | grep -c validation_btran   # expect 0
+strings /tmp/ein-on/release/libeinheit_lp.rlib  | grep -c validation_btran   # expect > 0
+```
+
+Use `strings`, not `nm`, on an rlib. A one-sided check proves nothing: a grep that finds nothing in
+*both* builds usually means the pattern is wrong, not that the code compiled out.

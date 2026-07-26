@@ -1,0 +1,131 @@
+---
+title: Start construction & routing
+description: The structural crash basis and the node-shape method selector — a second approach, raced beside the carry.
+sidebar:
+  order: 9
+---
+
+import B from '../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Two `Options` fields that together form a *different approach* raced beside the dual carry, rather
+than a tuning knob on it. Both are **off** by default and the carry never reads them.
+
+<Aside type="caution" title="Currently parked">
+The node-shape flip was **refused** on held-out falsification and both fields remain default-off.
+They are documented because they are selectable and because the machinery is real — not because they
+are recommended. See [Limitations & roadmap](/einheit/reference/limitations/).
+</Aside>
+
+## Why a second approach exists at all
+
+When an algorithm has climbed as far as its shape allows, the project grows a *different* one
+beside it and lets them race, rather than polishing a local optimum. A challenger joins by the
+lightest escalation that fits — first as a statically-selected variant inside the existing
+machinery, at no cost to the default.
+
+The observation that motivated this one: on network-like LP relaxations the dual carry is strong,
+our own **primal** is much weaker (970 iterations on one such root) — and a competitor's primal with
+a structural crash basis solves the same root in **zero** iterations. That gap is about the *starting
+basis*, not the loop.
+
+## `start_crash` <B k="off">false</B> · `--start-crash` / `--no-start-crash`
+
+Replace the all-logical starting basis (`B = −I`) with a nonsingular **structural crash basis** —
+a network spanning forest over pure 2-entry columns, built with union-find, bootstrapping a
+Hellerman–Rarick / LTSF singleton cascade — before the first factorization. The primal then starts
+far closer to feasible.
+
+**Primal driver only.** The dual carry ignores it entirely, and the no-crash primal is
+byte-identical (the branch is simply not taken).
+
+```console
+$ einheit lp network-root.mps --driver primal --start-crash --stats
+```
+
+Same optimum by construction: a crash only changes the *starting vertex*, never the answer.
+
+<Aside type="note" title="A crash basis can be singular">
+Unlike `B = −I`, a structurally constructed basis can come out rank-deficient. The existing
+rank-completion repair is the correctness safety net, and a mis-routed crash whose basis factorizes
+singular is **abandoned** back to the all-logical start rather than fought.
+
+Two `--stats` keys make this visible:
+
+```text
+stats.crash_seated=41        # structural columns the crash seated (0 = it never fired)
+stats.crash_abandoned=0      # 1 = a singular crash basis was abandoned
+stats.singular_repairs=0     # rank-completion repairs — nonzero flags a non-triangular construction
+```
+
+`crash_seated=0` on a run you expected to crash means the construction did not fire, and any
+conclusion drawn from that run is vacuous.
+</Aside>
+
+## `node_shape_select` <B k="off">false</B> · `--node-shape-select` / `--no-node-shape-select`
+
+The **routing policy**. When on, the default `solve` entry scans the model for network-likeness and
+routes:
+
+| Verdict | Configuration it routes to |
+| --- | --- |
+| network-like | primal + `start_crash` |
+| everything else | the dual carry |
+
+This is a pure routing choice — the answer is the same whichever side runs it; only the pivot path
+differs.
+
+<Aside type="danger">
+When `--node-shape-select` is on it **overrides** `--driver` and `--start-crash` per instance. It is
+the routing policy, so it has the last word. Turn it off if you want to pin an engine.
+</Aside>
+
+### The detector
+
+One `O(nnz)` pass over the CSC matrix computes two signals, and a model is network-like when
+**both** clauses hold:
+
+| Signal | Threshold |
+| --- | --- |
+| 2-entry-column share (network-edge fraction over non-empty structural columns) | ≥ **0.70** |
+| Max constraint-row degree | ≤ **10** |
+
+Both clauses are load-bearing. A high 2-entry share is the network-edge signal and is *necessary* —
+a spanning-forest crash needs forest-edge columns — but it is **not sufficient**: a random matrix
+with a 0.97 share is network-like by share alone yet a 28× crash *loss*, distinguished only by its
+one dense coupling row (max degree 100, where every winner is ≤ 6).
+
+The route is decided on the **raw, pre-presolve** model, because its network character predicts the
+crash win even after presolve reshapes the matrix. The crash itself still runs on the reduced model.
+
+### Reading the decision
+
+```console
+$ einheit lp model.mps --node-shape-select --stats | grep net_
+stats.node_shape_route=carry     # off | carry | crash
+stats.net_2entry_share=0.6562
+stats.net_max_row_degree=9
+```
+
+The two `net_*` metrics are emitted under `--stats` regardless of whether the selector is armed —
+they are a `--stats`-only diagnostic, gated so a normal solve pays no scan. They are measured on the
+raw model, which is what the detector reads. Note that `share=0.6562` above is *below* the 0.70 bar,
+so that model routes to the carry.
+
+`stats.node_shape_route` is one of the two non-numeric `stats.*` keys (the other is
+`stats.composition`), so a numeric-only harness regex skips it.
+
+## Reference
+
+```rust
+pub start_crash: bool,        // false — primal only, dual ignores it
+pub node_shape_select: bool,  // false — overrides driver/start_crash per instance when on
+
+pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute;   // Carry | Crash
+pub fn node_shape_metrics(lp: &Lp) -> (f64, u32);     // (2-entry share, max row degree)
+
+pub enum NodeShapeRoute { Off, Carry, Crash }
+```
+
+`node_shape_select` is honoured only by the default `solve` entry point (and the CLI); the
+`solve_with*` strategy entries run the composition they are handed.

@@ -1,0 +1,188 @@
+---
+title: einheit lp
+description: Every flag on the LP subcommand, grouped by what it governs.
+sidebar:
+  order: 2
+---
+
+import B from '../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Parse an MPS or CPLEX LP file, solve its LP, and print a HiGHS-style report.
+
+```console
+$ einheit lp <instance.mps|instance.lp> [options]
+```
+
+On a model with integer columns this solves the **relaxation** — which is the reason an explicit
+subcommand always beats auto-detection.
+
+<Aside type="tip" title="Every flag defaults to the shipped configuration">
+The CLI seeds its defaults from `Options::default()` before parsing a single argument, so
+`einheit lp model.mps` with no flags runs exactly the compiled configuration. A flag only ever
+*overrides* it. Never read a type's `#[derive(Default)]` to learn what runs — see
+[How configuration works](/einheit/config/).
+</Aside>
+
+## Method selection
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--driver primal\|dual` | <B k="carry">dual</B> | Which simplex loop runs. `primal` is the cross-check driver. |
+| `--pricer devex\|dantzig` | <B k="carry">devex</B> | The **primal** entering rule. No effect under the dual driver. |
+| `--edge-weight steepest\|dantzig` | <B k="carry">steepest</B> | The **dual** leaving-row rule. Ignored by the primal driver. `dse` is accepted as a synonym for `steepest`. |
+| `--dual-phase1 boundflip\|costshift` | <B k="carry">boundflip</B> | How the dual reaches dual feasibility from a cold root. `cost-shift` / `bound-flip` are accepted too. |
+| `--phase1-strategy adaptive\|conservative` | <B k="carry">adaptive</B> | The bound-flip abandon window. Ignored unless `--dual-phase1 boundflip`. |
+
+[Driver & pricing →](/einheit/config/driver/) · [Dual simplex tuning →](/einheit/config/dual/)
+
+## Resource caps
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--max-iters N` | <B k="carry">1000000</B> | Positive integer. Exceeding it exits `Model status: Iteration limit`. |
+| `--time-limit SECS` | <B k="carry">unlimited</B> | Positive number of wall seconds. Same exit contract. |
+
+A benchmark harness should pass both, so a non-converging arm fails fast rather than grinding.
+
+[Limits & tolerances →](/einheit/config/limits/)
+
+## Presolve
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--presolve on\|off\|auto` | <B k="carry">on</B> | `auto` gates on ≥ 2 000 rows. |
+| `--presolve-strict` | off | Force the conservative doubleton-only reduction. |
+| `--presolve-aggregator` | on (shipped) | The longer equality substitution. |
+| `--presolve-fill-cap N` | <B k="carry">5</B> | Net new-nonzero cap. Implies the aggregator. |
+| `--presolve-row-fill N` | <B k="carry">20</B> | Per-row fill cap; defaults to `4 × cap`. Implies the aggregator. |
+| `--presolve-doubleton-uncapped` | off | Exempt doubletons from the matrix-wide fill cap. |
+| `--presolve-multi-sub` | on (shipped) | Every eligible substitution per pass, not one. |
+| `--presolve-agg-gate F` | <B k="carry">0.20</B> | Keep the aggressive reduction only above this row-reduction fraction. `F ∈ [0, 1]`. |
+| `--presolve-drain cursor\|rescan` | <B k="carry">cursor</B> | Resume the drain vs rescan from row 0. |
+| `--presolve-revert-sub multi\|single` | <B k="carry">multi</B> | The gate's revert arm's substitution mode. |
+| `--presolve-parallel-rows on\|off` | <B k="carry">on</B> | Generalised parallel-row merge. |
+| `--presolve-implied-width-bar W` | off | Suppress wide implied bounds at derivation time. Positive, finite. |
+
+[Presolve →](/einheit/config/presolve/)
+
+## Scaling
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--scale` / `--no-scale` | <B k="carry">on</B> | Residual-gated geometric-mean scaling. |
+
+[Scaling →](/einheit/config/scaling/)
+
+## Dual steepest-edge tuning
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--dse-smart-refresh` / `--no-dse-smart-refresh` | <B k="carry">on</B> | The three-layer exact-recompute trigger. |
+| `--dse-sustain` / `--no-dse-sustain` | <B k="carry">on</B> | Trust the recurrence across refactorizes. |
+| `--dse-recompute-interval N` | off | Fixed-cadence recompute (superseded probe). |
+| `--dse-accept-ratio F` | `0.25` | CHUZR cheap-vs-exact accept threshold. Positive. |
+| `--dse-divergence-max F` | `9.0` | Divergence ratio that fires a recompute. `≥ 1.0`. |
+| `--dse-max-rechoose-per-m N` | `2` | Re-choice safety cap multiple. Positive. |
+| `--dse-sustain-min-rows N` | `600` | Row bar below which sustain stays inactive. `0` = always active. |
+| `--dse-recompute-batched` / `--no-dse-recompute-batched` | <B k="carry">on</B> | Blocked row-norms recompute kernel. |
+| `--dse-batch-tile N` | `32` | Lanes per blocked pass; dispatched over {4, 8, 16, 32, 64}. |
+
+[Dual simplex tuning →](/einheit/config/dual/#steepest-edge-weight-maintenance)
+
+## Ratio test & positive edge
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--bound-flip-ratio` / `--no-bound-flip-ratio` | <B k="carry">on</B> | The long-step ratio test. The positive form is a no-op on the default. |
+| `--dual-pivot-growth F` | off | Harris-style band tolerance, e.g. `1e-2`. Non-negative. |
+| `--dual-positive-edge` | <B k="carry">on</B> | The degeneracy compatibility filter. |
+| `--dual-positive-edge-psi F` | <B k="carry">0.5</B> | Band factor in `(0, 1]`. Implies `--dual-positive-edge`. |
+| `--dual-perturb` | off* | Anti-degeneracy cost perturbation. *The DSE path enables it regardless. |
+
+[Dual simplex tuning →](/einheit/config/dual/#ratio-test)
+
+## Factorization
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--markowitz-limit N\|exact` | <B k="carry">exact</B> | Cap the Markowitz candidate scan, or pin the exact bucketed search. |
+| `--eta-budget K` | <B k="carry">200</B> | Updates before a forced rebuild. `K ≥ 1`. |
+| `--refactor-clock A\|off` | <B k="carry">2</B> | Rebuild when eta fill exceeds `A × base fill`. `off` disarms. |
+| `--factorize-backend markowitz\|flat_csc\|bump` | <B k="carry">markowitz</B> | INVERT kernel. Validated at parse — a typo fails the run. |
+| `--ft-scheme carry\|append` | <B k="carry">carry</B> | The per-pivot update scheme. |
+| `--ft-update-column-u` / `--no-ft-update-column-u` | <B k="carry">on</B> | Column-driven delete bookkeeping. |
+| `--adj-guard-consumption` / `--no-adj-guard-consumption` | <B k="carry">on</B> | Relaxed patch guard. **Requires** `--ft-update-column-u`. |
+| `--ftran-col-routing` / `--no-ftran-col-routing` | <B k="carry">on</B> | Class-routed entering-column FTRAN. |
+| `--drift-check-alpha` / `--no-drift-check-alpha` | <B k="carry">on</B> | Scalar pivot cross-check vs residual sweep. |
+| `--chuzr-set` / `--no-chuzr-set` | off | Index-driven CHUZR candidate set. |
+| `--u-back-colscatter` / `--no-u-back-colscatter` | off | Column-scatter dense U back-solve. |
+| `--btran-cost-model` | off | Per-call BTRAN routing cost model. |
+
+[Factorization →](/einheit/config/factorization/)
+
+<Aside type="danger" title="One combination is rejected">
+```console
+$ einheit lp m.mps --adj-guard-consumption --no-ft-update-column-u
+einheit lp: --adj-guard-consumption requires --ft-update-column-u — …
+```
+The relaxed patch guard is inert without the every-update consumer it is tuned for. Silently
+accepting it would let a benchmark pin the guard alone and measure the default against itself.
+</Aside>
+
+## Start construction & routing
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--start-crash` / `--no-start-crash` | off | Structural crash basis. Primal driver only. |
+| `--node-shape-select` / `--no-node-shape-select` | off | Route by network-likeness. **Overrides** `--driver` / `--start-crash` per instance. |
+
+[Start construction & routing →](/einheit/config/routing/)
+
+## Reporting
+
+| Flag | What it adds |
+| --- | --- |
+| `--stats` | A `stats.*=value` block on **stdout**, one key per line, after the standard report. |
+| `--fingerprint` | An `fp.*=value` behaviour fingerprint on stdout — objective pinned to the bit plus FNV hashes of the vertex and basis. Independent of `--stats`. |
+
+[Output & statistics →](/einheit/cli/output/)
+
+## Recipes
+
+```console
+# The shipped configuration, with the full stats block.
+$ einheit lp model.mps --stats
+
+# The pre-scaling comparison arm.
+$ einheit lp model.mps --no-scale --stats
+
+# Raw model, no presolve, no scaling — what a correctness comparison wants.
+$ einheit lp model.mps --presolve off --no-scale --fingerprint
+
+# The primal cross-check: a second implementation that must agree on the answer.
+$ einheit lp model.mps --driver primal --pricer devex
+
+# The cheap dual spine (no steepest edge, no long step, no positive edge).
+$ einheit lp model.mps --edge-weight dantzig --no-bound-flip-ratio
+
+# Bounded: fail fast instead of grinding.
+$ einheit lp model.mps --time-limit 60 --max-iters 200000
+```
+
+## Full usage string
+
+```text
+einheit lp <instance.mps|instance.lp>
+  [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select]
+  [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip]
+  [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto]
+  [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N]
+  [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan]
+  [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off]
+  [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact]
+  [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off]
+  [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]
+```
+
+Running `einheit lp` with no instance prints this and exits non-zero.

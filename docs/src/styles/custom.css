@@ -1,0 +1,810 @@
+/*
+ * Einheit docs — visual system.
+ *
+ * DIRECTION: instrument readout. This is a solver's own console, not a product page. The subject's
+ * native artifacts are sparse matrices, pivot counts, wall-clock ratios and `key=value` lines, so
+ * the page is monospace-forward, numerically dense, and quiet everywhere the numbers are not.
+ *
+ * ONE COOL DUOTONE, EARNED — a two-channel instrument trace, not brand paint:
+ *   signal (electric cyan) — the answer, and the value the shipped binary runs. Nothing else, ever.
+ *   trace  (steel blue)    — structure: sparse columns, rules, frames, quiet strokes.
+ * Restricting the bright channel to "this is what runs" is what makes the configuration reference
+ * scannable at a glance; spending it on decoration would destroy that. The two read as bright-vs-dim
+ * as well as by hue, so the split survives greyscale and most colour-vision deficiencies.
+ *
+ * TYPE: the IBM Plex superfamily, self-hosted. Plex was drawn for IBM's technical documentation, so
+ * it carries the right provenance, and Plex Sans Condensed gives the labels a narrow instrument-panel
+ * voice that a default UI sans cannot.
+ *
+ * Dark is the default (a console). Light is a full design, not an inversion.
+ */
+
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-sans-condensed/400.css';
+@import '@fontsource/ibm-plex-sans-condensed/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+/* ---------------------------------------------------------------- tokens */
+
+:root {
+  --ein-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, sans-serif;
+  --ein-cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans Variable', system-ui, sans-serif;
+  --ein-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ein-r: 3px; /* one small radius everywhere — instruments are not pill-shaped */
+}
+
+/* Dark — the default. A blue-shifted near-black, not a neutral grey and not a warm cream. */
+:root,
+:root[data-theme='dark'] {
+  --ein-signal: #5ed3f3;
+  --ein-signal-dim: #24647d;
+  --ein-trace: #8098bd;
+  --ein-trace-dim: #3d5273;
+  --ein-ok: #4ade80;
+
+  --sl-color-accent-low: #0d2734;
+  --sl-color-accent: var(--ein-signal);
+  --sl-color-accent-high: #9ce6fb;
+
+  --sl-color-white: #eef2f7;
+  --sl-color-gray-1: #d7dee8;
+  --sl-color-gray-2: #b3bdcb;
+  --sl-color-gray-3: #78849a;
+  --sl-color-gray-4: #4b5568;
+  --sl-color-gray-5: #2a3241;
+  --sl-color-gray-6: #161b25;
+  --sl-color-black: #0a0d13;
+
+  --sl-color-bg: #0a0d13;
+  --sl-color-bg-nav: #0a0d13ee;
+  --sl-color-bg-sidebar: #0a0d13;
+  --sl-color-bg-inline-code: #161b25;
+  --sl-color-hairline-light: #1c2230;
+  --sl-color-hairline: #161b25;
+  --sl-color-hairline-shade: #12161f;
+
+  --ein-panel: #0f131c;
+  --ein-panel-2: #141926;
+  --ein-rule: #1c2230;
+  --ein-dim: #78849a;
+  --ein-grid: #141926;
+}
+
+/* Light — paper, not a washed-out inversion. Both hues darken so they stay legible on white. */
+:root[data-theme='light'] {
+  --ein-signal: #0b7a99;
+  --ein-signal-dim: #9ed4e5;
+  --ein-trace: #5f7a9b;
+  --ein-trace-dim: #b9c5d6;
+  --ein-ok: #15803d;
+
+  --sl-color-accent-low: #dcf0f7;
+  --sl-color-accent: #0b6d89;
+  --sl-color-accent-high: #084f64;
+
+  --sl-color-white: #12161e;
+  --sl-color-gray-1: #1c2230;
+  --sl-color-gray-2: #333d4d;
+  --sl-color-gray-3: #5b6678;
+  --sl-color-gray-4: #8b95a5;
+  --sl-color-gray-5: #d5dae1;
+  --sl-color-gray-6: #eceef2;
+  --sl-color-gray-7: #f5f6f8;
+  --sl-color-black: #ffffff;
+
+  --sl-color-bg: #fbfbf9;
+  --sl-color-bg-nav: #fbfbf9ee;
+  --sl-color-bg-sidebar: #f6f6f3;
+  --sl-color-bg-inline-code: #eeefeb;
+  --sl-color-hairline-light: #e0e1dc;
+  --sl-color-hairline: #e8e9e4;
+  --sl-color-hairline-shade: #f0f1ed;
+
+  --ein-panel: #f6f6f3;
+  --ein-panel-2: #eeefeb;
+  --ein-rule: #e0e1dc;
+  --ein-dim: #5b6678;
+  --ein-grid: #eceef2;
+}
+
+/* ------------------------------------------------------------ typography */
+
+body {
+  font-family: var(--ein-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--ein-font-mono);
+  font-variant-ligatures: none;
+}
+
+.sl-markdown-content {
+  --sl-text-h2: 1.32rem;
+  --sl-text-h3: 1.06rem;
+  line-height: 1.68;
+}
+
+/* Headings are the condensed voice — labels on an instrument, not billboard type. */
+.sl-markdown-content :is(h1, h2, h3, h4),
+.content-panel h1,
+.sl-markdown-content h2 > a,
+.right-sidebar h2 {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  letter-spacing: 0.005em;
+}
+
+.content-panel h1#_top {
+  font-size: 2.2rem;
+  line-height: 1.1;
+  color: var(--sl-color-white);
+}
+
+/*
+ * An H2 opens a section: a full-width rule with a short signal tick where it starts.
+ * The rule goes on `.sl-heading-wrapper`, NOT the h2 — Starlight renders the heading itself
+ * `display: inline` inside that wrapper, so a border on the h2 only spans its text.
+ */
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  position: relative;
+  display: block;
+  margin-top: 2.6rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--ein-rule);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 2.25rem;
+  height: 2px;
+  background: var(--ein-signal);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 > h2 {
+  margin-top: 0;
+}
+
+.sl-markdown-content :not(pre) > code {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: var(--ein-r);
+  padding: 0.1em 0.36em;
+  font-size: 0.86em;
+}
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+
+/* -------------------------------------------------------------- chrome */
+
+header.header {
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+
+/*
+ * Starlight's banner defaults to a solid accent fill. That would spend the bright channel — which
+ * this system reserves for "the value that actually runs" — on a site-wide notice, and the
+ * configuration reference stops being scannable the moment it means two things. Quiet it to a panel
+ * with a single signal rule.
+ */
+.sl-banner {
+  background: var(--ein-panel);
+  color: var(--sl-color-gray-2);
+  border-bottom: 1px solid var(--ein-rule);
+  box-shadow: inset 0 2px 0 0 var(--ein-signal);
+  font-size: 0.875rem;
+  padding: 0.7rem 1.5rem;
+}
+
+.sl-banner a {
+  color: var(--sl-color-accent-high);
+}
+
+.sl-banner strong {
+  color: var(--sl-color-white);
+  font-weight: 600;
+}
+
+.site-title {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Sidebar: condensed group labels, mono leaves — the nav reads as a parts list. */
+.sidebar-content summary,
+.sidebar-content > ul > li > span {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  font-size: 0.94rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ein-dim);
+}
+
+.sidebar-content a {
+  font-size: 0.875rem;
+  border-radius: 0 var(--ein-r) var(--ein-r) 0;
+}
+
+/*
+ * Starlight's current-page rule sets the label to `--sl-color-text-invert` for its filled-pill
+ * treatment. Against this system's dark accent-low that renders label-on-label — invisible. Set
+ * both the surface and the text explicitly.
+ */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-accent-high);
+  border-left: 2px solid var(--ein-signal);
+  margin-left: -2px;
+  font-weight: 600;
+}
+
+/* Starlight's badge variants ship their own hues; fold them into the two-hue system. */
+.sl-badge {
+  border-radius: var(--ein-r);
+  font-family: var(--ein-font-mono);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sl-badge.success,
+.sl-badge.tip,
+.sl-badge.note,
+.sl-badge.caution,
+.sl-badge.danger,
+.sl-badge.default {
+  background: transparent;
+  border: 1px solid var(--ein-rule);
+  color: var(--ein-dim);
+}
+
+.right-sidebar a {
+  font-size: 0.82rem;
+}
+
+/* ---------------------------------------------------------- the readout
+ *
+ * The landing page: the real sparsity pattern of `afiro` beside the real solve report.
+ */
+
+.spy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(2rem, 5vw, 4.5rem);
+  align-items: center;
+  margin: 0 0 4rem;
+  padding: clamp(2rem, 5vw, 3.5rem) 0 clamp(2.5rem, 5vw, 4rem);
+  border-bottom: 1px solid var(--ein-rule);
+}
+
+@media (max-width: 62rem) {
+  .spy {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+  }
+  .spy-plot {
+    order: 2;
+  }
+}
+
+.spy-plot svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.spy-plot {
+  margin: 0;
+}
+
+.spy-frame path {
+  fill: none;
+  stroke: var(--ein-rule);
+  stroke-width: 1.5;
+}
+
+/*
+ * A nonzero. Filled in CSC order on load — column by column, exactly how the matrix is stored.
+ * The colour is a real property: `edge` = a 2-entry column, `couple` = everything else.
+ */
+.spy-plot .nz {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nz-in 0.4s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+  /* Stagger by COLUMN, not by index — the sweep has to read as a column-major scan. */
+  animation-delay: calc(var(--col) * 32ms + 140ms);
+}
+
+.spy-plot .nz--edge {
+  fill: var(--ein-trace);
+}
+
+.spy-plot .nz--couple {
+  fill: var(--ein-signal);
+}
+
+@keyframes nz-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+}
+
+.spy-caption {
+  margin: 1.3rem 0 0;
+  font-family: var(--ein-font-mono);
+  font-size: 0.735rem;
+  line-height: 1.75;
+  color: var(--ein-dim);
+}
+
+.spy-caption b {
+  color: var(--sl-color-gray-2);
+  font-weight: 600;
+}
+
+.spy-caption code,
+.spy-caption .mono {
+  color: var(--sl-color-gray-2);
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.spy-caption a {
+  color: inherit;
+  text-decoration-color: var(--ein-rule);
+}
+
+.spy-caption a:hover {
+  color: var(--sl-color-gray-1);
+}
+
+/* The two keys are coloured to match the cells they name — the caption IS the legend. */
+.spy-caption .k-edge {
+  color: var(--ein-trace);
+}
+
+.spy-caption .k-couple {
+  color: var(--ein-signal);
+}
+
+/*
+ * The landing page's real <h1> is Starlight's, emitted above the hero. The wordmark belongs inside
+ * the readout, so hide the template's heading VISUALLY (never `display:none`) — it stays the
+ * document's one h1 for assistive tech while the panel it sits in collapses out of the layout.
+ */
+main:has(.spy) h1#_top {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+main:has(.spy) .content-panel:first-of-type {
+  padding: 0;
+  border: 0;
+}
+
+main:has(.spy) .content-panel:nth-of-type(2) {
+  padding-top: 0;
+}
+
+.spy-wordmark {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  font-size: clamp(3.2rem, 8vw, 5rem);
+  line-height: 0.92;
+  letter-spacing: -0.015em;
+  margin: 0;
+  color: var(--sl-color-white);
+}
+
+.spy-lede {
+  margin: 1.1rem 0 2rem;
+  max-width: 34rem;
+  font-size: 1.02rem;
+  line-height: 1.62;
+  color: var(--sl-color-gray-2);
+}
+
+/* The solve report. Reveals in the order the CLI prints it. */
+.readout {
+  margin: 0;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--ein-rule);
+  border-radius: var(--ein-r);
+  background: var(--ein-panel);
+  font-family: var(--ein-font-mono);
+  font-size: 0.83rem;
+  line-height: 1.9;
+}
+
+.readout > div {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+  opacity: 0;
+  animation: row-in 0.3s ease forwards;
+  animation-delay: calc(var(--r) * 70ms + 400ms);
+}
+
+.readout dt {
+  color: var(--ein-dim);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  align-self: center;
+}
+
+.readout dd {
+  margin: 0;
+  color: var(--sl-color-gray-1);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.readout dd.num {
+  color: var(--ein-signal);
+  font-weight: 500;
+}
+
+.readout dd.ok {
+  color: var(--ein-ok);
+  font-weight: 600;
+}
+
+.readout dd.ok::before {
+  content: '●';
+  margin-right: 0.4rem;
+  font-size: 0.7em;
+  vertical-align: 0.15em;
+}
+
+.readout-rule {
+  height: 1px;
+  background: var(--ein-rule);
+  margin: 0.5rem 0;
+  display: block !important;
+}
+
+@keyframes row-in {
+  to {
+    opacity: 1;
+  }
+}
+
+.spy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1.6rem;
+}
+
+.act {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.58rem 1.1rem;
+  border: 1px solid var(--ein-rule);
+  border-radius: var(--ein-r);
+  background: var(--ein-panel);
+  color: var(--sl-color-gray-1);
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  font-size: 0.94rem;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition:
+    border-color 0.14s ease,
+    color 0.14s ease,
+    background 0.14s ease;
+}
+
+.act:hover {
+  border-color: var(--ein-signal);
+  color: var(--sl-color-white);
+}
+
+.act-go {
+  background: var(--ein-signal);
+  border-color: var(--ein-signal);
+  color: #04141a;
+}
+
+.act-go:hover {
+  background: var(--sl-color-accent-high);
+  border-color: var(--sl-color-accent-high);
+  color: #04141a;
+}
+
+:root[data-theme='light'] .act-go {
+  color: #f2fbff;
+}
+
+/* Landing-page section headings, below the fold. */
+.sl-markdown-content .lead-h2 {
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--ein-dim);
+  border: 0;
+  padding-top: 0;
+  margin-top: 3rem;
+}
+
+.sl-markdown-content .lead-h2::before {
+  display: none;
+}
+
+/* Route list: "what you have" → "where to go". Typed by the reader's starting point. */
+.routes {
+  list-style: none;
+  margin: 1.25rem 0 0;
+  padding: 0;
+  border-top: 1px solid var(--ein-rule);
+}
+
+.routes li {
+  margin: 0;
+  border-bottom: 1px solid var(--ein-rule);
+}
+
+.routes a {
+  display: grid;
+  grid-template-columns: minmax(9rem, 16rem) minmax(0, 1fr);
+  gap: 0.5rem 1.75rem;
+  align-items: baseline;
+  padding: 1rem 0.5rem 1rem 0;
+  text-decoration: none;
+  color: inherit;
+  transition: background 0.14s ease;
+}
+
+.routes a:hover {
+  background: var(--ein-panel);
+}
+
+.routes a:hover .r-to {
+  color: var(--ein-signal);
+}
+
+.r-have {
+  font-family: var(--ein-font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ein-dim);
+}
+
+.r-to {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  font-size: 1.06rem;
+  color: var(--sl-color-white);
+  transition: color 0.14s ease;
+}
+
+.r-note {
+  grid-column: 2;
+  font-size: 0.9rem;
+  color: var(--sl-color-gray-3);
+  line-height: 1.55;
+}
+
+@media (max-width: 46rem) {
+  .routes a {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .r-note {
+    grid-column: 1;
+  }
+}
+
+/* -------------------------------------------------------- config tables
+ *
+ * The site's real work: ~90 options a reader scans cell by cell. Tabular numerals, a sticky
+ * header, its own horizontal scroll container (the page body must never scroll sideways), and
+ * no zebra — the signal markers are the only thing that should catch the eye.
+ */
+
+.sl-markdown-content table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  border: 1px solid var(--ein-rule);
+  border-radius: var(--ein-r);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.sl-markdown-content table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ein-panel-2);
+  border-bottom: 1px solid var(--ein-rule);
+  font-family: var(--ein-font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ein-dim);
+  white-space: nowrap;
+  padding: 0.55rem 0.85rem;
+  text-align: left;
+}
+
+.sl-markdown-content table td {
+  border-top: 1px solid var(--sl-color-hairline-shade);
+  padding: 0.62rem 0.85rem;
+  vertical-align: top;
+}
+
+.sl-markdown-content table tbody tr:hover td {
+  background: var(--ein-panel);
+}
+
+/* An option name is an identifier, not prose: mono, unboxed, and it never wraps mid-flag. */
+.sl-markdown-content table td:first-child code,
+.sl-markdown-content table td:nth-child(2) code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.sl-markdown-content table td:first-child code {
+  color: var(--sl-color-white);
+  font-weight: 500;
+}
+
+.sl-markdown-content table td:nth-child(2) code {
+  color: var(--ein-dim);
+}
+
+/* -------------------------------------------------------------- markers
+ *
+ * `carry` is the only FILLED marker on the page — a reader scanning for "what actually runs"
+ * looks for the bright channel and stops. Flip cost rides on the RULE style, not another colour.
+ */
+
+.mk {
+  display: inline-block;
+  padding: 0.04em 0.42em;
+  border-radius: var(--ein-r);
+  font-family: var(--ein-font-mono);
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+  vertical-align: 0.04em;
+}
+
+.mk--carry {
+  background: var(--ein-signal);
+  color: #04141a;
+  font-weight: 600;
+}
+
+:root[data-theme='light'] .mk--carry {
+  color: #f2fbff;
+}
+
+.mk--off {
+  color: var(--ein-dim);
+  border: 1px solid var(--ein-rule);
+}
+
+/* Flip cost: solid rule = byte-identical, dashed = the pivot path moves. */
+.mk--identical,
+.mk--path {
+  padding-bottom: 0.1em;
+  color: var(--sl-color-gray-2);
+  background: none;
+}
+
+.mk--identical {
+  border-bottom: 2px solid var(--ein-trace);
+}
+
+.mk--path {
+  border-bottom: 2px dashed var(--ein-trace-dim);
+}
+
+.mk--test {
+  color: var(--ein-dim);
+  font-style: italic;
+}
+
+/* --------------------------------------------------------------- asides
+ *
+ * Starlight ships four hues for its callouts, which fights a two-hue system. Bring them into it:
+ * a left rule and quiet type, with only `danger` allowed to raise its voice.
+ */
+
+.sl-markdown-content .starlight-aside {
+  border-radius: 0 var(--ein-r) var(--ein-r) 0;
+  border-inline-start-width: 2px;
+  background: var(--ein-panel);
+  padding: 1rem 1.15rem;
+}
+
+.sl-markdown-content .starlight-aside__title {
+  font-family: var(--ein-cond);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.sl-markdown-content .starlight-aside--note,
+.sl-markdown-content .starlight-aside--tip {
+  --sl-color-asides-text-accent: var(--ein-trace);
+  --sl-color-asides-border: var(--ein-trace-dim);
+}
+
+.sl-markdown-content .starlight-aside--caution {
+  --sl-color-asides-text-accent: var(--ein-signal);
+  --sl-color-asides-border: var(--ein-signal-dim);
+}
+
+.sl-markdown-content .starlight-aside--danger {
+  --sl-color-asides-text-accent: #f87171;
+  --sl-color-asides-border: #f87171;
+}
+
+/* ----------------------------------------------------------- code blocks */
+
+.expressive-code .frame {
+  border: 1px solid var(--ein-rule);
+  border-radius: var(--ein-r);
+}
+
+.expressive-code pre {
+  font-size: 0.845rem;
+}
+
+/* ------------------------------------------------------------ motion off */
+
+@media (prefers-reduced-motion: reduce) {
+  .spy-plot .nz,
+  .readout > div {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .spy-plot .nz {
+    opacity: 0.92;
+  }
+  .act,
+  .routes a,
+  .r-to {
+    transition: none;
+  }
+}

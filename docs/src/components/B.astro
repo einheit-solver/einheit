@@ -1,0 +1,24 @@
+---
+/**
+ * The marker the configuration reference tags a value with.
+ *
+ * Two visual jobs, deliberately separated so the page is scannable without reading:
+ *
+ *  - **What the value IS** — `carry` (what the shipped binary runs) is the only *filled* marker on
+ *    the page, in the bright signal channel. `off` is dim and unfilled. A reader hunting "what does
+ *    this actually do by default" scans for the fill and stops.
+ *
+ *  - **What flipping it COSTS** — encoded in the *rule under the marker*, not a new colour:
+ *    a solid underline means byte-identical (same floats, same pivot path — purely a speed
+ *    question), a dashed one means the pivot path changes (same optimum, possibly a different
+ *    vertex). Structure carrying meaning beats a fifth pill colour.
+ *
+ *  - `test` is a seam production never sets; it stays quiet and italic.
+ */
+interface Props {
+  k?: 'carry' | 'off' | 'identical' | 'path' | 'test';
+}
+const { k = 'off' } = Astro.props;
+---
+
+<span class:list={['mk', `mk--${k}`]}><slot /></span>

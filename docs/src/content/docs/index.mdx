@@ -1,0 +1,83 @@
+---
+title: Einheit
+description: A racing mixed-integer programming solver — CLI, Rust library, Python bindings, and a complete configuration reference.
+template: splash
+editUrl: false
+tableOfContents: false
+banner:
+  content: |
+    Einheit is an <strong>LP engine today</strong>, with a single-racer branch-and-bound core beside it.
+    <a href="/einheit/reference/limitations/">What ships and what doesn't →</a>
+---
+
+import Spy from '../../components/Spy.astro';
+
+<Spy />
+
+<h2 class="lead-h2">Start from what you have</h2>
+
+<ul class="routes not-content">
+  <li>
+    <a href="/einheit/start/quickstart/">
+      <span class="r-have">an .mps or .lp file</span>
+      <span class="r-to">Run it from the command line</span>
+      <span class="r-note">
+        <code>einheit model.mps</code> picks LP or MIP off the model's own integrality markers.
+        <code>einheit lp</code> and <code>einheit mip</code> force the choice.
+      </span>
+    </a>
+  </li>
+  <li>
+    <a href="/einheit/config/cheatsheet/">
+      <span class="r-have">a flag you can't place</span>
+      <span class="r-to">Every option on one page</span>
+      <span class="r-note">
+        All ~90 knobs — tolerances, selectors, presolve, factorization, the measurement gates — each
+        with the value the shipped binary actually runs.
+      </span>
+    </a>
+  </li>
+  <li>
+    <a href="/einheit/library/embedding/">
+      <span class="r-have">a model in memory</span>
+      <span class="r-to">Call it from Rust</span>
+      <span class="r-note">
+        Build an <code>Lp</code> directly, solve it, warm-start a child from the parent basis, and
+        read a structured <code>Solution</code> back.
+      </span>
+    </a>
+  </li>
+  <li>
+    <a href="/einheit/python/">
+      <span class="r-have">PuLP, Pyomo, or plain Python</span>
+      <span class="r-to">Drive it from Python</span>
+      <span class="r-note">
+        A PyO3 extension with a native API plus drop-in solver backends. The simplex runs as compiled
+        Rust with the GIL released.
+      </span>
+    </a>
+  </li>
+  <li>
+    <a href="/einheit/start/anatomy/">
+      <span class="r-have">a solve that's too slow</span>
+      <span class="r-to">See where the time goes</span>
+      <span class="r-note">
+        The pipeline every option plugs into — presolve, scaling, factorization, the dual loop — and
+        the <code>stats.*</code> counter that measures each stage.
+      </span>
+    </a>
+  </li>
+</ul>
+
+<h2 class="lead-h2">How the project decides things</h2>
+
+**Benchmark-driven, or it didn't happen.** A change becomes a default only by winning a measured
+wall-clock gate against the configuration that already ships. Everything still being raced stays
+default-off with an explicit switch — which is why so much of the
+[configuration reference](/einheit/config/cheatsheet/) reads `false`. Those are challengers
+mid-race, not abandoned experiments.
+
+**Honest and exact.** Speed is never bought with a wrong answer. `optimal` means a proven optimum;
+a gap-limit stop says `gaplimit` and reports the residual gap, even though most of the field
+reports its own gap stops as optimal. Hitting a time or node budget is reported as hitting a
+budget — never as a proof.

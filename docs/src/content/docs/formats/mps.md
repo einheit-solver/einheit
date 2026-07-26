@@ -1,0 +1,143 @@
+---
+title: MPS
+description: The MPS subset Einheit reads — sections, row senses, bound types, ranges, and integrality markers.
+sidebar:
+  order: 1
+---
+
+MPS is the format MIPLIB and Netlib ship in, and it is what Einheit reads for any file whose
+extension is not `.lp`.
+
+## Parsing is free-form
+
+Every record is split on ASCII whitespace into tokens. There is no column-position dependence, so
+one code path reads both the column-aligned classics (Netlib `afiro`) and the looser modern exports
+(MIPLIB).
+
+```console
+$ einheit lp model.mps      # explicitly MPS
+$ einheit model.mps         # auto-detect LP vs MIP, still MPS
+```
+
+## Sections
+
+```text
+NAME  ROWS  COLUMNS  RHS  RANGES  BOUNDS  ENDATA
+```
+
+plus `OBJSENSE`, in either form:
+
+```text
+OBJSENSE
+    MAXIMIZE
+```
+
+```text
+OBJSENSE MAXIMIZE
+```
+
+`MAX` and `MIN` are accepted as aliases of `MAXIMIZE` / `MINIMIZE`. The default is **minimize**.
+
+## Row senses
+
+| Sense | Meaning | Becomes |
+| --- | --- | --- |
+| `N` | Free row | The **first** `N` row is the objective; further `N` rows are ignored. |
+| `L` | `≤` | `−∞ ≤ row ≤ rhs` |
+| `G` | `≥` | `rhs ≤ row ≤ +∞` |
+| `E` | `=` | `rhs ≤ row ≤ rhs` |
+
+## Ranges
+
+A `RANGES` entry turns a one-sided row into a two-sided one. Given `rhs` and range value `r`:
+
+| Row sense | Resulting interval |
+| --- | --- |
+| `L` | `[rhs − |r|, rhs]` |
+| `G` | `[rhs, rhs + |r|]` |
+| `E`, `r ≥ 0` | `[rhs, rhs + r]` |
+| `E`, `r < 0` | `[rhs + r, rhs]` |
+
+## Bound types
+
+| Type | Effect |
+| --- | --- |
+| `UP` | Upper bound |
+| `LO` | Lower bound |
+| `FX` | Fixed — lower = upper |
+| `FR` | Free — `(−∞, +∞)` |
+| `MI` | Lower bound `−∞` |
+| `PL` | Upper bound `+∞` |
+| `BV` | Binary — box `[0, 1]`, and marks the column **binary** |
+| `UI` | Integer upper bound — marks the column **integer** |
+| `LI` | Integer lower bound — marks the column **integer** |
+
+## Integrality
+
+Integrality is **captured**, from either source:
+
+- a column inside a `MARKER` `INTORG` / `INTEND` block;
+- a column given a `BV`, `UI`, or `LI` bound.
+
+```text
+COLUMNS
+    M1  'MARKER'  'INTORG'
+    x   COST  -1.0   CAP  1.0
+    M2  'MARKER'  'INTEND'
+```
+
+:::note[Capturing integrality does not change the LP]
+It fills the model's type vector and nothing else — the column's **bounds are unchanged**, so the
+relaxation the simplex solves is byte-identical to the same file without the markers. Branch and
+bound is the sole consumer of the type vector.
+
+It is also what [CLI auto-detection](/einheit/cli/#auto-detection) routes on, and because detection
+reads the *parsed* columns, an `INTORG` string sitting in a comment cannot fool it.
+:::
+
+## A complete example
+
+```text
+NAME          demo
+ROWS
+ N  COST
+ L  CAP
+COLUMNS
+    X         COST      -1.0       CAP       1.0
+RHS
+    R         CAP        4.0
+BOUNDS
+ UP BND       X         10.0
+ENDATA
+```
+
+Minimize `−x` subject to `x ≤ 4` and `0 ≤ x ≤ 10` — optimum `−4` at `x = 4`.
+
+## Errors
+
+Parse errors are **line-tagged**:
+
+```console
+$ einheit lp broken.mps
+einheit lp: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
+```
+
+From the library, the error type carries a message and, when known, the 1-based source line:
+
+```rust
+use einheit_lp::mps::{MpsError, parse_mps};
+
+match parse_mps(text) {
+    Ok(lp) => { /* … */ }
+    Err(MpsError { message, line }) => eprintln!("{message} at {line:?}"),
+}
+```
+
+`MpsError` implements `Display` (which includes the line) and `std::error::Error`.
+
+## What is not supported
+
+- **SOS sets** and **quadratic objective sections** — not read.
+- **Comment conventions beyond the standard `*` line** — not interpreted.
+
+The [CPLEX LP format](/einheit/formats/lp/) is read too, and both readers produce the same model.

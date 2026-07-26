@@ -1,0 +1,8 @@
+# Astro build output + caches
+dist/
+.astro/
+node_modules/
+
+# The rustdoc reference is COPIED in by `just docs` from target/doc — build output,
+# never source. It lands here so Astro serves it verbatim at /api/.
+public/api/

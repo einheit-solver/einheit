@@ -1,0 +1,127 @@
+---
+/**
+ * The hero: the **actual sparsity pattern of `afiro`** beside the solver's **actual readout**.
+ *
+ * An LP *is* a sparse matrix, so that is what the front page shows — not an illustration of one.
+ * The 83 coordinates below are the real structural nonzeros of the Netlib `afiro` constraint matrix
+ * (27 rows × 32 columns), read out of `crates/einheit-lp/tests/fixtures/afiro.mps` and sorted into
+ * **column-major (CSC) order** — the exact layout `Lp` stores and the simplex prices against.
+ *
+ * The two colours are a real property, not decoration: a column is drawn as an **edge** (trace) when
+ * it holds exactly two nonzeros, and as a **coupling** column (signal) otherwise. That split is the
+ * solver's own network-likeness signal — 21 of 32 columns here, `0.6562`, which is precisely what
+ * `einheit lp afiro.mps --stats` prints as `stats.net_2entry_share`. The picture and the number are
+ * the same fact.
+ *
+ * The load animation fills cells column by column in CSC order, so the motion states something true
+ * about the data structure. `prefers-reduced-motion` renders it complete and still.
+ *
+ * Every figure in the readout is verbatim `einheit lp afiro.mps --stats` output. If the solver
+ * changes, these are wrong and must be re-taken.
+ */
+
+// [row, col] pairs, column-major. The objective row is excluded — this is A, not the tableau.
+const NNZ: [number, number][] = [
+  [0,0],[1,0],[2,0],[23,0],[0,1],[3,1],[0,2],[21,2],[1,3],[25,3],
+  [4,4],[5,4],[6,4],[24,4],[4,5],[5,5],[7,5],[24,5],[4,6],[5,6],
+  [8,6],[24,6],[4,7],[5,7],[9,7],[24,7],[6,8],[20,8],[7,9],[20,9],
+  [8,10],[20,10],[9,11],[20,11],[3,12],[4,12],[4,13],[22,13],[5,14],[26,14],
+  [10,15],[11,15],[12,15],[21,15],[10,16],[13,16],[10,17],[23,17],[10,18],[20,18],
+  [11,19],[25,19],[14,20],[15,20],[16,20],[22,20],[14,21],[15,21],[17,21],[22,21],
+  [14,22],[15,22],[18,22],[22,22],[14,23],[15,23],[19,23],[22,23],[16,24],[20,24],
+  [17,25],[20,25],[18,26],[20,26],[19,27],[20,27],[13,28],[15,28],[15,29],[24,29],
+  [14,30],[26,30],[15,31],
+];
+
+const ROWS = 27;
+const COLS = 32;
+const CELL = 11;
+const GAP = 2;
+const PITCH = CELL + GAP;
+const W = COLS * PITCH - GAP;
+const H = ROWS * PITCH - GAP;
+const PAD = 9; // breathing room inside the frame
+
+// Per-column nonzero counts → the 2-entry (network-edge) classification the solver itself computes.
+const colCount = new Map<number, number>();
+for (const [, c] of NNZ) colCount.set(c, (colCount.get(c) ?? 0) + 1);
+const twoEntry = [...colCount.values()].filter((k) => k === 2).length;
+
+/*
+ * The share the solver itself prints, quoted verbatim rather than recomputed for display.
+ * The value is the same — 21/32 = 0.65625 — but Rust's `{:.4}` rounds half-to-even (0.6562) where
+ * JavaScript's `toFixed(4)` rounds half-away-from-zero (0.6563). Quoting the solver's own string
+ * keeps the page honest against a copy-paste from `--stats`.
+ */
+const SHARE = '0.6562';
+---
+
+<section class="spy not-content" aria-label="Einheit">
+  <figure class="spy-plot">
+    <svg
+      viewBox={`${-PAD} ${-PAD} ${W + PAD * 2} ${H + PAD * 2}`}
+      role="img"
+      aria-label={`Sparsity pattern of the Netlib afiro constraint matrix: ${ROWS} rows by ${COLS} columns, ${NNZ.length} structural nonzeros, of which ${twoEntry} of ${COLS} columns hold exactly two.`}
+    >
+      {/* Corner ticks rather than a full box — a plotted matrix, not a table. */}
+      <g class="spy-frame">
+        <path d={`M${-PAD} ${-PAD + 12} L${-PAD} ${-PAD} L${-PAD + 12} ${-PAD}`} />
+        <path d={`M${W + PAD} ${-PAD + 12} L${W + PAD} ${-PAD} L${W + PAD - 12} ${-PAD}`} />
+        <path d={`M${-PAD} ${H + PAD - 12} L${-PAD} ${H + PAD} L${-PAD + 12} ${H + PAD}`} />
+        <path d={`M${W + PAD} ${H + PAD - 12} L${W + PAD} ${H + PAD} L${W + PAD - 12} ${H + PAD}`} />
+      </g>
+
+      {NNZ.map(([r, c]) => (
+        <rect
+          x={c * PITCH}
+          y={r * PITCH}
+          width={CELL}
+          height={CELL}
+          rx="1.5"
+          class:list={['nz', colCount.get(c) === 2 ? 'nz--edge' : 'nz--couple']}
+          style={`--col:${c}`}
+        />
+      ))}
+    </svg>
+
+    <figcaption class="spy-caption">
+      <b>A</b> — the constraint matrix of <code>afiro</code>, in the column-major order the solver
+      stores it. {ROWS}&thinsp;&times;&thinsp;{COLS}, {NNZ.length} nonzeros.
+      <br />
+      <span class="k-edge">{twoEntry} of {COLS} columns</span>{' '}hold exactly two entries —{' '}
+      <span class="mono">stats.net_2entry_share={SHARE}</span>, the network-edge signal the{' '}
+      <a href="/einheit/config/routing/">shape selector</a>{' '}reads. The rest{' '}
+      <span class="k-couple">couple four rows at once</span>.
+    </figcaption>
+  </figure>
+
+  <div class="spy-readout">
+    {/*
+      Decorative: Starlight already emits the page's real `<h1>Einheit</h1>` above this, hidden
+      visually in custom.css so the wordmark can live inside the readout. aria-hidden keeps exactly
+      one "Einheit" heading in the accessibility tree.
+    */}
+    <p class="spy-wordmark" aria-hidden="true">Einheit</p>
+    <p class="spy-lede">
+      A racing solver for mixed-integer programs. Branches run against each other and the first one
+      home feeds straight back into the race — the same mechanics on one core or across a fleet.
+    </p>
+
+    <dl class="readout" aria-label="Solve report for afiro.mps">
+      <div style="--r:0"><dt>model</dt><dd>afiro.mps</dd></div>
+      <div style="--r:1"><dt>rows</dt><dd class="num">27</dd></div>
+      <div style="--r:2"><dt>columns</dt><dd class="num">32</dd></div>
+      <div style="--r:3"><dt>nonzeros</dt><dd class="num">83</dd></div>
+      <div class="readout-rule" style="--r:4"></div>
+      <div style="--r:5"><dt>status</dt><dd class="ok">optimal</dd></div>
+      <div style="--r:6"><dt>objective</dt><dd class="num">&minus;464.753142857143</dd></div>
+      <div style="--r:7"><dt>iterations</dt><dd class="num">13</dd></div>
+      <div style="--r:8"><dt>wall</dt><dd class="num">0.000179 s</dd></div>
+    </dl>
+
+    <div class="spy-actions">
+      <a class="act act-go" href="/einheit/start/quickstart/">Solve something</a>
+      <a class="act" href="/einheit/config/cheatsheet/">Every option, one page</a>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,186 @@
+---
+title: Reading a Solution
+description: Status, the answer, the warm-start state, and every diagnostic counter on the Solution struct.
+sidebar:
+  order: 4
+---
+
+`Solution` carries four kinds of thing: **the verdict**, **the answer**, **the warm-start state**,
+and **diagnostics**. Only the first two matter for solving a model; the rest exist so branch and
+bound and the benchmark harness can do their jobs.
+
+## The verdict
+
+```rust
+pub enum Status {
+    Optimal,          // solved to a proven optimum within tolerances
+    Infeasible,       // proven to have no feasible point
+    Unbounded,        // feasible, objective unbounded in the optimization direction
+    IterationLimit,   // a resource cap was hit — NOT a proof of anything
+}
+```
+
+`Status::as_str()` gives the lower-case wire name (`"optimal"`, `"infeasible"`, `"unbounded"`,
+`"iteration_limit"`), which is what the CLI and the benchmark adapter print.
+
+`IterationLimit` covers both `max_iters` and `time_limit`. It is deliberately distinct from a proven
+outcome: hitting a cap is "no answer within limits", never a claim about the model.
+
+## The answer
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `status` | `Status` | What the solve concluded. |
+| `objective` | `f64` | The optimum in the model's **original** sense. `NaN` unless `Optimal`. |
+| `x` | `Vec<f64>` | Primal values, length `n`. Populated when `Optimal`. |
+| `iters` | `u64` | Simplex iterations performed. |
+| `farkas_ray` | `Option<Vec<f64>>` | An infeasibility certificate, length `m`: a `y` with `yᵀA ≤ 0 < yᵀb`. `Some` only when the **dual** driver concludes `Infeasible`. |
+
+```rust
+match sol.status {
+    Status::Optimal => println!("{:.9} in {} iterations", sol.objective, sol.iters),
+    Status::Infeasible => match &sol.farkas_ray {
+        Some(y) => println!("infeasible, certificate of length {}", y.len()),
+        None => println!("infeasible"),
+    },
+    Status::Unbounded => println!("unbounded"),
+    Status::IterationLimit => println!("no answer within the caps"),
+}
+```
+
+Everything is in the **original** model space and sense: presolve is undone, scaling is undone, and
+a maximization is converted back from the internal minimization.
+
+You can check a certificate yourself:
+
+```rust
+use einheit_lp::simplex::farkas_ray_is_valid;
+
+if let Some(y) = &sol.farkas_ray {
+    assert!(farkas_ray_is_valid(&lp, y, opts.feasibility_tol));
+}
+```
+
+## The warm-start state
+
+Three fields together form the complete state needed to restore this basis in a child solve — the
+LP↔branch-and-bound contract.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `var_status` | `Vec<BasisStatus>` | Length `n + m` (structurals then logicals). Feed this straight into `WarmStart::basis`. |
+| `basic_vars` | `Vec<usize>` | Length `m`. `basic_vars[i]` is the variable basic in row `i`, indexed into the same `n + m` space. |
+| `dse_weights` | `Option<Vec<f64>>` | Final steepest-edge reference weights, length `m`. `Some` only under the dual + DSE path. |
+
+```rust
+pub enum BasisStatus {
+    Basic,           // in the basis; its row is in Solution::basic_vars
+    NonbasicLower,
+    NonbasicUpper,
+    NonbasicFree,    // both bounds infinite, parked at 0
+}
+```
+
+`BasisStatus` is deliberately flat — no nested enums — so a MIP layer can store it densely, at
+roughly two bits per variable if it packs.
+
+```rust
+use einheit_lp::simplex::{WarmStart, reoptimize};
+
+let child = reoptimize(
+    &lp,
+    &WarmStart { basis: &parent.var_status, bound_changes: &[(3, 4.0, f64::INFINITY)] },
+    &opts,
+);
+```
+
+See [Entry points](/einheit/library/entry-points/#warm-start).
+
+## Which composition ran
+
+```rust
+pub composition: &'static str,
+```
+
+The type name of the monomorphized `(Basis, Pricing, RatioTest, SolveOrchestrator, DualPricer,
+DualRatioTest, DualPhase1)` tuple — the seven strategy choices this solve actually ran with. Empty
+when presolve concluded without a solve.
+
+This is the field behind `stats.composition`. A racing solver runs several compositions over its
+life, so a result that does not name the one that produced it is half a measurement.
+
+## Diagnostics
+
+None of these change the answer. They exist to size levers and to let a test prove a path actually
+fired.
+
+### Refactorization
+
+| Field | Notes |
+| --- | --- |
+| `refactorizes` | **Total** from-scratch factorizations, counted at a single choke point. |
+| `residual_refactorizes` | Fired by the drift trigger. |
+| `eta_budget_refactorizes` | Forced by the update budget or a singular update. |
+| `other_refactorizes` | Everything else — cycle-breaks, drift retries, the synthetic clock. |
+| `singular_repairs` | Rank-completion repairs. |
+| `lu_fill_peak` / `lu_fill_sum` | Peak and sum of `nnz(L) + nnz(U)` over rebuilds. Mean = `sum / refactorizes`. |
+| `xb_resyncs` | Long-chain basic-value resyncs. |
+
+The trigger set **partitions**:
+
+```text
+refactorizes == 1 (startup) + residual + eta_budget + other
+```
+
+`singular_repairs` is **not** part of that sum — a repair is an *overlay* on whichever trigger
+fired, so it is orthogonal rather than a fifth trigger.
+
+### Solve routing, updates, pricing
+
+| Field | Notes |
+| --- | --- |
+| `col_ftran_sparse_routes` | Entering-column FTRANs that took the sparse route. |
+| `adj_guard_relaxed_patches` | Patches the stricter guard would have declined. |
+| `append_updates` | Append-scheme firings (`0` under the default). |
+| `chuzr_set_scans` | Candidate-set CHUZR scans (`0` under the default). |
+| `dse_rechooses` | CHUZR re-choices from a rejected cheap weight. |
+| `dse_recomputes` | Exact whole-vector weight recomputes. |
+| `dse_batched_recomputes` | Of those, how many used the blocked kernel. |
+| `dse_refactor_sweeps` | Sustain sweeps across a rebuild. |
+| `positive_edge_overrides` | Pivots where the compatibility filter overrode the DSE choice. |
+
+### Ratio test, phase 1, start construction
+
+| Field | Notes |
+| --- | --- |
+| `bound_flips` / `bound_flip_steps` | Long-step flips and the pivots that took them. |
+| `bound_flip_phase1_fell_back` | Did the abandon window trip and hand off to cost-shift? |
+| `bound_flip_handoff_iters` | Post-handoff iterations spent. |
+| `dual_cycle_breaks` | Visited-basis taboo fires. |
+| `crash_seated` | Structural columns the crash basis seated. `0` = it never fired. |
+| `crash_abandoned` | A singular crash basis was abandoned to the all-logical start. |
+| `node_shape_route` | `Off` \| `Carry` \| `Crash` — how the selector routed, when armed. |
+
+:::tip[Use these as non-vacuity checks]
+A counter reading `0` on a run you expected to exercise a lever means the lever **never fired**, and
+any conclusion drawn from that run is vacuous. This is the most common way a "the lever made no
+difference" result turns out to be measuring nothing at all.
+:::
+
+### Per-phase breakdown
+
+```rust
+pub struct PhaseStats { pub iters: u64, pub wall_secs: f64, pub refactorizes: u64 }
+pub struct PhaseBreakdown { pub phase1: PhaseStats, pub dual_loop: PhaseStats, pub primal2: PhaseStats }
+```
+
+The counter-to-loop mapping depends on the driver **and** the phase-1 mode, and the names are not
+literal under the default configuration — `primal2` counts a *dual* loop there. The full mapping is
+on [Output & statistics](/einheit/cli/output/#per-phase-breakdown).
+
+### Feature-gated counters
+
+A build with the `stats` Cargo feature adds validation-BTRAN density fields, the bound-flipping
+ratio test's breakpoint accounting, and CHUZR sweep timing. They do not exist in a default build —
+the field, the increment, and the scan that feeds it all compile out. See
+[Cargo features](/einheit/config/features/#stats).

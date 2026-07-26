@@ -1,0 +1,7 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "**/*"],
+  // `public/api/` is the rustdoc reference staged in by `just docs` — third-party build output
+  // Astro copies verbatim. Type-checking it produces thousands of irrelevant diagnostics.
+  "exclude": ["dist", "public", ".astro"]
+}

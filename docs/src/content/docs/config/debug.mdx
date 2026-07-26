@@ -1,0 +1,87 @@
+---
+title: Debug seams
+description: The three test-only overrides that let a correctness gate reach a fallback the production window makes unreachable.
+sidebar:
+  order: 13
+---
+
+import B from '../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+`Options::debug` holds three <B k="test">test-only</B> budgets. They are **not** production knobs,
+they have **no CLI flags**, and all three default to `None` — meaning "use the production
+trigger", which keeps the shipped path unchanged.
+
+They are documented because they explain something that otherwise looks like dead code: how a
+fallback path that only fires on a huge, ill-conditioned model gets tested on a tiny fixture.
+
+<Aside type="danger">
+Do not set these in production. Each one deliberately breaks a safety window; their whole purpose is
+to force a rare path to fire on demand.
+</Aside>
+
+## The problem they solve
+
+A correctness gate needs to prove a fallback works. But the production trigger for each fallback is
+sized so it *only* fires on a genuinely pathological solve — which means testing it honestly would
+need a large, ill-conditioned instance and a fragile dependence on a specific floating-point stream.
+That is a bad test: slow, and it goes green or red for reasons unrelated to the code under test.
+
+These seams let the gate shrink the window instead, so the path fires **deterministically** on a
+small fixture.
+
+## `dual_bland_iters` <B k="off">None</B> → `ntot·8 + 200`
+
+The iteration count after which the **dual** loop switches to Bland's anti-cycling rule.
+
+The production trigger is proportional to problem size, so on a small test model it is unreachable.
+A gate sets it low to force the lowest-index Bland path on a real instance without needing a
+large-instance floating-point stream to cycle by luck.
+
+```rust
+use einheit_lp::simplex::{DebugSeams, Options};
+
+let opts = Options {
+    debug: DebugSeams { dual_bland_iters: Some(5), ..Default::default() },
+    ..Options::default()
+};
+```
+
+## `bound_flip_abandon_floor` <B k="off">None</B>
+
+Overrides the bound-flip post-handoff early-abandon window.
+
+`None` defers to the [`phase1_strategy`](/einheit/config/dual/#phase1_strategy--adaptive----phase1-strategy-adaptiveconservative)
+policy, which computes `max(ntot, floor)`. `Some(n)` sets the window to **exactly `n`** — not
+`max(ntot, n)`.
+
+That distinction is the whole point. A gate needs to trip the budget on a tiny degenerate LP whose
+post-handoff loop grinds only a few dozen iterations, far below its own `ntot`. A `max(ntot, n)`
+form could never set the window below `ntot`, so it could never trip.
+
+## `drift_alpha_tol` <B k="off">None</B> → `1e-7`
+
+Overrides the tolerance in the pivot cross-check that drives
+[`drift_check_alpha`](/einheit/config/factorization/#drift_check_alpha--true----no-drift-check-alpha-path-change).
+
+The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form predicate
+
+```text
+| |α_col| − |α_row| |  >  tol · min(|α_col|, |α_row|)
+```
+
+true on every post-eta pivot, deterministically — proving the cross-check is wired and reachable
+without waiting for genuine numerical drift to show up in a round-off lottery.
+
+## Reference
+
+```rust
+pub struct DebugSeams {
+    pub dual_bland_iters: Option<u64>,        // None → ntot·8 + 200
+    pub bound_flip_abandon_floor: Option<u64>,// None → the phase1_strategy window
+    pub drift_alpha_tol: Option<f64>,         // None → 1e-7
+}
+```
+
+`DebugSeams::default()` is all-`None`, and `carry_identity_is_pinned` asserts it — so a stray
+production `Some` cannot ship unnoticed.
