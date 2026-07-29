@@ -290,6 +290,7 @@ impl<
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+            predict_dse_batch: None, // #1278: the erased entry overrides after predicting
             composition: Self::composition(),
         }
     }
@@ -356,6 +357,7 @@ impl<
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+            predict_dse_batch: None, // #1278: the erased entry overrides after predicting
             composition: Self::composition(),
         }
     }
@@ -1112,6 +1114,7 @@ impl<
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+                    predict_dse_batch: None, // #1278: the erased entry overrides after predicting
                     composition: Self::composition(),
                 }
             }
@@ -1176,6 +1179,7 @@ impl<
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+                    predict_dse_batch: None, // #1278: the erased entry overrides after predicting
                     composition: Self::composition(),
                 }
             }

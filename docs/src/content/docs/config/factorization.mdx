@@ -113,16 +113,25 @@ density threshold. Re-routing changes how `‖ρ‖²` is summed, which feeds th
 decision, which changes the pivot order — hence the path-change classification. It only bites under
 `--edge-weight steepest`, where the validation-BTRAN traffic is heavy enough to matter.
 
-### Batched DSE recompute <B k="carry">on (CLI)</B> · `--no-dse-recompute-batched` <B k="path">path change</B>
+### Batched DSE recompute <B k="carry">on</B> · `--no-dse-recompute-batched` <B k="path">path change</B>
 
 Compute the whole edge-weight vector through a blocked `B⁻ᵀ` row-norms kernel (one factor stream per
-tile) instead of `m` separate per-row BTRANs.
+tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and the CLI default this
+**on** — the flip shipped to both sides together, so an embedded solve and an `einheit lp` solve run
+the same kernel. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) restores
+the per-row carry.
 
-<Aside type="caution" title="Library default ≠ CLI default">
-`SparseLu` defaults this **off**; `einheit lp` turns it **on**, because it won its gate. If you are
-embedding the library and want the CLI's behaviour, call `basis.set_dse_recompute_batched(true)`
-yourself.
-</Aside>
+### Predicted DSE recompute <B k="off">off</B> · `--predict-dse-batch` <B k="path">path change</B>
+
+**PredictDseBatch** — the first learned config predictor (`Predict<Knob>` unit): choose the batched
+kernel or the per-row carry **per instance**, from the solve-time model dimensions (rows, cols,
+nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and compiled in
+as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by default; when
+armed, the routed decision surfaces as `stats.predict.dse_batch` (`1` = batched, `0` = per-row), and
+an explicit `--dse-recompute-batched` / `--no-dse-recompute-batched` always wins — a pinned knob
+stands the predictor down. Outside the training corpus's covered density range the predictor ships
+the static default rather than extrapolate. Library: `Options::predict_dse_batch`. Only meaningful
+under `--edge-weight steepest`, like the knob it routes.
 
 ### DSE batch tile <B k="carry">32</B> · `--dse-batch-tile N`
 

@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -43,6 +43,12 @@
 //!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
 //!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
+//! - `--predict-dse-batch`: **#1278 PredictDseBatch** — predict, per instance, whether the #922
+//!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
+//!   (a decision tree fitted on a forge tuning corpus, #1275; the #964 crossover). Default-off
+//!   race arm; `--no-predict-dse-batch` is the OFF arm, and an explicit
+//!   `--[no-]dse-recompute-batched` always wins over the predictor. The routed decision is on
+//!   `stats.predict.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
 //!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
@@ -308,6 +314,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
     // (Sprint-ON ABBA B/A=0.899, #922); `--no-dse-recompute-batched` restores the per-row carry.
     let mut dse_recompute_batched = true;
+    // #1278 PredictDseBatch: predict the batched-vs-per-row route per instance (default-off race
+    // arm). An explicit `--[no-]dse-recompute-batched` always wins over the predictor, tracked by
+    // `dse_explicit` — a user who pins the knob pinned the knob.
+    let mut predict_dse_batch = defaults.predict_dse_batch;
+    let mut dse_explicit = false;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
     let mut dse_batch_tile: Option<usize> = None;
@@ -658,8 +669,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // symmetric); `--no-dse-recompute-batched` is the off-switch to the per-row carry — the
             // A/B seam a future ratio re-measure needs (default-flip-drift-trap-16: a no-flag binary
             // IS the new default, so the carry arm MUST pass the explicit off-switch).
-            "--dse-recompute-batched" => dse_recompute_batched = true,
-            "--no-dse-recompute-batched" => dse_recompute_batched = false,
+            "--dse-recompute-batched" => {
+                dse_recompute_batched = true;
+                dse_explicit = true; // #1278: an explicit pin always wins over the predictor
+            }
+            "--no-dse-recompute-batched" => {
+                dse_recompute_batched = false;
+                dse_explicit = true; // #1278: an explicit pin always wins over the predictor
+            }
+            // #1278 PredictDseBatch: per-instance routing of the knob above by the fitted tree
+            // (default-off race arm; `--no-predict-dse-batch` is the off-switch a future flip's
+            // A-arm needs, default-flip-drift-trap-16).
+            "--predict-dse-batch" => predict_dse_batch = true,
+            "--no-predict-dse-batch" => predict_dse_batch = false,
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -982,6 +1004,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     };
 
     println!("Running einheit-lp {VERSION}");
+    // #1278: an explicit `--[no-]dse-recompute-batched` pins the knob — the predictor stands down.
+    if dse_explicit {
+        predict_dse_batch = false;
+    }
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
         driver,
@@ -1021,6 +1047,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         scale,
         start_crash,
         node_shape_select,
+        predict_dse_batch,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1198,6 +1225,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 crash_abandoned: false, // #1226: no crash ran
                 // Presolve-proven infeasible — the selector never ran (#1203 inc2).
                 node_shape_route: NodeShapeRoute::Off,
+                // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
+                predict_dse_batch: None,
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -1306,6 +1335,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         if let Some((net_share, net_maxdeg)) = shape_metrics {
             println!("stats.net_2entry_share={net_share:.4}");
             println!("stats.net_max_row_degree={net_maxdeg}");
+        }
+        // #1278 PredictDseBatch: the routed decision, present only when the predictor ran
+        // (`--predict-dse-batch`, not pinned away by an explicit knob flag). `1` = the batched
+        // B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable a gate reads.
+        if let Some(batched) = sol.predict_dse_batch {
+            println!("stats.predict.dse_batch={}", u8::from(batched));
         }
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);

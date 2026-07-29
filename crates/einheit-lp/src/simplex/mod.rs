@@ -549,6 +549,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             crash_abandoned: false, // #1226: no crash ran
             // Presolve-proven infeasible — the selector never ran (#1203 inc2).
             node_shape_route: NodeShapeRoute::Off,
+            // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
+            predict_dse_batch: None,
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -617,6 +619,19 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     ratio: R,
     orchestrator: O,
 ) -> Solution {
+    // #1278 PredictDseBatch: decide the DSE-recompute route per instance BEFORE the solve, at the
+    // one point every composition funnels through. Features are the solve-time model dimensions —
+    // the model this entry was handed, the same model whose basis the routed kernel factors. The
+    // hint is a no-op on basis impls without the batched kernel. Off (the default), this branch
+    // costs one bool test and the carry is byte-identical. The warm-start `reoptimize` path does
+    // NOT predict (the MILP tiny-reopt question is #964's follow-up, measured separately).
+    let predicted = if opts.predict_dse_batch {
+        let choice = crate::predict::dse_batch(&crate::predict::DseBatchFeatures::of(lp));
+        basis.set_dse_recompute_batched_hint(choice);
+        Some(choice)
+    } else {
+        None
+    };
     // One construct-and-run per composition; only the matched arm executes, so the single move of
     // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
     macro_rules! run {
@@ -626,7 +641,7 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
     use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
-    match (
+    let mut sol = match (
         opts.edge_weight,
         opts.dual.ratio.bound_flip,
         opts.dual_phase1,
@@ -639,7 +654,9 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
         (EwDantzig, true, PhCostShift) => run!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
         (EwDantzig, false, PhBoundFlip) => run!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
         (EwDantzig, false, PhCostShift) => run!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
-    }
+    };
+    sol.predict_dse_batch = predicted;
+    sol
 }
 
 /// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]

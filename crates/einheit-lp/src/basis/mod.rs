@@ -245,6 +245,18 @@ pub trait Basis {
         Some(Vec::new())
     }
 
+    /// **#1278 PredictDseBatch routing hint.** Route the DSE-weight recompute through the batched
+    /// B⁻ᵀ row-norms kernel (`true`, the #922 shipped default) or the per-row BTRAN carry
+    /// (`false`) — the seam [`crate::predict::dse_batch`] applies its per-instance decision
+    /// through when [`Options::predict_dse_batch`](crate::simplex::Options::predict_dse_batch) is
+    /// on. A *hint* because only an implementation with the batched kernel has anything to route:
+    /// the default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it
+    /// rather than emulate a knob they don't have. [`SparseLu`] forwards to its
+    /// `set_dse_recompute_batched` setter.
+    fn set_dse_recompute_batched_hint(&self, batched: bool) {
+        let _ = batched;
+    }
+
     /// FTRAN: solve `B x = rhs`, writing `x` into `out` (length `m`).
     fn ftran(&self, rhs: &[f64], out: &mut [f64]);
 

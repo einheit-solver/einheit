@@ -31,6 +31,12 @@ impl Basis for SparseLu {
         self.dependent_pivots_impl(cols, deadline)
     }
 
+    fn set_dse_recompute_batched_hint(&self, batched: bool) {
+        // #1278: the PredictDseBatch routing seam — same Cell the CLI's explicit
+        // `--[no-]dse-recompute-batched` setter writes.
+        self.set_dse_recompute_batched(batched);
+    }
+
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
         // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is

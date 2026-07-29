@@ -62,6 +62,7 @@ pub mod lp_format;
 pub mod model;
 pub mod mps;
 pub mod orchestrator;
+pub mod predict;
 pub mod presolve;
 pub mod pricing;
 pub mod ratio_test;

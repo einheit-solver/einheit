@@ -605,6 +605,25 @@ pub struct Options {
     /// default [`solve`] entry (and the CLI); the `solve_with*` strategy entries run the composition
     /// they are handed.
     pub node_shape_select: bool,
+    /// **#1278 PredictDseBatch — the first `Predict<Knob>` unit.** When `true`, the solve entry
+    /// predicts, per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the #922 kernel)
+    /// should run or the per-row BTRAN carry should — a decision tree fitted offline on a forge
+    /// tuning corpus (#1275; trained in `predict/`, exported as generated Rust in
+    /// [`crate::predict`]). The prize is #964: static-ON regresses tiny warm-started instances
+    /// ~3% (the batched kernel's fixed setup never amortizes) while winning ~10% elsewhere; the
+    /// predictor keeps both sides. Features are the **solve-time model dimensions** (rows, cols,
+    /// nnz of the model the entry receives — post-presolve in the presolved pipelines), computed
+    /// in-process at the point the knob is set, identical to how the training rows were measured.
+    /// The routed decision is applied through
+    /// [`Basis::set_dse_recompute_batched_hint`](crate::basis::Basis::set_dse_recompute_batched_hint)
+    /// (a no-op for basis impls without the batched kernel) and surfaced on
+    /// [`Solution::predict_dse_batch`](crate::solution::Solution::predict_dse_batch) (the
+    /// non-vacuity observable). **Default `false`** (opt-in, carry sacrosanct): off, no prediction
+    /// runs and the static default ships. The CLI exposes `--predict-dse-batch` /
+    /// `--no-predict-dse-batch`, and an explicit `--dse-recompute-batched` /
+    /// `--no-dse-recompute-batched` always wins over the predictor. Only meaningful under
+    /// `--edge-weight steepest` (like the knob it routes).
+    pub predict_dse_batch: bool,
 }
 
 impl Default for Options {
@@ -684,6 +703,9 @@ impl Default for Options {
             // #1203 increment 2: the node-shape selector is a default-off routing policy (carry
             // sacrosanct). Off, `solve` never scans and dispatches exactly as before.
             node_shape_select: false,
+            // #1278: PredictDseBatch is a default-off race arm (carry sacrosanct) until the
+            // held-out check + Sprint ship-gate say otherwise (#1279).
+            predict_dse_batch: false,
         }
     }
 }
@@ -789,6 +811,7 @@ mod tests {
             scale,
             start_crash,
             node_shape_select,
+            predict_dse_batch,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -848,6 +871,8 @@ mod tests {
         assert!(!start_crash);
         // #1203 increment 2: the node-shape selector is a default-off routing policy (carry sacrosanct).
         assert!(!node_shape_select);
+        // #1278: PredictDseBatch is a default-off race arm (carry sacrosanct) until #1279 resolves.
+        assert!(!predict_dse_batch);
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
