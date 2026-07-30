@@ -385,8 +385,10 @@ pub struct Solution {
     ///
     /// [`solve`]: crate::simplex::solve
     pub node_shape_route: NodeShapeRoute,
-    /// **#1278 PredictDseBatch — the routed decision, when the predictor ran.** `None` unless
-    /// [`predict_dse_batch`](crate::simplex::Options::predict_dse_batch) was armed;
+    /// **#1278 PredictDseBatch — the routed decision, when the predictor ran.** `None` unless the
+    /// unit was armed
+    /// ([`predict_dse_batch_enabled`](crate::simplex::Options::predict_dse_batch_enabled) — tuned
+    /// einheit, or an explicit [`predict_dse_batch`](crate::simplex::Options::predict_dse_batch));
     /// `Some(batched)` records what [`crate::predict::dse_batch`] chose for this instance
     /// (`true` = the batched B⁻ᵀ kernel, `false` = the per-row BTRAN carry). The non-vacuity
     /// observable: a gate proves the predictor fired — and chose differently from the static

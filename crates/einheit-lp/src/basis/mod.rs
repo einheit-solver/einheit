@@ -248,8 +248,9 @@ pub trait Basis {
     /// **#1278 PredictDseBatch routing hint.** Route the DSE-weight recompute through the batched
     /// B⁻ᵀ row-norms kernel (`true`, the #922 shipped default) or the per-row BTRAN carry
     /// (`false`) — the seam [`crate::predict::dse_batch`] applies its per-instance decision
-    /// through when [`Options::predict_dse_batch`](crate::simplex::Options::predict_dse_batch) is
-    /// on. A *hint* because only an implementation with the batched kernel has anything to route:
+    /// through when the unit is armed
+    /// ([`Options::predict_dse_batch_enabled`](crate::simplex::Options::predict_dse_batch_enabled),
+    /// i.e. tuned einheit or an explicit pin). A *hint* because only an implementation with the batched kernel has anything to route:
     /// the default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it
     /// rather than emulate a knob they don't have. [`SparseLu`] forwards to its
     /// `set_dse_recompute_batched` setter.

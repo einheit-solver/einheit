@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -314,9 +314,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
     // (Sprint-ON ABBA B/A=0.899, #922); `--no-dse-recompute-batched` restores the per-row carry.
     let mut dse_recompute_batched = true;
-    // #1278 PredictDseBatch: predict the batched-vs-per-row route per instance (default-off race
-    // arm). An explicit `--[no-]dse-recompute-batched` always wins over the predictor, tracked by
-    // `dse_explicit` — a user who pins the knob pinned the knob.
+    // #1296 the global predictor switch: `--tuned` selects **tuned einheit** (every admitted
+    // `Predict<Knob>` unit armed at once), `--no-tuned` plain **einheit** (the hand-picked constant
+    // configuration, the default and the go-to benchmark lane).
+    let mut tuned = defaults.tuned;
+    // #1278 PredictDseBatch: predict the batched-vs-per-row route per instance. Tri-state (#1296):
+    // `None` follows `--tuned`; `Some(_)` is an explicit pin that wins in either direction. An
+    // explicit `--[no-]dse-recompute-batched` — a pin on the routed knob itself — outranks both,
+    // tracked by `dse_explicit`: a user who pinned the knob pinned the knob.
     let mut predict_dse_batch = defaults.predict_dse_batch;
     let mut dse_explicit = false;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
@@ -677,11 +682,17 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 dse_recompute_batched = false;
                 dse_explicit = true; // #1278: an explicit pin always wins over the predictor
             }
-            // #1278 PredictDseBatch: per-instance routing of the knob above by the fitted tree
-            // (default-off race arm; `--no-predict-dse-batch` is the off-switch a future flip's
-            // A-arm needs, default-flip-drift-trap-16).
-            "--predict-dse-batch" => predict_dse_batch = true,
-            "--no-predict-dse-batch" => predict_dse_batch = false,
+            // #1296 the global predictor switch — `--tuned` runs **tuned einheit** (every admitted
+            // `Predict<Knob>` unit), `--no-tuned` plain **einheit** (the default). Last flag wins;
+            // any explicit per-unit flag below outranks it in both directions.
+            "--tuned" => tuned = true,
+            "--no-tuned" => tuned = false,
+            // #1278 PredictDseBatch: per-instance routing of the knob above by the fitted tree.
+            // Either form is an EXPLICIT pin (`Some(_)`) that outranks `--tuned`; with no flag the
+            // unit is unset and follows the switch. `--no-predict-dse-batch` is also the off-switch
+            // a future flip's A-arm needs (default-flip-drift-trap-16).
+            "--predict-dse-batch" => predict_dse_batch = Some(true),
+            "--no-predict-dse-batch" => predict_dse_batch = Some(false),
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -970,7 +981,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1004,9 +1015,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     };
 
     println!("Running einheit-lp {VERSION}");
-    // #1278: an explicit `--[no-]dse-recompute-batched` pins the knob — the predictor stands down.
+    // #1278/#1296: an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which
+    // outranks BOTH the per-unit flag and `--tuned` — so the predictor stands down as an explicit
+    // `Some(false)`, not as "unset" (which would hand the decision straight back to `--tuned`).
     if dse_explicit {
-        predict_dse_batch = false;
+        predict_dse_batch = Some(false);
     }
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
@@ -1047,6 +1060,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         scale,
         start_crash,
         node_shape_select,
+        tuned,
         predict_dse_batch,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
@@ -1336,9 +1350,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.net_2entry_share={net_share:.4}");
             println!("stats.net_max_row_degree={net_maxdeg}");
         }
+        // #1296: WHICH einheit ran — `1` = **tuned einheit** (`--tuned`, the per-instance
+        // `Predict<Knob>` units armed), `0` = plain **einheit** (the hand-picked constant
+        // configuration). Printed unconditionally, and separately from the per-unit route below,
+        // because the two facts differ: this is the LANE a benchmark row must be labeled with,
+        // and it stays auditable even on a run where every unit happened to be pinned off.
+        println!("stats.tuned={}", u8::from(tuned));
         // #1278 PredictDseBatch: the routed decision, present only when the predictor ran
-        // (`--predict-dse-batch`, not pinned away by an explicit knob flag). `1` = the batched
-        // B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable a gate reads.
+        // (armed by `--tuned` or `--predict-dse-batch`, not pinned away by an explicit knob flag).
+        // `1` = the batched B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable.
         if let Some(batched) = sol.predict_dse_batch {
             println!("stats.predict.dse_batch={}", u8::from(batched));
         }

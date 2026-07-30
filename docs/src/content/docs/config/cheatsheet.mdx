@@ -114,10 +114,23 @@ matching CLI flags).
 | Refactorize clock | `--refactor-clock A\|off` | <B k="carry">2.0</B> | Rebuild when accumulated eta fill exceeds `A × base fill`. Work units, not wall time — deterministic and `O(1)` per pivot. |
 | INVERT backend | `--factorize-backend markowitz\|flat_csc\|bump` | <B k="carry">markowitz</B> | Which from-scratch factorization kernel runs. |
 | BTRAN cost model | `--btran-cost-model` | <B k="off">off</B> <B k="path">path change</B> | Route each BTRAN sparse-vs-dense by a per-call cost estimate instead of a fixed density threshold. |
-| Batched DSE recompute | `--no-dse-recompute-batched` | <B k="carry">on (CLI)</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. **The library default is off**; the CLI turns it on. |
+| Batched DSE recompute | `--no-dse-recompute-batched` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
 | DSE batch tile | `--dse-batch-tile N` | <B k="carry">32</B> | Unit-RHS lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
 
 [Full detail →](/einheit/config/factorization/)
+
+## Predictors — tuned einheit
+
+Per-instance decision-makers, all behind one switch. Off, you are running **einheit**; on, **tuned
+einheit** — a separate configuration, and every published number says which. An explicit per-unit
+setting beats the master switch in both directions, and a pin on the knob a unit *routes* beats both.
+
+| Option | CLI flag | Default | What it does |
+| --- | --- | --- | --- |
+| `tuned` | `--tuned` / `--no-tuned` | <B k="off">false</B> | Arm every admitted `Predict<Knob>` unit at once. `false` is the hand-picked constant configuration — the build every standing measures. |
+| `predict_dse_batch` | `--[no-]predict-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | **PredictDseBatch** — pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` follows `tuned`; `Some(_)` pins it. Routed decision surfaces as `stats.predict.dse_batch`. |
+
+[Full detail →](/einheit/config/#which-einheit-are-you-running)
 
 ## Presolve
 

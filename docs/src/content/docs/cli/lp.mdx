@@ -139,6 +139,15 @@ accepting it would let a benchmark pin the guard alone and measure the default a
 
 [Start construction & routing →](/einheit/config/routing/)
 
+## Predictors — tuned einheit
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--tuned` / `--no-tuned` | off | Arm every per-instance predictor at once. Off you are running **einheit**; on, **tuned einheit** — a different configuration, and a benchmark says which. |
+| `--predict-dse-batch` / `--no-predict-dse-batch` | unset | **PredictDseBatch** on its own. An explicit setting beats `--tuned` in **both** directions; `--[no-]dse-recompute-batched` beats both. |
+
+[Which einheit are you running? →](/einheit/config/#which-einheit-are-you-running)
+
 ## Reporting
 
 | Flag | What it adds |
@@ -166,6 +175,9 @@ $ einheit lp model.mps --driver primal --pricer devex
 # The cheap dual spine (no steepest edge, no long step, no positive edge).
 $ einheit lp model.mps --edge-weight dantzig --no-bound-flip-ratio
 
+# The tuned-einheit lane: every per-instance predictor armed (a separate benchmark lane).
+$ einheit lp model.mps --tuned --stats
+
 # Bounded: fail fast instead of grinding.
 $ einheit lp model.mps --time-limit 60 --max-iters 200000
 ```
@@ -175,6 +187,7 @@ $ einheit lp model.mps --time-limit 60 --max-iters 200000
 ```text
 einheit lp <instance.mps|instance.lp>
   [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select]
+  [--tuned] [--predict-dse-batch]
   [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip]
   [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto]
   [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N]

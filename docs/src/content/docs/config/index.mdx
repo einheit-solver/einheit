@@ -42,6 +42,39 @@ The two are pinned separately and on purpose, by two tests that fail loudly if e
 `carry_identity_is_pinned` holds the `Options` **values**, and `carry_composition_pin` holds the
 strategy **identity** those values erase to. Neither can move silently.
 
+## Which einheit are you running?
+
+There are two configurations of the solver, and one flag names which:
+
+- **einheit** — `tuned: false`, the default. Every knob a hand-picked constant. This is the build all
+  published numbers measure.
+- **tuned einheit** — `--tuned` (`Options::tuned = true`). The same solver with the *per-instance*
+  predictors armed: small decision trees, fitted offline, that pick a knob's value from the model in
+  front of them at solve time. Today that is one unit, Predicted DSE recompute — see
+  [Factorization](/einheit/config/factorization/).
+
+The line between them is **per-instance decision-making at solve time**, not tuning. A constant we
+chose by measurement is still plain einheit — that is what every default here is. A value chosen
+freshly for each model is tuned einheit.
+
+<Aside type="tip" title="Why they are kept apart">
+A solver whose knobs move with every input is a different machine on every row of a benchmark, and
+the reason to be able to read a solver's mechanics is that reading them is how you improve them. So
+the predictors sit behind one switch and race as a **second lane** rather than being folded into the
+defaults — a unit wins its way into the tuned lane, never into plain einheit. See
+[ADR 0026](https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0026-global-predictor-switch.md).
+</Aside>
+
+Each unit also has its own flag, and an explicit setting **wins over the master switch in both
+directions** — `--tuned --no-predict-dse-batch` arms the lane but disarms that one unit;
+`--predict-dse-batch` alone arms one unit without the lane. A pin on the knob a predictor *routes*
+(here `--no-dse-recompute-batched`) outranks both: if you pinned the knob, you pinned the knob. In
+the library this is why a unit's option is `Option<bool>` rather than `bool` — `None` means *unset*,
+and only `None` follows `tuned`.
+
+Every `--stats` run prints `stats.tuned=0|1`, so which lane produced a number is always readable off
+the output rather than reconstructed from the command line.
+
 ## The three layers
 
 <CardGrid>
@@ -81,12 +114,14 @@ ever overrides it. This matters more than it sounds: hardcoding CLI defaults onc
 default and the binary drift apart, so a default flip in the library changed nothing about what the
 binary measured.
 
-<Aside type="caution" title="Two knobs where the library and CLI defaults genuinely differ">
-Not everything lives on `Options`. A few factorization knobs are runtime setters on the basis
-object, so they are outside the seeded-defaults mechanism:
+<Aside type="caution" title="Two factorization knobs sit outside the seeded-defaults mechanism">
+Not everything lives on `Options`. A couple of factorization knobs are runtime setters on the basis
+object, so the rule above does not reach them — the library and the CLI each set them for
+themselves, and keeping the two in step is a manual discipline rather than a mechanism:
 
-- **Batched DSE recompute** — `SparseLu` defaults it **off**; the CLI turns it **on** (it won its
-  gate). `--no-dse-recompute-batched` reaches the library default.
+- **Batched DSE recompute** — both sides default it **on**; the flip shipped to `SparseLu` and the
+  CLI together. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) reaches
+  the per-row carry.
 - **Markowitz search** — `SparseLu::new` runs the **exact** bucketed search; the CLI leaves it
   alone, so `einheit lp` is exact too. `--markowitz-limit 8` opts into the capped mode.
 

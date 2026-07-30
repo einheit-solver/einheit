@@ -605,7 +605,31 @@ pub struct Options {
     /// default [`solve`] entry (and the CLI); the `solve_with*` strategy entries run the composition
     /// they are handed.
     pub node_shape_select: bool,
-    /// **#1278 PredictDseBatch — the first `Predict<Knob>` unit.** When `true`, the solve entry
+    /// **#1296 — the global predictor switch: plain einheit vs *tuned einheit*.** `false` (the
+    /// default) is **einheit**: every knob a hand-picked constant, the configuration all standings,
+    /// gates and ABBAs measure. `true` is **tuned einheit**: the same solver plus every admitted
+    /// `Predict<Knob>` unit — the learned routers that choose a knob *per instance* at solve time
+    /// (today exactly one, [`predict_dse_batch`](Self::predict_dse_batch)).
+    ///
+    /// The soul's *"One solver to understand; predictors race beside it"*: a machine whose knobs
+    /// move with every input cannot be read plainly, and reading it plainly is how its mechanics
+    /// improve. So the predictors live behind **one** switch and race as a **second benchmark
+    /// lane**, never folded into the defaults. The line is *per-instance decision-making*, not
+    /// tuning: a constant tuned offline against the forge corpus is simply a better constant and
+    /// belongs to plain einheit.
+    ///
+    /// **Precedence.** A per-unit knob is an `Option<bool>`: `Some(_)` is an explicit setting and
+    /// always wins, in **both** directions (`Some(false)` disarms a unit under `tuned: true`;
+    /// `Some(true)` arms one under `tuned: false`); `None` means *unset*, and the unit follows this
+    /// master switch. Resolve a unit through its `*_enabled` accessor
+    /// ([`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled)) — never read the raw field.
+    /// The CLI exposes `--tuned` / `--no-tuned`, and a pin on the *routed knob itself* (e.g.
+    /// `--no-dse-recompute-batched`) outranks both.
+    ///
+    /// A unit joins the set this switch enables only by winning the same ship-gate as any lever;
+    /// winning admits it to the tuned lane, never into plain einheit's defaults.
+    pub tuned: bool,
+    /// **#1278 PredictDseBatch — the first `Predict<Knob>` unit.** When armed, the solve entry
     /// predicts, per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the #922 kernel)
     /// should run or the per-row BTRAN carry should — a decision tree fitted offline on a forge
     /// tuning corpus (#1275; trained in `predict/`, exported as generated Rust in
@@ -618,12 +642,31 @@ pub struct Options {
     /// [`Basis::set_dse_recompute_batched_hint`](crate::basis::Basis::set_dse_recompute_batched_hint)
     /// (a no-op for basis impls without the batched kernel) and surfaced on
     /// [`Solution::predict_dse_batch`](crate::solution::Solution::predict_dse_batch) (the
-    /// non-vacuity observable). **Default `false`** (opt-in, carry sacrosanct): off, no prediction
-    /// runs and the static default ships. The CLI exposes `--predict-dse-batch` /
-    /// `--no-predict-dse-batch`, and an explicit `--dse-recompute-batched` /
-    /// `--no-dse-recompute-batched` always wins over the predictor. Only meaningful under
-    /// `--edge-weight steepest` (like the knob it routes).
-    pub predict_dse_batch: bool,
+    /// non-vacuity observable).
+    ///
+    /// **Tri-state (#1296).** `None` (the default) is *unset* — the unit follows the global
+    /// [`tuned`](Self::tuned) switch, so a default `Options` runs plain einheit and no prediction
+    /// happens. `Some(true)`/`Some(false)` is an explicit setting that outranks `tuned` in both
+    /// directions. Read it through [`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled),
+    /// never directly. The CLI exposes `--predict-dse-batch` / `--no-predict-dse-batch`, and an
+    /// explicit `--dse-recompute-batched` / `--no-dse-recompute-batched` (a pin on the routed knob
+    /// itself) always wins over the predictor. Only meaningful under `--edge-weight steepest`
+    /// (like the knob it routes).
+    pub predict_dse_batch: Option<bool>,
+}
+
+impl Options {
+    /// Resolve **PredictDseBatch** against the global [`tuned`](Self::tuned) switch (#1296): an
+    /// explicit [`predict_dse_batch`](Self::predict_dse_batch) setting wins in either direction,
+    /// otherwise the unit follows the master switch.
+    ///
+    /// This is the single option-resolution site for the unit — the solve entry consults it, never
+    /// the raw field, so the precedence rule cannot drift between call sites. Every future
+    /// `Predict<Knob>` unit gets the same accessor shape.
+    #[must_use]
+    pub fn predict_dse_batch_enabled(&self) -> bool {
+        self.predict_dse_batch.unwrap_or(self.tuned)
+    }
 }
 
 impl Default for Options {
@@ -703,9 +746,13 @@ impl Default for Options {
             // #1203 increment 2: the node-shape selector is a default-off routing policy (carry
             // sacrosanct). Off, `solve` never scans and dispatches exactly as before.
             node_shape_select: false,
-            // #1278: PredictDseBatch is a default-off race arm (carry sacrosanct) until the
-            // held-out check + Sprint ship-gate say otherwise (#1279).
-            predict_dse_batch: false,
+            // #1296: the global predictor switch is OFF — the shipped default is plain einheit,
+            // the hand-picked constant configuration every standing and gate measures. `true`
+            // selects tuned einheit (the `Predict<Knob>` units), a separate benchmark lane.
+            tuned: false,
+            // #1278: PredictDseBatch is UNSET — it follows `tuned`, so the default runs no
+            // prediction (carry sacrosanct). `Some(_)` pins the unit explicitly either way.
+            predict_dse_batch: None,
         }
     }
 }
@@ -811,6 +858,7 @@ mod tests {
             scale,
             start_crash,
             node_shape_select,
+            tuned,
             predict_dse_batch,
         } = Options::default();
 
@@ -871,10 +919,46 @@ mod tests {
         assert!(!start_crash);
         // #1203 increment 2: the node-shape selector is a default-off routing policy (carry sacrosanct).
         assert!(!node_shape_select);
-        // #1278: PredictDseBatch is a default-off race arm (carry sacrosanct) until #1279 resolves.
-        assert!(!predict_dse_batch);
+        // #1296: the shipped build is PLAIN einheit — the global predictor switch is off and the
+        // per-unit knob is unset, so nothing per-instance decides anything at solve time.
+        assert!(!tuned);
+        // #1278: PredictDseBatch is UNSET (follows `tuned`) — a default-off race arm until #1287
+        // resolves; when it wins it is admitted to the tuned lane, not to this default.
+        assert_eq!(predict_dse_batch, None);
+        // …and the pin that actually matters: the RESOLVED value the solve entry reads.
+        assert!(!Options::default().predict_dse_batch_enabled());
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
+    }
+
+    /// **#1296 precedence — all four (tuned × explicit) combinations.** The rule the whole switch
+    /// rests on: an explicit per-unit setting outranks the master switch in *both* directions, and
+    /// an unset unit follows it. Asserted on the resolver the solve entry actually calls, so a
+    /// future unit copying this shape inherits a tested contract rather than a convention.
+    #[test]
+    fn tuned_master_and_explicit_knob_precedence() {
+        let resolve = |tuned: bool, explicit: Option<bool>| {
+            Options {
+                tuned,
+                predict_dse_batch: explicit,
+                ..Options::default()
+            }
+            .predict_dse_batch_enabled()
+        };
+
+        // Unset ⇒ the master switch decides.
+        assert!(!resolve(false, None), "plain einheit runs no predictor");
+        assert!(resolve(true, None), "tuned einheit arms the unit");
+        // Explicit ON wins under a disarmed master (a single unit raced on its own).
+        assert!(resolve(false, Some(true)));
+        // Explicit OFF wins under an armed master — the direction a naive `tuned || knob` breaks.
+        assert!(
+            !resolve(true, Some(false)),
+            "an explicit predictor-off must beat --tuned"
+        );
+        // Explicit agreeing with the master is a no-op either way.
+        assert!(resolve(true, Some(true)));
+        assert!(!resolve(false, Some(false)));
     }
 }

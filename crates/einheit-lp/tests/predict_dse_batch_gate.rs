@@ -92,7 +92,7 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
         );
 
         let predict_opts = simplex::Options {
-            predict_dse_batch: true,
+            predict_dse_batch: Some(true),
             ..simplex::Options::default()
         };
         let predicted = simplex::solve_with_pricing(
@@ -147,7 +147,7 @@ fn same_optimum_on_a_real_netlib_instance() {
         Devex::new(),
     );
     let predict_opts = simplex::Options {
-        predict_dse_batch: true,
+        predict_dse_batch: Some(true),
         ..simplex::Options::default()
     };
     let predicted = simplex::solve_with_pricing(

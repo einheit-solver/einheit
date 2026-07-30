@@ -127,11 +127,24 @@ the per-row carry.
 kernel or the per-row carry **per instance**, from the solve-time model dimensions (rows, cols,
 nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and compiled in
 as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by default; when
-armed, the routed decision surfaces as `stats.predict.dse_batch` (`1` = batched, `0` = per-row), and
-an explicit `--dse-recompute-batched` / `--no-dse-recompute-batched` always wins — a pinned knob
-stands the predictor down. Outside the training corpus's covered density range the predictor ships
-the static default rather than extrapolate. Library: `Options::predict_dse_batch`. Only meaningful
-under `--edge-weight steepest`, like the knob it routes.
+armed, the routed decision surfaces as `stats.predict.dse_batch` (`1` = batched, `0` = per-row).
+Outside the training corpus's covered density range the predictor ships the static default rather
+than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it routes.
+
+Being a per-instance decision, it belongs to **tuned einheit** and `--tuned` arms it along with every
+other predictor — see [Which einheit are you running?](/einheit/config/#which-einheit-are-you-running).
+The precedence, strongest first:
+
+| You pass | Predictor | Why |
+| --- | --- | --- |
+| `--[no-]dse-recompute-batched` | off | You pinned the knob it routes — the pin wins outright |
+| `--[no-]predict-dse-batch` | as you asked | An explicit per-unit setting beats the master switch, both directions |
+| `--tuned` | on | Nothing explicit; the unit follows the lane |
+| nothing | off | Plain einheit |
+
+Library: `Options::predict_dse_batch`, an `Option<bool>` — `None` (the default) means *unset* and
+follows `Options::tuned`; `Some(_)` pins it. Resolve it with `Options::predict_dse_batch_enabled()`
+rather than reading the field, so the table above holds at every call site.
 
 ### DSE batch tile <B k="carry">32</B> · `--dse-batch-tile N`
 

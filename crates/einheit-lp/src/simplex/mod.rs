@@ -622,10 +622,12 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     // #1278 PredictDseBatch: decide the DSE-recompute route per instance BEFORE the solve, at the
     // one point every composition funnels through. Features are the solve-time model dimensions —
     // the model this entry was handed, the same model whose basis the routed kernel factors. The
-    // hint is a no-op on basis impls without the batched kernel. Off (the default), this branch
-    // costs one bool test and the carry is byte-identical. The warm-start `reoptimize` path does
-    // NOT predict (the MILP tiny-reopt question is #964's follow-up, measured separately).
-    let predicted = if opts.predict_dse_batch {
+    // hint is a no-op on basis impls without the batched kernel. The #1296 resolver decides whether
+    // the unit is armed at all (explicit knob > the global `tuned` switch > unset); on plain
+    // einheit — the default — this branch costs one bool test and the carry is byte-identical. The
+    // warm-start `reoptimize` path does NOT predict (the MILP tiny-reopt question is #964's
+    // follow-up, measured separately).
+    let predicted = if opts.predict_dse_batch_enabled() {
         let choice = crate::predict::dse_batch(&crate::predict::DseBatchFeatures::of(lp));
         basis.set_dse_recompute_batched_hint(choice);
         Some(choice)
