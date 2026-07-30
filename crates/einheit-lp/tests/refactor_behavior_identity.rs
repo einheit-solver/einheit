@@ -59,6 +59,8 @@
 
 mod common;
 
+use common::{CACHE_DIR_ENV, cache_dirs, main_checkout_root};
+
 use std::path::{Path, PathBuf};
 
 use common::OPT_TOL;
@@ -393,10 +395,6 @@ enum Source {
     Missing,
 }
 
-/// Env var naming an explicit instances directory, overriding discovery. Absolute path to a
-/// `benchmarks/cache/instances`-shaped dir.
-const CACHE_DIR_ENV: &str = "EINHEIT_BENCH_CACHE";
-
 /// Env var **waiving** full coverage: an instance that cannot be found is skipped instead of
 /// failing. Off by default — see [`check`] for why the demand is the default and this is the
 /// opt-out rather than the reverse.
@@ -409,48 +407,13 @@ fn require_instances() -> bool {
     )
 }
 
-/// The main checkout's root, when we are running inside a linked worktree.
-///
-/// Worktrees live under the main checkout but do NOT carry its gitignored
-/// `benchmarks/cache/` — so the naive `<crate>/../../benchmarks/cache` probe misses in every
-/// worktree, which is where all our work happens. A linked worktree's `.git` is a *file* reading
-/// `gitdir: <main>/.git/worktrees/<name>`; strip the `worktrees/<name>` tail and the parent of
-/// `.git` is the main checkout. Pure filesystem, no subprocess.
-fn main_checkout_root(worktree_root: &Path) -> Option<PathBuf> {
-    let dotgit = worktree_root.join(".git");
-    if !dotgit.is_file() {
-        return None; // a normal checkout (`.git` is a dir), or no repo at all
-    }
-    let text = std::fs::read_to_string(&dotgit).ok()?;
-    let gitdir = Path::new(text.strip_prefix("gitdir:")?.trim());
-    // <main>/.git/worktrees/<name> -> <main>/.git -> <main>
-    let common = gitdir.parent()?.parent()?;
-    Some(common.parent()?.to_path_buf())
-}
-
-/// Every directory that may hold the cache-only instances, most explicit first.
-fn cache_dirs(crate_manifest: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(explicit) = std::env::var_os(CACHE_DIR_ENV) {
-        dirs.push(PathBuf::from(explicit));
-    }
-    // <repo>/benchmarks/cache/instances — `CARGO_MANIFEST_DIR` is <repo>/crates/einheit-lp.
-    let repo_root = crate_manifest.join("../..");
-    dirs.push(repo_root.join("benchmarks/cache/instances"));
-    // …and the MAIN checkout's cache when this repo root is a linked worktree.
-    if let Some(main_root) = main_checkout_root(&repo_root) {
-        dirs.push(main_root.join("benchmarks/cache/instances"));
-    }
-    dirs
-}
-
 fn locate(name: &str) -> Source {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture = manifest.join("tests/fixtures").join(name);
     if fixture.exists() {
         return Source::Fixture(fixture);
     }
-    for dir in cache_dirs(&manifest) {
+    for dir in cache_dirs("instances") {
         let candidate = dir.join(name);
         if candidate.exists() {
             return Source::Cache(candidate);
@@ -535,8 +498,7 @@ fn coverage_is_demanded_unless_explicitly_waived() {
 /// own `benchmarks/cache/instances` must always be a candidate.
 #[test]
 fn cache_dirs_always_offers_the_repo_cache() {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dirs = cache_dirs(&manifest);
+    let dirs = cache_dirs("instances");
     assert!(
         dirs.iter()
             .any(|d| d.ends_with("benchmarks/cache/instances")),
@@ -644,7 +606,7 @@ fn check_with(name: &str, require_instances: bool) {
                 "{name} — not a fixture and benchmark cache absent (looked in: {}). Point \
                  {CACHE_DIR_ENV} at a benchmarks/cache/instances dir, run from the main \
                  checkout, or vendor it as a fixture, to cover this instance",
-                cache_dirs(&PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+                cache_dirs("instances")
                     .iter()
                     .map(|p| p.display().to_string())
                     .collect::<Vec<_>>()

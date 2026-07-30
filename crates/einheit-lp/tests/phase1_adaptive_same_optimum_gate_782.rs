@@ -468,9 +468,14 @@ fn parse_lp_fixture(name: &str) -> Lp {
 /// Parse a cache-only (gitignored) instance under `benchmarks/cache/`, or `None` if absent — so a
 /// cache-dependent arm skips gracefully in PR CI rather than failing.
 fn optional_cache_lp(rel: &str) -> Option<Lp> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmarks/cache")
-        .join(rel);
+    // Was crate-relative only, so in a worktree (no gitignored cache) this ALWAYS returned None
+    // and the arm silently skipped — a real vacuous pass, not a graceful one (#1291).
+    // A malformed `rel` is a programming error, not an absent instance — panic rather than
+    // returning None, which the caller would read as "cache absent, skip gracefully".
+    let (sub, name) = rel
+        .split_once('/')
+        .unwrap_or_else(|| panic!("optional_cache_lp expects '<subdir>/<file>', got {rel:?}"));
+    let path = common::find_in_cache(sub, name)?;
     let text = std::fs::read_to_string(&path).ok()?;
     Some(
         einheit_lp::mps::parse_mps(&text)

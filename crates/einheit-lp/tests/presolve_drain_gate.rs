@@ -14,8 +14,6 @@
 //! * **Default pinning** — the no-flag `shipped()` config equals the rescan arm bit-for-bit (the
 //!   pre-#1137 carry) until the deliberate flip changes it.
 
-use std::path::{Path, PathBuf};
-
 use einheit_lp::model::Lp;
 use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -91,25 +89,13 @@ fn no_flag_shipped_is_the_cursor_drain() {
 /// (the refactor-gate's resolution rule, inlined). Fails loudly when absent — a gate must not
 /// pass on a skipped precondition — unless the same escape hatch is set.
 fn cache_instance(name: &str) -> String {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest.join("../..");
-    let mut dirs = vec![repo_root.join("benchmarks/cache/instances")];
-    let dotgit = repo_root.join(".git");
-    if dotgit.is_file()
-        && let Ok(text) = std::fs::read_to_string(&dotgit)
-        && let Some(gitdir) = text.strip_prefix("gitdir:")
-        && let Some(common) = Path::new(gitdir.trim()).parent().and_then(Path::parent)
-        && let Some(main_root) = common.parent()
-    {
-        dirs.push(main_root.join("benchmarks/cache/instances"));
-    }
-    for d in &dirs {
-        let p = d.join(name);
-        if p.is_file() {
-            return std::fs::read_to_string(&p).expect("read cache instance");
-        }
-    }
-    panic!("cache instance {name} not found in {dirs:?} — the gate must not pass vacuously");
+    let path = common::find_in_cache("instances", name).unwrap_or_else(|| {
+        panic!(
+            "cache instance {name} not found in {:?} — the gate must not pass vacuously",
+            common::cache_dirs("instances")
+        )
+    });
+    std::fs::read_to_string(&path).expect("read cache instance")
 }
 
 /// **Non-vacuity + same-optimum at scale** (nightly `--run-ignored all`): ganges is the measured

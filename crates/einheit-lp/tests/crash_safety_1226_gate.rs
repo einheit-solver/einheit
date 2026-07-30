@@ -181,22 +181,12 @@ fn resource_cap_is_honored_before_the_simplex_loops() {
 // crash (abandoned to all-logical, Optimal, fast), uct-subprob is the MID-SOLVE singular repair
 // (bounded by the deadline, terminates well under the pre-#1226 ~40 s wedge).
 
-/// The node-LP cache dir, resolving the main checkout when we run inside a linked worktree (which does
-/// not carry the gitignored `benchmarks/cache/`).
+/// The node-LP cache dir, resolving the main checkout when we run inside a linked worktree (which
+/// does not carry the gitignored `benchmarks/cache/`). Resolution lives in `common` (#1291).
 fn node_lp_cache() -> Option<std::path::PathBuf> {
-    use std::path::{Path, PathBuf};
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let direct = repo_root.join("benchmarks/cache/node-lp-work");
-    if direct.exists() {
-        return Some(direct);
-    }
-    // Linked worktree: `.git` is a file `gitdir: <main>/.git/worktrees/<name>`.
-    let dotgit = repo_root.join(".git");
-    let text = std::fs::read_to_string(&dotgit).ok()?;
-    let gitdir = Path::new(text.strip_prefix("gitdir:")?.trim());
-    let main_root = gitdir.parent()?.parent()?.parent()?;
-    let via_main = main_root.join("benchmarks/cache/node-lp-work");
-    via_main.exists().then_some(via_main)
+    common::cache_dirs("node-lp-work")
+        .into_iter()
+        .find(|d| d.exists())
 }
 
 #[test]

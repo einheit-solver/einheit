@@ -370,3 +370,81 @@ pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str)
          fixture the rule actually reduces, or confirm the rule is enabled."
     );
 }
+
+// ================================================================================================
+// Checkout / cache resolution
+//
+// Worktrees live under the main checkout but do NOT carry its gitignored `benchmarks/cache/`, and
+// all our work happens in worktrees. So the naive `<crate>/../../benchmarks/cache` probe misses
+// every time, and a test that treats "instance absent" as "skip" then passes having asserted
+// nothing — the vacuous-coverage failure that reported `12 tests run: 12 passed` while silently
+// skipping 5 of 12 instances (#1093/#1094).
+//
+// This lived as THREE independent copies with three different behaviours (one honoured
+// `EINHEIT_BENCH_CACHE`, two did not; one skipped, one panicked). That divergence is why it is
+// here: the per-file version of this fix is exactly what failed to hold (#1291).
+//
+// NOTE: `CARGO_MANIFEST_DIR` is correct and expected for *committed, in-crate* paths such as
+// `tests/fixtures/` — those ship with every worktree. Only paths that escape the crate to reach
+// the gitignored cache need this module.
+// ================================================================================================
+
+/// Explicit override for the benchmark cache directory. Wins over every probed location.
+pub const CACHE_DIR_ENV: &str = "EINHEIT_BENCH_CACHE";
+
+/// This crate's root (`crates/einheit-lp`).
+#[must_use]
+pub fn crate_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The repo root of *this* checkout — the worktree, when running inside one.
+#[must_use]
+pub fn repo_root() -> PathBuf {
+    crate_root().join("../..")
+}
+
+/// The MAIN checkout's root, when `repo_root` is a linked worktree; `None` for a normal checkout.
+///
+/// A linked worktree's `.git` is a *file* reading `gitdir: <main>/.git/worktrees/<name>`; strip the
+/// `worktrees/<name>` tail and the parent of `.git` is the main checkout. Pure filesystem, no
+/// subprocess.
+#[must_use]
+pub fn main_checkout_root(repo_root: &std::path::Path) -> Option<PathBuf> {
+    let dotgit = repo_root.join(".git");
+    if !dotgit.is_file() {
+        return None; // a normal checkout (`.git` is a dir), or no repo at all
+    }
+    let text = std::fs::read_to_string(&dotgit).ok()?;
+    let gitdir = std::path::Path::new(text.strip_prefix("gitdir:")?.trim());
+    let common = gitdir.parent()?.parent()?; // <main>/.git/worktrees/<name> -> <main>/.git
+    Some(common.parent()?.to_path_buf())
+}
+
+/// Every directory that may hold `benchmarks/cache/<sub>`, most explicit first:
+/// the `EINHEIT_BENCH_CACHE` override, this checkout, then the main checkout.
+#[must_use]
+pub fn cache_dirs(sub: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(explicit) = std::env::var_os(CACHE_DIR_ENV) {
+        dirs.push(PathBuf::from(explicit));
+    }
+    let repo = repo_root();
+    dirs.push(repo.join("benchmarks/cache").join(sub));
+    if let Some(main_root) = main_checkout_root(&repo) {
+        dirs.push(main_root.join("benchmarks/cache").join(sub));
+    }
+    dirs
+}
+
+/// Locate `benchmarks/cache/<sub>/<name>`, or `None` when no probed location has it.
+///
+/// Callers decide what absence means. A gate carrying a coverage claim must treat it as a
+/// FAILURE, never a skip — see `EINHEIT_GATE_REQUIRE_INSTANCES` and `just refactor-gate-cert`.
+#[must_use]
+pub fn find_in_cache(sub: &str, name: &str) -> Option<PathBuf> {
+    cache_dirs(sub)
+        .into_iter()
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
