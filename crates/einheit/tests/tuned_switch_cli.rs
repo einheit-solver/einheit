@@ -107,12 +107,16 @@ fn explicit_unit_flags_outrank_the_master_switch() {
 /// switch is unobservable otherwise, and this assert is the tripwire that says so.
 #[test]
 fn tuned_deviates_from_the_static_default_on_a_real_instance() {
-    let stdout = run_lp_on("adlittle.mps", &["--tuned", "--presolve", "off"]);
+    // midband-probe.mps (160x300, 620 nnz) is generated to sit INSIDE an amendment-2
+    // deviation-evidence box of the shipped tree (#1287), so the guarded router deviates on it.
+    // (adlittle held this arm before the amendment-2 re-fit: the v4+ tree routes every
+    // rows<=156.5 instance batched, so it stopped deviating — re-pointed, not relaxed.)
+    let stdout = run_lp_on("midband-probe.mps", &["--tuned", "--presolve", "off"]);
     assert!(
         stdout.contains("stats.predict.dse_batch=0"),
-        "--tuned must route adlittle to the per-row carry (0), deviating from the static batched \
-         default (1); if a re-fit moved this instance, re-point this arm at one that still \
-         deviates rather than relaxing the assert; stdout:\n{stdout}"
+        "--tuned must route midband-probe to the per-row carry (0), deviating from the static \
+         batched default (1); if a re-fit moved this instance, re-point this arm at one that \
+         still deviates rather than relaxing the assert; stdout:\n{stdout}"
     );
 }
 

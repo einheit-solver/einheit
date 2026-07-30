@@ -55,6 +55,45 @@ impl DseBatchFeatures {
             self.nnz as f64 / cells as f64
         }
     }
+
+    /// Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The mechanism-true
+    /// routing axis (#1287): the batched-vs-per-row DSE recompute trade rides on BTRAN fill,
+    /// which column depth tracks where raw density does not — the suite's ~1%-density industrial
+    /// LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same density.
+    #[must_use]
+    pub fn col_nnz_mean(&self) -> f64 {
+        if self.cols == 0 {
+            0.0
+        } else {
+            self.nnz as f64 / self.cols as f64
+        }
+    }
+}
+
+/// Amendment 2 (#1287): whether every feature lies inside the per-axis evidence box
+/// `[lo[i], hi[i]]`. Axis order matches the fitted feature vector: rows, cols, nnz, density,
+/// col_nnz_mean.
+fn within(f: &DseBatchFeatures, lo: &[f64; 5], hi: &[f64; 5]) -> bool {
+    let v = [
+        f.rows as f64,
+        f.cols as f64,
+        f.nnz as f64,
+        f.density(),
+        f.col_nnz_mean(),
+    ];
+    v.iter()
+        .zip(lo.iter().zip(hi.iter()))
+        .all(|(x, (low, high))| *x >= *low && *x <= *high)
+}
+
+/// Amendment 2 (#1287): whether the features lie inside **some** per-family
+/// deviation-evidence box a per_row-routing leaf carries. The generated tree honors a per_row
+/// route only when this holds — evidence generalizes around each contributing family's
+/// observed region, the gaps between families stay silence, and outside every box the router
+/// ships the static default rather than extrapolate (the v4 ship-gate misroutes were exactly
+/// such extrapolations on the `col_nnz_mean` axis).
+fn within_any(f: &DseBatchFeatures, boxes: &[([f64; 5], [f64; 5])]) -> bool {
+    boxes.iter().any(|(lo, hi)| within(f, lo, hi))
 }
 
 /// **PredictDseBatch**: `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms

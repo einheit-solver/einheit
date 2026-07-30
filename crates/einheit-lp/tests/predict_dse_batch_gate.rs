@@ -7,10 +7,11 @@
 //! *fired* (recorded on [`Solution::predict_dse_batch`]) and that it can *differ from the static
 //! default* on a real solve, in **both** directions.
 //!
-//! The probe models are built, not fixtures, because the gate needs models whose feature vectors
-//! land on both sides of the fitted tree's support: a re-fit that collapses every probe onto one
-//! route fails this gate — which is correct, because a predictor that never deviates from the
-//! default is vacuous and must not ship as one.
+//! The probe models are mostly built (plus one generated committed fixture, `midband-probe.mps`,
+//! placed inside an amendment-2 deviation-evidence box) because the gate needs models whose
+//! feature vectors land on both sides of the fitted tree's support: a re-fit that collapses
+//! every probe onto one route fails this gate — which is correct, because a predictor that never
+//! deviates from the default is vacuous and must not ship as one.
 
 mod common;
 
@@ -49,7 +50,11 @@ fn triangular_lp(m: usize) -> Lp {
 }
 
 /// The probe pool spans BOTH axes the corpus covers — sparse diagonals (density 1/m) and dense
-/// triangles (density ≈ 0.5) — so at least one probe routes each way under any honest fit.
+/// triangles (density ≈ 0.5) — plus `midband-probe.mps`, a fixture generated INSIDE an
+/// amendment-2 deviation-evidence box (160×300, 620 nnz): since the family-box guard, a per_row
+/// route needs in-box evidence, and no diagonal/triangular shape lands in one (their nnz ≈ rows
+/// falls under every box's nnz floor). If a re-fit moves the boxes and nothing here deviates any
+/// more, regenerate the fixture inside a current box rather than relaxing the asserts.
 fn probe_pool() -> Vec<Lp> {
     vec![
         diagonal_lp(30),
@@ -57,6 +62,7 @@ fn probe_pool() -> Vec<Lp> {
         diagonal_lp(1000),
         triangular_lp(30),
         triangular_lp(80),
+        parse_mps(&fixture("midband-probe.mps")).expect("parse midband-probe fixture"),
     ]
 }
 

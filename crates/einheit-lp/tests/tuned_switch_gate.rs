@@ -20,6 +20,7 @@ mod common;
 use common::{FeasBand, assert_same_optimum};
 use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
+use einheit_lp::mps::parse_mps;
 use einheit_lp::predict::{DseBatchFeatures, dse_batch};
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
@@ -53,8 +54,12 @@ fn triangular_lp(m: usize) -> Lp {
     b.build().expect("triangular LP builds")
 }
 
-/// Probes spanning both ends of the corpus's density axis, so a re-fit that moves the tree's
-/// thresholds still leaves one on each side.
+/// Probes spanning both ends of the corpus's density axis — plus `midband-probe.mps`, a fixture
+/// built to sit INSIDE an amendment-2 deviation-evidence box (160×300, 620 nnz), because since
+/// the family-box guard a per_row route needs in-box evidence and no synthetic diagonal/
+/// triangular shape lands in one (their nnz ≈ rows falls under every box's nnz floor). A re-fit
+/// that moves the boxes re-selects via `deviating_probe`; if nothing in this pool deviates any
+/// more, regenerate the fixture inside a current box rather than relaxing the expect below.
 fn probe_pool() -> Vec<Lp> {
     vec![
         diagonal_lp(30),
@@ -62,6 +67,7 @@ fn probe_pool() -> Vec<Lp> {
         diagonal_lp(1000),
         triangular_lp(30),
         triangular_lp(80),
+        parse_mps(&common::fixture("midband-probe.mps")).expect("parse midband-probe fixture"),
     ]
 }
 
