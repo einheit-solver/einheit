@@ -288,6 +288,21 @@ pub struct Solution {
     /// `degen3`/`greenbea` under DSE); a gate asserts it stays `0` on a non-degenerate solve and fires
     /// there. Diagnostics only — it never changes the optimum, only whether the loop escapes the cycle.
     pub dual_cycle_breaks: u64,
+    /// **#1317 degeneracy characterization** — committed dual phase-2 pivots that made **no dual
+    /// objective progress because the entering column's reduced cost was already zero** (`|d̄_q| ≤
+    /// feasibility_tol`). A pivot's progress is `|d̄_q| · t`, so this counts the dual-degenerate half:
+    /// the ties and flat objective stretches that make industrial LPs grind. Its share of
+    /// [`iters`](Self::iters) is the observable #1317 characterizes forge draws against real
+    /// instances with. Measurement only; `#[cfg(feature = "stats")]`, so it is absent from a default
+    /// release build.
+    #[cfg(feature = "stats")]
+    pub degenerate_dual_pivots: u64,
+    /// **#1317** committed dual phase-2 pivots whose **primal step length was zero** (`t ≤
+    /// feasibility_tol`) — the entering variable enters the basis without moving. The
+    /// primal-degeneracy half of the pair; see [`degenerate_dual_pivots`](Self::degenerate_dual_pivots).
+    /// Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub zero_primal_step_pivots: u64,
     /// **#140 BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
     /// bound during the long-step ratio test). `0` when [`crate::simplex::DualRatioConfig::bound_flip`] is
     /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)

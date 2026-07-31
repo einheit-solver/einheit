@@ -1222,6 +1222,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 #[cfg(feature = "stats")]
                 chuzr_sweep_nanos: 0,
                 dual_cycle_breaks: 0,
+                #[cfg(feature = "stats")]
+                degenerate_dual_pivots: 0,
+                #[cfg(feature = "stats")]
+                zero_primal_step_pivots: 0,
                 bound_flips: 0,
                 bound_flip_steps: 0,
                 bound_flip_phase1_fell_back: false,
@@ -1443,6 +1447,18 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.chuzr_sweep_nanos={}", sol.chuzr_sweep_nanos);
         }
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
+        #[cfg(feature = "stats")]
+        {
+            // #1317 degeneracy characterization — the two zero-progress pivot classes.
+            println!(
+                "stats.degenerate_dual_pivots={}",
+                sol.degenerate_dual_pivots
+            );
+            println!(
+                "stats.zero_primal_step_pivots={}",
+                sol.zero_primal_step_pivots
+            );
+        }
         println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
         println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
         // #781 phase-1 handoff observables: whether the BoundFlip→CostShift fallback fired, and the

@@ -422,6 +422,21 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// it stays `0` on a non-degenerate solve and fires on `degen3`/`greenbea` under DSE. Diagnostics
     /// only — it never changes the optimum, only whether the loop escapes a cycle deterministically.
     pub(super) dual_cycle_breaks: u64,
+    /// **#1317 degeneracy characterization (feature `stats`).** Committed phase-2 pivots whose
+    /// entering column was already at zero reduced cost (`|d̄_q| ≤ feasibility_tol`) — a **zero dual
+    /// step**. A dual pivot's objective progress is `|d̄_q| · t`, so this and
+    /// [`zero_primal_step_pivots`](Self::zero_primal_step_pivots) are the two independent ways a
+    /// pivot can make none: this one is dual degeneracy (tied or flat objective data), the other is
+    /// primal degeneracy (tied right-hand sides, redundant rows). Measurement only — recorded from
+    /// the reduced cost the ratio test already read, so no scan is added at any width, and the whole
+    /// thing compiles out of a default release build.
+    #[cfg(feature = "stats")]
+    pub(super) degenerate_dual_pivots: u64,
+    /// **#1317** committed phase-2 pivots whose primal step length `t` was zero — the entering
+    /// variable joins the basis without moving. The primal-degeneracy half of the pair above; see
+    /// [`degenerate_dual_pivots`](Self::degenerate_dual_pivots). Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) zero_primal_step_pivots: u64,
     /// **#50: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
     /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
     /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),

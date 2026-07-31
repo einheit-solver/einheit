@@ -990,6 +990,23 @@ impl<
                 // too late for this path.
                 return Status::IterationLimit;
             }
+            // #1317 degeneracy characterization: a dual pivot's objective progress is `|d̄_q| · t`,
+            // so record the two independent ways it can be zero. `d̄_q` is read *before* the
+            // reduced-cost fold below, so it is the same value the ratio test chose `q` on. Both
+            // reads are O(1) on values already in hand — no scan — and counted after the commit so
+            // the denominator is exactly `core.iters`, which `apply_step` just advanced. Both use
+            // the solver's own `feasibility_tol` as the bar rather than a probe-local epsilon: it is
+            // what this solve already treats as zero, on the same vector the ratio test read.
+            #[cfg(feature = "stats")]
+            {
+                let tol = self.core.opts.feasibility_tol;
+                if self.dual.dual_d[q].abs() <= tol {
+                    self.dual.degenerate_dual_pivots += 1;
+                }
+                if t <= tol {
+                    self.dual.zero_primal_step_pivots += 1;
+                }
+            }
             // #50: fold the pivot into the maintained reduced costs from the pivotal row still in
             // `alpha_buf`. Skipped if a mid-step refactorize (drift guard / eta budget) already
             // invalidated them — the loop top recomputes.

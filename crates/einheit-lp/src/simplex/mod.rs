@@ -532,6 +532,10 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
+            #[cfg(feature = "stats")]
+            degenerate_dual_pivots: 0,
+            #[cfg(feature = "stats")]
+            zero_primal_step_pivots: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
@@ -1341,6 +1345,10 @@ impl<
                     Vec::new()
                 },
                 dual_cycle_breaks: 0,
+                #[cfg(feature = "stats")]
+                degenerate_dual_pivots: 0,
+                #[cfg(feature = "stats")]
+                zero_primal_step_pivots: 0,
                 // #50: the maintained reduced costs exist only for the dual loop; the primal pays
                 // neither the memory nor the per-refactorize recompute.
                 dual_d: if opts.driver == Driver::Dual {

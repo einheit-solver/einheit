@@ -277,6 +277,10 @@ impl<
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
+            #[cfg(feature = "stats")]
+            degenerate_dual_pivots: 0,
+            #[cfg(feature = "stats")]
+            zero_primal_step_pivots: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
@@ -341,6 +345,10 @@ impl<
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
             dual_cycle_breaks: self.dual.dual_cycle_breaks,
+            #[cfg(feature = "stats")]
+            degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
+            #[cfg(feature = "stats")]
+            zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
             bound_flips: self.dual.bound_flips,
             bound_flip_steps: self.dual.bound_flip_steps,
             bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1102,6 +1110,10 @@ impl<
                     #[cfg(feature = "stats")]
                     chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual.dual_cycle_breaks,
+                    #[cfg(feature = "stats")]
+                    degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
+                    #[cfg(feature = "stats")]
+                    zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1167,6 +1179,10 @@ impl<
                     #[cfg(feature = "stats")]
                     chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual.dual_cycle_breaks,
+                    #[cfg(feature = "stats")]
+                    degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
+                    #[cfg(feature = "stats")]
+                    zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
