@@ -674,14 +674,22 @@ pub struct Options {
 impl Options {
     /// Resolve **PredictDseBatch** against the global [`tuned`](Self::tuned) switch (#1296): an
     /// explicit [`predict_dse_batch`](Self::predict_dse_batch) setting wins in either direction,
-    /// otherwise the unit follows the master switch.
+    /// otherwise the unit follows the master switch **if and only if it is admitted**
+    /// ([`crate::predict::DSE_BATCH_ADMITTED`]).
+    ///
+    /// `--tuned` arms the **admitted set** — the units that have won their ship-gate — never every
+    /// unit that exists (user directive, 2026-08-01): a refused or not-yet-raced unit stays in the
+    /// tree as a parked investment, reachable only by its explicit per-unit flag (for experiments
+    /// and re-races), and cannot make the tuned lane worse than the go-to lane it lost to. With no
+    /// admitted units, tuned einheit honestly equals plain einheit.
     ///
     /// This is the single option-resolution site for the unit — the solve entry consults it, never
     /// the raw field, so the precedence rule cannot drift between call sites. Every future
-    /// `Predict<Knob>` unit gets the same accessor shape.
+    /// `Predict<Knob>` unit gets the same accessor shape and its own admission constant.
     #[must_use]
     pub fn predict_dse_batch_enabled(&self) -> bool {
-        self.predict_dse_batch.unwrap_or(self.tuned)
+        self.predict_dse_batch
+            .unwrap_or(self.tuned && crate::predict::DSE_BATCH_ADMITTED)
     }
 }
 
@@ -970,10 +978,17 @@ mod tests {
             .predict_dse_batch_enabled()
         };
 
-        // Unset ⇒ the master switch decides.
+        // Unset ⇒ the master switch decides — but only over the ADMITTED set (2026-08-01):
+        // `--tuned` arms a unit iff it has won its ship-gate. This assertion tracks the
+        // admission constant, so flipping admission (by ADR) keeps the contract tested
+        // rather than breaking a hardcoded expectation.
         assert!(!resolve(false, None), "plain einheit runs no predictor");
-        assert!(resolve(true, None), "tuned einheit arms the unit");
-        // Explicit ON wins under a disarmed master (a single unit raced on its own).
+        assert_eq!(
+            resolve(true, None),
+            crate::predict::DSE_BATCH_ADMITTED,
+            "tuned arms exactly the admitted set — a parked unit stays off under --tuned"
+        );
+        // Explicit ON wins regardless of admission (experiments and re-races run parked units).
         assert!(resolve(false, Some(true)));
         // Explicit OFF wins under an armed master — the direction a naive `tuned || knob` breaks.
         assert!(

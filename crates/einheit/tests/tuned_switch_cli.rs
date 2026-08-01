@@ -42,11 +42,21 @@ fn run_lp(extra: &[&str]) -> String {
 const ROUTE_KEY: &str = "stats.predict.dse_batch=";
 
 #[test]
-fn tuned_arms_the_predictor_units() {
-    let stdout = run_lp(&["--tuned"]);
+fn tuned_arms_only_the_admitted_units() {
+    // 2026-08-01: `--tuned` arms the ADMITTED set. PredictDseBatch is un-admitted (the #1287
+    // verdict), so a tuned run must NOT surface its route — a unit that lost its gate cannot make
+    // the tuned lane worse than the go-to lane. The explicit per-unit flag still arms it (that is
+    // how experiments and re-races run a parked unit). If an admission ADR flips
+    // `predict::DSE_BATCH_ADMITTED`, invert the first assertion in the same PR.
+    let tuned = run_lp(&["--tuned"]);
     assert!(
-        stdout.contains(ROUTE_KEY),
-        "--tuned must arm the Predict units and surface their route; stdout:\n{stdout}"
+        !tuned.contains(ROUTE_KEY),
+        "--tuned must not arm a parked (un-admitted) unit; stdout:\n{tuned}"
+    );
+    let explicit = run_lp(&["--predict-dse-batch"]);
+    assert!(
+        explicit.contains(ROUTE_KEY),
+        "the explicit per-unit flag must arm the parked unit for experiments; stdout:\n{explicit}"
     );
 }
 
@@ -111,12 +121,16 @@ fn tuned_deviates_from_the_static_default_on_a_real_instance() {
     // deviation-evidence box of the shipped tree (#1287), so the guarded router deviates on it.
     // (adlittle held this arm before the amendment-2 re-fit: the v4+ tree routes every
     // rows<=156.5 instance batched, so it stopped deviating — re-pointed, not relaxed.)
-    let stdout = run_lp_on("midband-probe.mps", &["--tuned", "--presolve", "off"]);
+    // Explicit per-unit arm (not --tuned: the unit is un-admitted since 2026-08-01).
+    let stdout = run_lp_on(
+        "midband-probe.mps",
+        &["--predict-dse-batch", "--presolve", "off"],
+    );
     assert!(
         stdout.contains("stats.predict.dse_batch=0"),
-        "--tuned must route midband-probe to the per-row carry (0), deviating from the static \
-         batched default (1); if a re-fit moved this instance, re-point this arm at one that \
-         still deviates rather than relaxing the assert; stdout:\n{stdout}"
+        "the armed unit must route midband-probe to the per-row carry (0), deviating from the \
+         static batched default (1); if a re-fit moved this instance, re-point this arm at one \
+         that still deviates rather than relaxing the assert; stdout:\n{stdout}"
     );
 }
 

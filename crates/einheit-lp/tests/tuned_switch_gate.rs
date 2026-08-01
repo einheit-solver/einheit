@@ -3,10 +3,14 @@
 //! The switch itself computes nothing; it decides *which solver you are measuring*. So its gate is
 //! not a numerics gate but a **routing** one, in the lever-gate shape:
 //!
-//!   * **same optimum** — arming the switch changes the path, never the answer (REQ-CORRECT-05);
-//!   * **non-vacuity** — `tuned: true` must actually flip the routing on a probe the shipped tree
-//!     routes *away* from the static default, proven on the public observable
+//!   * **same optimum** — arming the unit changes the path, never the answer (REQ-CORRECT-05);
+//!   * **non-vacuity** — the explicitly armed unit must actually flip the routing on a probe the
+//!     shipped tree routes *away* from the static default, proven on the public observable
 //!     ([`Solution::predict_dse_batch`]), not on internal state;
+//!   * **`tuned` arms only the ADMITTED set** (2026-08-01) — a parked unit
+//!     ([`einheit_lp::predict::DSE_BATCH_ADMITTED`] = `false`) records NO route under
+//!     `tuned: true`; the tuned lane cannot be made worse than the go-to lane by a unit that lost
+//!     its gate;
 //!   * **the carry is untouched** — a default `Options` records no route at all, and no arm in the
 //!     test tree silently inherits the tuned path (the ADR-0023 arm-pinning discipline: the sweep
 //!     is `grep -rn 'tuned:\|--tuned' crates/*/tests`, whose only hits are this file and its CLI
@@ -89,11 +93,13 @@ fn solve(lp: &Lp, opts: &simplex::Options) -> einheit_lp::Solution {
     simplex::solve_with_pricing(lp, opts, SparseLu::new(lp.num_rows()), Devex::new())
 }
 
-/// **Non-vacuity.** On a probe the shipped tree routes away from the static default, `tuned: true`
-/// must make the solve take *that* route — recorded on the public observable. Plain einheit on the
-/// same model records nothing at all.
+/// **Non-vacuity.** On a probe the shipped tree routes away from the static default, arming the
+/// unit **explicitly** must make the solve take *that* route — recorded on the public observable.
+/// Plain einheit on the same model records nothing at all. (The arm is the explicit per-unit
+/// option, not `tuned`: PredictDseBatch is un-admitted, so `--tuned` deliberately does not arm
+/// it — that contract has its own arm below.)
 #[test]
-fn tuned_flips_the_routing_on_a_deviating_probe() {
+fn explicit_arm_flips_the_routing_on_a_deviating_probe() {
     let lp = deviating_probe();
     let expected = dse_batch(&DseBatchFeatures::of(&lp));
     assert_ne!(
@@ -109,6 +115,38 @@ fn tuned_flips_the_routing_on_a_deviating_probe() {
          default"
     );
 
+    let armed = solve(
+        &lp,
+        &simplex::Options {
+            predict_dse_batch: Some(true),
+            ..simplex::Options::default()
+        },
+    );
+    assert_eq!(armed.status, Status::Optimal);
+    assert_eq!(
+        armed.predict_dse_batch,
+        Some(expected),
+        "the explicitly armed unit must record the tree's route on this probe"
+    );
+
+    // Same optimum: the switch changes which kernel runs, never the answer (REQ-CORRECT-05).
+    assert_same_optimum(
+        &format!("tuned-probe-{}x{}", lp.num_rows(), lp.nnz()),
+        &lp,
+        &plain,
+        &armed,
+        FeasBand::Absolute,
+    );
+}
+
+/// **`tuned` arms only the admitted set (2026-08-01).** PredictDseBatch is un-admitted
+/// ([`einheit_lp::predict::DSE_BATCH_ADMITTED`] is `false` — the #1287 verdict), so `tuned: true`
+/// must record NO route even on a probe the tree would deviate on: a parked unit cannot make the
+/// tuned lane worse than the go-to lane it lost to. If admission ever flips, this arm inverts —
+/// the assertion tracks the constant rather than hardcoding today's status.
+#[test]
+fn tuned_does_not_arm_a_parked_unit() {
+    let lp = deviating_probe();
     let tuned = solve(
         &lp,
         &simplex::Options {
@@ -117,29 +155,25 @@ fn tuned_flips_the_routing_on_a_deviating_probe() {
         },
     );
     assert_eq!(tuned.status, Status::Optimal);
+    let expected = if einheit_lp::predict::DSE_BATCH_ADMITTED {
+        Some(dse_batch(&DseBatchFeatures::of(&lp)))
+    } else {
+        None
+    };
     assert_eq!(
-        tuned.predict_dse_batch,
-        Some(expected),
-        "tuned einheit must record the tree's route on this probe"
-    );
-
-    // Same optimum: the switch changes which kernel runs, never the answer (REQ-CORRECT-05).
-    assert_same_optimum(
-        &format!("tuned-probe-{}x{}", lp.num_rows(), lp.nnz()),
-        &lp,
-        &plain,
-        &tuned,
-        FeasBand::Absolute,
+        tuned.predict_dse_batch, expected,
+        "tuned must arm exactly the admitted set — no more, no less"
     );
 }
 
-/// **Both directions live under the switch.** Over the pool, `tuned: true` must both affirm the
-/// static default somewhere and deviate from it somewhere — a predictor that always agrees is
-/// indistinguishable from plain einheit, and one that never agrees is a default flip in disguise.
+/// **Both directions live under the armed unit.** Over the pool, the explicitly armed unit must
+/// both affirm the static default somewhere and deviate from it somewhere — a predictor that
+/// always agrees is indistinguishable from plain einheit, and one that never agrees is a default
+/// flip in disguise. (Explicit arm, not `tuned`: the unit is un-admitted.)
 #[test]
-fn tuned_routes_both_ways_over_the_pool_and_preserves_every_optimum() {
+fn armed_unit_routes_both_ways_over_the_pool_and_preserves_every_optimum() {
     let tuned_opts = simplex::Options {
-        tuned: true,
+        predict_dse_batch: Some(true),
         ..simplex::Options::default()
     };
     let (mut affirmed, mut deviated) = (false, false);
@@ -159,7 +193,7 @@ fn tuned_routes_both_ways_over_the_pool_and_preserves_every_optimum() {
 
         let route = tuned
             .predict_dse_batch
-            .expect("tuned einheit ⇒ every solve records a route");
+            .expect("an explicitly armed unit ⇒ every solve records a route");
         affirmed |= route == STATIC_DEFAULT_BATCHED;
         deviated |= route != STATIC_DEFAULT_BATCHED;
     }

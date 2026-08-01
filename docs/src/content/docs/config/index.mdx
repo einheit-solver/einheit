@@ -48,10 +48,14 @@ There are two configurations of the solver, and one flag names which:
 
 - **einheit** — `tuned: false`, the default. Every knob a hand-picked constant. This is the build all
   published numbers measure.
-- **tuned einheit** — `--tuned` (`Options::tuned = true`). The same solver with the *per-instance*
-  predictors armed: small decision trees, fitted offline, that pick a knob's value from the model in
-  front of them at solve time. Today that is one unit, Predicted DSE recompute — see
-  [Factorization](/einheit/config/factorization/).
+- **tuned einheit** — `--tuned` (`Options::tuned = true`). The same solver with the **admitted**
+  *per-instance* predictors armed: small decision trees, fitted offline, that pick a knob's value
+  from the model in front of them at solve time. `--tuned` arms only units that have **won their
+  benchmark gate** — a unit that hasn't (today that is every unit: Predicted DSE recompute is
+  parked after its gate refused — see [Factorization](/einheit/config/factorization/)) stays
+  reachable through its own explicit flag but is never armed by the switch, so the tuned lane can
+  never be made slower than plain einheit by a predictor that lost to it. With no admitted units,
+  `--tuned` runs exactly plain einheit (and still labels the run `stats.tuned=1`).
 
 The line between them is **per-instance decision-making at solve time**, not tuning. A constant we
 chose by measurement is still plain einheit — that is what every default here is. A value chosen

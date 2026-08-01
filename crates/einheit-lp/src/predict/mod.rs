@@ -21,6 +21,15 @@
 
 mod dse_batch_tree;
 
+/// **Admission status of PredictDseBatch** — whether the unit belongs to the set the global
+/// `tuned` switch arms. `false`: the unit exists as a parked investment (the #1287 verdict —
+/// every ship-gate refused under the current gate; too challenging for now, standing for the
+/// future) and is reachable only through its explicit per-unit option, so experiments and
+/// re-races can run it while `--tuned` cannot be made worse than the go-to lane by a unit that
+/// lost to it. Flips to `true` only by an **admission ADR** when the unit wins its ship-gate
+/// (`train-predictor` skill, step 6).
+pub const DSE_BATCH_ADMITTED: bool = false;
+
 /// The features `PredictDseBatch` sees: the **solve-time model dimensions** — the model exactly
 /// as the solve entry receives it (post-presolve in the presolved pipelines), the same model
 /// whose basis the routed kernel will factor.
