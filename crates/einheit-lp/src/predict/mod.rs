@@ -130,7 +130,7 @@ impl ModelDims {
     }
 
     /// The share of columns whose objective coefficient is shared with another column; `0.0` for a
-    /// columnless model. The tie proxy of [[predict-refactor-clock]] amendment 1 — repeated
+    /// columnless model. The tie proxy of [[2026-08-01-predict-refactor-clock]] amendment 1 — repeated
     /// objective coefficients produce pricing ties, ties mean more pivots per unit of objective
     /// progress, and that accelerates eta accumulation at fixed size.
     #[must_use]
