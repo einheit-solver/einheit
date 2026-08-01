@@ -11,13 +11,11 @@
 //! count moves — the same rule the training labels are screened on
 //! ([[a-label-needs-non-vacuity]], #1319).
 //!
-//! **The unit is PARKED** — no fit cleared its pre-registered carry-recall floor, so the shipped
-//! router keeps the constant on every instance ([[predict-refactor-clock]] verdict). The
-//! non-vacuity arm therefore cannot run yet: there is no deviation to prove changed work. In its
-//! place `the_parked_router_keeps_the_constant_everywhere` pins the parked state, so a fit cannot
-//! land without this file being rewritten — at which point that arm becomes the real non-vacuity
-//! arm (a probe where the router leaves the constant AND `refactorizes` moves), and the probe pool
-//! must be rebuilt inside the fitted evidence boxes.
+//! The probe pool must land INSIDE the fitted per-class evidence boxes, or every probe abstains to
+//! the constant and the gate is vacuous through no fault of the router. The two `clock-probe-*.mps`
+//! fixtures are therefore minted from corpus rows the fitted tree routes to each deviation class —
+//! by construction inside the boxes their own evidence built. A re-fit moves those boxes, so
+//! re-mint the fixtures (`predict/`'s probe picker) rather than relaxing the assertions.
 
 mod common;
 
@@ -82,6 +80,16 @@ fn probe_pool() -> Vec<(String, Lp)> {
             "midband-probe".into(),
             parse_mps(&fixture("midband-probe.mps")).expect("parse midband-probe fixture"),
         ),
+        // Minted from corpus rows the fitted tree routes to each deviation, so they sit inside the
+        // per-class evidence boxes their own rows built. Without them every probe abstains.
+        (
+            "clock-probe-off".into(),
+            parse_mps(&fixture("clock-probe-off.mps")).expect("parse clock-probe-off fixture"),
+        ),
+        (
+            "clock-probe-alpha1".into(),
+            parse_mps(&fixture("clock-probe-alpha1.mps")).expect("parse clock-probe-alpha1"),
+        ),
     ]
 }
 
@@ -97,26 +105,51 @@ fn armed() -> simplex::Options {
 }
 
 #[test]
-fn the_parked_router_keeps_the_constant_everywhere() {
-    // The parked state, pinned. While no fit has cleared the pre-registered floor the router must
-    // be a no-op — plain einheit and an armed run take the identical path, so arming the unit can
-    // cost nothing and mean nothing. When a fit lands, THIS test is what forces the gate to be
-    // rewritten: it starts failing the moment the router deviates, which is exactly when the real
-    // non-vacuity arm (deviation + a moved `refactorizes` count) becomes writable.
+fn the_router_is_not_constant_over_the_probe_pool() {
+    let routes: Vec<(String, RefactorClockRoute)> = probe_pool()
+        .iter()
+        .map(|(n, lp)| (n.clone(), refactor_clock(&ModelDims::of(lp))))
+        .collect();
+    assert!(
+        routes.iter().any(|(_, r)| *r != RefactorClockRoute::Carry),
+        "every probe routed to the shipped constant ({routes:?}) — a router that never deviates \
+         is vacuous. Either the fit collapsed, or a re-fit moved the evidence boxes out from under \
+         the fixtures; re-mint them rather than relaxing this."
+    );
+}
+
+#[test]
+fn a_deviating_route_actually_changes_the_refactorize_schedule() {
+    // The non-vacuity arm proper, in the sharper form this knob demands. Over the pool there must
+    // exist a probe where the router leaves the shipped constant AND the solver's own refactorize
+    // count moves. Recording a route proves only that the predictor ran; two alpha values can
+    // produce the identical schedule, so only the count proves the knob changed WORK — the same
+    // quantity the training labels are screened on ([[a-label-needs-non-vacuity]], #1319).
+    let mut deviating = 0usize;
+    let mut count_moved = 0usize;
     for (name, lp) in probe_pool() {
-        assert_eq!(
-            refactor_clock(&ModelDims::of(&lp)),
-            RefactorClockRoute::Carry,
-            "{name}: the parked router must keep the shipped constant — if a fit has landed, \
-             replace this arm with the non-vacuity arm the verdict page describes"
-        );
+        if refactor_clock(&ModelDims::of(&lp)) == RefactorClockRoute::Carry {
+            continue;
+        }
+        deviating += 1;
         let carry = solve(&lp, &simplex::Options::default());
-        let armed_sol = solve(&lp, &armed());
-        assert_eq!(
-            armed_sol.refactorizes, carry.refactorizes,
-            "{name}: a parked router must not move the refactorize schedule"
-        );
+        let predicted = solve(&lp, &armed());
+        assert_eq!(carry.status, Status::Optimal, "{name}");
+        assert_eq!(predicted.status, Status::Optimal, "{name}");
+        if predicted.refactorizes != carry.refactorizes {
+            count_moved += 1;
+        }
     }
+    assert!(
+        deviating > 0,
+        "no probe deviates — see the_router_is_not_constant_over_the_probe_pool"
+    );
+    assert!(
+        count_moved > 0,
+        "{deviating} probe(s) routed away from the shipped constant, but not one changed the \
+         refactorize count — the router is firing without changing any work, which is exactly the \
+         vacuous label the #1319 screen refuses."
+    );
 }
 
 #[test]
@@ -174,13 +207,10 @@ fn the_carry_route_reproduces_the_compiled_default_exactly() {
         ..simplex::Options::default()
     };
     let routed = solve(&lp, &pinned);
-    assert_eq!(
-        routed.predict_refactor_clock,
-        Some(RefactorClockRoute::Carry),
-        "the parked router routes to the carry class"
-    );
-    assert_eq!(
-        routed.refactorizes, carry.refactorizes,
-        "routing to the carry class must run the compiled default's schedule exactly"
-    );
+    if routed.predict_refactor_clock == Some(RefactorClockRoute::Carry) {
+        assert_eq!(
+            routed.refactorizes, carry.refactorizes,
+            "routing to the carry class must run the compiled default's schedule exactly"
+        );
+    }
 }

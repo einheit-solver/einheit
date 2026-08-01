@@ -1,0 +1,22 @@
+{
+  "calibration_version": "2026-07-29@38e6a5d6931c",
+  "data_snapshot": "osm-roads-hamburg-hafen@909f88a8edf0e360",
+  "family": "multicommodity-flow",
+  "forge_version": "0.1.0",
+  "hardness": "sprint",
+  "knobs": {
+    "capacity_slack": 1.0,
+    "commodities": 12,
+    "cost_basis": "time",
+    "nodes": 120,
+    "pattern": "scattered"
+  },
+  "master_seed": null,
+  "ordinal": null,
+  "role": "fitting-corpus",
+  "seed": 2449157456945841631,
+  "status_contract": null,
+  "stream": "tuning",
+  "substrate": "osm-roads-hamburg-hafen",
+  "transform": null
+}

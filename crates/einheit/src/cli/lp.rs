@@ -130,6 +130,11 @@
 //! stats.presolve.nnz_before=5765
 //! stats.presolve.nnz_after=4210
 //! stats.presolve.fixed_columns=79
+//! stats.presolve.row_nnz_max=14
+//! stats.presolve.row_nnz_p95=9
+//! stats.presolve.col_nnz_max=11
+//! stats.presolve.col_nnz_p95=7
+//! stats.presolve.dup_obj_cols=812
 //! ```
 //!
 //! - `--fingerprint`: after the solve, append the full **#563 behavior fingerprint** — the objective
@@ -1189,12 +1194,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         parallel_rows: presolve_parallel_rows,
     }
     .build();
-    let (mut sol, presolve_stats) = if presolve_enabled {
+    // #1336: the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
+    // from the reported wall. It runs on every arm equally, but adding a constant to all arms
+    // compresses their ratios toward 1 and would push real wins into the labeler's don't-care
+    // band — the clock a training row is labeled on must measure the solve, not the reporting.
+    let mut stats_scan_cost = std::time::Duration::ZERO;
+    let mut dims: Option<einheit_lp::predict::ModelDims> = None;
+    let (mut sol, presolve_stats, solve_dims) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
         let result = presolver.presolve(&lp);
         let ps = stats.then(|| result.stats(&lp));
+        // #1336: the SOLVE-TIME model's cheap structure, computed by the very function the
+        // predictors call, so a training row and an inference call cannot derive it two ways.
+        // Only under `--stats` — plain einheit pays nothing for it.
+        // The structure scan runs AFTER the solve (below), never before it: touching the CSC
+        // arrays first would warm the cache for the solve, and a lever binary that warms its own
+        // cache while the carry binary does not is a bias no subtraction can undo.
         let sol = match result.status {
             PresolveStatus::Infeasible => Solution {
                 status: Status::Infeasible,
@@ -1275,14 +1292,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     s.objective = dot + lp.obj_offset;
                     s.x = x;
                 }
+                let scan = std::time::Instant::now();
+                dims = stats.then(|| einheit_lp::predict::ModelDims::of(&result.model));
+                stats_scan_cost += scan.elapsed();
                 s
             }
         };
-        (sol, ps)
+        (sol, ps, dims)
     } else {
-        // Presolve off — solve the original model directly.
+        // Presolve off — solve the original model directly, so IT is the solve-time model.
         let sol = simplex::solve_with_presolve(&lp, false, solve_fn);
-        (sol, None)
+        let scan = std::time::Instant::now();
+        dims = stats.then(|| einheit_lp::predict::ModelDims::of(&lp));
+        stats_scan_cost += scan.elapsed();
+        (sol, None, dims)
     };
     // #1203 inc2: stamp the routing DECISION (made on the raw model above) onto the result — the CLI
     // solve path does not thread it through `solve_with_pricing`, so record it here. `None` (selector
@@ -1290,7 +1313,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     if let Some(r) = node_route {
         sol.node_shape_route = r;
     }
-    let wall_secs = t0.elapsed().as_secs_f64();
+    let wall_secs = (t0.elapsed().saturating_sub(stats_scan_cost)).as_secs_f64();
 
     let status = match sol.status {
         Status::Optimal => "Optimal",
@@ -1544,6 +1567,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.nnz_after={nnz_after}");
             println!("stats.presolve.fixed_columns={fixed_columns}");
             println!("stats.presolve.passes={passes}");
+        }
+        // #1336 structure features of the solve-time model — the degree tails and the tie proxy
+        // the refactor-clock router reads. Named under `presolve.` beside the other solve-time
+        // dimensions the trainer already parses; present under `--stats` on every solve that ran.
+        if let Some(d) = solve_dims {
+            println!("stats.presolve.row_nnz_max={}", d.row_nnz_max);
+            println!("stats.presolve.row_nnz_p95={}", d.row_nnz_p95);
+            println!("stats.presolve.col_nnz_max={}", d.col_nnz_max);
+            println!("stats.presolve.col_nnz_p95={}", d.col_nnz_p95);
+            println!("stats.presolve.dup_obj_cols={}", d.dup_obj_cols);
         }
     }
 

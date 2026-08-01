@@ -57,16 +57,88 @@ pub struct ModelDims {
     pub cols: usize,
     /// Constraint-matrix nonzeros of the solve-time model.
     pub nnz: usize,
+    /// The largest row degree — the densest single constraint.
+    pub row_nnz_max: usize,
+    /// The 95th-percentile row degree (nearest-rank), `row_nnz_max`'s robust sibling.
+    pub row_nnz_p95: usize,
+    /// The largest column degree — the deepest single column.
+    pub col_nnz_max: usize,
+    /// The 95th-percentile column degree (nearest-rank).
+    pub col_nnz_p95: usize,
+    /// How many structural columns share their objective coefficient with at least one other
+    /// column — a tie/degeneracy proxy, counted rather than shared so every field stays integral
+    /// (and the struct stays `Eq`). Read it as a share through
+    /// [`dup_obj_share`](Self::dup_obj_share).
+    pub dup_obj_cols: usize,
+}
+
+/// The nearest-rank `q`-quantile of an ascending slice; `0` for an empty one.
+fn quantile(sorted: &[usize], q: f64) -> usize {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (q * sorted.len() as f64).ceil() as usize;
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
 }
 
 impl ModelDims {
-    /// The dimensions of a model, read at the solve entry (the point the knob is set).
+    /// The dimensions and cheap structure of a model, read at the solve entry (the point the knob
+    /// is set). One `O(nnz + n log n)` pass, once per solve, and only on a path that asked for it
+    /// — plain einheit never calls this.
     #[must_use]
     pub fn of(lp: &crate::Lp) -> Self {
+        let (rows, cols) = (lp.num_rows(), lp.num_cols());
+
+        // Column degrees come straight off the CSC pointers; row degrees need one histogram pass.
+        let mut col_deg: Vec<usize> = (0..cols)
+            .map(|j| lp.col_ptr[j + 1] - lp.col_ptr[j])
+            .collect();
+        let mut row_deg = vec![0usize; rows];
+        for &i in &lp.row_idx {
+            row_deg[i] += 1;
+        }
+        col_deg.sort_unstable();
+        row_deg.sort_unstable();
+
+        // Objective-coefficient ties, keyed on the bit pattern so `-0.0` and `NaN` behave as the
+        // pricing comparison does rather than as `f64: Eq` refuses to.
+        let mut bits: Vec<u64> = lp.obj.iter().map(|c| c.to_bits()).collect();
+        bits.sort_unstable();
+        let mut dup_obj_cols = 0usize;
+        let mut run = 1usize;
+        for k in 1..=bits.len() {
+            if k < bits.len() && bits[k] == bits[k - 1] {
+                run += 1;
+            } else {
+                if run > 1 {
+                    dup_obj_cols += run;
+                }
+                run = 1;
+            }
+        }
+
         Self {
-            rows: lp.num_rows(),
-            cols: lp.num_cols(),
+            rows,
+            cols,
             nnz: lp.nnz(),
+            row_nnz_max: row_deg.last().copied().unwrap_or(0),
+            row_nnz_p95: quantile(&row_deg, 0.95),
+            col_nnz_max: col_deg.last().copied().unwrap_or(0),
+            col_nnz_p95: quantile(&col_deg, 0.95),
+            dup_obj_cols,
+        }
+    }
+
+    /// The share of columns whose objective coefficient is shared with another column; `0.0` for a
+    /// columnless model. The tie proxy of [[predict-refactor-clock]] amendment 1 — repeated
+    /// objective coefficients produce pricing ties, ties mean more pivots per unit of objective
+    /// progress, and that accelerates eta accumulation at fixed size.
+    #[must_use]
+    pub fn dup_obj_share(&self) -> f64 {
+        if self.cols == 0 {
+            0.0
+        } else {
+            self.dup_obj_cols as f64 / self.cols as f64
         }
     }
 
