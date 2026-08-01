@@ -54,16 +54,30 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
          dual-feasible parent basis (opts.driver must be Driver::Dual)"
     );
+    // #964 narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the
+    // per-row hyper-sparse carry kernel — on tiny warm solves the #922 batched pass's fixed setup
+    // never amortizes ([[batched-recompute-node-leg-regression]]). One compare per re-solve,
+    // before the solve begins; `None` (the default) leaves the basis untouched — byte-identical
+    // carry. NOT per-instance prediction (the entry stays prediction-free — #1302 is rung 2):
+    // the bar is a hand-picked constant, so this belongs to plain einheit.
+    let basis = SparseLu::new(lp.num_rows());
+    if opts
+        .dse_reopt_per_row_below
+        .is_some_and(|bar| lp.num_rows() < bar)
+    {
+        basis.set_dse_recompute_batched_hint(false);
+    }
     // #819 Phase 2/3: erase the three runtime dual selectors (edge_weight × bound_flip × dual_phase1)
     // to their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
     // rather than `.run`, so the erase is spelled out here. Byte-identical to the pre-#819 single
-    // `Solver::new(..).warm_run(warm)` under the matching selectors.
+    // `Solver::new(..).warm_run(warm)` under the matching selectors. Only the matched arm
+    // executes, so the single move of `basis` is well-formed in every arm.
     macro_rules! warm {
         ($dp:expr, $dr:expr, $h:expr) => {
             Solver::new(
                 lp,
                 opts,
-                SparseLu::new(lp.num_rows()),
+                basis,
                 Devex::new(),
                 Standard,
                 Serial,

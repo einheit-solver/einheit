@@ -87,6 +87,10 @@ struct Search<'a, Br: Brancher, R: Reporter> {
 
     nodes: u64,
     lp_iters: u64,
+    /// DSE recompute totals across every LP the search runs (root + nodes + dives + probes) —
+    /// the [`MipSolution::lp_dse_recomputes`] / [`MipSolution::lp_dse_batched_recomputes`] pair.
+    lp_dse_recomputes: u64,
+    lp_dse_batched_recomputes: u64,
     /// LP reoptimizations spent by the rounding dive (#1002) — the lever's public non-vacuity
     /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
     dive_solves: u64,
@@ -133,6 +137,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             cutoff_key: f64::INFINITY,
             nodes: 0,
             lp_iters: 0,
+            lp_dse_recomputes: 0,
+            lp_dse_batched_recomputes: 0,
             dive_solves: 0,
             failed_verifications: 0,
             heur_incumbents: 0,
@@ -163,6 +169,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         let root = self.solve_lp(None);
         self.nodes += 1;
         self.lp_iters += root.iters;
+        self.lp_dse_recomputes += root.dse_recomputes;
+        self.lp_dse_batched_recomputes += root.dse_batched_recomputes;
         let stop = match root.status {
             Status::Optimal => {
                 assert_eq!(
@@ -275,6 +283,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             };
             self.nodes += 1;
             self.lp_iters += sol.iters;
+            self.lp_dse_recomputes += sol.dse_recomputes;
+            self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
             // Output tick (#1011): rate-limit FIRST (a cheap time compare), only then assemble
             // the event snapshot. Statically dead under `Silent`.
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
@@ -450,6 +460,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         );
         self.dive_solves += out.lp_solves;
         self.lp_iters += out.lp_iters;
+        self.lp_dse_recomputes += out.dse_recomputes;
+        self.lp_dse_batched_recomputes += out.dse_batched_recomputes;
         if let Some(inc) = out.incumbent {
             self.offer_incumbent(inc);
         }
@@ -512,6 +524,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         let probe = solve_mip(&feas, &probe_opts);
         self.nodes += probe.nodes;
         self.lp_iters += probe.lp_iters;
+        self.lp_dse_recomputes += probe.lp_dse_recomputes;
+        self.lp_dse_batched_recomputes += probe.lp_dse_batched_recomputes;
         let status = match probe.status {
             // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
             // A gap-limit stop carries a verified incumbent too — feasibility is all we need here.
@@ -536,6 +550,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         let sol = self.solve_lp(None);
         self.nodes = 1;
         self.lp_iters = sol.iters;
+        self.lp_dse_recomputes = sol.dse_recomputes;
+        self.lp_dse_batched_recomputes = sol.dse_batched_recomputes;
         let (status, obj, x) = match sol.status {
             Status::Optimal => (MipStatus::Optimal, sol.objective, sol.x),
             Status::Infeasible => (MipStatus::Infeasible, f64::NAN, Vec::new()),
@@ -557,6 +573,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             },
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            lp_dse_recomputes: self.lp_dse_recomputes,
+            lp_dse_batched_recomputes: self.lp_dse_batched_recomputes,
             heur_incumbents: self.heur_incumbents,
             fp_pumps: self.fp_stats.pumps,
             dive_solves: self.dive_solves,
@@ -606,6 +624,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             gap,
             nodes: self.nodes,
             lp_iters: self.lp_iters,
+            lp_dse_recomputes: self.lp_dse_recomputes,
+            lp_dse_batched_recomputes: self.lp_dse_batched_recomputes,
             heur_incumbents: self.heur_incumbents,
             fp_pumps: self.fp_stats.pumps,
             dive_solves: self.dive_solves,

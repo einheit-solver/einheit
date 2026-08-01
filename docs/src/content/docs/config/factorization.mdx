@@ -121,6 +121,10 @@ tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and 
 the same kernel. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) restores
 the per-row carry.
 
+On the MIP side, `einheit mip --dse-reopt-per-row-below M` routes node **re-solves** below `M` rows
+back to the per-row kernel while cold solves keep the batched default — see
+[Node-LP DSE routing](/einheit/config/mip/#node-lp-dse-routing).
+
 ### Predicted DSE recompute <B k="off">off</B> · `--predict-dse-batch` <B k="path">path change</B>
 
 **PredictDseBatch** — the first learned config predictor (`Predict<Knob>` unit): choose the batched

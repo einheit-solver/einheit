@@ -37,6 +37,10 @@ pub(crate) struct DiveOutcome {
     pub lp_solves: u64,
     /// Simplex iterations across those solves.
     pub lp_iters: u64,
+    /// DSE recomputes across those solves (either kernel) + the batched kernel's share — folded
+    /// into the search's node-stream totals ([`MipSolution::lp_dse_recomputes`](crate::MipSolution)).
+    pub dse_recomputes: u64,
+    pub dse_batched_recomputes: u64,
     /// The verified integer-feasible point, when the dive bottomed out integral.
     pub incumbent: Option<Incumbent>,
 }
@@ -128,6 +132,8 @@ pub(crate) fn rounding_dive(
     let mut out = DiveOutcome {
         lp_solves: 0,
         lp_iters: 0,
+        dse_recomputes: 0,
+        dse_batched_recomputes: 0,
         incumbent: None,
     };
     let (down_locks, up_locks) = variable_locks(lp);
@@ -191,6 +197,8 @@ pub(crate) fn rounding_dive(
             };
             out.lp_solves += 1;
             out.lp_iters += sol.iters;
+            out.dse_recomputes += sol.dse_recomputes;
+            out.dse_batched_recomputes += sol.dse_batched_recomputes;
             match sol.status {
                 Status::Optimal => {
                     x = sol.x;

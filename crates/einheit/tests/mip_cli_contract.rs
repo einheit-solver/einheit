@@ -196,6 +196,47 @@ fn mip_gap_flag_reaches_the_solver_and_reports_gaplimit_honestly() {
 }
 
 #[test]
+fn stats_block_carries_the_node_stream_dse_counters() {
+    // #964: the narrow-reopt routing bar's non-vacuity observables are part of the pinned
+    // contract — both keys present and consistent (batched is a share of the total).
+    let kv = run(&["--stats"]);
+    let total: u64 = kv["stats.lp_dse_recomputes"].parse().expect("u64");
+    let batched: u64 = kv["stats.lp_dse_batched_recomputes"].parse().expect("u64");
+    assert!(batched <= total, "batched {batched} exceeds total {total}");
+}
+
+#[test]
+fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
+    // The lever-gate flag-wiring rule: a valid value accepted, a missing/invalid one REJECTED —
+    // proving the flag is genuinely parsed (a renamed/dropped flag fails quietly otherwise).
+    let kv = run(&["--dse-reopt-per-row-below", "600", "--stats"]);
+    assert_eq!(kv["status"], "optimal");
+    let obj: f64 = kv["objective"].parse().unwrap();
+    assert!((obj - (-3.0)).abs() < 1e-9, "routing changed the answer");
+
+    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tiny.mps");
+    std::fs::write(&path, TINY_MPS).unwrap();
+    for bad in [
+        &["--dse-reopt-per-row-below"][..],
+        &["--dse-reopt-per-row-below", "0"][..],
+        &["--dse-reopt-per-row-below", "abc"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
+            .arg("mip")
+            .arg(&path)
+            .args(bad)
+            .output()
+            .expect("binary runs");
+        assert!(
+            !out.status.success(),
+            "--dse-reopt-per-row-below {bad:?} must be rejected"
+        );
+    }
+}
+
+#[test]
 fn mip_gap_flag_rejects_out_of_range_values() {
     let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

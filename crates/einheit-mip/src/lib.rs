@@ -160,6 +160,14 @@ pub struct MipSolution {
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
     pub lp_iters: u64,
+    /// Total DSE weight recomputes across the root + node + dive LP stream (either kernel) —
+    /// summed from each LP [`Solution`](einheit_lp::Solution)'s `dse_recomputes`.
+    pub lp_dse_recomputes: u64,
+    /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the #922 batched kernel
+    /// serviced. The public non-vacuity observable for the #964 narrow-reopt DSE routing bar
+    /// (`Options::dse_reopt_per_row_below`): with the bar armed and the model below it, every
+    /// re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
+    pub lp_dse_batched_recomputes: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for #998; `0` on a heuristics-off run.
     pub heur_incumbents: u64,

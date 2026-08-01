@@ -11,6 +11,8 @@
 //! stats.wall_secs=0.004     # --stats
 //! stats.gap=0               # --stats: relative remaining gap (0 on optimal)
 //! stats.lp_iters=245        # --stats: total simplex iterations across node LPs
+//! stats.lp_dse_recomputes=9 # --stats: DSE recomputes across the node stream (either kernel)
+//! stats.lp_dse_batched_recomputes=9  # --stats: the #922 batched kernel's share (#964 routing)
 //! stats.dive_solves=0       # --stats: LP solves spent by the rounding dive (#1002; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
@@ -18,8 +20,9 @@
 //! ```
 //!
 //! Usage: `einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] [--stats]
-//! [--solution] [--presolve on|off|default] [--output silent|familiar|fancy]`.
+//! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
+//! [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default]
+//! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -39,6 +42,11 @@
 //! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
+//! - `--dse-reopt-per-row-below M` (#964): route the DSE recompute of node **re-solves** to the
+//!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
+//!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
+//!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
+//!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
 //! - `--output silent|familiar|fancy` (#1011): the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `silent` — the default and the bench
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
@@ -69,6 +77,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--node-limit",
     "--mip-gap",
     "--brancher",
+    "--dse-reopt-per-row-below",
     "--output",
     "--presolve",
 ];
@@ -130,6 +139,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            // #964 narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
+            // recompute kernel (default off — the shipped batched default stands everywhere).
+            "--dse-reopt-per-row-below" => {
+                let v = it
+                    .next()
+                    .ok_or("--dse-reopt-per-row-below needs a value (rows)")?;
+                let m: usize = v
+                    .parse()
+                    .map_err(|_| format!("bad --dse-reopt-per-row-below {v:?}"))?;
+                if m == 0 {
+                    return Err("--dse-reopt-per-row-below must be positive".into());
+                }
+                opts.lp.dse_reopt_per_row_below = Some(m);
+            }
             "--brancher" => {
                 let v = it
                     .next()
@@ -182,7 +205,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let path = path.ok_or(
         "usage: einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
          [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] \
-         [--stats] [--solution] [--presolve on|off|default] \
+         [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default] \
          [--output silent|familiar|fancy]",
     )?;
 
@@ -235,6 +258,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.wall_secs={}", sol.wall_secs);
         println!("stats.gap={}", sol.gap);
         println!("stats.lp_iters={}", sol.lp_iters);
+        // #964: the node-stream DSE recompute totals — the narrow-reopt routing bar's public
+        // non-vacuity observables (batched pinned to the root share when the bar fires).
+        println!("stats.lp_dse_recomputes={}", sol.lp_dse_recomputes);
+        println!(
+            "stats.lp_dse_batched_recomputes={}",
+            sol.lp_dse_batched_recomputes
+        );
         println!("stats.dive_solves={}", sol.dive_solves);
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);

@@ -131,6 +131,24 @@ stats.dive_solves=3   # LP reoptimizations the dive spent
 
 Kept out of `stats.nodes`, which stays the tree-size diagnostic — a dive is a probe, not search.
 
+## Node-LP DSE routing
+
+### `lp.dse_reopt_per_row_below` <B k="off">None</B> · `--dse-reopt-per-row-below M`
+
+Route the DSE weight recompute of node **re-solves** to the per-row carry kernel when the model has
+fewer than `M` rows, keeping the batched default at and above the bar. The batched pass streams the
+factor once per tile — a win that grows with the row count but whose fixed setup never amortizes on
+the tiny warm-started solves a branch-and-bound tree runs by the thousand. Cold solves (the root,
+the LP lane) never read the bar; the check is one compare at the reoptimize entry.
+
+Default **off** — the shipped batched default stands everywhere until the MILP per-lever gate says
+otherwise. Non-vacuity reads off the node-stream counters:
+
+```text
+stats.lp_dse_recomputes=42          # DSE recomputes across the node stream (either kernel)
+stats.lp_dse_batched_recomputes=3   # the batched kernel's share (the root only, when the bar fires)
+```
+
 ## Tolerances
 
 | Option | Default | What it does |
@@ -163,6 +181,8 @@ pub struct MipSolution {
     pub gap: f64,             // |obj − bound| / max(1, |obj|); inf when unbounded by an incumbent
     pub nodes: u64,
     pub lp_iters: u64,        // total simplex iterations across node LPs
+    pub lp_dse_recomputes: u64,         // DSE recomputes across the node stream
+    pub lp_dse_batched_recomputes: u64, // …of which the batched kernel serviced
     pub heur_incumbents: u64,
     pub fp_pumps: u64,
     pub dive_solves: u64,

@@ -32,6 +32,8 @@ stats.nodes=1                        # B&B nodes solved (root + every reoptimize
 stats.wall_secs=0.000124083
 stats.gap=0                          # relative remaining gap (0 on optimal)
 stats.lp_iters=1                     # total simplex iterations across node LPs
+stats.lp_dse_recomputes=0            # DSE recomputes across the node stream (either kernel)
+stats.lp_dse_batched_recomputes=0    # the batched kernel's share (#964 routing observable)
 stats.dive_solves=0                  # LP solves spent by the rounding dive
 stats.dual_bound=20                  # proven global bound (model sense)
 stats.heur_incumbents=0              # incumbents installed by a heuristic
@@ -85,6 +87,7 @@ to its solved-within-gap bar explicitly.
 | `--brancher most-fractional\|pseudocost` | <B k="carry">most-fractional</B> | `pseudocost` learns per-column per-side LP-bound degradations and ranks by the product rule. |
 | `--heur-fp` | <B k="off">off</B> | Root feasibility pump when the root LP is fractional and no incumbent exists. |
 | `--dive` | <B k="off">off</B> | The inline rounding-dive primal heuristic. |
+| `--dse-reopt-per-row-below M` | <B k="off">off</B> | Node re-solves below `M` rows recompute DSE weights per-row instead of batched (#964). |
 
 [MIP options →](/einheit/config/mip/)
 
@@ -146,6 +149,6 @@ $ einheit mip model.mps --solution
 ```text
 einheit mip <instance.mps|instance.lp>
   [--time-limit SECS] [--node-limit N] [--mip-gap FRAC] [--heur-fp] [--dive]
-  [--brancher most-fractional|pseudocost] [--stats] [--solution]
-  [--presolve on|off|default] [--output silent|familiar|fancy]
+  [--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M]
+  [--stats] [--solution] [--presolve on|off|default] [--output silent|familiar|fancy]
 ```

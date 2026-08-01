@@ -605,6 +605,22 @@ pub struct Options {
     /// default [`solve`] entry (and the CLI); the `solve_with*` strategy entries run the composition
     /// they are handed.
     pub node_shape_select: bool,
+    /// **#964 narrow-reopt DSE routing.** When `Some(t)`, the warm-start [`reoptimize`] entry
+    /// routes the DSE weight recompute of that re-solve to the **per-row** BTRAN carry kernel
+    /// whenever the model is narrow (`m < t` rows), leaving the #922 batched kernel armed at and
+    /// above the bar. The mechanism is the [[batched-recompute-node-leg-regression]] economics: a
+    /// batched win is `recompute count × per-recompute prize`, the prize grows steeply with `m`,
+    /// and on tiny warm re-solves (the branch-and-bound node stream) the batched pass's fixed
+    /// setup never amortizes — the per-row hyper-sparse path is the right kernel there. This is a
+    /// **workload-context constant**, not per-instance routing (the `methodology` line): the
+    /// bar is a hand-picked value calibrated on LP-side data, applied only on the warm re-solve
+    /// path; cold solves (the root, the LP lane) never read it. **Default `None`** (off, carry
+    /// byte-identical): the reoptimize entry leaves the shipped batched default untouched. One
+    /// `O(1)` compare per re-solve at entry — the pivot loop never sees it. The MIP CLI exposes
+    /// `--dse-reopt-per-row-below M`; non-vacuity is observable on the aggregated node-stream
+    /// counters (`MipSolution::lp_dse_batched_recomputes` pinned to 0 below the bar). Only
+    /// meaningful under `--edge-weight steepest` (like the knob it routes).
+    pub dse_reopt_per_row_below: Option<usize>,
     /// **#1296 — the global predictor switch: plain einheit vs *tuned einheit*.** `false` (the
     /// default) is **einheit**: every knob a hand-picked constant, the configuration all standings,
     /// gates and ABBAs measure. `true` is **tuned einheit**: the same solver plus every admitted
@@ -746,6 +762,9 @@ impl Default for Options {
             // #1203 increment 2: the node-shape selector is a default-off routing policy (carry
             // sacrosanct). Off, `solve` never scans and dispatches exactly as before.
             node_shape_select: false,
+            // #964: the narrow-reopt DSE routing bar is OFF — warm re-solves keep the shipped
+            // batched recompute default until the MILP per-lever gate earns the flip.
+            dse_reopt_per_row_below: None,
             // #1296: the global predictor switch is OFF — the shipped default is plain einheit,
             // the hand-picked constant configuration every standing and gate measures. `true`
             // selects tuned einheit (the `Predict<Knob>` units), a separate benchmark lane.
@@ -858,6 +877,7 @@ mod tests {
             scale,
             start_crash,
             node_shape_select,
+            dse_reopt_per_row_below,
             tuned,
             predict_dse_batch,
         } = Options::default();
@@ -919,6 +939,9 @@ mod tests {
         assert!(!start_crash);
         // #1203 increment 2: the node-shape selector is a default-off routing policy (carry sacrosanct).
         assert!(!node_shape_select);
+        // #964: the narrow-reopt DSE routing bar is off — warm re-solves keep the batched default
+        // until the MILP per-lever gate earns the flip.
+        assert_eq!(dse_reopt_per_row_below, None);
         // #1296: the shipped build is PLAIN einheit — the global predictor switch is off and the
         // per-unit knob is unset, so nothing per-instance decides anything at solve time.
         assert!(!tuned);
