@@ -496,6 +496,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             lu_fill_peak: 0,
+            lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
@@ -555,6 +556,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             node_shape_route: NodeShapeRoute::Off,
             // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
             predict_dse_batch: None,
+            predict_refactor_clock: None,
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -632,9 +634,18 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     // warm-start `reoptimize` path does NOT predict (the MILP tiny-reopt question is #964's
     // follow-up, measured separately).
     let predicted = if opts.predict_dse_batch_enabled() {
-        let choice = crate::predict::dse_batch(&crate::predict::DseBatchFeatures::of(lp));
+        let choice = crate::predict::dse_batch(&crate::predict::ModelDims::of(lp));
         basis.set_dse_recompute_batched_hint(choice);
         Some(choice)
+    } else {
+        None
+    };
+    // #1336 PredictRefactorClock: the same seam for the synthetic refactorize clock's α. Both
+    // units read the same solve-time model dimensions, so the features are derived once.
+    let predicted_clock = if opts.predict_refactor_clock_enabled() {
+        let route = crate::predict::refactor_clock(&crate::predict::ModelDims::of(lp));
+        basis.set_refactor_clock_hint(route.alpha());
+        Some(route)
     } else {
         None
     };
@@ -662,6 +673,7 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
         (EwDantzig, false, PhCostShift) => run!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
     };
     sol.predict_dse_batch = predicted;
+    sol.predict_refactor_clock = predicted_clock;
     sol
 }
 
@@ -1172,6 +1184,7 @@ impl<
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
                 lu_fill_peak: 0,
+                lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
                 singular_repairs: 0,

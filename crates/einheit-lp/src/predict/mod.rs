@@ -12,14 +12,20 @@
 //!   the same quantities the training rows recorded (the solver's own `stats.*` output) — one
 //!   implementation of the truth, so training and inference cannot drift.
 //! - **Fit on forge, promote on the committed public suites** (ADR 0025). A unit ships
-//!   default-off and becomes the default only by the lever-promotion protocol: held-out
-//!   falsification (both routing directions, [[a-router-flip-needs-a-held-out-true-positive]])
-//!   plus the Sprint ship-gate vs the shipped carry.
+//!   default-off and joins the **tuned einheit** lane only by the lever-promotion protocol:
+//!   held-out falsification (every routing direction,
+//!   [[a-router-flip-needs-a-held-out-true-positive]]) plus the ship-gate at the unit's
+//!   pre-registered prize tier (ADR 0027).
 //!
-//! The first unit is [`dse_batch`] — **PredictDseBatch** (#1278): route the DSE-weight recompute
-//! through the batched B⁻ᵀ row-norms kernel or the per-row BTRAN carry (#964's crossover).
+//! The units are [`dse_batch`] — **PredictDseBatch** (#1278), routing the DSE-weight recompute
+//! through the batched B⁻ᵀ row-norms kernel or the per-row BTRAN carry (#964's crossover) — and
+//! [`refactor_clock`] — **PredictRefactorClock** (#1336), choosing the synthetic refactorize
+//! clock's α per instance.
 
 mod dse_batch_tree;
+mod refactor_clock_tree;
+
+use crate::basis::DEFAULT_REFACTOR_CLOCK_ALPHA;
 
 /// **Admission status of PredictDseBatch** — whether the unit belongs to the set the global
 /// `tuned` switch arms. `false`: the unit exists as a parked investment (the #1287 verdict —
@@ -30,11 +36,21 @@ mod dse_batch_tree;
 /// (`train-predictor` skill, step 6).
 pub const DSE_BATCH_ADMITTED: bool = false;
 
-/// The features `PredictDseBatch` sees: the **solve-time model dimensions** — the model exactly
-/// as the solve entry receives it (post-presolve in the presolved pipelines), the same model
-/// whose basis the routed kernel will factor.
+/// **Admission status of PredictRefactorClock** (#1336) — the same contract as
+/// [`DSE_BATCH_ADMITTED`]. `false` until an admission ADR records a ship-gate win at the unit's
+/// pre-registered prize tier (Cruise, ADR 0027) **and** Sprint no-regression.
+pub const REFACTOR_CLOCK_ADMITTED: bool = false;
+
+/// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
+/// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis
+/// the routed kernel will factor.
+///
+/// One struct rather than one per unit: the raw dimensions are the same three integers for every
+/// knob, and *which* derived axes a unit reads is a property of its fitted tree — recorded in the
+/// generated artifact, not in the type. That keeps the training-side derivation
+/// (`predict.units`) the single place a unit's axes are declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DseBatchFeatures {
+pub struct ModelDims {
     /// Constraint rows `m` of the solve-time model.
     pub rows: usize,
     /// Structural columns `n` of the solve-time model.
@@ -43,8 +59,8 @@ pub struct DseBatchFeatures {
     pub nnz: usize,
 }
 
-impl DseBatchFeatures {
-    /// The features of a model, read at the solve entry (the point the knob is set).
+impl ModelDims {
+    /// The dimensions of a model, read at the solve entry (the point the knob is set).
     #[must_use]
     pub fn of(lp: &crate::Lp) -> Self {
         Self {
@@ -66,9 +82,10 @@ impl DseBatchFeatures {
     }
 
     /// Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The mechanism-true
-    /// routing axis (#1287): the batched-vs-per-row DSE recompute trade rides on BTRAN fill,
-    /// which column depth tracks where raw density does not — the suite's ~1%-density industrial
-    /// LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same density.
+    /// routing axis for PredictDseBatch (#1287): the batched-vs-per-row DSE recompute trade rides
+    /// on BTRAN fill, which column depth tracks where raw density does not — the suite's
+    /// ~1%-density industrial LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same
+    /// density.
     #[must_use]
     pub fn col_nnz_mean(&self) -> f64 {
         if self.cols == 0 {
@@ -77,32 +94,42 @@ impl DseBatchFeatures {
             self.nnz as f64 / self.cols as f64
         }
     }
+
+    /// Mean nonzeros per row `nnz / rows`; `0.0` for a rowless model. PredictRefactorClock's added
+    /// axis (#1336): the clock's trigger is `eta-file nnz > α × base fill`, so what it balances is
+    /// eta growth (which column depth tracks) against base fill (which mean row degree tracks —
+    /// how far each pivot row spreads fill during elimination). An axis-aligned tree cannot form
+    /// this ratio out of `nnz` and `rows`, so it is new information rather than a restatement.
+    #[must_use]
+    pub fn row_nnz_mean(&self) -> f64 {
+        if self.rows == 0 {
+            0.0
+        } else {
+            self.nnz as f64 / self.rows as f64
+        }
+    }
 }
 
-/// Amendment 2 (#1287): whether every feature lies inside the per-axis evidence box
-/// `[lo[i], hi[i]]`. Axis order matches the fitted feature vector: rows, cols, nnz, density,
-/// col_nnz_mean.
-fn within(f: &DseBatchFeatures, lo: &[f64; 5], hi: &[f64; 5]) -> bool {
-    let v = [
-        f.rows as f64,
-        f.cols as f64,
-        f.nnz as f64,
-        f.density(),
-        f.col_nnz_mean(),
-    ];
+/// Whether every axis lies inside the box `[lo[i], hi[i]]`.
+fn within<const N: usize>(v: &[f64; N], lo: &[f64; N], hi: &[f64; N]) -> bool {
     v.iter()
         .zip(lo.iter().zip(hi.iter()))
         .all(|(x, (low, high))| *x >= *low && *x <= *high)
 }
 
-/// Amendment 2 (#1287): whether the features lie inside **some** per-family
-/// deviation-evidence box a per_row-routing leaf carries. The generated tree honors a per_row
-/// route only when this holds — evidence generalizes around each contributing family's
-/// observed region, the gaps between families stay silence, and outside every box the router
-/// ships the static default rather than extrapolate (the v4 ship-gate misroutes were exactly
-/// such extrapolations on the `col_nnz_mean` axis).
-fn within_any(f: &DseBatchFeatures, boxes: &[([f64; 5], [f64; 5])]) -> bool {
-    boxes.iter().any(|(lo, hi)| within(f, lo, hi))
+/// Whether the axes lie inside **some** per-family evidence box a deviating leaf carries.
+///
+/// A generated tree honors a deviation from the shipped constant only when this holds — evidence
+/// generalizes around each contributing family's observed region, the gaps between families stay
+/// silence, and outside every box the router ships the constant rather than extrapolate (the
+/// #1287 v4 ship-gate misroutes were exactly such extrapolations on the `col_nnz_mean` axis).
+///
+/// Every axis of the fitted feature vector is fenced although not all are algebraically
+/// independent: on a bounding box the determined axes carry the evidence set's correlation
+/// structure and can alone exclude a point every independent axis admits, so dropping them would
+/// *widen* the fence.
+fn within_any<const N: usize>(v: &[f64; N], boxes: &[([f64; N], [f64; N])]) -> bool {
+    boxes.iter().any(|(lo, hi)| within(v, lo, hi))
 }
 
 /// **PredictDseBatch**: `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms
@@ -111,6 +138,48 @@ fn within_any(f: &DseBatchFeatures, boxes: &[([f64; 5], [f64; 5])]) -> bool {
 /// reclaiming the tiny-instance regression the static default pays while keeping the batched win
 /// everywhere it is real.
 #[must_use]
-pub fn dse_batch(features: &DseBatchFeatures) -> bool {
+pub fn dse_batch(features: &ModelDims) -> bool {
     dse_batch_tree::route(features)
+}
+
+/// The α the **PredictRefactorClock** unit routes an instance to (#1336).
+///
+/// Three classes, exactly the arms the corpus measured and the [[predict-knob-ceilings]] audit
+/// scored: the shipped constant, a twice-as-eager clock, and the clock disarmed. Audit 3 measured
+/// a 0.9173 per-instance oracle over these three on the Cruise cross-section — 25fv47 −22% and
+/// greenbea −10% at α = 1.0; sctap2 −11%, roll3000 −9% and degen3 −7.5% disarmed; 80bau3b and
+/// csched007 keeping the constant. No single α collects that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefactorClockRoute {
+    /// Disarm the synthetic clock: the eta-count budget and the residual trigger alone.
+    Off,
+    /// The eager arm, α = [`EAGER_REFACTOR_CLOCK_ALPHA`].
+    Alpha1,
+    /// The shipped constant, α = the compiled `DEFAULT_REFACTOR_CLOCK_ALPHA`.
+    Carry,
+}
+
+/// The eager arm's α — the value the training corpus measured as the `alpha1` class, named here so
+/// the generated tree carries no magic number and the arm cannot drift from what was measured.
+pub const EAGER_REFACTOR_CLOCK_ALPHA: f64 = 1.0;
+
+impl RefactorClockRoute {
+    /// The α to hand the basis; `None` disarms the clock.
+    #[must_use]
+    pub fn alpha(self) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::Alpha1 => Some(EAGER_REFACTOR_CLOCK_ALPHA),
+            Self::Carry => Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
+        }
+    }
+}
+
+/// **PredictRefactorClock**: which synthetic refactorize clock α this instance should run under.
+/// The decision is the fitted tree in `refactor_clock_tree` (generated — see its provenance
+/// header). The prize is [[predict-knob-ceilings]] audit 3's measured heterogeneity: different
+/// instances want genuinely different refactorize cadences, and the spread is large.
+#[must_use]
+pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
+    refactor_clock_tree::route(features)
 }

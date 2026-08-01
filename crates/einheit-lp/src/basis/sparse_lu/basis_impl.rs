@@ -37,6 +37,12 @@ impl Basis for SparseLu {
         self.set_dse_recompute_batched(batched);
     }
 
+    fn set_refactor_clock_hint(&self, alpha: Option<f64>) {
+        // #1336: the PredictRefactorClock routing seam — same Cell the chainable
+        // `refactor_clock` / `refactor_clock_off` builders and the CLI's `--refactor-clock` write.
+        self.set_refactor_clock_alpha(alpha);
+    }
+
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
         // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is
@@ -311,6 +317,7 @@ impl Basis for SparseLu {
         // the base factor) exceeds α × the cached base fill (a fresh-rebuild cost estimate in the
         // same units). Deterministic work units, one branch when disarmed.
         self.refactor_clock_alpha
+            .get()
             .is_some_and(|alpha| self.ft_etas.nnz() as f64 > alpha * self.base_fill as f64)
     }
 

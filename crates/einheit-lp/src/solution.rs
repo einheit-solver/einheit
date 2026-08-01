@@ -140,6 +140,15 @@ pub struct Solution {
     /// metric for the presolve-on densification (`ganges`/`25fv47`): a sparser reduced matrix that
     /// nonetheless factorizes denser. Excludes the FT eta file. Diagnostics only (read-only sample).
     pub lu_fill_peak: u64,
+    /// `nnz(L)+nnz(U)` of the **first** from-scratch factorization (#1336) — the value the
+    /// synthetic refactorize clock compares its eta file against when it starts running.
+    ///
+    /// Distinct from [`lu_fill_peak`][Self::lu_fill_peak] and
+    /// [`lu_fill_sum`][Self::lu_fill_sum] in the way that matters for a learned router: those are
+    /// outcomes of the whole solve and move with the clock's own decisions, while this one is
+    /// fixed before any decision is taken and is therefore identical across every α arm. That
+    /// makes it readable as a **feature** rather than as leakage.
+    pub lu_fill_first: u64,
     /// **Sum** of base-factor fill `nnz(L) + nnz(U)` over every refactorize this solve (see
     /// [`lu_fill_peak`][Self::lu_fill_peak]). Mean per-factor fill = `lu_fill_sum / refactorizes`.
     /// Diagnostics only.
@@ -409,4 +418,14 @@ pub struct Solution {
     /// observable: a gate proves the predictor fired — and chose differently from the static
     /// default somewhere — by reading this, not by trusting the flag.
     pub predict_dse_batch: Option<bool>,
+    /// **#1336 PredictRefactorClock — the routed α, when the predictor ran.** `None` unless the
+    /// unit was armed
+    /// ([`predict_refactor_clock_enabled`](crate::simplex::Options::predict_refactor_clock_enabled));
+    /// `Some(route)` records what [`crate::predict::refactor_clock`] chose for this instance.
+    ///
+    /// Recording the route is a *firing canary*, not proof the knob changed work — two α values
+    /// can produce the identical refactorize schedule. The gate's non-vacuity arm pairs this with
+    /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
+    /// the same rule the training labels are screened on ([[a-label-needs-non-vacuity]]).
+    pub predict_refactor_clock: Option<crate::predict::RefactorClockRoute>,
 }

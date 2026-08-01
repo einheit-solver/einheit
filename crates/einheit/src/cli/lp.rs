@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -49,6 +49,13 @@
 //!   race arm; `--no-predict-dse-batch` is the OFF arm, and an explicit
 //!   `--[no-]dse-recompute-batched` always wins over the predictor. The routed decision is on
 //!   `stats.predict.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
+//! - `--predict-refactor-clock`: **#1336 PredictRefactorClock** — predict, per instance, which
+//!   synthetic refactorize clock α this model runs under (the shipped constant, the eager α=1.0
+//!   arm, or the clock disarmed), from the same solve-time model dimensions. Default-off race arm;
+//!   `--no-predict-refactor-clock` is the OFF arm, and an explicit `--refactor-clock` always wins
+//!   over the predictor. The routed α is on `stats.predict.refactor_clock` — the α itself, with
+//!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
+//!   stats block stays numeric throughout).
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
 //!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
@@ -98,12 +105,14 @@
 //! stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, …)
 //! stats.iters=417
 //! stats.wall_secs=0.042
+//! stats.predict.refactor_clock=1
 //! stats.refactorizes=3
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
 //! stats.other_refactorizes=0
 //! stats.xb_resyncs=0
 //! stats.lu_fill_peak=4821
+//! stats.lu_fill_first=4102
 //! stats.lu_fill_sum=14463
 //! stats.phase1.iters=120
 //! stats.phase1.wall_secs=0.004
@@ -323,6 +332,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // explicit `--[no-]dse-recompute-batched` — a pin on the routed knob itself — outranks both,
     // tracked by `dse_explicit`: a user who pinned the knob pinned the knob.
     let mut predict_dse_batch = defaults.predict_dse_batch;
+    let mut predict_refactor_clock = defaults.predict_refactor_clock;
     let mut dse_explicit = false;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
@@ -693,6 +703,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // a future flip's A-arm needs (default-flip-drift-trap-16).
             "--predict-dse-batch" => predict_dse_batch = Some(true),
             "--no-predict-dse-batch" => predict_dse_batch = Some(false),
+            // #1336: the same tri-state shape for PredictRefactorClock.
+            "--predict-refactor-clock" => predict_refactor_clock = Some(true),
+            "--no-predict-refactor-clock" => predict_refactor_clock = Some(false),
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -981,7 +994,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1020,6 +1033,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `Some(false)`, not as "unset" (which would hand the decision straight back to `--tuned`).
     if dse_explicit {
         predict_dse_batch = Some(false);
+    }
+    // #1336: likewise, an explicit `--refactor-clock A|off` pins the routed knob itself and
+    // outranks both the per-unit flag and `--tuned`.
+    if refactor_clock.is_some() {
+        predict_refactor_clock = Some(false);
     }
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
@@ -1062,6 +1080,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         node_shape_select,
         tuned,
         predict_dse_batch,
+        predict_refactor_clock,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1186,6 +1205,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
                 lu_fill_peak: 0,
+                lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
                 singular_repairs: 0,
@@ -1245,6 +1265,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 node_shape_route: NodeShapeRoute::Off,
                 // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
                 predict_dse_batch: None,
+                predict_refactor_clock: None,
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -1366,6 +1387,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         if let Some(batched) = sol.predict_dse_batch {
             println!("stats.predict.dse_batch={}", u8::from(batched));
         }
+        // #1336 PredictRefactorClock: the routed α, present only when the predictor ran. `0` is
+        // the disarmed route — not a reachable α, so the encoding is unambiguous and the whole
+        // stats block stays parseable as numbers.
+        if let Some(route) = sol.predict_refactor_clock {
+            println!(
+                "stats.predict.refactor_clock={}",
+                route.alpha().unwrap_or(0.0)
+            );
+        }
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
@@ -1401,6 +1431,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);
         // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
+        println!("stats.lu_fill_first={}", sol.lu_fill_first);
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
         println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
         println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes

@@ -23,6 +23,11 @@
 
 mod sparse_lu;
 
+/// The shipped synthetic-clock α (#1131, ADR 0017). Re-exported crate-internally so
+/// [`crate::predict::RefactorClockRoute::Carry`] resolves to *the compiled default itself* rather
+/// than to a copy of its number — if the default ever moves, the router's carry class moves with
+/// it instead of silently becoming a lever.
+pub(crate) use sparse_lu::DEFAULT_REFACTOR_CLOCK_ALPHA;
 pub use sparse_lu::SparseLu;
 
 // ---------------------------------------------------------------------------------------------
@@ -256,6 +261,19 @@ pub trait Basis {
     /// `set_dse_recompute_batched` setter.
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
         let _ = batched;
+    }
+
+    /// **#1336 PredictRefactorClock routing hint.** Set the synthetic refactorize clock's α for
+    /// this solve — `Some(α)` refactorizes once the eta file's accumulated multiplier nnz exceeds
+    /// `α × base fill`, `None` disarms the clock back to the eta-count budget and the residual
+    /// trigger. The seam [`crate::predict::refactor_clock`] applies its per-instance decision
+    /// through here when the unit is armed
+    /// ([`Options::predict_refactor_clock_enabled`](crate::simplex::Options::predict_refactor_clock_enabled)).
+    /// A *hint* because only an implementation with a synthetic clock has anything to set: the
+    /// default is a no-op, so impls without one ([`DenseInverse`]) honestly ignore it rather than
+    /// emulate a knob they don't have. [`SparseLu`] forwards to its α setter.
+    fn set_refactor_clock_hint(&self, alpha: Option<f64>) {
+        let _ = alpha;
     }
 
     /// FTRAN: solve `B x = rhs`, writing `x` into `out` (length `m`).

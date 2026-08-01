@@ -241,6 +241,7 @@ impl<
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             lu_fill_peak: 0,
+            lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
             singular_repairs: 0,
@@ -295,6 +296,7 @@ impl<
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             predict_dse_batch: None, // #1278: the erased entry overrides after predicting
+            predict_refactor_clock: None, // #1336: likewise
             composition: Self::composition(),
         }
     }
@@ -309,6 +311,7 @@ impl<
             eta_budget_refactorizes: self.core.eta_budget_refactorizes,
             refactorizes: self.core.refactorizes,
             lu_fill_peak: self.core.lu_fill_peak,
+            lu_fill_first: self.core.lu_fill_first,
             lu_fill_sum: self.core.lu_fill_sum,
             xb_resyncs: self.core.xb_resyncs,
             singular_repairs: self.core.singular_repairs,
@@ -366,6 +369,7 @@ impl<
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             predict_dse_batch: None, // #1278: the erased entry overrides after predicting
+            predict_refactor_clock: None, // #1336: likewise
             composition: Self::composition(),
         }
     }
@@ -451,6 +455,11 @@ impl<
         // shipped path is byte-for-byte unchanged.
         let fill = self.core.basis_fact.base_lu_nnz() as u64;
         self.core.lu_fill_peak = self.core.lu_fill_peak.max(fill);
+        if self.core.lu_fill_first == 0 {
+            // #1336: the FIRST factor's fill, snapshotted once. Arm-invariant (it precedes any
+            // clock decision), so the refactor-clock router may read it as a feature.
+            self.core.lu_fill_first = fill;
+        }
         self.core.lu_fill_sum += fill;
         // A fresh factor is the natural point to discard accumulated ratio-test tolerance drift: any
         // EXPAND working tolerance built up against the old factor no longer applies (no-op otherwise).
@@ -1074,6 +1083,7 @@ impl<
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
                     lu_fill_peak: self.core.lu_fill_peak,
+                    lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
                     singular_repairs: self.core.singular_repairs,
@@ -1127,6 +1137,7 @@ impl<
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     predict_dse_batch: None, // #1278: the erased entry overrides after predicting
+                    predict_refactor_clock: None, // #1336: likewise
                     composition: Self::composition(),
                 }
             }
@@ -1143,6 +1154,7 @@ impl<
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
                     lu_fill_peak: self.core.lu_fill_peak,
+                    lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
                     singular_repairs: self.core.singular_repairs,
@@ -1196,6 +1208,7 @@ impl<
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     predict_dse_batch: None, // #1278: the erased entry overrides after predicting
+                    predict_refactor_clock: None, // #1336: likewise
                     composition: Self::composition(),
                 }
             }

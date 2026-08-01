@@ -25,7 +25,7 @@ use common::{FeasBand, assert_same_optimum};
 use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::predict::{DseBatchFeatures, dse_batch};
+use einheit_lp::predict::{ModelDims, dse_batch};
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
 
@@ -81,7 +81,7 @@ fn probe_pool() -> Vec<Lp> {
 fn deviating_probe() -> Lp {
     probe_pool()
         .into_iter()
-        .find(|lp| dse_batch(&DseBatchFeatures::of(lp)) != STATIC_DEFAULT_BATCHED)
+        .find(|lp| dse_batch(&ModelDims::of(lp)) != STATIC_DEFAULT_BATCHED)
         .expect(
             "no probe routes away from the static default — the shipped tree is effectively \
              constant over this pool, so `--tuned` would be unobservable; re-fit or widen the pool \
@@ -101,7 +101,7 @@ fn solve(lp: &Lp, opts: &simplex::Options) -> einheit_lp::Solution {
 #[test]
 fn explicit_arm_flips_the_routing_on_a_deviating_probe() {
     let lp = deviating_probe();
-    let expected = dse_batch(&DseBatchFeatures::of(&lp));
+    let expected = dse_batch(&ModelDims::of(&lp));
     assert_ne!(
         expected, STATIC_DEFAULT_BATCHED,
         "probe selection is broken — it must deviate by construction"
@@ -156,7 +156,7 @@ fn tuned_does_not_arm_a_parked_unit() {
     );
     assert_eq!(tuned.status, Status::Optimal);
     let expected = if einheit_lp::predict::DSE_BATCH_ADMITTED {
-        Some(dse_batch(&DseBatchFeatures::of(&lp)))
+        Some(dse_batch(&ModelDims::of(&lp)))
     } else {
         None
     };

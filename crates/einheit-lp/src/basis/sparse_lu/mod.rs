@@ -78,7 +78,7 @@ const DEFAULT_ETA_BUDGET: usize = 200;
 /// α=2; the sweep's aggregate-best — 25fv47 −16% iterations at zero extra rebuilds). The count
 /// budget above and the residual trigger stay as the safety layers; `refactor_clock_off` disarms
 /// back to the pre-#1131 count-only carry (the A arm of history).
-const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
+pub(crate) const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
 
 /// Default Markowitz candidate cap (HiGHS's `searchLimit = min(nwork, 8)`; the `min` is implicit —
 /// fewer than 8 live candidates just exhausts the buckets). Math-signed as the #49 Part 2 default:
@@ -776,7 +776,12 @@ pub struct SparseLu {
     /// (via [`refactor_clock_off`](Self::refactor_clock_off)) is the pre-#1131 count-budget-only
     /// carry. Dense instances hit the clock early (frequent refreshes); hyper-sparse chains hit
     /// it late (long chains).
-    refactor_clock_alpha: Option<f64>,
+    ///
+    /// A `Cell` because the **PredictRefactorClock** routing seam
+    /// ([`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint)) writes it
+    /// through `&self` at the solve entry, exactly as the DSE-batch hint writes its own. `Cell` is
+    /// `repr(transparent)`, so `needs_refactorize`'s read is the same load it was as a plain field.
+    refactor_clock_alpha: std::cell::Cell<Option<f64>>,
     /// `nnz(L)+nnz(U)` cached at the end of the last successful from-scratch factorization — the
     /// synthetic clock's denominator (a fresh-rebuild cost estimate in the same work units).
     /// Cached because [`base_lu_nnz`](Self::base_lu_nnz) is an O(m) sum, too heavy per pivot.
@@ -1803,7 +1808,7 @@ impl SparseLu {
             ap_spike_cols: FlatRows::new(),
             ap_updates: std::cell::Cell::new(0),
             eta_budget: k.max(1),
-            refactor_clock_alpha: Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
+            refactor_clock_alpha: std::cell::Cell::new(Some(DEFAULT_REFACTOR_CLOCK_ALPHA)),
             base_fill: 0,
             search_limit: None,
             kernel: flat_csc::select_invert_kernel(),
@@ -2131,8 +2136,8 @@ impl SparseLu {
     /// residual trigger stay as the safety layers. `α` must be positive and finite (clamped
     /// defensively); [`refactor_clock_off`](Self::refactor_clock_off) disarms entirely.
     #[must_use]
-    pub fn refactor_clock(mut self, alpha: f64) -> Self {
-        self.refactor_clock_alpha = Some(alpha.max(f64::MIN_POSITIVE));
+    pub fn refactor_clock(self, alpha: f64) -> Self {
+        self.set_refactor_clock_alpha(Some(alpha));
         self
     }
 
@@ -2140,9 +2145,17 @@ impl SparseLu {
     /// everything measured before ADR 0017 (gate wiring: the only way to reach that arm now that
     /// the clock is the default — the `--no-*`-family rule).
     #[must_use]
-    pub fn refactor_clock_off(mut self) -> Self {
-        self.refactor_clock_alpha = None;
+    pub fn refactor_clock_off(self) -> Self {
+        self.set_refactor_clock_alpha(None);
         self
+    }
+
+    /// Set the synthetic clock's α through `&self` — the one write site both the chainable
+    /// builders and the [`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint)
+    /// routing seam go through, so the positivity clamp cannot be bypassed by one of them.
+    pub(crate) fn set_refactor_clock_alpha(&self, alpha: Option<f64>) {
+        self.refactor_clock_alpha
+            .set(alpha.map(|a| a.max(f64::MIN_POSITIVE)));
     }
 
     /// **#1124 — chainable explicit INVERT-backend selection**, bypassing the process-wide

@@ -669,6 +669,31 @@ pub struct Options {
     /// itself) always wins over the predictor. Only meaningful under `--edge-weight steepest`
     /// (like the knob it routes).
     pub predict_dse_batch: Option<bool>,
+    /// **#1336 PredictRefactorClock — the second `Predict<Knob>` unit.** When armed, the solve
+    /// entry predicts, per instance, which synthetic refactorize clock α this model should run
+    /// under: the shipped constant, the eager arm, or the clock disarmed
+    /// ([`crate::predict::RefactorClockRoute`]). The prize is the heterogeneity the
+    /// [[predict-knob-ceilings]] audits measured — a 0.9173 per-instance oracle over these three
+    /// arms on the Cruise cross-section, where no single α collects the spread (25fv47 −22% and
+    /// greenbea −10% eager; sctap2, roll3000 and degen3 disarmed; 80bau3b and csched007 keeping
+    /// the constant).
+    ///
+    /// Features are the **solve-time model dimensions** ([`crate::predict::ModelDims`]) — the
+    /// model this entry receives, post-presolve in the presolved pipelines — computed in-process
+    /// at the point the knob is set, identical to how the training rows were measured. The routed
+    /// decision is applied through
+    /// [`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint) (a no-op
+    /// for basis impls without a synthetic clock) and surfaced on
+    /// [`Solution::predict_refactor_clock`](crate::solution::Solution::predict_refactor_clock).
+    ///
+    /// **Tri-state (#1296).** `None` (the default) is *unset* — the unit follows the global
+    /// [`tuned`](Self::tuned) switch, so a default `Options` runs plain einheit and no prediction
+    /// happens. `Some(true)`/`Some(false)` is an explicit setting that outranks `tuned` in both
+    /// directions. Read it through
+    /// [`predict_refactor_clock_enabled`](Self::predict_refactor_clock_enabled), never directly.
+    /// The CLI exposes `--predict-refactor-clock` / `--no-predict-refactor-clock`, and an explicit
+    /// `--refactor-clock` (a pin on the routed knob itself) always wins over the predictor.
+    pub predict_refactor_clock: Option<bool>,
 }
 
 impl Options {
@@ -690,6 +715,17 @@ impl Options {
     pub fn predict_dse_batch_enabled(&self) -> bool {
         self.predict_dse_batch
             .unwrap_or(self.tuned && crate::predict::DSE_BATCH_ADMITTED)
+    }
+
+    /// Resolve **PredictRefactorClock** against the global [`tuned`](Self::tuned) switch — the
+    /// same shape as [`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled): an explicit
+    /// [`predict_refactor_clock`](Self::predict_refactor_clock) setting wins in either direction,
+    /// otherwise the unit follows the master switch **if and only if it is admitted**
+    /// ([`crate::predict::REFACTOR_CLOCK_ADMITTED`]).
+    #[must_use]
+    pub fn predict_refactor_clock_enabled(&self) -> bool {
+        self.predict_refactor_clock
+            .unwrap_or(self.tuned && crate::predict::REFACTOR_CLOCK_ADMITTED)
     }
 }
 
@@ -780,6 +816,7 @@ impl Default for Options {
             // #1278: PredictDseBatch is UNSET — it follows `tuned`, so the default runs no
             // prediction (carry sacrosanct). `Some(_)` pins the unit explicitly either way.
             predict_dse_batch: None,
+            predict_refactor_clock: None,
         }
     }
 }
@@ -888,6 +925,7 @@ mod tests {
             dse_reopt_per_row_below,
             tuned,
             predict_dse_batch,
+            predict_refactor_clock,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -956,8 +994,12 @@ mod tests {
         // #1278: PredictDseBatch is UNSET (follows `tuned`) — a default-off race arm until #1287
         // resolves; when it wins it is admitted to the tuned lane, not to this default.
         assert_eq!(predict_dse_batch, None);
-        // …and the pin that actually matters: the RESOLVED value the solve entry reads.
+        // #1336: PredictRefactorClock is UNSET too — a second unit must arrive default-off, or
+        // the "which einheit did that number measure?" question silently grows a dimension.
+        assert_eq!(predict_refactor_clock, None);
+        // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().predict_dse_batch_enabled());
+        assert!(!Options::default().predict_refactor_clock_enabled());
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
@@ -990,6 +1032,23 @@ mod tests {
         );
         // Explicit ON wins regardless of admission (experiments and re-races run parked units).
         assert!(resolve(false, Some(true)));
+        // The second unit resolves by the same rule, tracking its own admission constant.
+        let resolve_clock = |tuned: bool, explicit: Option<bool>| {
+            Options {
+                tuned,
+                predict_refactor_clock: explicit,
+                ..Options::default()
+            }
+            .predict_refactor_clock_enabled()
+        };
+        assert!(!resolve_clock(false, None));
+        assert_eq!(
+            resolve_clock(true, None),
+            crate::predict::REFACTOR_CLOCK_ADMITTED
+        );
+        assert!(resolve_clock(false, Some(true)));
+        assert!(!resolve_clock(true, Some(false)));
+
         // Explicit OFF wins under an armed master — the direction a naive `tuned || knob` breaks.
         assert!(
             !resolve(true, Some(false)),

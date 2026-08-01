@@ -19,7 +19,7 @@ use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::predict::{DseBatchFeatures, dse_batch};
+use einheit_lp::predict::{ModelDims, dse_batch};
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
 
@@ -70,7 +70,7 @@ fn probe_pool() -> Vec<Lp> {
 fn tree_is_not_constant_over_the_probe_pool() {
     let routes: Vec<bool> = probe_pool()
         .iter()
-        .map(|lp| dse_batch(&DseBatchFeatures::of(lp)))
+        .map(|lp| dse_batch(&ModelDims::of(lp)))
         .collect();
     assert!(
         routes.iter().any(|&r| r) && routes.iter().any(|&r| !r),
@@ -124,7 +124,7 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
             .predict_dse_batch
             .expect("predict_dse_batch armed ⇒ the route must be recorded");
         // The recorded route must agree with the pure tree on the same features.
-        assert_eq!(route, dse_batch(&DseBatchFeatures::of(&lp)));
+        assert_eq!(route, dse_batch(&ModelDims::of(&lp)));
         seen_batched |= route;
         seen_per_row |= !route;
     }
