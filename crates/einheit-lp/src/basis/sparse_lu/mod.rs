@@ -831,6 +831,19 @@ pub struct SparseLu {
     /// stashes, and marks valid. **Every other solve clears both**, so a stash can only ever be
     /// consumed by the update that immediately follows the solve it came from.
     spike_stash: std::cell::RefCell<Vec<f64>>,
+    /// #1379 — the sparse route's stash: `(step, value)` pairs over the solve's support. The dense
+    /// route hands over a whole buffer the update can swap in; the sparse route's `out` is only
+    /// defined on its support (the caller zeroes just what it reads), so it hands over the support
+    /// itself and the update scatters it.
+    spike_stash_sparse: std::cell::RefCell<Vec<(u32, f64)>>,
+    /// Which of the two stashes is live.
+    spike_stash_is_sparse: std::cell::Cell<bool>,
+    /// **#1379 — also stash from the SPARSE-routed entering FTRAN.** Default `false`: measured at
+    /// Sprint **1.0073** against the ADR 0030 carry and refused. It takes the hit rate to 100% on
+    /// every cell (80bau3b 0% -> 100%), but a sparse-routed solve's recompute was already cheap —
+    /// its `L` walk covers only the reachable set — while `ft_update` still pays the `O(m)` clear
+    /// to stage the scatter. Kept as a seam; the node leg wants it (0.9424 Sprint / 0.9604 Cruise).
+    ft_spike_reuse_sparse: bool,
     spike_stash_armed: std::cell::Cell<bool>,
     spike_stash_valid: std::cell::Cell<bool>,
     /// Non-vacuity: how often the update took the stash vs recomputed. Measurement only.
@@ -1886,6 +1899,9 @@ impl SparseLu {
             hyper_ftran: K_HYPER_FTRAN,
             ft_spike_reuse: true,
             spike_stash: std::cell::RefCell::new(Vec::new()),
+            spike_stash_sparse: std::cell::RefCell::new(Vec::new()),
+            spike_stash_is_sparse: std::cell::Cell::new(false),
+            ft_spike_reuse_sparse: false,
             spike_stash_armed: std::cell::Cell::new(false),
             spike_stash_valid: std::cell::Cell::new(false),
             #[cfg(feature = "iter-profile")]
@@ -2226,6 +2242,13 @@ impl SparseLu {
     /// Same clamp and the same reasoning as [`hyper_ftran`](Self::hyper_ftran).
     pub fn hyper_btran(mut self, density: f64) -> Self {
         self.hyper_btran = density.clamp(0.0, 1.0);
+        self
+    }
+
+    /// **#1379 — chainable sparse-route spike stash** (default `false`, refused at Sprint 1.0073).
+    #[must_use]
+    pub fn ft_spike_reuse_sparse(mut self, on: bool) -> Self {
+        self.ft_spike_reuse_sparse = on;
         self
     }
 

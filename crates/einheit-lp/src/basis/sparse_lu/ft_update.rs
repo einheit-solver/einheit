@@ -165,9 +165,20 @@ impl SparseLu {
         // the stash is absent (sparse-routed entering solve, an intervening solve, a refactorize).
         let reused = self.ft_spike_reuse && self.spike_stash_valid.get();
         if reused {
-            std::mem::swap(&mut spike, &mut *self.spike_stash.borrow_mut());
+            if self.spike_stash_is_sparse.get() {
+                // #1379 sparse route: the stash is a support, not a buffer. The `O(m)` clear is
+                // still paid (the pooled `spike` is dirty from the last update), but the seed, the
+                // `L` walk and the eta pass all go.
+                spike.clear();
+                spike.resize(m, 0.0);
+                for &(k, v) in self.spike_stash_sparse.borrow().iter() {
+                    spike[k as usize] = v;
+                }
+            } else {
+                std::mem::swap(&mut spike, &mut *self.spike_stash.borrow_mut());
+                debug_assert_eq!(spike.len(), m, "#1376 stash length must match m");
+            }
             self.spike_stash_valid.set(false);
-            debug_assert_eq!(spike.len(), m, "#1376 stash length must match m");
             #[cfg(feature = "iter-profile")]
             self.spike_reuse_hits.set(self.spike_reuse_hits.get() + 1);
         } else {

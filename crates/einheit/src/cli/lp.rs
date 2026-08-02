@@ -394,6 +394,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut hyper_ftran: Option<f64> = None;
     let mut u_row_growth: Option<u32> = None;
     let mut ft_spike_reuse: Option<bool> = None;
+    let mut ft_spike_reuse_sparse = false;
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -860,6 +861,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-reuse" => {
                 ft_spike_reuse = Some(false);
             }
+            // #1379: also stash from the sparse-routed entering FTRAN. Refused at Sprint 1.0073;
+            // seam retained so the question can be re-asked in one ABBA.
+            "--ft-spike-reuse-sparse" => {
+                ft_spike_reuse_sparse = true;
+            }
             "--u-row-growth" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --u-row-growth needs an integer factor in [1,8]");
@@ -1224,6 +1230,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let basis = match ft_spike_reuse {
             Some(on) => basis.ft_spike_reuse(on),
             None => basis,
+        };
+        let basis = if ft_spike_reuse_sparse {
+            basis.ft_spike_reuse_sparse(true)
+        } else {
+            basis
         };
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).
         let basis = match factorize_backend.as_deref() {

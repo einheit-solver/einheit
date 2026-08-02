@@ -139,6 +139,7 @@ impl SparseLu {
             let mut st = self.spike_stash.borrow_mut();
             st.clear();
             st.extend_from_slice(&out[..m]);
+            self.spike_stash_is_sparse.set(false);
             self.spike_stash_valid.set(true);
         } else {
             self.spike_stash_valid.set(false);
@@ -629,10 +630,12 @@ impl SparseLu {
         rhs_steps: &[usize],
         support: &mut Vec<usize>,
     ) {
-        // #1376: any solve other than the armed dense FTRAN retires the spike stash, so a stale
-        // intermediate can never reach the update.
-        self.spike_stash_armed.set(false);
-        self.spike_stash_valid.set(false);
+        // #1379: this route can stash too (below, after the eta pass) — but any *unarmed* sparse
+        // solve still retires whatever is held, so only the armed entering solve leaves a stash.
+        if !(self.spike_stash_armed.get() && self.ft_spike_reuse_sparse) {
+            self.spike_stash_armed.set(false);
+            self.spike_stash_valid.set(false);
+        }
 
         let mut reach = self.reach.borrow_mut();
         // #1145 per-leg timers (compile out with the feature): boundaries at each leg end.
@@ -719,6 +722,24 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         {
             sp_t = Self::sp_bump(&self.sp_eta_nanos, sp_t);
+        }
+
+        // **#1379 sparse spike stash.** `out` over `l_support` is now `R⁻¹L⁻¹P rhs` — the same
+        // vector the dense route stashes, and the same one `ft_update` would rebuild. Hand over the
+        // support rather than the buffer: outside `l_support` this `out` is not defined (the caller
+        // only zeroes what it reads), so a wholesale copy would carry garbage.
+        if self.spike_stash_armed.get() && self.ft_spike_reuse_sparse {
+            self.spike_stash_armed.set(false);
+            let mut sp = self.spike_stash_sparse.borrow_mut();
+            sp.clear();
+            for &k in l_support.iter() {
+                let v = out[k];
+                if v != 0.0 {
+                    sp.push((k as u32, v));
+                }
+            }
+            self.spike_stash_is_sparse.set(true);
+            self.spike_stash_valid.set(true);
         }
 
         // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
