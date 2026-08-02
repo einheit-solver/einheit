@@ -82,13 +82,13 @@ impl Basis for SparseLu {
         // chain can blow a 1-nnz RHS up to a dense result, where reachability + sorting cost more
         // than the dense sweep (measured ×1.32 SGM ungated).
         let predicted_dense =
-            !self.ft_etas.is_empty() && self.ftran_density.get() > super::K_HYPER_FTRAN;
-        if predicted_dense || !rhs.is_sparse(super::K_HYPER_FTRAN) {
+            !self.ft_etas.is_empty() && self.ftran_density.get() > self.hyper_ftran;
+        if predicted_dense || !rhs.is_sparse(self.hyper_ftran) {
             self.ftran_dense_fallback(rhs, out, &self.ftran_density);
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, super::K_HYPER_FTRAN);
+                .record(out.index.len(), m, true, self.hyper_ftran);
             return;
         }
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
@@ -97,7 +97,7 @@ impl Basis for SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ftran_profile
             .borrow_mut()
-            .record(support_len, m, false, super::K_HYPER_FTRAN);
+            .record(support_len, m, false, self.hyper_ftran);
     }
 
     fn ftran_sparse_col(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) {
@@ -155,8 +155,8 @@ impl Basis for SparseLu {
         // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
         // verdict).
         let predicted_dense =
-            !self.ft_etas.is_empty() && self.btran_density.get() > super::K_HYPER_BTRAN;
-        let carry_dense = predicted_dense || !rhs.is_sparse(super::K_HYPER_BTRAN);
+            !self.ft_etas.is_empty() && self.btran_density.get() > self.hyper_btran;
+        let carry_dense = predicted_dense || !rhs.is_sparse(self.hyper_btran);
         let route_dense = if self.btran_cost_model.get() {
             // #430 STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
             // it sparse even mid-chain); everything else keeps the carry's exact routing.
@@ -172,7 +172,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "btran-profile")]
             self.btran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, super::K_HYPER_BTRAN);
+                .record(out.index.len(), m, true, self.hyper_btran);
             return;
         }
         self.sparse_btran_hits.set(self.sparse_btran_hits.get() + 1);
@@ -224,7 +224,7 @@ impl Basis for SparseLu {
         #[cfg(feature = "btran-profile")]
         self.btran_profile
             .borrow_mut()
-            .record(step_support.len(), m, false, super::K_HYPER_BTRAN);
+            .record(step_support.len(), m, false, self.hyper_btran);
 
         // #430 STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
         // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify

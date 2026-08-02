@@ -191,6 +191,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--time-limit",
     "--markowitz-limit",
     "--eta-budget",
+    "--hyper-ftran",
+    "--hyper-btran",
     "--xb-resync-margin",
     "--factorize-backend",
     "--refactor-clock",
@@ -387,6 +389,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1115 eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
     // built (the downward re-test lane — #512 only ever measured upward). None = untouched carry.
     let mut eta_budget: Option<usize> = None;
+    // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
+    let mut hyper_ftran: Option<f64> = None;
+    let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
     // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
@@ -817,6 +822,29 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 eta_budget = Some(k);
             }
+            // Hyper-sparse routing thresholds. Mirrored from HiGHS `kHyperFtranU`/`kHyperBtranU`,
+            // but #1145 measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
+            // cost, so a break-even copied from their implementation may sit too high for ours.
+            "--hyper-ftran" | "--hyper-btran" => {
+                let flag = arg;
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: {flag} needs a value (result density in [0,1])");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(d) = value.parse::<f64>() else {
+                    eprintln!("einheit lp: {flag} '{value}' is not a number");
+                    return ExitCode::FAILURE;
+                };
+                if !(d.is_finite() && (0.0..=1.0).contains(&d)) {
+                    eprintln!("einheit lp: {flag} must be a density in [0,1]");
+                    return ExitCode::FAILURE;
+                }
+                if flag == "--hyper-ftran" {
+                    hyper_ftran = Some(d)
+                } else {
+                    hyper_btran = Some(d)
+                }
+            }
             // x_B resync cadence seams. The guard calls `recompute_basic_values` — an O(nnz(A))
             // nonbasic sweep plus a dense FTRAN — on the last `margin` pivots of every eta chain,
             // and every 64 pivots otherwise. With the compiled 50/200 pair that is 25% of all
@@ -1149,6 +1177,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1115: the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
+            None => basis,
+        };
+        let basis = match hyper_ftran {
+            Some(d) => basis.hyper_ftran(d),
+            None => basis,
+        };
+        let basis = match hyper_btran {
+            Some(d) => basis.hyper_btran(d),
             None => basis,
         };
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).

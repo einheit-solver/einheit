@@ -770,6 +770,18 @@ pub struct SparseLu {
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
     eta_budget: usize,
+    /// **Hyper-sparse routing thresholds** — the result-density above which a solve takes the dense
+    /// `0..m` sweep instead of the reachability path. Compiled defaults are `K_HYPER_FTRAN` /
+    /// `K_HYPER_BTRAN`, mirrored from HiGHS `kHyperFtranU` / `kHyperBtranU`.
+    ///
+    /// They are a **sweep seam** because the mirror is not obviously sound: HiGHS maintains the
+    /// result count *through* the solve (HVector, no separate scatter/sort passes), while #1145
+    /// measured our reachability machinery at an effective **10-15x the per-touched-nonzero cost**
+    /// of a streaming sweep. A break-even copied from a cheaper implementation sits too high for an
+    /// expensive one, so the honest default is the one that measures best here — which nobody had
+    /// checked. Set via [`hyper_ftran`](Self::hyper_ftran) / [`hyper_btran`](Self::hyper_btran).
+    hyper_ftran: f64,
+    hyper_btran: f64,
     /// **#1131 synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR
     /// 0017): `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds
     /// `α × base_fill` — work units, not wall clocks, so the trigger is deterministic. `None`
@@ -1808,6 +1820,8 @@ impl SparseLu {
             ap_spike_cols: FlatRows::new(),
             ap_updates: std::cell::Cell::new(0),
             eta_budget: k.max(1),
+            hyper_ftran: K_HYPER_FTRAN,
+            hyper_btran: K_HYPER_BTRAN,
             refactor_clock_alpha: std::cell::Cell::new(Some(DEFAULT_REFACTOR_CLOCK_ALPHA)),
             base_fill: 0,
             search_limit: None,
@@ -2126,6 +2140,21 @@ impl SparseLu {
     #[must_use]
     pub fn eta_budget(mut self, k: usize) -> Self {
         self.eta_budget = k.max(1);
+        self
+    }
+
+    /// **Chainable hyper-sparse FTRAN routing threshold** (compiled default `K_HYPER_FTRAN`, 0.10).
+    /// Clamped to `[0, 1]`: `0` forces every FTRAN dense, `1` offers the reachability path to every
+    /// call. See the field docs for why this is a seam rather than a settled constant.
+    pub fn hyper_ftran(mut self, density: f64) -> Self {
+        self.hyper_ftran = density.clamp(0.0, 1.0);
+        self
+    }
+
+    /// **Chainable hyper-sparse BTRAN routing threshold** (compiled default `K_HYPER_BTRAN`, 0.15).
+    /// Same clamp and the same reasoning as [`hyper_ftran`](Self::hyper_ftran).
+    pub fn hyper_btran(mut self, density: f64) -> Self {
+        self.hyper_btran = density.clamp(0.0, 1.0);
         self
     }
 
