@@ -1038,6 +1038,11 @@ pub struct SparseLu {
     /// π-relabel + push (`ftp_eta_idx` counts the relabeled indices — the O(chain-nnz) suspicion).
     #[cfg(feature = "iter-profile")]
     ftp_spike_nanos: std::cell::Cell<u64>,
+    /// #1383 — the two halves of the shifted-row block, which `commit` bundles: the spike appends
+    /// plus the adjacency `insert_sorted` (`shiftapp`), and the descriptor rotation itself
+    /// (`rotate`). They need different fixes, so they need different clocks.
+    ftp_shiftapp_nanos: std::cell::Cell<u64>,
+    ftp_rotate_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_elim_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1517,7 +1522,7 @@ impl Drop for SparseLu {
                     "iter-profile: ftp updates={upd} spike={} elim={} commit={} perm={} \
                      bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} \
                      abover_edited={} u_row_growth={} u_row_relocs={} \
-                     spike_reuse_hits={} spike_reuse_misses={}",
+                     spike_reuse_hits={} spike_reuse_misses={} shiftapp={} rotate={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1533,6 +1538,8 @@ impl Drop for SparseLu {
                     self.u_rows.relocations,
                     self.spike_reuse_hits.get(),
                     self.spike_reuse_misses.get(),
+                    self.ftp_shiftapp_nanos.get(),
+                    self.ftp_rotate_nanos.get(),
                 );
             }
         }
@@ -1957,6 +1964,8 @@ impl SparseLu {
             ft_alloc_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_spike_nanos: std::cell::Cell::new(0),
+            ftp_shiftapp_nanos: std::cell::Cell::new(0),
+            ftp_rotate_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_elim_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]

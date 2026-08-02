@@ -598,6 +598,8 @@ impl SparseLu {
             self.ftp_abover_nanos
                 .set(self.ftp_abover_nanos.get() + ftc_t.elapsed().as_nanos() as u64);
         }
+        #[cfg(feature = "iter-profile")]
+        let fts_t = std::time::Instant::now();
         // Shifted rows (U-positions `s+1..=t` → positions `s..t-1`): #1136 — base entries need no
         // relabel; just append the spike sub-diagonal entry (at base column `bump_base`), then rotate
         // the descriptors below (payloads never move — the rotation is the whole point of the π).
@@ -620,9 +622,18 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "iter-profile")]
+        let fts_t = {
+            self.ftp_shiftapp_nanos
+                .set(self.ftp_shiftapp_nanos.get() + fts_t.elapsed().as_nanos() as u64);
+            std::time::Instant::now()
+        };
         for k in (s + 1)..=t {
             self.u_rows.move_descriptor(k - 1, k);
         }
+        #[cfg(feature = "iter-profile")]
+        self.ftp_rotate_nanos
+            .set(self.ftp_rotate_nanos.get() + fts_t.elapsed().as_nanos() as u64);
         // Slot `t`'s stale descriptor now aliases slot `t-1`'s payload (the rotation moved it
         // there) — void it before the bump-row write so the slot-reuse path can't clobber `t-1`.
         self.u_rows.truncate_row(t, 0);
