@@ -189,6 +189,24 @@ struct FlatRows {
     /// within `cap` in place, past it by relocating the row to the arena tail (the old slot becomes
     /// garbage until the next `clear`). Descriptors move freely; payloads never overlap.
     cap: Vec<u32>,
+    /// **Relocation growth factor** — how much capacity a row claims when it outgrows its slot.
+    /// `1` reserves an exact fit, so the row is full again immediately and the *next* append
+    /// relocates too, copying the whole row every time: growth is `O(row)` per append and the
+    /// arena accumulates `O(k²)` garbage over `k` appends. `≥ 2` reserves geometric headroom, so
+    /// relocations fall to `O(log k)` and both the copying and the garbage become linear.
+    ///
+    /// HiGHS's `ur_space` does the latter (relocate with doubled space), and the FT update is
+    /// where it shows: our `pivot_ftupd` measures 11–42× its `UPDATE_FACTOR` per call
+    /// ([[2026-08-02-ft-update-field-anchor]], [[highs-updateft-never-rotates]]).
+    ///
+    /// **The default is `1` — the shipped carry** — so this is a seam, not a flip. Purely a layout
+    /// choice: entry values and order are untouched, so any setting is bit-identical in results.
+    growth: u32,
+    /// Relocation count — the non-vacuity canary for [`growth`](Self::growth), and the direct
+    /// measure of the mechanism. Pure measurement: the field does not exist in a default release
+    /// build, so the bar is zero cycles, not a cheap branch.
+    #[cfg(feature = "iter-profile")]
+    relocations: u64,
 }
 
 impl FlatRows {
@@ -199,6 +217,9 @@ impl FlatRows {
             off: Vec::new(),
             len: Vec::new(),
             cap: Vec::new(),
+            growth: 1,
+            #[cfg(feature = "iter-profile")]
+            relocations: 0,
         }
     }
 
@@ -224,7 +245,7 @@ impl FlatRows {
 
     /// Append one `(index, value)` entry to row `k`, preserving the row's entry order. Grows in
     /// place when the slot has spare capacity; otherwise relocates the row's payload to the arena
-    /// tail (with one extra slot of headroom so a re-grown row doesn't relocate every time).
+    /// tail, claiming [`growth`](Self::growth)× the needed size as headroom.
     fn append_entry(&mut self, k: usize, i: usize, v: f64) {
         debug_assert!(k < self.off.len(), "row {k} out of bounds");
         // SAFETY: `k` asserted above; descriptor reads are in range by the arena invariant.
@@ -243,13 +264,25 @@ impl FlatRows {
             }
         } else {
             // Relocate to the tail: copy the payload, then push the new entry.
+            #[cfg(feature = "iter-profile")]
+            {
+                self.relocations += 1;
+            }
             let new_off = self.idx.len();
             self.idx.extend_from_within(off..off + len);
             self.val.extend_from_within(off..off + len);
             self.idx.push(i as u32);
             self.val.push(v);
+            // Claim `growth ×` headroom past the live length. At `growth == 1` this is an exact
+            // fit and the row relocates again on its next append (the shipped carry); above that,
+            // the slack is physically reserved so the `off + cap <= idx.len()` invariant holds.
+            let new_cap = (len + 1) * self.growth as usize;
+            if new_cap > len + 1 {
+                self.idx.resize(new_off + new_cap, 0);
+                self.val.resize(new_off + new_cap, 0.0);
+            }
             self.off[k] = new_off as u32;
-            self.cap[k] = (len + 1) as u32;
+            self.cap[k] = new_cap as u32;
         }
         self.len[k] = (len + 1) as u32;
     }
@@ -260,10 +293,12 @@ impl FlatRows {
         debug_assert!(k < self.off.len(), "row {k} out of bounds");
         let n = entries.len();
         if n > self.cap[k] as usize {
+            // Same growth policy as `append_entry`: `growth == 1` is the exact-fit carry.
+            let new_cap = n * self.growth as usize;
             self.off[k] = self.idx.len() as u32;
-            self.cap[k] = n as u32;
-            self.idx.resize(self.idx.len() + n, 0);
-            self.val.resize(self.val.len() + n, 0.0);
+            self.cap[k] = new_cap as u32;
+            self.idx.resize(self.idx.len() + new_cap, 0);
+            self.val.resize(self.val.len() + new_cap, 0.0);
         }
         let off = self.off[k] as usize;
         for (e, &(i, v)) in entries.iter().enumerate() {
@@ -397,6 +432,9 @@ impl FlatRows {
             off,
             len: vec![0; m],
             cap: lens.iter().map(|&l| l as u32).collect(),
+            growth: 1,
+            #[cfg(feature = "iter-profile")]
+            relocations: 0,
         }
     }
 
@@ -1445,7 +1483,8 @@ impl Drop for SparseLu {
             if upd > 0 {
                 eprintln!(
                     "iter-profile: ftp updates={upd} spike={} elim={} commit={} perm={} \
-                     bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} abover_edited={}",
+                     bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} \
+                     abover_edited={} u_row_growth={} u_row_relocs={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1457,6 +1496,8 @@ impl Drop for SparseLu {
                     self.ftp_abover_nanos.get(),
                     self.ftp_abover_rows.get(),
                     self.ftp_abover_edited.get(),
+                    self.u_rows.growth,
+                    self.u_rows.relocations,
                 );
             }
         }
@@ -2155,6 +2196,23 @@ impl SparseLu {
     /// Same clamp and the same reasoning as [`hyper_ftran`](Self::hyper_ftran).
     pub fn hyper_btran(mut self, density: f64) -> Self {
         self.hyper_btran = density.clamp(0.0, 1.0);
+        self
+    }
+
+    /// **Chainable U-row relocation growth factor** (default `1` — the shipped carry).
+    ///
+    /// When an FT update grows a `U` row past its arena slot, the row relocates to the arena tail.
+    /// At `1` it claims an exact fit, so it is full again immediately and the *next* append
+    /// relocates too — every append copies the whole row, and the arena accrues `O(k^2)` garbage
+    /// over `k` appends. At `>= 2` the row claims geometric headroom: relocations drop to
+    /// `O(log k)` and both the copying and the garbage go linear. HiGHS reserves and doubles the
+    /// same way, and its `UPDATE_FACTOR` measures 11-42x cheaper than our `pivot_ftupd` per call.
+    ///
+    /// Purely a layout choice — entry values and order are untouched, so every setting is
+    /// bit-identical in results. Clamped to `[1, 8]`; `1` leaves the carry byte-for-byte.
+    #[must_use]
+    pub fn u_row_growth(mut self, factor: u32) -> Self {
+        self.u_rows.growth = factor.clamp(1, 8);
         self
     }
 

@@ -192,6 +192,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--markowitz-limit",
     "--eta-budget",
     "--hyper-ftran",
+    "--u-row-growth",
     "--hyper-btran",
     "--xb-resync-margin",
     "--factorize-backend",
@@ -391,6 +392,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut eta_budget: Option<usize> = None;
     // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
     let mut hyper_ftran: Option<f64> = None;
+    let mut u_row_growth: Option<u32> = None;
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -845,6 +847,25 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     hyper_btran = Some(d)
                 }
             }
+            // #1136 rung 1 — U-row relocation growth. At the shipped `1` a relocated row claims an
+            // EXACT fit, so its next append relocates again and copies the whole row; HiGHS's
+            // `ur_space` reserves and doubles instead, and its UPDATE_FACTOR measures 11-42x
+            // cheaper than our pivot_ftupd per call. Layout only — bit-identical results.
+            "--u-row-growth" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --u-row-growth needs an integer factor in [1,8]");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(g) = value.parse::<u32>() else {
+                    eprintln!("einheit lp: --u-row-growth '{value}' is not an integer");
+                    return ExitCode::FAILURE;
+                };
+                if !(1..=8).contains(&g) {
+                    eprintln!("einheit lp: --u-row-growth must be in [1,8]");
+                    return ExitCode::FAILURE;
+                }
+                u_row_growth = Some(g);
+            }
             // x_B resync cadence seams. The guard calls `recompute_basic_values` — an O(nnz(A))
             // nonbasic sweep plus a dense FTRAN — on the last `margin` pivots of every eta chain,
             // and every 64 pivots otherwise. With the compiled 50/200 pair that is 25% of all
@@ -1185,6 +1206,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         };
         let basis = match hyper_btran {
             Some(d) => basis.hyper_btran(d),
+            None => basis,
+        };
+        let basis = match u_row_growth {
+            Some(g) => basis.u_row_growth(g),
             None => basis,
         };
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).
