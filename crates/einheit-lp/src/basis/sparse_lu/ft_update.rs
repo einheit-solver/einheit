@@ -427,8 +427,7 @@ impl SparseLu {
                 // ~10× with insert headroom under patching, so a multiple on it runs away (the #1215
                 // degen3 force-patch blowup). Live nnz is self-capping — `window_nnz ≤ live` always,
                 // so `K = 1.4` declines exactly the top ~29% width (near-full bumps).
-                let relaxed =
-                    window_nnz * ADJ_GUARD_CONSUMPTION_NUM <= adj.live * ADJ_GUARD_CONSUMPTION_DEN;
+                let relaxed = window_nnz * self.adj_guard_num <= adj.live * self.adj_guard_den;
                 // Non-vacuity canary: count only the bumps the relaxed guard *rescued* — patched here
                 // where the shipped `× 3`-on-arena guard would have declined and invalidated the store.
                 if relaxed && window_nnz * 3 > adj.idx.len() {

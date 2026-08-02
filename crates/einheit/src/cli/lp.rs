@@ -193,6 +193,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--eta-budget",
     "--hyper-ftran",
     "--u-row-growth",
+    "--adj-guard-num",
+    "--adj-guard-den",
     "--hyper-btran",
     "--xb-resync-margin",
     "--factorize-backend",
@@ -393,6 +395,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
     let mut hyper_ftran: Option<f64> = None;
     let mut u_row_growth: Option<u32> = None;
+    let mut adj_guard_num: Option<usize> = None;
+    let mut adj_guard_den: Option<usize> = None;
     let mut ft_spike_reuse: Option<bool> = None;
     let mut ft_spike_reuse_sparse = false;
     let mut hyper_btran: Option<f64> = None;
@@ -866,6 +870,28 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--ft-spike-reuse-sparse" => {
                 ft_spike_reuse_sparse = true;
             }
+            // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
+            // forces the next update onto the `abover` scan (1.9-4.6% of wall).
+            "--adj-guard-num" | "--adj-guard-den" => {
+                let flag = arg;
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: {flag} needs a positive integer");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(v) = value.parse::<usize>() else {
+                    eprintln!("einheit lp: {flag} '{value}' is not an integer");
+                    return ExitCode::FAILURE;
+                };
+                if v == 0 {
+                    eprintln!("einheit lp: {flag} must be >= 1");
+                    return ExitCode::FAILURE;
+                }
+                if flag == "--adj-guard-num" {
+                    adj_guard_num = Some(v)
+                } else {
+                    adj_guard_den = Some(v)
+                }
+            }
             "--u-row-growth" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --u-row-growth needs an integer factor in [1,8]");
@@ -1222,6 +1248,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let basis = match hyper_btran {
             Some(d) => basis.hyper_btran(d),
             None => basis,
+        };
+        let basis = match (adj_guard_num, adj_guard_den) {
+            (None, None) => basis,
+            (n, d) => basis.adj_guard_ratio(n.unwrap_or(7), d.unwrap_or(5)),
         };
         let basis = match u_row_growth {
             Some(g) => basis.u_row_growth(g),

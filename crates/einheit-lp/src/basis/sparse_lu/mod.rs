@@ -844,6 +844,14 @@ pub struct SparseLu {
     /// its `L` walk covers only the reachable set — while `ft_update` still pays the `O(m)` clear
     /// to stage the scatter. Kept as a seam; the node leg wants it (0.9424 Sprint / 0.9604 Cruise).
     ft_spike_reuse_sparse: bool,
+    /// **#1370 — the consumption guard's ratio, seamed.** `window_nnz × num ≤ live × den` decides
+    /// whether an FT commit *patches* the column adjacency or *invalidates* it; an invalidation
+    /// forces the next update onto the `abover` above-window scan, which the sub-split measures at
+    /// **1.9–4.6% of wall** touching 350–550 rows to edit 8–17. The shipped `7/5` (K = 1.4) is a
+    /// hand-picked pair from #1215 whose *firing rate* was never swept. Defaults keep the integer
+    /// comparison byte-for-byte.
+    adj_guard_num: usize,
+    adj_guard_den: usize,
     spike_stash_armed: std::cell::Cell<bool>,
     spike_stash_valid: std::cell::Cell<bool>,
     /// Non-vacuity: how often the update took the stash vs recomputed. Measurement only.
@@ -1909,6 +1917,8 @@ impl SparseLu {
             spike_stash_sparse: std::cell::RefCell::new(Vec::new()),
             spike_stash_is_sparse: std::cell::Cell::new(false),
             ft_spike_reuse_sparse: false,
+            adj_guard_num: ADJ_GUARD_CONSUMPTION_NUM,
+            adj_guard_den: ADJ_GUARD_CONSUMPTION_DEN,
             spike_stash_armed: std::cell::Cell::new(false),
             spike_stash_valid: std::cell::Cell::new(false),
             #[cfg(feature = "iter-profile")]
@@ -2251,6 +2261,16 @@ impl SparseLu {
     /// Same clamp and the same reasoning as [`hyper_ftran`](Self::hyper_ftran).
     pub fn hyper_btran(mut self, density: f64) -> Self {
         self.hyper_btran = density.clamp(0.0, 1.0);
+        self
+    }
+
+    /// **#1370 — chainable consumption-guard ratio** (default `7/5`, K = 1.4). Lower `num` patches
+    /// the adjacency more aggressively, so fewer commits invalidate the store and fewer later
+    /// updates fall back to the `abover` scan; higher `num` declines more. Both clamped to `≥ 1`.
+    #[must_use]
+    pub fn adj_guard_ratio(mut self, num: usize, den: usize) -> Self {
+        self.adj_guard_num = num.max(1);
+        self.adj_guard_den = den.max(1);
         self
     }
 
