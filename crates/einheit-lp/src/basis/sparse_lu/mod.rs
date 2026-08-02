@@ -1049,7 +1049,9 @@ pub struct SparseLu {
     /// #1383 — the two halves of the shifted-row block, which `commit` bundles: the spike appends
     /// plus the adjacency `insert_sorted` (`shiftapp`), and the descriptor rotation itself
     /// (`rotate`). They need different fixes, so they need different clocks.
+    #[cfg(feature = "iter-profile")]
     ftp_shiftapp_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
     ftp_rotate_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_elim_nanos: std::cell::Cell<u64>,
@@ -1974,7 +1976,9 @@ impl SparseLu {
             ft_alloc_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_spike_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
             ftp_shiftapp_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
             ftp_rotate_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_elim_nanos: std::cell::Cell::new(0),

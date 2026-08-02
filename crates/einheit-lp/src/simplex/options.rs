@@ -489,6 +489,10 @@ pub struct Options {
     /// exact code, and the per-row content is preserved, so the flip is **byte-identical**. **Default
     /// `false`** (opt-in, carry sacrosanct) until the Sprint ship-gate promotes it; falls back to the
     /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
+    /// **#1387 — route the BFRT bound-flip FTRAN sparsely.** The aggregate of a few flipped columns
+    /// is typically very sparse, yet the carry forces a dense `O(m)` solve and a dense `O(m)` fold;
+    /// the stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`. Default `false` — the carry.
+    pub bfrt_flip_sparse: bool,
     pub ft_update_column_u: bool,
     /// **#1215 consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
     /// FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
@@ -789,6 +793,7 @@ impl Default for Options {
             // refactor-gate full tier certifies the goldens are unchanged), so this flip is a pure
             // mechanical win. The old carry stays reachable for a future A-arm via
             // `--no-ft-update-column-u --no-adj-guard-consumption` (default-flip-drift-trap-16).
+            bfrt_flip_sparse: false,
             ft_update_column_u: true,
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -929,6 +934,7 @@ mod tests {
                 },
             u_back_colscatter,
             ft_scheme_append,
+            bfrt_flip_sparse,
             ft_update_column_u,
             adj_guard_consumption,
             chuzr_set,
@@ -985,6 +991,7 @@ mod tests {
         // #1136 Commit B + #1215 consumption-aware guard — PROMOTED to the default as one
         // configuration (ADR 0023, won the ship-gate two-binary ABBA). The old carry is
         // `--no-ft-update-column-u --no-adj-guard-consumption`.
+        assert!(!bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.

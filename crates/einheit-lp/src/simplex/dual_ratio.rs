@@ -701,11 +701,27 @@ impl<
             return true;
         }
         // Aggregate Σⱼ Δxⱼ·aⱼ into one RHS, where Δxⱼ = value(new_at) − x[j].
-        let mut rhs = vec![0.0; self.core.m];
+        // #1387: pooled buffers. This used to allocate two `vec![0.0; m]` per call — two mallocs and
+        // two O(m) memsets on every bound-flip step, where HiGHS reuses an HVector. `bfrt_rhs` is
+        // restored to all-zero by clearing exactly the rows the previous call touched.
+        let mut rhs = std::mem::take(&mut self.core.bfrt_rhs);
+        let mut touched = std::mem::take(&mut self.core.bfrt_touched);
+        for &r in &touched {
+            rhs[r] = 0.0;
+        }
+        touched.clear();
+        debug_assert!(
+            rhs.iter().all(|&v| v == 0.0),
+            "#1387 bfrt_rhs must be all-zero on entry — the touched list missed a row"
+        );
         let mut deltas: Vec<(usize, NonbasicAt, f64)> = Vec::with_capacity(flips.len());
         for &(j, new_at) in flips {
             let new_val = self.core.nonbasic_value(j, new_at);
             if !new_val.is_finite() {
+                // Hand the pooled buffers back before bailing, with `touched` describing exactly
+                // the rows written so far so the next call still starts from all-zero.
+                self.core.bfrt_rhs = rhs;
+                self.core.bfrt_touched = touched;
                 return false; // guard: never flip onto an infinite bound
             }
             let dx = new_val - self.core.x.iget(j);
@@ -713,27 +729,77 @@ impl<
                 continue; // already on that side (degenerate) — nothing to inject
             }
             for &(row, val) in self.core.cols.iref(j) {
-                *rhs.iget_mut(row) += val * dx;
+                let slot = rhs.iget_mut(row);
+                if *slot == 0.0 {
+                    touched.push(row);
+                }
+                *slot += val * dx;
             }
             deltas.push((j, new_at, new_val));
         }
         if deltas.is_empty() {
+            self.core.bfrt_rhs = rhs;
+            self.core.bfrt_touched = touched;
             return true;
         }
         // One FTRAN: col_BFRT = B⁻¹·rhs, then x_B −= col_BFRT (the basic values absorb the flips).
-        let mut col_bfrt = vec![0.0; self.core.m];
-        self.core
-            .orchestrator
-            .ftran(&self.core.basis_fact, &rhs, &mut col_bfrt);
-        for (i, &c) in col_bfrt.iter().enumerate() {
-            *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
-        }
-        // #1163: the folded rows join the CHUZR candidate set (membership only — superset
-        // semantics; a separate gated pass so the disabled carry pays nothing above).
-        if self.dual.chuzr_set_enabled {
-            for (i, &c) in col_bfrt.iter().enumerate() {
+        //
+        // **#1387 sparse arm.** The aggregate of a handful of flipped columns is typically very
+        // sparse, yet the carry forces a DENSE `O(m)` solve plus a dense `O(m)` fold — which is why
+        // this stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`, where an `HVector` carries the
+        // sparsity. Route it the way `ftran_col` already routes the entering column, and fold over
+        // the support instead of `0..m`. Falls back to the dense path when the routing declines, so
+        // the carry shape is reachable and unchanged.
+        let route_sparse = self.core.opts.ftran_col_routing
+            && self.core.bfrt_flip_sparse
+            && self.core.basis_fact.col_route_sparse(touched.len());
+        let mut col_bfrt = std::mem::take(&mut self.core.bfrt_col);
+        if route_sparse {
+            // `SparseVec` has no `Default`; `zeros(0)` allocates nothing, so this swap is free.
+            let mut rhs_sp = std::mem::replace(
+                &mut self.core.bfrt_rhs_sp,
+                crate::basis::SparseVec::zeros(0),
+            );
+            let mut out_sp = std::mem::replace(
+                &mut self.core.bfrt_col_sp,
+                crate::basis::SparseVec::zeros(0),
+            );
+            rhs_sp.clear();
+            for &r in &touched {
+                let v = rhs.iget(r);
+                if v != 0.0 {
+                    rhs_sp.push(r, v);
+                }
+            }
+            self.core
+                .orchestrator
+                .ftran_sparse(&self.core.basis_fact, &rhs_sp, &mut out_sp);
+            for &i in &out_sp.index {
+                let i = i as usize;
+                let c = out_sp.values.iget(i);
                 if c != 0.0 {
-                    self.chuzr_note_row(i);
+                    *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
+                    if self.dual.chuzr_set_enabled {
+                        self.chuzr_note_row(i);
+                    }
+                }
+            }
+            self.core.bfrt_rhs_sp = rhs_sp;
+            self.core.bfrt_col_sp = out_sp;
+        } else {
+            self.core
+                .orchestrator
+                .ftran(&self.core.basis_fact, &rhs, &mut col_bfrt);
+            for (i, &c) in col_bfrt.iter().enumerate() {
+                *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
+            }
+            // #1163: the folded rows join the CHUZR candidate set (membership only — superset
+            // semantics; a separate gated pass so the disabled carry pays nothing above).
+            if self.dual.chuzr_set_enabled {
+                for (i, &c) in col_bfrt.iter().enumerate() {
+                    if c != 0.0 {
+                        self.chuzr_note_row(i);
+                    }
                 }
             }
         }
@@ -742,6 +808,11 @@ impl<
             self.core.status.iset(j, VarStatus::Nonbasic(new_at));
             self.core.x.iset(j, new_val);
         }
+        // #1387: hand the pooled buffers back. `touched` carries this call's written rows so the
+        // next entry can restore all-zero in O(touched) instead of O(m).
+        self.core.bfrt_rhs = rhs;
+        self.core.bfrt_col = col_bfrt;
+        self.core.bfrt_touched = touched;
         true
     }
 }

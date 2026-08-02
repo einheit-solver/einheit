@@ -99,6 +99,19 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) xb_epoch: u64,
     /// #1144 class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
+    /// **#1387 — pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
+    /// on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
+    /// runs out of a reused `HVector`. `bfrt_rhs` is kept zero between calls by clearing exactly the
+    /// rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
+    /// dense FTRAN overwrites all `m` entries.
+    /// #1387 seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
+    pub(super) bfrt_flip_sparse: bool,
+    pub(super) bfrt_rhs: Vec<f64>,
+    pub(super) bfrt_col: Vec<f64>,
+    pub(super) bfrt_touched: Vec<usize>,
+    /// #1387 sparse arm: the aggregated flip RHS and its FTRAN image, in sparse form.
+    pub(super) bfrt_rhs_sp: SparseVec,
+    pub(super) bfrt_col_sp: SparseVec,
     pub(super) col_rhs_buf: SparseVec,
     /// #1144: the dual-form result of the class-routed entering-column FTRAN (its dense `values`
     /// is the column image the callers consume). Reused across pivots.
