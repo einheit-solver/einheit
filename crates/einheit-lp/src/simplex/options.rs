@@ -621,6 +621,25 @@ pub struct Options {
     /// counters (`MipSolution::lp_dse_batched_recomputes` pinned to 0 below the bar). Only
     /// meaningful under `--edge-weight steepest` (like the knob it routes).
     pub dse_reopt_per_row_below: Option<usize>,
+    /// **x_B resync-cadence sweep seams** — override the two hand-picked constants that decide how
+    /// often the long-chain guard calls `recompute_basic_values` (an `O(nnz(A))` nonbasic sweep plus
+    /// a dense FTRAN, so each call is priced like a small refactorize).
+    ///
+    /// [`xb_resync_margin`](Self::xb_resync_margin) overrides `XB_RESYNC_MARGIN` (`50`): the guard
+    /// resyncs on every pivot whose eta count is within this many of the eta budget. Because the
+    /// budget is also a constant (`DEFAULT_ETA_BUDGET = 200`), the pair fixes the guard's firing
+    /// rate at `margin / budget` = **25% of all pivots** — which is what the 2026-08-02 cost anatomy
+    /// measured on every Cruise heavy that runs its chains to the budget (degen3 550/2293, greenbea
+    /// 900/3879, 80bau3b 950/3919, 25fv47 700/3015 = 23–24%), at 6–14% of those instances' wall.
+    /// The two constants were picked independently and never measured as the ratio they form.
+    ///
+    /// **Defaults `None`** ⇒ the compiled const, so the shipped build is byte-identical and the
+    /// production value stays compile-time. Lowering the margin is **not** bit-identical and is not
+    /// free: the guard exists because incremental `x_B` drift near the end of a long chain corrupts
+    /// the ratio test into a *false* `Infeasible`/`Unbounded` on an ill-conditioned budget-capped
+    /// solve (#186). Any change needs the same-optimum oracle over the hard tier, not just a wall
+    /// number. Observable via `stats.xb_resyncs`.
+    pub xb_resync_margin: Option<usize>,
     /// **#1296 — the global predictor switch: plain einheit vs *tuned einheit*.** `false` (the
     /// default) is **einheit**: every knob a hand-picked constant, the configuration all standings,
     /// gates and ABBAs measure. `true` is **tuned einheit**: the same solver plus every admitted
@@ -809,6 +828,9 @@ impl Default for Options {
             // #964: the narrow-reopt DSE routing bar is OFF — warm re-solves keep the shipped
             // batched recompute default until the MILP per-lever gate earns the flip.
             dse_reopt_per_row_below: None,
+            // x_B resync cadence: `None` ⇒ the compiled `XB_RESYNC_MARGIN` (50), so the shipped
+            // build is byte-identical to the pre-seam carry.
+            xb_resync_margin: None,
             // #1296: the global predictor switch is OFF — the shipped default is plain einheit,
             // the hand-picked constant configuration every standing and gate measures. `true`
             // selects tuned einheit (the `Predict<Knob>` units), a separate benchmark lane.
@@ -923,6 +945,7 @@ mod tests {
             start_crash,
             node_shape_select,
             dse_reopt_per_row_below,
+            xb_resync_margin,
             tuned,
             predict_dse_batch,
             predict_refactor_clock,
@@ -997,6 +1020,9 @@ mod tests {
         // #1336: PredictRefactorClock is UNSET too — a second unit must arrive default-off, or
         // the "which einheit did that number measure?" question silently grows a dimension.
         assert_eq!(predict_refactor_clock, None);
+        // x_B resync-margin sweep seam — `None` = the compiled `XB_RESYNC_MARGIN` (50), so the
+        // shipped cadence stays compile-time and byte-identical to the pre-seam carry.
+        assert_eq!(xb_resync_margin, None);
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().predict_dse_batch_enabled());
         assert!(!Options::default().predict_refactor_clock_enabled());

@@ -191,6 +191,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--time-limit",
     "--markowitz-limit",
     "--eta-budget",
+    "--xb-resync-margin",
     "--factorize-backend",
     "--refactor-clock",
     "--presolve-drain",
@@ -386,6 +387,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1115 eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
     // built (the downward re-test lane — #512 only ever measured upward). None = untouched carry.
     let mut eta_budget: Option<usize> = None;
+    // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
+    let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
     // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
     // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
     let mut factorize_backend: Option<String> = None;
@@ -814,6 +817,26 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 eta_budget = Some(k);
             }
+            // x_B resync cadence seams. The guard calls `recompute_basic_values` — an O(nnz(A))
+            // nonbasic sweep plus a dense FTRAN — on the last `margin` pivots of every eta chain,
+            // and every 64 pivots otherwise. With the compiled 50/200 pair that is 25% of all
+            // pivots and 6-14% of wall on the Cruise heavies (2026-08-02 cost anatomy). `0` disarms
+            // the margin window (the periodic resync and the post-refactorize one still run).
+            "--xb-resync-margin" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --xb-resync-margin needs a value (pivots before the budget)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(k) = value.parse::<usize>() else {
+                    eprintln!(
+                        "einheit lp: --xb-resync-margin '{value}' is not a non-negative integer"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                xb_resync_margin = Some(k);
+            }
             // #1124 INVERT-backend selection (gate wiring: the B arm of the kernel ABBA). Chains
             // `SparseLu::invert_backend` per constructed basis — no process-wide env, so presolve
             // resizing and multi-solve paths all carry the selected kernel. Validated eagerly; a
@@ -1083,6 +1106,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         scale,
         start_crash,
         node_shape_select,
+        xb_resync_margin,
         tuned,
         predict_dse_batch,
         predict_refactor_clock,

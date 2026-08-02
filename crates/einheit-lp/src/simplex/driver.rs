@@ -764,7 +764,7 @@ impl<
                         .core
                         .basis_fact
                         .eta_budget()
-                        .saturating_sub(XB_RESYNC_MARGIN)
+                        .saturating_sub(self.core.opts.xb_resync_margin.unwrap_or(XB_RESYNC_MARGIN))
                         .max(RESIDUAL_CHECK_MIN_ETAS)
                 {
                     // Long-chain resync: the incremental `x_B` update accumulates enough round-off
@@ -775,7 +775,7 @@ impl<
                     // pattern as `residual_refactorizes` for #42).
                     self.core.xb_resyncs += 1;
                     self.core.recompute_basic_values();
-                } else if self.core.iters.is_multiple_of(64) {
+                } else if self.core.iters.is_multiple_of(XB_RESYNC_PERIOD) {
                     // Periodic resync: cheap common-case path — every 64 pivots on a short chain.
                     self.core.recompute_basic_values();
                 }

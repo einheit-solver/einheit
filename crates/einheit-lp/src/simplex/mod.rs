@@ -157,9 +157,9 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 ///
 /// | budget | threshold | resyncs/window |
 /// |--------|-----------|---------------|
-/// | 200 (default) | 150 | ~50 |
-/// | 150 (issue #186 case) | 100 | ~50 |
-/// | 50 (tight, diagnostic) | 4 (clamped to `RESIDUAL_CHECK_MIN_ETAS`) | ~46 |
+/// | 200 (default) | 190 | ~10 |
+/// | 150 (issue #186 case) | 140 | ~10 |
+/// | 50 (tight, diagnostic) | 40 | ~10 |
 ///
 /// The incremental `x_B` update (`x_B ← x_B − t·dir·col`) accumulates round-off as the chain
 /// grows; near the end of the chain — e.g. an eta-budget-capped solve of an ill-conditioned LP
@@ -168,7 +168,27 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// entering-column FTRAN residual is already tiny, so this `x_B` drift is the actual culprit
 /// — issue #186). A budget-relative threshold fires only near the budget boundary where drift is
 /// worst, rather than firing midway through the chain and paying O(m) per pivot unnecessarily.
-const XB_RESYNC_MARGIN: usize = 50;
+///
+/// **50 → 10 (ADR 0024, #1360).** The margin and [`crate::basis::sparse_lu`]'s eta budget were
+/// picked independently, and nobody had measured the *ratio* they form — which is the guard's firing
+/// rate. At 50/200 it fired on **25% of every pivot**, each call an `O(nnz(A))` nonbasic sweep plus a
+/// dense FTRAN, and the 2026-08-02 cost anatomy measured that costing 6–14% of wall on the four
+/// Cruise cells carrying 84% of the excess over HiGHS. At 10 the window still covers the drift-worst
+/// pivots — the ones #186 is about — at a fifth of the rate. Ship-gate: Sprint B/A **0.9160**, Cruise
+/// **0.9256**, same-optimum on every cell.
+///
+/// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
+/// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
+/// iterations that drift would otherwise cost. `--xb-resync-margin N` overrides it; `50` reaches the
+/// pre-flip carry.
+const XB_RESYNC_MARGIN: usize = 10;
+
+/// **Periodic short-chain `x_B` resync period.** Off the margin window above, the basic values are
+/// recomputed from scratch every this many pivots. Named (it was an inline `64`) so the cadence pair
+/// — the [`XB_RESYNC_MARGIN`] window plus this period — reads as one policy. No sweep seam yet: the
+/// margin branch is the one with a public counter (`stats.xb_resyncs`), and a knob that cannot be
+/// shown to have fired is not one worth shipping.
+const XB_RESYNC_PERIOD: u64 = 64;
 
 /// **#223 cost-perturbation** constants (HiGHS `initialiseCost` / the `near_optimal` gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
