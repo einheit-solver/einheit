@@ -100,7 +100,21 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// ([`DSE_ACCEPT_RATIO`]) already forms both quantities per candidate, so this is **free** to observe —
 /// it catches the *broad* rot (many rows drifted at once) the lazy per-row write-back cannot, which is
 /// what storms `greenbea`/`25fv47` (#339/#376). (`dse-weight-refresh`, the #25 trace.)
-const DSE_DIVERGENCE_RATIO_MAX: f64 = 9.0;
+///
+/// **9 → 30 (ADR 0029).** The `3² = 9` derivation above matches HiGHS's *Devex* ratio bound squared,
+/// but HiGHS pairs that bound with a schedule that **never recomputes at all** — the trigger there
+/// selects a Devex fallback, not an `m`-BTRAN sweep ([[dse-storm-is-our-own-fallback]]). Ours fires
+/// a full recompute, so the same threshold buys a far more expensive reaction, and 9 turned out to
+/// be twitchy: on `degen3` it drove **43 re-chooses and 8 recomputes** where 30 needs **10 and 6**.
+/// Ship-gate Sprint **0.9643**, Cruise **0.9716**, same-optimum every cell.
+///
+/// The value is a measured plateau, not a fitted point. `20` does not win (Cruise 1.0054), `30` and
+/// `45` both do (0.9716 / 0.9679), and at `30` vs `60` degen3's counters are **identical** — a
+/// threshold effect, not a pivot-path roll. `60` is past the plateau: `25fv47` regresses there
+/// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
+/// triggers anyway, more expensively. 30 is the conservative end of the flat region.
+/// `--dse-divergence-max 9` reaches the pre-flip carry.
+const DSE_DIVERGENCE_RATIO_MAX: f64 = 30.0;
 
 /// **#844 sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
 /// removes is the exact recompute's `m` BTRANs per reset, so the prize scales with `m`: below a few
