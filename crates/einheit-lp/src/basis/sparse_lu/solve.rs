@@ -130,6 +130,19 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        // **#1376 spike stash.** `out[..m]` is now `R^-1 L^-1 P rhs` in the base frame — bit-for-bit
+        // the vector `ft_update` rebuilds from the raw column (same L walk, same eta file, same
+        // order). Hand it over instead of letting the update redo it. Consuming the arm here means
+        // a sparse-routed or unarmed solve leaves nothing behind, so the update falls back.
+        if self.spike_stash_armed.get() {
+            self.spike_stash_armed.set(false);
+            let mut st = self.spike_stash.borrow_mut();
+            st.clear();
+            st.extend_from_slice(&out[..m]);
+            self.spike_stash_valid.set(true);
+        } else {
+            self.spike_stash_valid.set(false);
+        }
         // Back solve U (Qᵀ x) = y in elimination order (descending U-position `i`), writing the
         // finalized `x` at the **base** index `b = u_perm[i]` (so `out` never leaves the base frame)
         // and — **#19: fuse the permutation scatter** — at the original column `piv_col[i]` in `work`.
@@ -260,6 +273,11 @@ impl SparseLu {
     /// Apply the LU part transposed: solve `(L U)ᵀ w = rhs`, writing into `out`. (Used by BTRAN
     /// after the eta file is applied in reverse.)
     pub(super) fn lu_btran(&self, rhs: &[f64], out: &mut [f64]) {
+        // #1376: any solve other than the armed dense FTRAN retires the spike stash, so a stale
+        // intermediate can never reach the update.
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+
         let m = self.m;
         if !self.factorized {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
@@ -611,6 +629,11 @@ impl SparseLu {
         rhs_steps: &[usize],
         support: &mut Vec<usize>,
     ) {
+        // #1376: any solve other than the armed dense FTRAN retires the spike stash, so a stale
+        // intermediate can never reach the update.
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+
         let mut reach = self.reach.borrow_mut();
         // #1145 per-leg timers (compile out with the feature): boundaries at each leg end.
         #[cfg(feature = "ftran-profile")]
@@ -789,6 +812,11 @@ impl SparseLu {
         rhs_steps: &[usize],
         support: &mut Vec<usize>,
     ) {
+        // #1376: any solve other than the armed dense FTRAN retires the spike stash, so a stale
+        // intermediate can never reach the update.
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+
         let mut reach = self.reach.borrow_mut();
 
         // --- Forward Uᵀ s = d: sₖ = d/diag at base index `b = u_perm[i]`, then scatter to the base

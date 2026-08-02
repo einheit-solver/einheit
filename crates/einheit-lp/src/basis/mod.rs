@@ -321,6 +321,12 @@ pub trait Basis {
     /// `true`. The default returns `false` (no batched kernel) so the caller keeps the per-row BTRAN
     /// loop; [`SparseLu`] overrides it with a cache-blocked multi-RHS pass — but only when its
     /// batched routing is armed (default off), so the shipped path is unchanged.
+    /// **#1376** — arm the next FTRAN to stash its pre-U intermediate (`R^-1 L^-1 P a_q`) for the
+    /// FT update, which otherwise recomputes it from the raw column. Advisory: an implementation
+    /// may ignore it, and a stash is only ever consumed by the update immediately following the
+    /// solve that produced it. Default: no-op.
+    fn arm_spike_stash(&self) {}
+
     fn btran_row_norms(&self, _out: &mut [f64]) -> bool {
         false
     }

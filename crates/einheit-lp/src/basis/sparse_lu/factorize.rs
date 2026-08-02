@@ -1615,6 +1615,11 @@ impl SparseLu {
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
     ) -> bool {
+        // #1376: a refactorize replaces the factor the stash was formed under (the drift guard can
+        // fire between the entering FTRAN and the update) — retire it.
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+
         let m = self.m;
         debug_assert_eq!(cols.len(), m);
         self.factorized = false;

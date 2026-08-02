@@ -819,6 +819,25 @@ pub struct SparseLu {
     /// expensive one, so the honest default is the one that measures best here — which nobody had
     /// checked. Set via [`hyper_ftran`](Self::hyper_ftran) / [`hyper_btran`](Self::hyper_btran).
     hyper_ftran: f64,
+    /// **#1376 — reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs
+    /// `R^-1 L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`;
+    /// the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
+    /// never does: `updateFT` receives `aq` already solved. **Default `true` since ADR 0030** —
+    /// promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
+    /// bit-identical. `--no-ft-spike-reuse` restores the recompute.
+    ft_spike_reuse: bool,
+    /// The stashed intermediate, and whether it is live. `armed` is set by
+    /// [`Basis::arm_spike_stash`] before the entering solve; the dense FTRAN consumes the arm,
+    /// stashes, and marks valid. **Every other solve clears both**, so a stash can only ever be
+    /// consumed by the update that immediately follows the solve it came from.
+    spike_stash: std::cell::RefCell<Vec<f64>>,
+    spike_stash_armed: std::cell::Cell<bool>,
+    spike_stash_valid: std::cell::Cell<bool>,
+    /// Non-vacuity: how often the update took the stash vs recomputed. Measurement only.
+    #[cfg(feature = "iter-profile")]
+    spike_reuse_hits: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    spike_reuse_misses: std::cell::Cell<u64>,
     hyper_btran: f64,
     /// **#1131 synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR
     /// 0017): `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds
@@ -1484,7 +1503,8 @@ impl Drop for SparseLu {
                 eprintln!(
                     "iter-profile: ftp updates={upd} spike={} elim={} commit={} perm={} \
                      bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} \
-                     abover_edited={} u_row_growth={} u_row_relocs={}",
+                     abover_edited={} u_row_growth={} u_row_relocs={} \
+                     spike_reuse_hits={} spike_reuse_misses={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1498,6 +1518,8 @@ impl Drop for SparseLu {
                     self.ftp_abover_edited.get(),
                     self.u_rows.growth,
                     self.u_rows.relocations,
+                    self.spike_reuse_hits.get(),
+                    self.spike_reuse_misses.get(),
                 );
             }
         }
@@ -1862,6 +1884,14 @@ impl SparseLu {
             ap_updates: std::cell::Cell::new(0),
             eta_budget: k.max(1),
             hyper_ftran: K_HYPER_FTRAN,
+            ft_spike_reuse: true,
+            spike_stash: std::cell::RefCell::new(Vec::new()),
+            spike_stash_armed: std::cell::Cell::new(false),
+            spike_stash_valid: std::cell::Cell::new(false),
+            #[cfg(feature = "iter-profile")]
+            spike_reuse_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            spike_reuse_misses: std::cell::Cell::new(0),
             hyper_btran: K_HYPER_BTRAN,
             refactor_clock_alpha: std::cell::Cell::new(Some(DEFAULT_REFACTOR_CLOCK_ALPHA)),
             base_fill: 0,
@@ -2196,6 +2226,22 @@ impl SparseLu {
     /// Same clamp and the same reasoning as [`hyper_ftran`](Self::hyper_ftran).
     pub fn hyper_btran(mut self, density: f64) -> Self {
         self.hyper_btran = density.clamp(0.0, 1.0);
+        self
+    }
+
+    /// **#1376 — chainable FT-update spike reuse** (default `true` since ADR 0030).
+    ///
+    /// The FT update needs `R^-1 L^-1 P a_q`. The entering FTRAN computes exactly that vector on
+    /// its way to `B^-1 a_q` and then discards it, so the carry pays the L solve and the eta pass
+    /// twice per pivot — plus an `O(m)` zeroing to stage the second one. With this on, the dense
+    /// entering FTRAN stashes its pre-U intermediate and the update swaps it in.
+    ///
+    /// Not a shape change: the same vector by the same arithmetic in the same order (both walk `L`
+    /// ascending and the etas in file order). Only the sparse-routed entering solves still
+    /// recompute, and they fall back safely.
+    #[must_use]
+    pub fn ft_spike_reuse(mut self, on: bool) -> Self {
+        self.ft_spike_reuse = on;
         self
     }
 

@@ -393,6 +393,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
     let mut hyper_ftran: Option<f64> = None;
     let mut u_row_growth: Option<u32> = None;
+    let mut ft_spike_reuse: Option<bool> = None;
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -851,6 +852,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // EXACT fit, so its next append relocates again and copies the whole row; HiGHS's
             // `ur_space` reserves and doubles instead, and its UPDATE_FACTOR measures 11-42x
             // cheaper than our pivot_ftupd per call. Layout only — bit-identical results.
+            // #1376: reuse the entering FTRAN's pre-U intermediate in the FT update instead of
+            // recomputing L^-1 P a_q and the eta pass from the raw column.
+            "--ft-spike-reuse" => {
+                ft_spike_reuse = Some(true);
+            }
+            "--no-ft-spike-reuse" => {
+                ft_spike_reuse = Some(false);
+            }
             "--u-row-growth" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --u-row-growth needs an integer factor in [1,8]");
@@ -1210,6 +1219,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         };
         let basis = match u_row_growth {
             Some(g) => basis.u_row_growth(g),
+            None => basis,
+        };
+        let basis = match ft_spike_reuse {
+            Some(on) => basis.ft_spike_reuse(on),
             None => basis,
         };
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).

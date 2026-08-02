@@ -159,36 +159,54 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let a_t0 = std::time::Instant::now();
         let mut spike = std::mem::take(&mut self.ft_spike);
-        spike.clear();
-        spike.resize(m, 0.0);
-        #[cfg(feature = "ftran-profile")]
-        self.ft_alloc_nanos
-            .set(self.ft_alloc_nanos.get() + a_t0.elapsed().as_nanos() as u64);
-        for &(row, v) in entering_col {
-            spike[self.row_step[row]] = v;
+        // **#1376.** The entering FTRAN already produced `R^-1 L^-1 P a_q` on its way to `B^-1 a_q`.
+        // When it stashed it, swap it in and skip the seed, the L walk, the eta pass AND the `O(m)`
+        // zeroing below — all of which would recompute a vector we are holding. Falls back whenever
+        // the stash is absent (sparse-routed entering solve, an intervening solve, a refactorize).
+        let reused = self.ft_spike_reuse && self.spike_stash_valid.get();
+        if reused {
+            std::mem::swap(&mut spike, &mut *self.spike_stash.borrow_mut());
+            self.spike_stash_valid.set(false);
+            debug_assert_eq!(spike.len(), m, "#1376 stash length must match m");
+            #[cfg(feature = "iter-profile")]
+            self.spike_reuse_hits.set(self.spike_reuse_hits.get() + 1);
+        } else {
+            #[cfg(feature = "iter-profile")]
+            self.spike_reuse_misses
+                .set(self.spike_reuse_misses.get() + 1);
         }
-        for k in 0..m {
-            let yk = spike[k];
-            if yk != 0.0 {
-                let (ix, vx) = self.l_cols.row(k);
-                for (&step, &mult) in ix.iter().zip(vx) {
-                    spike[step as usize] -= mult * yk;
+        if !reused {
+            spike.clear();
+            spike.resize(m, 0.0);
+            #[cfg(feature = "ftran-profile")]
+            self.ft_alloc_nanos
+                .set(self.ft_alloc_nanos.get() + a_t0.elapsed().as_nanos() as u64);
+            for &(row, v) in entering_col {
+                spike[self.row_step[row]] = v;
+            }
+            for k in 0..m {
+                let yk = spike[k];
+                if yk != 0.0 {
+                    let (ix, vx) = self.l_cols.row(k);
+                    for (&step, &mult) in ix.iter().zip(vx) {
+                        spike[step as usize] -= mult * yk;
+                    }
                 }
             }
-        }
-        // #1136: the spike stays in the **base** frame (no base→U gather) — the FT row etas below are
-        // base-indexed and `u_rows` entries are base column ids, so the whole update works in base.
-        // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
-        //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
-        for e in 0..self.ft_etas.len() {
-            let target = self.ft_etas.target[e] as usize;
-            let mut acc = spike[target];
-            let (ix, vx) = self.ft_etas.mults.row(e);
-            for (&src, &f) in ix.iter().zip(vx) {
-                acc -= f * spike[src as usize];
+            // #1136: the spike stays in the **base** frame (no base→U gather) — the FT row etas below are
+            // base-indexed and `u_rows` entries are base column ids, so the whole update works in base.
+            // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
+            //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
+            for e in 0..self.ft_etas.len() {
+                let target = self.ft_etas.target[e] as usize;
+                let mut acc = spike[target];
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    acc -= f * spike[src as usize];
+                }
+                spike[target] = acc;
             }
-            spike[target] = acc;
-        }
+        } // end `if !reused` — the stash already holds R^-1 L^-1 P a_q
         #[cfg(feature = "iter-profile")]
         let ftp_t = {
             self.ftp_spike_nanos

@@ -290,6 +290,12 @@ impl Basis for SparseLu {
         self.update(leaving, ftran_col, entering_col)
     }
 
+    fn arm_spike_stash(&self) {
+        if self.ft_spike_reuse {
+            self.spike_stash_armed.set(true);
+        }
+    }
+
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;

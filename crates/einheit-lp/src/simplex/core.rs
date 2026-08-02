@@ -424,6 +424,10 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     ///
     /// [`Basis::ftran_sparse_col`]: crate::basis::Basis::ftran_sparse_col
     pub(super) fn ftran_col(&mut self, q: usize) -> Vec<f64> {
+        // #1376: this is the one solve whose pre-U intermediate the FT update needs. Arm the stash
+        // so the dense route hands it over instead of letting `ft_update` rebuild it from the raw
+        // column. Advisory and self-retiring — see `Basis::arm_spike_stash`.
+        self.basis_fact.arm_spike_stash();
         // #1144 routed arm, sparse route only: the dense route below stays the carry's exact shape
         // (no dual-form scatter, no extra copy — the first ABBA measured that fallback overhead at
         // +3–11% wall on the never-firing cells), with a subsampled estimator feed so a parked
