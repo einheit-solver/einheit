@@ -499,6 +499,20 @@ pub struct Options {
     /// iterations at the same objective). Every gate cell reaches the same optimum. The dense route
     /// stays reachable as an A arm via `--no-bfrt-flip-sparse`.
     pub bfrt_flip_sparse: bool,
+    /// **#1394 — visit the entering column's SUPPORT in the DSE weight sweep instead of scanning
+    /// `0..m`.** The carry scans every row and tests `alpha_i == 0.0`, skipping the body but not
+    /// the scan; HiGHS's `updateDualSteepestEdgeWeights` rides the support. Measured dead scan:
+    /// 80bau3b touches 2021 entries for 33 updates (mean support/m = 0.016) and routes 98.6% of
+    /// its entering FTRANs sparse, so the support is already computed and was being discarded.
+    ///
+    /// **Bit-identical**, not merely same-optimum: each row's update reads only its own
+    /// `alpha_i`/`tau[i]`/`w[i]`, so there is no accumulator and visiting order cannot matter.
+    /// Falls back to the scan on any pivot with no armed support.
+    ///
+    /// **Default `true` — the shipped carry since ADR 0032.** Sprint 0.9967 at 40 cycles with all
+    /// four legs winning, Cruise 0.9933; 94-98% of the scan removed. The scanning route stays
+    /// reachable as an A arm via `--no-dse-sweep-sparse`.
+    pub dse_sweep_sparse: bool,
     pub ft_update_column_u: bool,
     /// **#1215 consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
     /// FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
@@ -804,6 +818,10 @@ impl Default for Options {
             // alone. NOT byte-identical (support-order fold reassociates); same optimum on every
             // gate cell. Old carry: `--no-bfrt-flip-sparse`.
             bfrt_flip_sparse: true,
+            // #1394 / ADR 0032: the DSE weight sweep visits the entering column's support instead
+            // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
+            // unchanged. Old carry: `--no-dse-sweep-sparse`.
+            dse_sweep_sparse: true,
             ft_update_column_u: true,
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -945,6 +963,7 @@ mod tests {
             u_back_colscatter,
             ft_scheme_append,
             bfrt_flip_sparse,
+            dse_sweep_sparse,
             ft_update_column_u,
             adj_guard_consumption,
             chuzr_set,
@@ -1003,6 +1022,9 @@ mod tests {
         // `--no-ft-update-column-u --no-adj-guard-consumption`.
         // #1387 / ADR 0031 — the sparse BFRT flip route is PROMOTED to the default. Old carry:
         // `--no-bfrt-flip-sparse`.
+        // #1394 / ADR 0032 — the sparse DSE weight sweep is PROMOTED to the default (bit-identical;
+        // Sprint 0.9967 at 40 cycles, all four legs). Old carry: `--no-dse-sweep-sparse`.
+        assert!(dse_sweep_sparse);
         assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);

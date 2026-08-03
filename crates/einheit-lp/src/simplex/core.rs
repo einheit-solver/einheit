@@ -116,6 +116,20 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// #1144: the dual-form result of the class-routed entering-column FTRAN (its dense `values`
     /// is the column image the callers consume). Reused across pivots.
     pub(super) col_out_buf: SparseVec,
+    /// **#1394 — the entering column's support, captured from the sparse route.** The DSE weight
+    /// sweep updates each row independently (`w[i]` depends only on `alpha_i`, `tau[i]`, `w[i]` —
+    /// no accumulator across rows), so visiting the support instead of `0..m` is **bit-identical**,
+    /// not merely same-optimum. Measured dead scan: 80bau3b touches 2021 entries to perform 33
+    /// updates (mean support/m = 0.016), and 98.6% of its entering FTRANs route sparse.
+    ///
+    /// Valid **only** for the pivot whose sparse-routed `ftran_col` filled it: armed there and
+    /// retired by the dense route, exactly like [`Basis::arm_spike_stash`]'s protocol (ADR 0030).
+    /// A stale support would silently skip weight updates, so absence must fall back to the scan,
+    /// never be assumed empty.
+    pub(super) col_support: Vec<u32>,
+    /// Whether [`col_support`](Self::col_support) describes the column most recently returned by
+    /// `ftran_col`. False after a dense-routed solve.
+    pub(super) col_support_valid: bool,
     /// #1025: the dense-route seed buffer, **support-clean by invariant** (zeroed over `cols[q]`
     /// after each use — O(nnz), never O(m)).
     pub(super) col_seed_buf: Vec<f64>,
@@ -459,8 +473,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             // dense image; same bytes, no allocation.
             let mut col = self.take_col_buf();
             col.copy_from_slice(&self.col_out_buf.values);
+            // #1394: arm the support for the DSE sweep. The solve already computed it; the carry
+            // threw it away and then re-derived it by scanning all `m`.
+            self.col_support.clear();
+            self.col_support.extend_from_slice(&self.col_out_buf.index);
+            self.col_support_valid = true;
             return col;
         }
+        // #1394: the dense route has no support — retire the arm so the sweep falls back to the
+        // scan rather than iterating a previous pivot's positions.
+        self.col_support_valid = false;
         // Dense route, pooled (#1025): the seed buffer is support-clean by invariant (zeroed over
         // `cols[q]` after use, O(nnz)); the result buffer needs no zeroing — `Basis::ftran` fully
         // overwrites its output (pure out-parameter; `lu_ftran`'s seed loop writes every position).

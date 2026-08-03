@@ -1209,6 +1209,8 @@ impl<
                 bfrt_col_sp: SparseVec::zeros(m),
                 col_rhs_buf: SparseVec::zeros(m),
                 col_out_buf: SparseVec::zeros(m),
+                col_support: Vec::new(),
+                col_support_valid: false,
                 col_seed_buf: Vec::new(),
                 col_pool: Vec::new(),
                 alpha_buf: vec![0.0; ntot],
@@ -1277,6 +1279,12 @@ impl<
                 dse_recomputes: 0,
                 dse_batched_recomputes: 0,
                 dse_refactor_sweeps: 0,
+                #[cfg(feature = "iter-profile")]
+                dse_sweep_sparse_hits: 0,
+                #[cfg(feature = "iter-profile")]
+                dse_sweep_visited: 0,
+                #[cfg(feature = "iter-profile")]
+                dse_sweep_scanned: 0,
                 last_dse_recompute_iter: 0,
                 dse_max_divergence: 1.0,
                 #[cfg(feature = "stats")]

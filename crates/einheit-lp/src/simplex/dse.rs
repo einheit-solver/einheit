@@ -94,6 +94,54 @@ impl<
 
         let gamma_new = w_p_in / (alpha_p * alpha_p);
         let kai = -2.0 / alpha_p;
+
+        // **#1394 — visit the support, not `0..m`.** Each row's update below is INDEPENDENT (`w[i]`
+        // reads only `alpha_i`, `tau[i]`, `w[i]`), so there is no accumulator and no reassociation:
+        // visiting the same rows in a different order is **bit-identical**. The carry scanned all
+        // `m` and tested `alpha_i == 0.0` — skipping the body but not the scan, which is the whole
+        // 2.8-40x gap against HiGHS's `updateDualSteepestEdgeWeights`. Measured: 80bau3b touches
+        // 2021 entries for 33 updates. Falls back to the scan whenever no support is armed.
+        let use_support = self.core.opts.dse_sweep_sparse && self.core.col_support_valid;
+        if use_support {
+            let support = std::mem::take(&mut self.core.col_support);
+            #[cfg(feature = "iter-profile")]
+            {
+                self.dual.dse_sweep_sparse_hits += 1;
+                self.dual.dse_sweep_visited += support.len() as u64;
+                self.dual.dse_sweep_scanned += col.len() as u64;
+            }
+            for &iu in &support {
+                let i = iu as usize;
+                let alpha_i = col.iget(i);
+                if alpha_i == 0.0 || i == p {
+                    continue;
+                }
+                let w = self.dual.dse_weight.iget(i)
+                    + alpha_i * kai * self.dual.dse_tau.values.iget(i)
+                    + gamma_new * alpha_i * alpha_i;
+                self.dual.dse_weight.iset(i, w.max(DSE_MIN_WEIGHT));
+            }
+            // A support that MISSED a nonzero would silently skip a weight update and corrupt
+            // pricing — cheap to rule out where it costs nothing.
+            #[cfg(debug_assertions)]
+            {
+                let mut seen = vec![false; col.len()];
+                for &iu in &support {
+                    seen[iu as usize] = true;
+                }
+                for (i, &a) in col.iter().enumerate() {
+                    debug_assert!(
+                        a == 0.0 || i == p || seen[i],
+                        "#1394: row {i} is nonzero in the entering column but absent from the \
+                         armed support — the sweep would skip its weight update"
+                    );
+                }
+            }
+            self.core.col_support = support;
+            self.dual.dse_weight.iset(p, gamma_new.max(DSE_MIN_WEIGHT));
+            return;
+        }
+
         let tau = &self.dual.dse_tau.values; // dense-readable, 0 off τ's support
         for (i, &alpha_i) in col.iter().enumerate() {
             if alpha_i == 0.0 || i == p {

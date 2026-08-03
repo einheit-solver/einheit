@@ -956,6 +956,17 @@ impl<
                 self.core.iters,
                 self.dual.ip_rtfb_calls.get()
             );
+            // #1394: the sparse DSE weight sweep's non-vacuity + prize observable. `visited` vs
+            // `scanned` is rows actually touched vs rows the carry's `0..m` scan would touch, so
+            // `1 - visited/scanned` is the dead fraction this seam removes. Zero hits under the
+            // carry, by construction.
+            eprintln!(
+                "iter-profile: dse_sweep_sparse_hits={} dse_sweep_visited={} \
+                 dse_sweep_scanned={}",
+                self.dual.dse_sweep_sparse_hits,
+                self.dual.dse_sweep_visited,
+                self.dual.dse_sweep_scanned
+            );
         }
         // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
         // hyper-sparse enough (`< K_HYPER_FTRAN`) for the reachability path the router never

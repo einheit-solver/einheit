@@ -400,6 +400,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_spike_reuse: Option<bool> = None;
     let mut ft_spike_reuse_sparse = false;
     let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
+    let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -879,6 +880,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-bfrt-flip-sparse" => {
                 bfrt_flip_sparse = false;
             }
+            // #1394: DSE weight sweep visits the entering column support, not 0..m.
+            "--dse-sweep-sparse" => {
+                dse_sweep_sparse = true;
+            }
+            "--no-dse-sweep-sparse" => {
+                dse_sweep_sparse = false;
+            }
             // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
             // forces the next update onto the `abover` scan (1.9-4.6% of wall).
             "--adj-guard-num" | "--adj-guard-den" => {
@@ -1169,6 +1177,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
         bfrt_flip_sparse,
+        dse_sweep_sparse,
         driver,
         edge_weight,
         dual_phase1,
