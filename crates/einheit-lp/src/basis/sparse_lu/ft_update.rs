@@ -166,17 +166,56 @@ impl SparseLu {
         let reused = self.ft_spike_reuse && self.spike_stash_valid.get();
         if reused {
             if self.spike_stash_is_sparse.get() {
-                // #1379 sparse route: the stash is a support, not a buffer. The `O(m)` clear is
-                // still paid (the pooled `spike` is dirty from the last update), but the seed, the
-                // `L` walk and the eta pass all go.
-                spike.clear();
-                spike.resize(m, 0.0);
-                for &(k, v) in self.spike_stash_sparse.borrow().iter() {
+                // #1379 sparse route: the stash is a support, not a buffer — the seed, the `L` walk
+                // and the eta pass all go. #1381 removes the remaining `O(m)`: when the previous
+                // support is known, zero exactly those positions instead of the whole buffer. That
+                // is the half the sparse stash was missing when it lost alone
+                // ([[2026-08-02-sparse-spike-stash-refused]]), so the two ship as a pair.
+                let sparse_clear = self.ft_spike_sparse_clear
+                    && self.ft_spike_prev_valid.get()
+                    && spike.len() == m;
+                if sparse_clear {
+                    let prev = self.ft_spike_prev_support.borrow();
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        self.spike_clear_sparse_hits
+                            .set(self.spike_clear_sparse_hits.get() + 1);
+                        self.spike_clear_zeroed
+                            .set(self.spike_clear_zeroed.get() + prev.len() as u64);
+                        self.spike_clear_would_zero
+                            .set(self.spike_clear_would_zero.get() + m as u64);
+                    }
+                    for &p in prev.iter() {
+                        spike[p as usize] = 0.0;
+                    }
+                    // A missed position would leave a stale nonzero in the spike and corrupt the
+                    // update silently — cheap to rule out where it costs nothing.
+                    #[cfg(debug_assertions)]
+                    debug_assert!(
+                        spike.iter().all(|&v| v == 0.0),
+                        "#1381: the tracked support did not cover every nonzero in the spike"
+                    );
+                } else {
+                    spike.clear();
+                    spike.resize(m, 0.0);
+                }
+                let stash = self.spike_stash_sparse.borrow();
+                for &(k, v) in stash.iter() {
                     spike[k as usize] = v;
+                }
+                // Record the new support for the next update's clear.
+                if self.ft_spike_sparse_clear {
+                    let mut prev = self.ft_spike_prev_support.borrow_mut();
+                    prev.clear();
+                    prev.extend(stash.iter().map(|&(k, _)| k));
+                    self.ft_spike_prev_valid.set(true);
                 }
             } else {
                 std::mem::swap(&mut spike, &mut *self.spike_stash.borrow_mut());
                 debug_assert_eq!(spike.len(), m, "#1376 stash length must match m");
+                // #1381: the swapped-in buffer's support is not tracked — retire the arm so the
+                // next clear falls back to `O(m)` rather than trusting a stale list.
+                self.ft_spike_prev_valid.set(false);
             }
             self.spike_stash_valid.set(false);
             #[cfg(feature = "iter-profile")]
@@ -187,6 +226,9 @@ impl SparseLu {
                 .set(self.spike_reuse_misses.get() + 1);
         }
         if !reused {
+            // #1381: the recompute's `L` walk and eta pass write fill positions that are not
+            // tracked, so the support is unknown afterwards — retire the arm.
+            self.ft_spike_prev_valid.set(false);
             spike.clear();
             spike.resize(m, 0.0);
             #[cfg(feature = "ftran-profile")]

@@ -857,6 +857,30 @@ pub struct SparseLu {
     /// its `L` walk covers only the reachable set — while `ft_update` still pays the `O(m)` clear
     /// to stage the scatter. Kept as a seam; the node leg wants it (0.9424 Sprint / 0.9604 Cruise).
     ft_spike_reuse_sparse: bool,
+    /// **#1381 — the positions currently nonzero in [`ft_spike`](Self::ft_spike).** The update
+    /// stages its scatter by zeroing the pooled spike buffer, which the carry does with an `O(m)`
+    /// `clear` + `resize`. When the previous support is known, zeroing exactly those positions is
+    /// `O(nnz)` — and that is the half [[2026-08-02-sparse-spike-stash-refused]] named as the
+    /// reason the sparse stash alone lost: it removes the `L` walk but still pays the clear, so
+    /// *"the real fix is to clear only the previous support and make the whole update path
+    /// `O(nnz)`"*. The two are therefore raced as a **pair**, never separately.
+    ///
+    /// Invalid means "unknown" — the dense-swap and recompute paths leave the buffer's support
+    /// untracked and the clear falls back to `O(m)`. Never read empty as "already zero".
+    ft_spike_prev_support: std::cell::RefCell<Vec<u32>>,
+    /// Whether [`ft_spike_prev_support`](Self::ft_spike_prev_support) describes the pooled spike.
+    ft_spike_prev_valid: std::cell::Cell<bool>,
+    /// #1381 seam: use the support-only clear. Paired with
+    /// [`ft_spike_reuse_sparse`](Self::ft_spike_reuse_sparse); neither wins alone.
+    ft_spike_sparse_clear: bool,
+    /// #1381 non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
+    /// zeroed instead. Pure measurement — absent from a default release build.
+    #[cfg(feature = "iter-profile")]
+    spike_clear_sparse_hits: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    spike_clear_zeroed: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    spike_clear_would_zero: std::cell::Cell<u64>,
     /// **#1370 — the consumption guard's ratio, seamed.** `window_nnz × num ≤ live × den` decides
     /// whether an FT commit *patches* the column adjacency or *invalidates* it; an invalidation
     /// forces the next update onto the `abover` above-window scan, which the sub-split measures at
@@ -1545,7 +1569,8 @@ impl Drop for SparseLu {
                     "iter-profile: ftp updates={upd} spike={} elim={} commit={} perm={} \
                      bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} \
                      abover_edited={} u_row_growth={} u_row_relocs={} \
-                     spike_reuse_hits={} spike_reuse_misses={} shiftapp={} rotate={}",
+                     spike_reuse_hits={} spike_reuse_misses={} shiftapp={} rotate={} \
+                     spike_clear_sparse_hits={} spike_clear_zeroed={} spike_clear_would_zero={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1563,6 +1588,9 @@ impl Drop for SparseLu {
                     self.spike_reuse_misses.get(),
                     self.ftp_shiftapp_nanos.get(),
                     self.ftp_rotate_nanos.get(),
+                    self.spike_clear_sparse_hits.get(),
+                    self.spike_clear_zeroed.get(),
+                    self.spike_clear_would_zero.get(),
                 );
             }
         }
@@ -1931,7 +1959,18 @@ impl SparseLu {
             spike_stash: std::cell::RefCell::new(Vec::new()),
             spike_stash_sparse: std::cell::RefCell::new(Vec::new()),
             spike_stash_is_sparse: std::cell::Cell::new(false),
-            ft_spike_reuse_sparse: false,
+            // #1379+#1381 / ADR 0033: promoted as a pair. The stash carries the win
+            // (Sprint 0.9960 alone); the clear adds the dense leg and 0.17% on Cruise.
+            ft_spike_reuse_sparse: true,
+            ft_spike_prev_support: std::cell::RefCell::new(Vec::new()),
+            ft_spike_prev_valid: std::cell::Cell::new(false),
+            ft_spike_sparse_clear: true,
+            #[cfg(feature = "iter-profile")]
+            spike_clear_sparse_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            spike_clear_zeroed: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            spike_clear_would_zero: std::cell::Cell::new(0),
             adj_guard_num: ADJ_GUARD_CONSUMPTION_NUM,
             adj_guard_den: ADJ_GUARD_CONSUMPTION_DEN,
             spike_stash_armed: std::cell::Cell::new(false),
@@ -2288,6 +2327,17 @@ impl SparseLu {
     pub fn adj_guard_ratio(mut self, num: usize, den: usize) -> Self {
         self.adj_guard_num = num.max(1);
         self.adj_guard_den = den.max(1);
+        self
+    }
+
+    /// **#1381 — chainable support-only spike clear** (default `false`). Zero exactly the previous
+    /// support instead of the whole `m`-length pooled buffer. Bit-identical: the buffer ends up in
+    /// the same state either way, only the number of stores differs. Pair it with
+    /// [`ft_spike_reuse_sparse`](Self::ft_spike_reuse_sparse) — the refused-alone verdict
+    /// ([[2026-08-02-sparse-spike-stash-refused]]) named this clear as the missing half.
+    #[must_use]
+    pub fn ft_spike_sparse_clear(mut self, on: bool) -> Self {
+        self.ft_spike_sparse_clear = on;
         self
     }
 

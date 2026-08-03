@@ -398,7 +398,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut adj_guard_num: Option<usize> = None;
     let mut adj_guard_den: Option<usize> = None;
     let mut ft_spike_reuse: Option<bool> = None;
-    let mut ft_spike_reuse_sparse = false;
+    let mut ft_spike_reuse_sparse = true; // #1379 / ADR 0033 — default ON
+    let mut ft_spike_sparse_clear = true; // #1381 / ADR 0033 — paired with the above
     let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
     let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
     let mut hyper_btran: Option<f64> = None;
@@ -872,6 +873,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--ft-spike-reuse-sparse" => {
                 ft_spike_reuse_sparse = true;
             }
+            "--no-ft-spike-reuse-sparse" => {
+                ft_spike_reuse_sparse = false;
+            }
+            // #1381: zero only the previous support instead of the whole m-length spike.
+            "--ft-spike-sparse-clear" => {
+                ft_spike_sparse_clear = true;
+            }
+            "--no-ft-spike-sparse-clear" => {
+                ft_spike_sparse_clear = false;
+            }
             // #1387 / ADR 0031: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
             // O(m) solve. Default ON since the promotion; `--no-` restores the dense A arm.
             "--bfrt-flip-sparse" => {
@@ -1280,11 +1291,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             Some(on) => basis.ft_spike_reuse(on),
             None => basis,
         };
-        let basis = if ft_spike_reuse_sparse {
-            basis.ft_spike_reuse_sparse(true)
-        } else {
-            basis
-        };
+        let basis = basis.ft_spike_reuse_sparse(ft_spike_reuse_sparse);
+        // #1381: the support-only spike clear. Raced as a PAIR with the stash above — the
+        // refused-alone verdict named this clear as the missing half.
+        let basis = basis.ft_spike_sparse_clear(ft_spike_sparse_clear);
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).
         let basis = match factorize_backend.as_deref() {
             Some(name) => basis
