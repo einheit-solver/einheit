@@ -37,6 +37,12 @@ impl SparseLu {
     /// insertions grow slots by tail relocation as needed.
     pub(super) fn rebuild_u_col_adj(&self) {
         let m = self.m;
+        // #1370 sizing probe: what one on-demand rebuild costs, against which the row-driven
+        // above-window scan it would let the update skip has to be compared.
+        #[cfg(feature = "iter-profile")]
+        let rb_t = std::time::Instant::now();
+        #[cfg(feature = "iter-profile")]
+        self.ftp_adj_rebuilds.set(self.ftp_adj_rebuilds.get() + 1);
         let mut adj = self.u_col_adj.borrow_mut();
         // Pass 1 — count edges per column-step `s` into `len`.
         adj.len.clear();
@@ -84,6 +90,9 @@ impl SparseLu {
         drop(cur);
         drop(adj);
         self.u_col_adj_valid.set(true);
+        #[cfg(feature = "iter-profile")]
+        self.ftp_adj_rebuild_nanos
+            .set(self.ftp_adj_rebuild_nanos.get() + rb_t.elapsed().as_nanos() as u64);
     }
 
     /// **#1145 differential self-check (debug builds only)**: the incrementally-patched adjacency
@@ -203,8 +212,9 @@ impl SparseLu {
                 for &(k, v) in stash.iter() {
                     spike[k as usize] = v;
                 }
-                // Record the new support for the next update's clear.
-                if self.ft_spike_sparse_clear {
+                // Record the new support for the next update's clear (#1381) and for THIS update's
+                // two spike scans (#1396) — one list, two consumers, so either lever arms it.
+                if self.ft_spike_sparse_clear || self.ft_spike_scan_sparse {
                     let mut prev = self.ft_spike_prev_support.borrow_mut();
                     prev.clear();
                     prev.extend(stash.iter().map(|&(k, _)| k));
@@ -277,12 +287,63 @@ impl SparseLu {
         let bump_base = self.col_step[leaving];
         let s = self.u_perm_inv[bump_base];
         // Bump extent: the last U-position the spike reaches (`t ≥ s`).
+        // #1396 probe: this is the FIRST of the two `O(m)` spike scans (the injection below is the
+        // second). Timed separately from `elim`, which otherwise hides it.
+        #[cfg(feature = "iter-profile")]
+        let bx_t = std::time::Instant::now();
         let mut t = s;
         let mut any = false;
-        for pos in s..m {
-            if spike[self.u_perm[pos]].abs() > ZERO_PIVOT {
-                t = pos;
-                any = true;
+        // #1396: when the sparse stash armed the spike's support, walk it instead. Every position
+        // outside the support holds a structural zero, whose `|0| > ZERO_PIVOT` test can only fail —
+        // so the maximum and the emptiness flag are the same, exactly.
+        let scan_sparse = self.ft_spike_scan_sparse && self.ft_spike_prev_valid.get();
+        #[cfg(feature = "iter-profile")]
+        if scan_sparse {
+            self.ftp_scan_sparse_hits
+                .set(self.ftp_scan_sparse_hits.get() + 1);
+        }
+        if scan_sparse {
+            for &b in self.ft_spike_prev_support.borrow().iter() {
+                let pos = self.u_perm_inv[b as usize];
+                if pos >= s && spike[b as usize].abs() > ZERO_PIVOT {
+                    t = t.max(pos);
+                    any = true;
+                }
+            }
+            // The whole claim is that the support covers every nonzero — a missed one would shrink
+            // the bump window and silently drop a spike entry. Re-derive `(t, any)` the carry's way
+            // where it costs nothing.
+            #[cfg(debug_assertions)]
+            {
+                let (mut dt, mut da) = (s, false);
+                for pos in s..m {
+                    if spike[self.u_perm[pos]].abs() > ZERO_PIVOT {
+                        dt = pos;
+                        da = true;
+                    }
+                }
+                debug_assert_eq!(
+                    (t, any),
+                    (dt, da),
+                    "#1396: the spike support missed a nonzero"
+                );
+            }
+        } else {
+            for pos in s..m {
+                if spike[self.u_perm[pos]].abs() > ZERO_PIVOT {
+                    t = pos;
+                    any = true;
+                }
+            }
+        }
+        #[cfg(feature = "iter-profile")]
+        {
+            self.ftp_bumpext_nanos
+                .set(self.ftp_bumpext_nanos.get() + bx_t.elapsed().as_nanos() as u64);
+            self.ftp_bumpext_len
+                .set(self.ftp_bumpext_len.get() + (m - s) as u64);
+            if self.ft_spike_prev_valid.get() {
+                self.ftp_support_avail.set(self.ftp_support_avail.get() + 1);
             }
         }
         if !any {
@@ -573,22 +634,76 @@ impl SparseLu {
                 );
             }
             self.ft_col_drop = drop_rows;
-            for k in 0..s {
-                let v = spike[self.u_perm[k]];
-                if v != 0.0 {
-                    self.u_rows.append_entry(k, bump_base, v);
-                    // Class 2 — the injected spike entry (`k` ascending keeps the inserts ascending).
+            // #1396 probe: the second `O(m)` spike scan, timed apart from the drop above.
+            #[cfg(feature = "iter-profile")]
+            let inj_t = std::time::Instant::now();
+            #[cfg(feature = "iter-profile")]
+            {
+                self.ftp_coldriven.set(self.ftp_coldriven.get() + 1);
+                self.ftp_inject_len
+                    .set(self.ftp_inject_len.get() + s as u64);
+            }
+            // #1396: gather the above-window injections from the spike's own support rather than
+            // testing every U-position below `s`. `u_perm` is not rotated until after this block, so
+            // `u_perm_inv` is still the pre-π map both scans read. Sorting the (tiny) filtered list
+            // back into ascending `k` keeps the appends and the class-2 inserts in the carry's exact
+            // order — the change is which positions are *visited*, never what is written.
+            if scan_sparse {
+                let mut inject = std::mem::take(&mut *self.ft_inject_buf.borrow_mut());
+                inject.clear();
+                for &b in self.ft_spike_prev_support.borrow().iter() {
+                    let k = self.u_perm_inv[b as usize];
+                    let v = spike[b as usize];
+                    if k < s && v != 0.0 {
+                        inject.push((k as u32, v));
+                    }
+                }
+                inject.sort_unstable_by_key(|&(k, _)| k);
+                // The carry's `0..s` loop visits each U-position exactly once, so the appends and
+                // the adjacency inserts are strictly ascending. A duplicate base id in the support
+                // would break that and double-append — cheap to rule out where it costs nothing.
+                #[cfg(debug_assertions)]
+                debug_assert!(
+                    inject.windows(2).all(|w| w[0].0 < w[1].0),
+                    "#1396: the spike support yielded a repeated U-position"
+                );
+                for &(k, v) in &inject {
+                    #[cfg(feature = "iter-profile")]
+                    self.ftp_inject_nz.set(self.ftp_inject_nz.get() + 1);
+                    self.u_rows.append_entry(k as usize, bump_base, v);
                     if patch_adj {
-                        self.u_col_adj
-                            .borrow_mut()
-                            .insert_sorted(bump_base, k as u32, v);
+                        self.u_col_adj.borrow_mut().insert_sorted(bump_base, k, v);
                         #[cfg(feature = "wide-bump-probe")]
                         {
                             self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
                         }
                     }
                 }
+                *self.ft_inject_buf.borrow_mut() = inject;
+            } else {
+                for k in 0..s {
+                    let v = spike[self.u_perm[k]];
+                    if v != 0.0 {
+                        #[cfg(feature = "iter-profile")]
+                        self.ftp_inject_nz.set(self.ftp_inject_nz.get() + 1);
+                        self.u_rows.append_entry(k, bump_base, v);
+                        // Class 2 — the injected spike entry (`k` ascending keeps the inserts
+                        // ascending).
+                        if patch_adj {
+                            self.u_col_adj
+                                .borrow_mut()
+                                .insert_sorted(bump_base, k as u32, v);
+                            #[cfg(feature = "wide-bump-probe")]
+                            {
+                                self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                            }
+                        }
+                    }
+                }
             }
+            #[cfg(feature = "iter-profile")]
+            self.ftp_inject_nanos
+                .set(self.ftp_inject_nanos.get() + inj_t.elapsed().as_nanos() as u64);
         } else {
             for k in 0..s {
                 let bk = self.u_perm[k];

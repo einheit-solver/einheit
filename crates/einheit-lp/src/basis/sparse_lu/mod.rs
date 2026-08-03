@@ -873,6 +873,17 @@ pub struct SparseLu {
     /// #1381 seam: use the support-only clear. Paired with
     /// [`ft_spike_reuse_sparse`](Self::ft_spike_reuse_sparse); neither wins alone.
     ft_spike_sparse_clear: bool,
+    /// **#1396 seam — the update's two remaining `O(m)` spike scans ride the support.** Both the
+    /// bump-extent scan (`s..m`, finding `t`) and the column-driven injection (`0..s`) gather
+    /// `spike[u_perm[pos]]` at every position to test one nonzero; measured on the ADR 0033 carry
+    /// the spike is **0.3–2.0% dense**, so 98%+ of both scans reads structural zero. Iterating
+    /// [`ft_spike_prev_support`](Self::ft_spike_prev_support) and mapping each base id through
+    /// `u_perm_inv` visits exactly the nonzeros. Same coverage as the ADR 0033 pair — the support
+    /// is only known on the sparse-stash arm — so 97% of 80bau3b's updates and ~15–20% elsewhere.
+    ft_spike_scan_sparse: bool,
+    /// #1396 pooled scratch: the injection's `(U-position, value)` pairs, sorted ascending so the
+    /// appends and the class-2 adjacency inserts land in exactly the carry's order.
+    ft_inject_buf: std::cell::RefCell<Vec<(u32, f64)>>,
     /// #1381 non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
     /// zeroed instead. Pure measurement — absent from a default release build.
     #[cfg(feature = "iter-profile")]
@@ -1104,6 +1115,42 @@ pub struct SparseLu {
     ftp_abover_rows: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_abover_edited: std::cell::Cell<u64>,
+    /// **#1396 sizing probe.** The two spike scans that `abover`/`elim` hide: the bump-extent scan
+    /// (`s..m`, inside `elim`) and the column-driven spike injection (`0..s`, inside `abover`). Each
+    /// carries its own nanos plus the scan length it walked and the work it actually found, so the
+    /// removable fraction is read off the ratio rather than argued from the shape.
+    #[cfg(feature = "iter-profile")]
+    ftp_bumpext_nanos: std::cell::Cell<u64>,
+    /// `Σ (m − s)` — the bump-extent scan's length, against which its found nonzeros are the prize.
+    #[cfg(feature = "iter-profile")]
+    ftp_bumpext_len: std::cell::Cell<u64>,
+    /// Nanos in the column-driven `0..s` spike injection alone (a strict subset of `abover`).
+    #[cfg(feature = "iter-profile")]
+    ftp_inject_nanos: std::cell::Cell<u64>,
+    /// `Σ s` over the column-driven updates — the injection scan's length.
+    #[cfg(feature = "iter-profile")]
+    ftp_inject_len: std::cell::Cell<u64>,
+    /// `Σ` entries the injection scan actually appended (the `v != 0.0` hits).
+    #[cfg(feature = "iter-profile")]
+    ftp_inject_nz: std::cell::Cell<u64>,
+    /// Updates entering the above-window block on the column-driven branch (the convertible ones).
+    #[cfg(feature = "iter-profile")]
+    ftp_coldriven: std::cell::Cell<u64>,
+    /// Updates whose spike support is known at scan time (the sparse-stash arm, ADR 0033) — the
+    /// coverage ceiling for riding the support instead of scanning.
+    #[cfg(feature = "iter-profile")]
+    ftp_support_avail: std::cell::Cell<u64>,
+    /// #1396 non-vacuity: updates that actually took the support-driven branch. Zero with the lever
+    /// off; a gate that reads only the timings cannot tell a fast path from an unentered one.
+    #[cfg(feature = "iter-profile")]
+    ftp_scan_sparse_hits: std::cell::Cell<u64>,
+    /// **#1370 sizing probe** — on-demand `u_col_adj` rebuilds and what they cost. The column-driven
+    /// above-window path is only taken when the store is valid at update entry, so this is the price
+    /// of the alternative to the row-driven scan (`abover`) it replaces.
+    #[cfg(feature = "iter-profile")]
+    ftp_adj_rebuilds: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_adj_rebuild_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_bumprow_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1570,7 +1617,10 @@ impl Drop for SparseLu {
                      bumprow={} eta={} eta_idx={} adjpatch={} abover={} abover_rows={} \
                      abover_edited={} u_row_growth={} u_row_relocs={} \
                      spike_reuse_hits={} spike_reuse_misses={} shiftapp={} rotate={} \
-                     spike_clear_sparse_hits={} spike_clear_zeroed={} spike_clear_would_zero={}",
+                     spike_clear_sparse_hits={} spike_clear_zeroed={} spike_clear_would_zero={} \
+                     bumpext={} bumpext_len={} inject={} inject_len={} inject_nz={} \
+                     coldriven={} support_avail={} scan_sparse_hits={} \
+                     adj_rebuilds={} adj_rebuild_ns={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1591,6 +1641,16 @@ impl Drop for SparseLu {
                     self.spike_clear_sparse_hits.get(),
                     self.spike_clear_zeroed.get(),
                     self.spike_clear_would_zero.get(),
+                    self.ftp_bumpext_nanos.get(),
+                    self.ftp_bumpext_len.get(),
+                    self.ftp_inject_nanos.get(),
+                    self.ftp_inject_len.get(),
+                    self.ftp_inject_nz.get(),
+                    self.ftp_coldriven.get(),
+                    self.ftp_support_avail.get(),
+                    self.ftp_scan_sparse_hits.get(),
+                    self.ftp_adj_rebuilds.get(),
+                    self.ftp_adj_rebuild_nanos.get(),
                 );
             }
         }
@@ -1965,6 +2025,9 @@ impl SparseLu {
             ft_spike_prev_support: std::cell::RefCell::new(Vec::new()),
             ft_spike_prev_valid: std::cell::Cell::new(false),
             ft_spike_sparse_clear: true,
+            // #1396 / ADR 0034: Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
+            ft_spike_scan_sparse: true,
+            ft_inject_buf: std::cell::RefCell::new(Vec::new()),
             #[cfg(feature = "iter-profile")]
             spike_clear_sparse_hits: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
@@ -2046,6 +2109,26 @@ impl SparseLu {
             ftp_abover_rows: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_abover_edited: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_bumpext_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_bumpext_len: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_inject_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_inject_len: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_inject_nz: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_coldriven: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_support_avail: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_scan_sparse_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_adj_rebuilds: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_adj_rebuild_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_bumprow_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
@@ -2338,6 +2421,17 @@ impl SparseLu {
     #[must_use]
     pub fn ft_spike_sparse_clear(mut self, on: bool) -> Self {
         self.ft_spike_sparse_clear = on;
+        self
+    }
+
+    /// **#1396 — chainable support-driven spike scans** (default `true` since ADR 0034). Replaces the update's two
+    /// remaining `O(m)` gathers over `spike[u_perm[·]]` — the bump-extent scan and the column-driven
+    /// injection — with a walk of the spike's own support. Bit-identical: the injection's pairs are
+    /// sorted back into ascending U-position, so both `u_rows` and the class-2 adjacency inserts see
+    /// the carry's exact sequence. Inert unless the sparse spike stash armed the support.
+    #[must_use]
+    pub fn ft_spike_scan_sparse(mut self, on: bool) -> Self {
+        self.ft_spike_scan_sparse = on;
         self
     }
 

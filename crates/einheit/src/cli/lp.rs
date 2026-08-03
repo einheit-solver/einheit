@@ -400,6 +400,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_spike_reuse: Option<bool> = None;
     let mut ft_spike_reuse_sparse = true; // #1379 / ADR 0033 — default ON
     let mut ft_spike_sparse_clear = true; // #1381 / ADR 0033 — paired with the above
+    let mut ft_spike_scan_sparse = true; // #1396 / ADR 0034 — default ON
     let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
     let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
     let mut hyper_btran: Option<f64> = None;
@@ -883,6 +884,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-sparse-clear" => {
                 ft_spike_sparse_clear = false;
             }
+            // #1396: walk the spike's support for the bump-extent scan and the column-driven
+            // injection instead of gathering every U-position.
+            "--ft-spike-scan-sparse" => {
+                ft_spike_scan_sparse = true;
+            }
+            "--no-ft-spike-scan-sparse" => {
+                ft_spike_scan_sparse = false;
+            }
             // #1387 / ADR 0031: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
             // O(m) solve. Default ON since the promotion; `--no-` restores the dense A arm.
             "--bfrt-flip-sparse" => {
@@ -1295,6 +1304,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1381: the support-only spike clear. Raced as a PAIR with the stash above — the
         // refused-alone verdict named this clear as the missing half.
         let basis = basis.ft_spike_sparse_clear(ft_spike_sparse_clear);
+        // #1396: the update's two remaining O(m) spike gathers ride the same support.
+        let basis = basis.ft_spike_scan_sparse(ft_spike_scan_sparse);
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).
         let basis = match factorize_backend.as_deref() {
             Some(name) => basis
