@@ -401,6 +401,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_spike_reuse_sparse = true; // #1379 / ADR 0033 — default ON
     let mut ft_spike_sparse_clear = true; // #1381 / ADR 0033 — paired with the above
     let mut ft_spike_scan_sparse = true; // #1396 / ADR 0034 — default ON
+    let mut adj_warm_on_cold = false; // #1370 — default OFF
+    let mut abover_touched_only = true; // #1370 / ADR 0035 — default ON
     let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
     let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
     let mut hyper_btran: Option<f64> = None;
@@ -892,6 +894,21 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-scan-sparse" => {
                 ft_spike_scan_sparse = false;
             }
+            // #1370: rebuild u_col_adj at FT-update entry when stale, so the column-driven
+            // above-window path is taken instead of the row-driven rewrite.
+            "--adj-warm-on-cold" => {
+                adj_warm_on_cold = true;
+            }
+            "--no-adj-warm-on-cold" => {
+                adj_warm_on_cold = false;
+            }
+            // #1370: write only the above-window rows that actually change.
+            "--abover-touched-only" => {
+                abover_touched_only = true;
+            }
+            "--no-abover-touched-only" => {
+                abover_touched_only = false;
+            }
             // #1387 / ADR 0031: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
             // O(m) solve. Default ON since the promotion; `--no-` restores the dense A arm.
             "--bfrt-flip-sparse" => {
@@ -1306,6 +1323,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let basis = basis.ft_spike_sparse_clear(ft_spike_sparse_clear);
         // #1396: the update's two remaining O(m) spike gathers ride the same support.
         let basis = basis.ft_spike_scan_sparse(ft_spike_scan_sparse);
+        // #1370: keep the column adjacency warm so the cheap above-window path is taken.
+        let basis = basis.adj_warm_on_cold(adj_warm_on_cold);
+        let basis = basis.abover_touched_only(abover_touched_only);
         // #1124: explicit INVERT backend (validated at parse; expect can't fire).
         let basis = match factorize_backend.as_deref() {
             Some(name) => basis

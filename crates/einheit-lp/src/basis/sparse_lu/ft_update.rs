@@ -481,6 +481,31 @@ impl SparseLu {
         // `u_col_adj[bump_base]` lists exactly the rows referencing the leaving column, all above the
         // bump (its diagonal is at U-position `s`). Capture that list NOW, before `clear_col` empties
         // it. The value lane is not needed for the drop (adjacency only); it rides the #1145 patch.
+        // #1370 probe: a cold entry is one update paying the row-driven above-window scan because
+        // the store is stale. Counting it beside the guard's declines separates "invalidated and
+        // immediately used cold" (a forced rebuild is re-paid every decline) from "cold for a long
+        // stretch" (one rebuild warms many updates) — the number that picks the policy.
+        #[cfg(feature = "iter-profile")]
+        if !self.u_col_adj_valid.get() {
+            self.ftp_adj_cold_entry
+                .set(self.ftp_adj_cold_entry.get() + 1);
+        }
+        // **#1370 — warm the store rather than scan around it.** The column-driven above-window path
+        // is built and cheap; it is simply not TAKEN, because a declined wide bump invalidates the
+        // store and nothing rebuilds it until some later sparse-routed solve happens to need it.
+        // Measured on the ADR 0034 carry, one decline leaves the store cold for **22-50 updates**
+        // (degen3 41 declines -> 2038 cold updates), each of which then pays the full row-driven
+        // rewrite of every above-window row to edit ~2% of them. Rebuilding here costs `O(nnz(U))`
+        // once and buys the whole warm run: break-even is ~3 updates against a measured run of 8-20.
+        //
+        // The guard above still decides whether the *incremental patch* is worth it on a wide bump;
+        // this only changes what "declined" costs — a rebuild next update instead of an unbounded
+        // cold stretch. Byte-identical: the two above-window branches produce the same `u_rows`
+        // (see the Commit B comment below), and a rebuilt store equals the patched one by the
+        // `debug_assertions` differential check.
+        if self.adj_warm_on_cold && self.ft_update_column_u && !self.u_col_adj_valid.get() {
+            self.rebuild_u_col_adj();
+        }
         let col_driven = self.ft_update_column_u && self.u_col_adj_valid.get();
         if col_driven {
             let mut drop_rows = std::mem::take(&mut self.ft_col_drop);
@@ -556,6 +581,13 @@ impl SparseLu {
         // Consume the hot signal: one patch per consumption window.
         self.u_col_adj_hot.set(false);
         if !patch_adj {
+            // #1370 probe: an invalidation that the store was VALID for — i.e. the guard declined a
+            // wide bump. Every cold run starts here or at a refactorize, so this is the denominator
+            // for "how many updates does one rebuild buy".
+            #[cfg(feature = "iter-profile")]
+            if self.u_col_adj_valid.get() {
+                self.ftp_adj_declines.set(self.ftp_adj_declines.get() + 1);
+            }
             self.u_col_adj_valid.set(false);
         }
         // #1215 wide-bump-probe: record this committed update in its width band (patched or declined).
@@ -708,10 +740,70 @@ impl SparseLu {
             for k in 0..s {
                 let bk = self.u_perm[k];
                 let v = spike[bk];
-                let (ix, vx) = self.u_rows.row_mut(k);
-                let mut w = 0;
+                // **#1370 — write only the rows that change.** The carry rebuilds every above-window
+                // row element by element to edit **2.8%** of them (degen3: 49 785 of 1 764 551;
+                // greenbea 1.2%): the other 97% are copied back onto themselves, dirtying every cache
+                // line they touch. Locating the leaving column with a read-only scan and removing it
+                // with one `copy_within` of the tail leaves the untouched rows read-only. Identical
+                // by construction — removing one element while preserving order is exactly what the
+                // compaction loop computes, and `truncate_row` to the unchanged length is a no-op.
                 #[cfg(feature = "iter-profile")]
                 let mut edited = v != 0.0;
+                if self.abover_touched_only {
+                    let shrunk = {
+                        let (ix, vx) = self.u_rows.row_mut(k);
+                        match ix.iter().position(|&c| c as usize == bump_base) {
+                            Some(p) => {
+                                let n = ix.len();
+                                // U rows carry each column at most once, so one removal is the whole
+                                // job — the carry's `continue`-on-every-hit form allowed for more.
+                                debug_assert!(
+                                    !ix[p + 1..].iter().any(|&c| c as usize == bump_base),
+                                    "#1370: u_rows[{k}] holds the leaving column twice"
+                                );
+                                ix.copy_within(p + 1..n, p);
+                                vx.copy_within(p + 1..n, p);
+                                Some(n - 1)
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(n) = shrunk {
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            edited = true;
+                        }
+                        self.u_rows.truncate_row(k, n);
+                    } else {
+                        // Read-only: no leaving-column entry to remove. The carry copied this row
+                        // back onto itself here.
+                        #[cfg(feature = "iter-profile")]
+                        self.ftp_abover_skipped
+                            .set(self.ftp_abover_skipped.get() + 1);
+                    }
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        self.ftp_abover_rows.set(self.ftp_abover_rows.get() + 1);
+                        if edited {
+                            self.ftp_abover_edited.set(self.ftp_abover_edited.get() + 1);
+                        }
+                    }
+                    if v != 0.0 {
+                        self.u_rows.append_entry(k, bump_base, v);
+                        if patch_adj {
+                            self.u_col_adj
+                                .borrow_mut()
+                                .insert_sorted(bump_base, k as u32, v);
+                            #[cfg(feature = "wide-bump-probe")]
+                            {
+                                self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let (ix, vx) = self.u_rows.row_mut(k);
+                let mut w = 0;
                 for r in 0..ix.len() {
                     let col = ix[r] as usize;
                     if col == bump_base {

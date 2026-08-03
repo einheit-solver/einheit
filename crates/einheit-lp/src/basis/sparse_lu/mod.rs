@@ -881,6 +881,24 @@ pub struct SparseLu {
     /// `u_perm_inv` visits exactly the nonzeros. Same coverage as the ADR 0033 pair — the support
     /// is only known on the sparse-stash arm — so 97% of 80bau3b's updates and ~15–20% elsewhere.
     ft_spike_scan_sparse: bool,
+    /// **#1370 seam — rebuild `u_col_adj` at update entry when it is stale**, so the cheap
+    /// column-driven above-window path is actually taken. Measured on the ADR 0034 carry, one
+    /// declined wide bump leaves the store cold for **22-50 updates** (degen3: 41 declines produce
+    /// 2038 cold updates), and every cold update pays the row-driven rewrite of all `s` above-window
+    /// rows to edit ~2% of them. `abover` is 39-43% of the FT update on the three heavies whose
+    /// store goes cold, against **15%** on 80bau3b, whose sparse solves keep it warm. One rebuild
+    /// costs 7.1-31.8 us against a row scan of 4.2-11.5 us per update — break-even ~3 updates,
+    /// measured warm run 8-20.
+    adj_warm_on_cold: bool,
+    /// **#1370 seam — the row-driven above-window pass writes only the rows that change.** The carry
+    /// rebuilds every above-window row element by element to edit **2.8%** of them (degen3: 49 785 of
+    /// 1 764 551 rows visited; greenbea **1.2%**), so 97%+ of the pass is a row copied back onto
+    /// itself. Locating the leaving column with a read-only scan and removing it with one
+    /// `copy_within` leaves the untouched rows read-only. Bit-identical: removing one element while
+    /// preserving order is what the compaction loop computes, and `truncate_row` to an unchanged
+    /// length is a no-op. Unlike [`adj_warm_on_cold`](Self::adj_warm_on_cold) — measured a 1.6-2.2x
+    /// FT-update regression — this needs no `u_col_adj` at all.
+    abover_touched_only: bool,
     /// #1396 pooled scratch: the injection's `(U-position, value)` pairs, sorted ascending so the
     /// appends and the class-2 adjacency inserts land in exactly the carry's order.
     ft_inject_buf: std::cell::RefCell<Vec<(u32, f64)>>,
@@ -1147,6 +1165,21 @@ pub struct SparseLu {
     /// **#1370 sizing probe** — on-demand `u_col_adj` rebuilds and what they cost. The column-driven
     /// above-window path is only taken when the store is valid at update entry, so this is the price
     /// of the alternative to the row-driven scan (`abover`) it replaces.
+    /// #1370: updates entering `ft_update` with the store stale (they pay the row-driven scan) and
+    /// invalidations the guard caused while the store was valid (a declined wide bump). Every cold
+    /// run starts at a decline or a refactorize, so `cold_entry / declines` is how many updates one
+    /// rebuild would buy — the number that decides between a forced rebuild and an amortized one.
+    /// #1370 non-vacuity: above-window rows whose **compaction rewrite** the touched-only pass
+    /// avoided — i.e. rows holding no leaving-column entry. A few percent of them still take a spike
+    /// append, which the carry also did; what is skipped is the element-by-element rebuild, not
+    /// every write. Zero with the lever off. `abover_edited` alone cannot prove the seam ran — it
+    /// counts the same rows either way.
+    #[cfg(feature = "iter-profile")]
+    ftp_abover_skipped: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_adj_cold_entry: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    ftp_adj_declines: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_adj_rebuilds: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1620,7 +1653,7 @@ impl Drop for SparseLu {
                      spike_clear_sparse_hits={} spike_clear_zeroed={} spike_clear_would_zero={} \
                      bumpext={} bumpext_len={} inject={} inject_len={} inject_nz={} \
                      coldriven={} support_avail={} scan_sparse_hits={} \
-                     adj_rebuilds={} adj_rebuild_ns={}",
+                     adj_rebuilds={} adj_rebuild_ns={} adj_cold_entry={} adj_declines={} abover_skipped={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1651,6 +1684,9 @@ impl Drop for SparseLu {
                     self.ftp_scan_sparse_hits.get(),
                     self.ftp_adj_rebuilds.get(),
                     self.ftp_adj_rebuild_nanos.get(),
+                    self.ftp_adj_cold_entry.get(),
+                    self.ftp_adj_declines.get(),
+                    self.ftp_abover_skipped.get(),
                 );
             }
         }
@@ -2027,6 +2063,10 @@ impl SparseLu {
             ft_spike_sparse_clear: true,
             // #1396 / ADR 0034: Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
             ft_spike_scan_sparse: true,
+            // #1370: default off until the ship-gate says otherwise.
+            adj_warm_on_cold: false,
+            // #1370 / ADR 0035: Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
+            abover_touched_only: true,
             ft_inject_buf: std::cell::RefCell::new(Vec::new()),
             #[cfg(feature = "iter-profile")]
             spike_clear_sparse_hits: std::cell::Cell::new(0),
@@ -2125,6 +2165,12 @@ impl SparseLu {
             ftp_support_avail: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_scan_sparse_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_abover_skipped: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_adj_cold_entry: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            ftp_adj_declines: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_adj_rebuilds: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
@@ -2421,6 +2467,25 @@ impl SparseLu {
     #[must_use]
     pub fn ft_spike_sparse_clear(mut self, on: bool) -> Self {
         self.ft_spike_sparse_clear = on;
+        self
+    }
+
+    /// **#1370 — chainable touched-only above-window pass** (default `true` since ADR 0035). Skip the row rewrite
+    /// on above-window rows that neither hold the leaving column nor gain a spike entry — 97%+ of
+    /// them. Bit-identical.
+    #[must_use]
+    pub fn abover_touched_only(mut self, on: bool) -> Self {
+        self.abover_touched_only = on;
+        self
+    }
+
+    /// **#1370 — chainable warm-on-cold adjacency rebuild** (default `false`). Rebuild `u_col_adj`
+    /// at FT-update entry when it is stale, so the column-driven above-window path is taken instead
+    /// of the row-driven rewrite of every above-window row. Inert unless `ft_update_column_u` is on —
+    /// that path is its only consumer.
+    #[must_use]
+    pub fn adj_warm_on_cold(mut self, on: bool) -> Self {
+        self.adj_warm_on_cold = on;
         self
     }
 
