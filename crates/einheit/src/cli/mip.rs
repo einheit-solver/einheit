@@ -36,9 +36,11 @@
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //! - `--brancher most-fractional|pseudocost` (#1001): the branching rule. Default
-//!   `most-fractional` (the carry — lever-promotion protocol); `pseudocost` learns per-column
-//!   per-side LP-bound degradations from every solved child and ranks candidates by the
-//!   product rule (average-pseudocost init, no strong-branching warmup in v1).
+//!   `pseudocost` (the carry since the #1024 ship-gate flip — a SCOPED 2%-gap-standing win,
+//!   B/A wall SGM 0.8462 on the curated Sprint-10; NOT demonstrated at proven optimum):
+//!   learns per-column per-side LP-bound degradations from every solved child and ranks
+//!   candidates by the product rule (average-pseudocost init, no strong-branching warmup —
+//!   reliability branching is #1052). `most-fractional` is the stateless baseline arm.
 //! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -108,7 +110,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut opts = MipOptions::default();
     let mut stats = false;
     let mut solution = false;
-    let mut pseudocost = false;
+    let mut pseudocost = true;
     let mut output = Output::Silent;
 
     let mut it = args.iter();

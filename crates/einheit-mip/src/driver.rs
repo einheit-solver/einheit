@@ -25,7 +25,8 @@ use einheit_lp::{
 };
 use std::time::Instant;
 
-/// Solve `lp` as a MIP with the carry defaults (most-fractional branching).
+/// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
+/// lever-gate oracle arm). The shipped CLI default is pseudocost since the #1024 flip.
 #[must_use]
 pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
     solve_mip_with(lp, opts, MostFractional)
