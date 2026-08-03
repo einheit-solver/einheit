@@ -490,8 +490,14 @@ pub struct Options {
     /// `false`** (opt-in, carry sacrosanct) until the Sprint ship-gate promotes it; falls back to the
     /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
     /// **#1387 — route the BFRT bound-flip FTRAN sparsely.** The aggregate of a few flipped columns
-    /// is typically very sparse, yet the carry forces a dense `O(m)` solve and a dense `O(m)` fold;
-    /// the stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`. Default `false` — the carry.
+    /// is typically very sparse, yet the exact-fit carry forced a dense `O(m)` solve and a dense
+    /// `O(m)` fold; the stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`.
+    ///
+    /// **Default `true` — the shipped carry since ADR 0031** (Sprint 0.9972 / Cruise 0.9902). Unlike
+    /// the paired `u_row_growth` flip this is **not** bit-identical: folding over the support
+    /// reassociates the sum, so a ratio-test tie can break the other way (`sctap2` 815 -> 841
+    /// iterations at the same objective). Every gate cell reaches the same optimum. The dense route
+    /// stays reachable as an A arm via `--no-bfrt-flip-sparse`.
     pub bfrt_flip_sparse: bool,
     pub ft_update_column_u: bool,
     /// **#1215 consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
@@ -793,7 +799,11 @@ impl Default for Options {
             // refactor-gate full tier certifies the goldens are unchanged), so this flip is a pure
             // mechanical win. The old carry stays reachable for a future A-arm via
             // `--no-ft-update-column-u --no-adj-guard-consumption` (default-flip-drift-trap-16).
-            bfrt_flip_sparse: false,
+            // #1387 / ADR 0031: the BFRT flip FTRAN routes sparsely. Promoted with the paired
+            // `u_row_growth = 2` on Sprint 0.9938 / Cruise 0.9871 together, each also winning
+            // alone. NOT byte-identical (support-order fold reassociates); same optimum on every
+            // gate cell. Old carry: `--no-bfrt-flip-sparse`.
+            bfrt_flip_sparse: true,
             ft_update_column_u: true,
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -991,7 +1001,9 @@ mod tests {
         // #1136 Commit B + #1215 consumption-aware guard — PROMOTED to the default as one
         // configuration (ADR 0023, won the ship-gate two-binary ABBA). The old carry is
         // `--no-ft-update-column-u --no-adj-guard-consumption`.
-        assert!(!bfrt_flip_sparse);
+        // #1387 / ADR 0031 — the sparse BFRT flip route is PROMOTED to the default. Old carry:
+        // `--no-bfrt-flip-sparse`.
+        assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.

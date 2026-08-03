@@ -93,6 +93,18 @@ pub(crate) const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
 #[expect(dead_code)]
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 
+/// **U-row relocation growth factor** (ADR 0031). When an FT update grows a `U` row past its arena
+/// slot the row relocates to the arena tail and claims `growth ×` the needed capacity. At `1` that
+/// is an exact fit, so the row is full again immediately and the *next* append relocates too —
+/// every append copies the whole row and the arena accrues `O(k²)` garbage over `k` appends. At
+/// `2` the row claims geometric headroom: relocations fall to `O(log k)` and both the copying and
+/// the garbage go linear. 25fv47 pays 78154 relocations over 2767 updates at `1`, and 10751 at `2`.
+///
+/// Purely a layout choice — entry values and order are untouched, so every setting is
+/// **bit-identical** in results. Promoted from the `1` carry on Sprint 0.9965 / Cruise 0.9939
+/// ([[2026-08-03-small-wins-recovered]]).
+const U_ROW_GROWTH_DEFAULT: u32 = 2;
+
 /// The **Forrest–Tomlin row-eta file** — the "R matrix" of the FT [`update`](Basis::update) chain,
 /// living in **elimination-step space**. The factorization is `B = Pᵀ L R U`: `L` is the base
 /// factor (untouched by updates), `R` the product of these row etas, `U` the evolving upper factor.
@@ -199,8 +211,9 @@ struct FlatRows {
     /// where it shows: our `pivot_ftupd` measures 11–42× its `UPDATE_FACTOR` per call
     /// ([[2026-08-02-ft-update-field-anchor]], [[highs-updateft-never-rotates]]).
     ///
-    /// **The default is `1` — the shipped carry** — so this is a seam, not a flip. Purely a layout
-    /// choice: entry values and order are untouched, so any setting is bit-identical in results.
+    /// **The default is `2` — geometric headroom, the shipped carry since ADR 0031.** Purely a
+    /// layout choice: entry values and order are untouched, so every setting is bit-identical in
+    /// results; `1` recovers the pre-ADR-0031 exact-fit behaviour byte-for-byte.
     growth: u32,
     /// Relocation count — the non-vacuity canary for [`growth`](Self::growth), and the direct
     /// measure of the mechanism. Pure measurement: the field does not exist in a default release
@@ -217,7 +230,7 @@ impl FlatRows {
             off: Vec::new(),
             len: Vec::new(),
             cap: Vec::new(),
-            growth: 1,
+            growth: U_ROW_GROWTH_DEFAULT,
             #[cfg(feature = "iter-profile")]
             relocations: 0,
         }
@@ -432,7 +445,7 @@ impl FlatRows {
             off,
             len: vec![0; m],
             cap: lens.iter().map(|&l| l as u32).collect(),
-            growth: 1,
+            growth: U_ROW_GROWTH_DEFAULT,
             #[cfg(feature = "iter-profile")]
             relocations: 0,
         }
@@ -2301,7 +2314,8 @@ impl SparseLu {
         self
     }
 
-    /// **Chainable U-row relocation growth factor** (default `1` — the shipped carry).
+    /// **Chainable U-row relocation growth factor** (default `2`, the
+    /// `U_ROW_GROWTH_DEFAULT` constant — the shipped carry since ADR 0031).
     ///
     /// When an FT update grows a `U` row past its arena slot, the row relocates to the arena tail.
     /// At `1` it claims an exact fit, so it is full again immediately and the *next* append

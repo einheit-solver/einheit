@@ -399,7 +399,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut adj_guard_den: Option<usize> = None;
     let mut ft_spike_reuse: Option<bool> = None;
     let mut ft_spike_reuse_sparse = false;
-    let mut bfrt_flip_sparse = false;
+    let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -871,9 +871,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--ft-spike-reuse-sparse" => {
                 ft_spike_reuse_sparse = true;
             }
-            // #1387: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense O(m) solve.
+            // #1387 / ADR 0031: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
+            // O(m) solve. Default ON since the promotion; `--no-` restores the dense A arm.
             "--bfrt-flip-sparse" => {
                 bfrt_flip_sparse = true;
+            }
+            "--no-bfrt-flip-sparse" => {
+                bfrt_flip_sparse = false;
             }
             // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
             // forces the next update onto the `abover` scan (1.9-4.6% of wall).
