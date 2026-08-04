@@ -49,7 +49,7 @@ fn arm(lp: &Lp, cursor: bool) -> (usize, usize, f64) {
     (
         reduced.num_rows(),
         reduced.num_cols(),
-        sol.objective + reduced.obj_offset - lp.obj_offset,
+        sol.objective - lp.obj_offset,
     )
 }
 

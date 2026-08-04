@@ -41,10 +41,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, f64) {
         Devex::new(),
     );
     assert_eq!(sol.status, Status::Optimal);
-    (
-        reduced.num_rows(),
-        sol.objective + reduced.obj_offset - lp.obj_offset,
-    )
+    (reduced.num_rows(), sol.objective - lp.obj_offset)
 }
 
 /// Three duplicate-INEQUALITY twin groups (one scaled by −2, one by 3, one exact) over a small

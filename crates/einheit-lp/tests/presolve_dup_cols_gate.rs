@@ -53,7 +53,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, usize, f64, Vec<f64>) {
             Devex::new(),
         );
         assert_eq!(sol.status, Status::Optimal);
-        (sol.objective + reduced.obj_offset - lp.obj_offset, sol.x)
+        (sol.objective - lp.obj_offset, sol.x)
     };
     let x_full = result.reductions.postsolve(&reduced_x);
     (reduced.num_cols(), stats.merged_columns, obj, x_full)
@@ -97,21 +97,28 @@ fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
 /// Two duplicate-column twin groups (one scaled by 2, one by −1) beside a genuine column, over
 /// inequality/range rows only — no equality rows, so the aggregator/doubleton machinery cannot
 /// consume the twins before the merge sees them.
+///
+/// The model deliberately carries a **large objective offset** (`obj_offset = 12_345`) and a
+/// **fixed column with a large cost** (`x5 ∈ [7, 7]`, `c5 = 100` → presolve folds `700` into the
+/// reduced model's offset). Both feed `reduced.obj_offset`, so any helper that double-counts the
+/// offset (the `sol.objective + reduced.obj_offset - lp.obj_offset` lineage this gate once
+/// carried, caught via #1409's OFF-arm greenbea failure) lands ~13k off and REDS here instead of
+/// passing on a negligible-offset roster.
 fn duplicate_column_lp() -> Lp {
-    let n = 5;
-    // Twin A: col1 = 2·col0 with c1 = 2·c0. Twin B: col3 = −col2 with c3 = −c2.
-    let obj = vec![1.0, 2.0, 1.5, -1.5, 1.0];
-    let col_lower = vec![0.0; n];
-    let col_upper = vec![10.0, 10.0, 10.0, 10.0, 10.0];
+    let n = 6;
+    // Twin A: col1 = 2·col0 with c1 = 2·c0. Twin B: col3 = −col2 with c3 = −c2. x5 is fixed.
+    let obj = vec![1.0, 2.0, 1.5, -1.5, 1.0, 100.0];
+    let col_lower = vec![0.0, 0.0, 0.0, 0.0, 0.0, 7.0];
+    let col_upper = vec![10.0, 10.0, 10.0, 10.0, 10.0, 7.0];
     // rows × cols coefficient grid (m = 3):
-    //          x0   x1(=2·x0)  x2   x3(=−x2)  x4
-    // r0:      1.0  2.0        0    0         1.0    [3, INF)
-    // r1:      2.0  4.0        1.0  -1.0      0      [2, 20]
-    // r2:      0    0          1.0  -1.0      3.0    [1, INF)
-    let grid: [[f64; 5]; 3] = [
-        [1.0, 2.0, 0.0, 0.0, 1.0],
-        [2.0, 4.0, 1.0, -1.0, 0.0],
-        [0.0, 0.0, 1.0, -1.0, 3.0],
+    //          x0   x1(=2·x0)  x2   x3(=−x2)  x4    x5(fixed 7)
+    // r0:      1.0  2.0        0    0         1.0   1.0          [3, INF)
+    // r1:      2.0  4.0        1.0  -1.0      0     0            [2, 20]
+    // r2:      0    0          1.0  -1.0      3.0   0            [1, INF)
+    let grid: [[f64; 6]; 3] = [
+        [1.0, 2.0, 0.0, 0.0, 1.0, 1.0],
+        [2.0, 4.0, 1.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, -1.0, 3.0, 0.0],
     ];
     let row_lower = vec![3.0, 2.0, 1.0];
     let row_upper = vec![INF, 20.0, INF];
@@ -132,7 +139,7 @@ fn duplicate_column_lp() -> Lp {
         name: "duplicate-column-twins".to_string(),
         sense: Sense::Minimize,
         obj,
-        obj_offset: 0.0,
+        obj_offset: 12_345.0,
         col_ptr,
         row_idx,
         val,
