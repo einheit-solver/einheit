@@ -103,18 +103,18 @@ struct Golden {
 
 /// The golden table — carry-config fingerprints, captured by [`capture_fingerprints`] at the
 /// deliberate lever promotions that changed the carry's behavior. **Re-captured wholesale at the
-/// #1137 presolve drain-cursor default flip** (ADR 0018): the multi-substitution drain resumes at
-/// the substituted row instead of rescanning from 0 — order-dependent fill-cap admissibility moves
-/// ganges (it settles 7 rows further reduced); the other 10 instances are byte-identical to the
-/// prior capture. Same-optimum certified by `presolve_drain_gate` (incl. the ganges divergence
-/// non-vacuity arm); `--presolve-drain rescan` keeps the pre-#1137 carry reachable. (Prior:
-/// ADR 0017 synthetic-clock flip: the compiled default arms the eta-nnz-vs-fill
-/// refactorize clock at α=2 (ship-gate won, Sprint-ON B/A 0.9362), which re-times the rebuild
-/// cadence — trajectories move where the clock fires (afiro is bit-identical; adlittle's tail
-/// wiggles ULPs at the same optimum). Same-optimum certified by `refactor_clock_gate`
-/// (incl. hard tier); the disarmed pre-#1131 carry stays reachable via
-/// `SparseLu::refactor_clock_off` / `--refactor-clock off`. (Prior captures: ADR 0016 bump-kernel
-/// flip, ADR 0011 presolve-regime flip, #844 sustain, #967 batched-DSE-recompute.)
+/// duplicate-column merge default flip** (ADR 0037): the merge folds objective-consistent
+/// duplicate-column pairs on instances at or above the `DUP_COLS_MIN_ROWS = 1200` floor, so exactly
+/// the three goldens with merges move — greenbea (141 merges, iters 3665 → 3326), 80bau3b
+/// (3986 → 3930), ganges (916 → 909) — while degen3 (above the floor, zero duplicate pairs) and
+/// every below-floor instance are byte-identical to the prior capture. Same-optimum certified by
+/// `presolve_dup_cols_gate` (incl. the postsolve-totality arm); `--presolve-dup-cols off` keeps the
+/// pre-flip carry reachable. (Prior: ADR 0018 drain-cursor flip — order-dependent fill-cap
+/// admissibility moved ganges 7 rows further reduced, certified by `presolve_drain_gate`,
+/// `--presolve-drain rescan` the escape; ADR 0017 synthetic-clock flip — the eta-nnz-vs-fill
+/// refactorize clock at α=2 re-times the rebuild cadence, certified by `refactor_clock_gate`,
+/// `--refactor-clock off` the escape. Earlier captures: ADR 0016 bump-kernel flip, ADR 0011
+/// presolve-regime flip, #844 sustain, #967 batched-DSE-recompute.)
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
 const GOLDENS: &[Golden] = &[
     Golden {
@@ -212,25 +212,25 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "ganges.mps",
         status: Status::Optimal,
-        obj_bits: 13905639124509884004,
-        iters: 916,
+        obj_bits: 13905639124509884013,
+        iters: 909,
         refactorizes: 7,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 5,
-        xb_resyncs: 40,
+        xb_resyncs: 39,
         singular_repairs: 0,
-        lu_fill_peak: 3688,
-        lu_fill_sum: 13492,
+        lu_fill_peak: 3674,
+        lu_fill_sum: 13406,
         dse_rechooses: 0,
         dse_recomputes: 0,
         positive_edge_overrides: 55,
         dual_cycle_breaks: 0,
         bound_flips: 96,
         bound_flip_steps: 92,
-        x_hash: 9917027468369724624,
-        bv_hash: 13126904836390761946,
+        x_hash: 16560804140154474669,
+        bv_hash: 6379140355195743494,
         x_len: 1681,
-        bv_len: 721,
+        bv_len: 714,
     },
     Golden {
         name: "czprob.mps",
@@ -238,7 +238,7 @@ const GOLDENS: &[Golden] = &[
         // ADR 0031 re-capture: `bfrt_flip_sparse` folds the flip aggregate in support order, so a
         // ratio-test tie breaks the other way. `obj_bits` is UNCHANGED at the bit level — only the
         // path counters and the vertex hashes move, i.e. a different vertex of the same optimal
-        // face. The only golden of eleven that moved; `u_row_growth 2` moves none (bit-identical).
+        // face. (Unmoved by the ADR 0037 dup-col capture: m 929, below the 1200 floor.)
         obj_bits: 4701947085525885409,
         iters: 1269,
         refactorizes: 10,
@@ -331,23 +331,23 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "80bau3b.mps",
         status: Status::Optimal,
-        obj_bits: 4696727403333120446,
-        iters: 3986,
-        refactorizes: 24,
+        obj_bits: 4696727403333120445,
+        iters: 3930,
+        refactorizes: 23,
         residual_refactorizes: 0,
-        eta_budget_refactorizes: 22,
+        eta_budget_refactorizes: 21,
         xb_resyncs: 190,
         singular_repairs: 0,
-        lu_fill_peak: 3558,
-        lu_fill_sum: 41059,
-        dse_rechooses: 1,
-        dse_recomputes: 3,
-        positive_edge_overrides: 1929,
+        lu_fill_peak: 3516,
+        lu_fill_sum: 38308,
+        dse_rechooses: 3,
+        dse_recomputes: 4,
+        positive_edge_overrides: 1950,
         dual_cycle_breaks: 0,
-        bound_flips: 5351,
-        bound_flip_steps: 1396,
-        x_hash: 4169878435604979442,
-        bv_hash: 15300648375277235212,
+        bound_flips: 5607,
+        bound_flip_steps: 1383,
+        x_hash: 14878273310133062002,
+        bv_hash: 10397855823212631790,
         x_len: 9799,
         bv_len: 2021,
     },
@@ -355,24 +355,24 @@ const GOLDENS: &[Golden] = &[
         name: "greenbea.mps",
         status: Status::Optimal,
         obj_bits: 13948013546618287705,
-        iters: 3665,
-        refactorizes: 22,
+        iters: 3326,
+        refactorizes: 21,
         residual_refactorizes: 0,
-        eta_budget_refactorizes: 20,
-        xb_resyncs: 170,
+        eta_budget_refactorizes: 19,
+        xb_resyncs: 150,
         singular_repairs: 0,
-        lu_fill_peak: 6808,
-        lu_fill_sum: 73410,
-        dse_rechooses: 19,
-        dse_recomputes: 11,
-        positive_edge_overrides: 1328,
+        lu_fill_peak: 6441,
+        lu_fill_sum: 72117,
+        dse_rechooses: 14,
+        dse_recomputes: 9,
+        positive_edge_overrides: 1069,
         dual_cycle_breaks: 0,
-        bound_flips: 3193,
-        bound_flip_steps: 977,
-        x_hash: 11756263838872126196,
-        bv_hash: 4837095593599417229,
+        bound_flips: 2876,
+        bound_flip_steps: 917,
+        x_hash: 12699169136935989264,
+        bv_hash: 2093213011762368605,
         x_len: 5405,
-        bv_len: 1481,
+        bv_len: 1410,
     },
 ];
 

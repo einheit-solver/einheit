@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -131,6 +131,7 @@
 //! stats.presolve.nnz_before=5765
 //! stats.presolve.nnz_after=4210
 //! stats.presolve.fixed_columns=79
+//! stats.presolve.merged_columns=0
 //! stats.presolve.row_nnz_max=14
 //! stats.presolve.row_nnz_p95=9
 //! stats.presolve.col_nnz_max=11
@@ -222,6 +223,7 @@ struct PresolveFlags {
     drain: Option<bool>,
     revert_sub: Option<bool>,
     parallel_rows: Option<bool>,
+    dup_cols: Option<bool>,
 }
 
 impl PresolveFlags {
@@ -272,8 +274,14 @@ impl PresolveFlags {
             None => presolver,
         };
         // #1193/#1196: ditto for the parallel-row merge.
-        match self.parallel_rows {
+        let presolver = match self.parallel_rows {
             Some(on) => presolver.parallel_rows(on),
+            None => presolver,
+        };
+        // Duplicate-column merge: same chain-on-Some contract (#1196 — a CLI-layer default must
+        // never clobber a future library flip).
+        match self.dup_cols {
+            Some(on) => presolver.dup_cols(on),
             None => presolver,
         }
     }
@@ -387,6 +395,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // merges). No flag = the compiled default. A plain on-switch here clobbered the flipped
     // shipped default back to off on every no-flag run (#1196).
     let mut presolve_parallel_rows: Option<bool> = None;
+    let mut presolve_dup_cols: Option<bool> = None;
     // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
@@ -788,6 +797,21 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     v if v.eq_ignore_ascii_case("off") => Some(false),
                     _ => {
                         eprintln!("einheit lp: --presolve-parallel-rows '{value}' is not on|off");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            // Duplicate-column merge (HiGHS rule 13's column half); `off` pins the carry.
+            "--presolve-dup-cols" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-dup-cols needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_dup_cols = match value {
+                    v if v.eq_ignore_ascii_case("on") => Some(true),
+                    v if v.eq_ignore_ascii_case("off") => Some(false),
+                    _ => {
+                        eprintln!("einheit lp: --presolve-dup-cols '{value}' is not on|off");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -1432,6 +1456,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         drain: presolve_drain,
         revert_sub: presolve_revert_sub,
         parallel_rows: presolve_parallel_rows,
+        dup_cols: presolve_dup_cols,
     }
     .build();
     // #1336: the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
@@ -1800,6 +1825,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             nnz_before,
             nnz_after,
             fixed_columns,
+            merged_columns,
             passes,
         }) = presolve_stats
         {
@@ -1810,6 +1836,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.nnz_before={nnz_before}");
             println!("stats.presolve.nnz_after={nnz_after}");
             println!("stats.presolve.fixed_columns={fixed_columns}");
+            println!("stats.presolve.merged_columns={merged_columns}");
             println!("stats.presolve.passes={passes}");
         }
         // #1336 structure features of the solve-time model — the degree tails and the tie proxy

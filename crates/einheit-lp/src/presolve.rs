@@ -44,7 +44,23 @@ enum Reduction {
     /// A variable was removed from the model with its value pinned to `value`.
     /// Covers a fixed column (`lower == upper`) and a singleton-row / bound-driven
     /// fix. `orig_col` is the column's index in the original space.
-    FixedColumn { orig_col: usize, value: f64 },
+    Fixed { orig_col: usize, value: f64 },
+    /// Two parallel columns were merged (duplicate-column rule): the kept column
+    /// `kept_orig_col` now represents `z = x_kept + scale·x_twin` with Minkowski-summed
+    /// bounds, and the twin `orig_col` was removed. The recorded bounds are each column's
+    /// bounds **at merge time** (later merges into the same kept column fold on top, and
+    /// reverse replay unwinds them one at a time). Postsolve splits the solved `z` into
+    /// `x_kept ∈ [kept_lo, kept_hi]` and `x_twin ∈ [twin_lo, twin_hi]` — always possible
+    /// because `z`'s bounds are exactly the sum of the two intervals.
+    Merged {
+        orig_col: usize,
+        kept_orig_col: usize,
+        scale: f64,
+        kept_lo: f64,
+        kept_hi: f64,
+        twin_lo: f64,
+        twin_hi: f64,
+    },
     /// A variable was eliminated via an equality row. The column `orig_col` was
     /// removed by substituting
     ///   `x[orig_col] = intercept - Σ_k sub_coeff_k · x[dep_orig_col_k]`
@@ -54,7 +70,7 @@ enum Reduction {
     /// **aggregator / free-column** substitution carries one entry per other
     /// nonzero of the equality row. Postsolve replays in reverse, so every
     /// `dep_orig_col_k` is already filled when this step is replayed.
-    SubstitutedColumn {
+    Substituted {
         orig_col: usize,
         intercept: f64,
         /// `(dep_orig_col, sub_coeff)` per surviving term of the equality row.
@@ -103,7 +119,7 @@ impl Reductions {
     pub fn fixed_columns(&self) -> usize {
         self.steps
             .iter()
-            .filter(|s| matches!(s, Reduction::FixedColumn { .. }))
+            .filter(|s| matches!(s, Reduction::Fixed { .. }))
             .count()
     }
 
@@ -114,7 +130,18 @@ impl Reductions {
     pub fn substituted_columns(&self) -> usize {
         self.steps
             .iter()
-            .filter(|s| matches!(s, Reduction::SubstitutedColumn { .. }))
+            .filter(|s| matches!(s, Reduction::Substituted { .. }))
+            .count()
+    }
+
+    /// Number of columns removed by the **duplicate-column merge** — the lever's public
+    /// observable (`stats.presolve.merged_columns`); an arm that claims the rule fired must
+    /// move this count.
+    #[must_use]
+    pub fn merged_columns(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| matches!(s, Reduction::Merged { .. }))
             .count()
     }
 
@@ -149,15 +176,61 @@ impl Reductions {
         }
 
         // Removed columns take their pinned/computed values. Replaying in reverse
-        // ensures that when a SubstitutedColumn step is replayed, its dep_orig_col
+        // ensures that when a Substituted step is replayed, its dep_orig_col
         // is already filled (it either survived or was removed *later* in forward
         // order, hence *earlier* in this reversed pass).
         for step in self.steps.iter().rev() {
             match step {
-                &Reduction::FixedColumn { orig_col, value } => {
+                &Reduction::Fixed { orig_col, value } => {
                     x[orig_col] = value;
                 }
-                Reduction::SubstitutedColumn {
+                &Reduction::Merged {
+                    orig_col,
+                    kept_orig_col,
+                    scale,
+                    kept_lo,
+                    kept_hi,
+                    twin_lo,
+                    twin_hi,
+                } => {
+                    // Split z = x_kept + scale·x_twin back into its pair. z sits within the
+                    // Minkowski-summed bounds, so the feasible x_twin interval
+                    //   { t ∈ [twin_lo, twin_hi] : z − scale·t ∈ [kept_lo, kept_hi] }
+                    // is non-empty; pick its point closest to twin_lo (any point is optimal —
+                    // the pair's objective is constant along the split by construction).
+                    let z = x[kept_orig_col];
+                    debug_assert!(
+                        z.is_finite(),
+                        "postsolve: kept column {kept_orig_col} not filled when splitting {orig_col}",
+                    );
+                    // x_kept ∈ [kept_lo, kept_hi] ⟺ scale·t ∈ [z − kept_hi, z − kept_lo].
+                    let (feas_lo, feas_hi) = if scale > 0.0 {
+                        ((z - kept_hi) / scale, (z - kept_lo) / scale)
+                    } else {
+                        ((z - kept_lo) / scale, (z - kept_hi) / scale)
+                    };
+                    // Both interval ends can be ±inf (unbounded pieces); the clamps below only
+                    // ever compare, so no inf arithmetic is performed on them. Seed from 0 so a
+                    // fully unbounded intersection (both columns free) yields a finite split
+                    // instead of clamping to an infinite end.
+                    let t = 0.0_f64.max(twin_lo).max(feas_lo).min(twin_hi).min(feas_hi);
+                    // Guard the seam against round-off at the interval ends: t must be a real
+                    // point of both intervals (an empty intersection would mean the folded
+                    // bounds were not the Minkowski sum — a construction bug, not data).
+                    debug_assert!(
+                        t >= twin_lo - 1e-7 && t <= twin_hi + 1e-7,
+                        "postsolve: twin split {t} outside [{twin_lo}, {twin_hi}]",
+                    );
+                    x[orig_col] = t;
+                    x[kept_orig_col] = z - scale * t;
+                    debug_assert!(
+                        x[kept_orig_col] >= kept_lo - 1e-6 * (1.0 + kept_hi.abs())
+                            && x[kept_orig_col] <= kept_hi + 1e-6 * (1.0 + kept_hi.abs()),
+                        "postsolve: kept split {} outside [{kept_lo}, {kept_hi}]",
+                        x[kept_orig_col],
+                    );
+                }
+                Reduction::Substituted {
                     orig_col,
                     intercept,
                     deps,
@@ -230,6 +303,7 @@ impl PresolveResult {
             nnz_before: orig.nnz(),
             nnz_after: self.model.nnz(),
             fixed_columns: self.reductions.fixed_columns(),
+            merged_columns: self.reductions.merged_columns(),
             passes: self.passes,
         }
     }
@@ -257,6 +331,9 @@ pub struct PresolveStats {
     /// Number of columns removed by fixing them to a bound value (covers fixed
     /// columns `lb == ub`, singleton-row fixes, and bound-tightening fixes).
     pub fixed_columns: usize,
+    /// Columns removed by the duplicate-column merge (see [`DefaultPresolve::dup_cols`]) — the
+    /// lever's non-vacuity observable.
+    pub merged_columns: usize,
 }
 
 /// What a presolve pass concluded about the model.
@@ -314,7 +391,7 @@ impl Presolver for IdentityPresolve {
 /// 7. **Forcing rows** (HiGHS rule 6) — a row whose activity interval just touches
 ///    one of its bounds (`act_min == row_hi` or `act_max == row_lo`) is satisfiable
 ///    only at a single point: every variable is fixed to the bound the forcing
-///    implies, then the row drops. Each fix is a logged `Reduction::FixedColumn`.
+///    implies, then the row drops. Each fix is a logged `Reduction::Fixed`.
 ///
 /// All removals are logged reversibly; bound tightening needs no log entry.
 ///
@@ -412,6 +489,28 @@ pub struct DefaultPresolve {
     /// equality-only dependent-equation pass (equality pairs are the point-intersection
     /// special case). Same-optimum class, gated two-arm.
     parallel_rows: bool,
+    /// **Duplicate-column merge** (`false` — the byte-identical carry). HiGHS rule 13's *column*
+    /// half, the one presolve rung the June audit left unbuilt
+    /// ([[greenbea-presolve-951-vs-1851-mining]]: greenbea carries ~160 duplicate-column pairs,
+    /// the row half measured 0 pairs there): two live columns with identical row support and
+    /// proportional coefficients (`a_k = λ·a_j`) whose objective coefficients are proportional by
+    /// the **same** scalar (`c_k = λ·c_j`) move the model along one combined direction
+    /// `z = x_j + λ·x_k`. Column `k` folds into `j` by **bound addition** (`[lo_j, hi_j] +
+    /// λ·[lo_k, hi_k]`, sides swapped for `λ < 0`) — a Minkowski sum, so any feasible `z` splits
+    /// back into feasible `(x_j, x_k)` and postsolve is total. Objective proportionality is
+    /// required exactly because a mismatch makes one direction strictly better (that is the
+    /// *dominated*-column case, a different rule, deliberately not built here). Same-optimum
+    /// class (the split picks one of many optima), gated two-arm.
+    dup_cols: bool,
+    /// Size floor for the duplicate-column merge: the rule engages only when the INPUT model has
+    /// at least this many rows (`None` ⇒ the compiled [`DUP_COLS_MIN_ROWS`], 1200). The floor is
+    /// a measured knee, not a tuning dodge — three 20-cycle ABBAs put the rule's prize at
+    /// zero-to-negative below it (the B&B-node cells pay the O(nnz) candidate scan for ZERO
+    /// merges; 25fv47 (m 821) pays +61 iterations for its 2 merges, 1.029–1.050; sctap2 (m 1090)
+    /// 1.012+) while every measured winner (greenbea 0.906, the cross-section 0.985) sits above
+    /// it. Same class as the `#11` DSE-sustain `m ≥ 600` gate: a compiled constant, plain
+    /// einheit. Tests pin `Some(0)` to reach the rule on small fixtures.
+    dup_cols_min_rows: Option<usize>,
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -477,6 +576,8 @@ impl DefaultPresolve {
             implied_width_bar: None,
             revert_multi_sub: false,
             parallel_rows: false,
+            dup_cols: false,
+            dup_cols_min_rows: None,
         }
     }
 
@@ -501,6 +602,8 @@ impl DefaultPresolve {
             implied_width_bar: None,
             revert_multi_sub: false,
             parallel_rows: false,
+            dup_cols: false,
+            dup_cols_min_rows: None,
         }
     }
 
@@ -555,6 +658,23 @@ impl DefaultPresolve {
         self
     }
 
+    /// **Duplicate-column merge** (builder). See [`Self::dup_cols`]. `false` (default) is the
+    /// byte-identical carry.
+    #[must_use]
+    pub fn dup_cols(mut self, on: bool) -> Self {
+        self.dup_cols = on;
+        self
+    }
+
+    /// **Duplicate-column merge size floor** (builder). See [`Self::dup_cols_min_rows`]. `None`
+    /// (default) is the compiled `DUP_COLS_MIN_ROWS`; tests pin `Some(0)` to reach the rule on
+    /// small fixtures.
+    #[must_use]
+    pub fn dup_cols_min_rows(mut self, floor: Option<usize>) -> Self {
+        self.dup_cols_min_rows = floor;
+        self
+    }
+
     /// **#1120 doubleton fill exemption** (builder). When on, doubleton substitutions bypass the
     /// matrix-wide net-fill cap on **every** path — including the #30 gate's carry-strict REVERT,
     /// which is where degen3 (1.1% reduction, under the 0.20 threshold) actually runs. See
@@ -586,11 +706,25 @@ impl DefaultPresolve {
             // ladders B/A 0.9622, ic97 0.8024, Sprint control 0.9979 — verified both suites;
             // deactivates after its first dry pass so no-pair instances pay one scan).
             .parallel_rows(true)
+            // ADR 0037: the duplicate-column merge, default ON above the m >= 1200 floor —
+            // rule 13's column half re-raced past its June #9 loss on today's pipeline (the
+            // merge's chain rows now cascade: greenbea 141 merges -> -71 rows / -9.2%
+            // iterations). ABBA4 Cruise 0.9840 / Sprint 0.9744, no leg measurably worse, June
+            // bars (greenbea < 1.028, 80bau3b < 1.132) cleared at 0.917 / 1.008. The floor is
+            // load-bearing: unfloored, the candidate scan's O(nnz) fixed cost reads as a real
+            // node-leg loss on sub-10 ms solves.
+            .dup_cols(true)
     }
 }
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
+        // Duplicate-column merge, resolved ONCE against the INPUT model's row count: below the
+        // floor the rule's prize is measured zero-to-negative while its candidate scan is a
+        // fixed O(nnz) tax that sub-10ms solves resolve as a node-leg loss — see
+        // [`Self::dup_cols_min_rows`].
+        let dup_cols =
+            self.dup_cols && lp.num_rows() >= self.dup_cols_min_rows.unwrap_or(DUP_COLS_MIN_ROWS);
         // Ungated (the common path, incl. the whole shipped carry): the configured reduction, no
         // second run. The gate only engages when a threshold is set AND the aggregator is on.
         let Some(threshold) = self.aggregator_row_gate.filter(|_| self.aggregator) else {
@@ -602,6 +736,7 @@ impl Presolver for DefaultPresolve {
                 self.drain_cursor,
                 self.implied_width_bar,
                 self.parallel_rows,
+                dup_cols,
             );
         };
 
@@ -626,6 +761,7 @@ impl Presolver for DefaultPresolve {
             self.drain_cursor,
             self.implied_width_bar,
             self.parallel_rows,
+            dup_cols,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
@@ -659,6 +795,7 @@ impl Presolver for DefaultPresolve {
             self.drain_cursor,
             self.implied_width_bar,
             self.parallel_rows,
+            dup_cols,
         )
     }
 }
@@ -782,6 +919,7 @@ fn run_default(
     drain_cursor: bool,
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
+    dup_cols: bool,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
@@ -828,6 +966,11 @@ fn run_default(
 
     let mut passes: u32 = 0;
     let mut parallel_rows_live = parallel_rows;
+    // Duplicate-column merge: like the parallel-row rule, twins are structural (present in the
+    // input), so a DRY pass deactivates it for the rest of the fixpoint — no-pair instances pay
+    // one hash-grouped scan total. (A twin pair a later reduction manufactures is missed —
+    // accepted, mirroring #1193.)
+    let mut dup_cols_live = dup_cols;
     loop {
         passes += 1;
         #[cfg(feature = "presolve-profile")]
@@ -882,7 +1025,7 @@ fn run_default(
                 let value = w.col_lower[j];
                 w.obj_offset += w.col_obj[j] * value;
                 remove_fixed_column(&mut w, j, value);
-                steps.push(Reduction::FixedColumn { orig_col: j, value });
+                steps.push(Reduction::Fixed { orig_col: j, value });
                 changed = true;
             }
         }
@@ -958,6 +1101,20 @@ fn run_default(
             Err(()) => return infeasible(n),
             Ok(dropped) => changed |= dropped,
         }
+
+        // (g2) Duplicate-column merge — HiGHS rule 13's column half. Runs while live; a dry
+        //      pass deactivates it (twins are structural — see `dup_cols_live` above).
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
+        if dup_cols_live {
+            let merged = merge_duplicate_cols(&mut w, &mut steps);
+            if !merged {
+                dup_cols_live = false;
+            }
+            changed |= merged;
+        }
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("g2-dupcols", _t.elapsed());
 
         // (h) Forcing rows — a row whose activity is pinned to one bound forces
         //     every variable to a bound; fix them and drop the row (HiGHS rule 6,
@@ -1298,7 +1455,7 @@ fn reduce_one_substitution(
         w.refresh_singletons();
 
         return Ok(Some((
-            Reduction::SubstitutedColumn {
+            Reduction::Substituted {
                 orig_col: elim_j,
                 intercept,
                 deps,
@@ -1578,7 +1735,7 @@ const FORCING_TOL: f64 = 1e-9;
 /// - **Forced at the activity maximum** (`act_max ≈ lo`, and `act_max` is finite):
 ///   symmetric — every `xⱼ` fixed at its activity-maximizing bound.
 ///
-/// Each fixed variable is logged as a [`Reduction::FixedColumn`] and folded out
+/// Each fixed variable is logged as a [`Reduction::Fixed`] and folded out
 /// with [`remove_fixed_column`] (its activity moves into the other rows' bounds,
 /// exactly as a `lower == upper` column); the now-empty forcing row drops. The
 /// fix is **reversible**: postsolve pins each column to the recorded bound value.
@@ -1668,7 +1825,7 @@ fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
             w.col_upper[j] = value;
             w.obj_offset += w.col_obj[j] * value;
             remove_fixed_column(w, j, value);
-            steps.push(Reduction::FixedColumn { orig_col: j, value });
+            steps.push(Reduction::Fixed { orig_col: j, value });
         }
         // The forcing row is now empty (all its columns gone) — drop it.
         drop_row(w, i);
@@ -1682,6 +1839,12 @@ fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
 /// RHS consistency. Slightly looser than `FIX_TOL` to tolerate minor round-off in
 /// the original data.
 const DEP_TOL: f64 = 1e-8;
+
+/// Duplicate-column merge size floor (input-model rows). Below it three 20-cycle ABBAs measured
+/// the rule zero-to-negative (node cells: the O(nnz) scan for zero merges; 25fv47/sctap2:
+/// path-change losses); above it sit every measured winner. The #11 m-gate pattern: a compiled
+/// constant, sweepable via DefaultPresolve::dup_cols_min_rows.
+const DUP_COLS_MIN_ROWS: usize = 1200;
 
 /// Drop equality rows that are scalar multiples of another live equality row.
 ///
@@ -1798,6 +1961,177 @@ fn merge_parallel_rows(w: &mut Working) -> Result<bool, ()> {
         }
     }
     Ok(changed)
+}
+
+/// **Duplicate-column merge** — HiGHS rule 13's *column* half (see [`DefaultPresolve::dup_cols`]).
+/// Two live columns with identical live-row support, proportional coefficients (`a_k = λ·a_j`)
+/// AND objective coefficients proportional by the same `λ` constrain the model only through
+/// `z = x_j + λ·x_k`, so the twin `k` folds into the kept `j` by Minkowski-summed bounds and is
+/// removed. The fold cannot create infeasibility (the sum of two non-empty intervals is
+/// non-empty), so unlike the row merge this pass returns a plain `bool`. Postsolve splits `z`
+/// back (see [`Reduction::Merged`]).
+fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
+    let n = w.cols.len();
+    // Pass 1 — allocation-free candidate screen. A COMMUTATIVE support hash (wrapping sum of a
+    // per-row-id mix, salted with the live length) is computed straight off the column store: no
+    // snapshot, no sort, no per-column allocation. The first ABBA's node leg priced the
+    // snapshot-per-column version at a measurable LOSS (1.4–4.3% of sub-10 ms node walls,
+    // iteration-identical — pure scan mechanics); under this screen a no-pair model pays one
+    // O(nnz) read pass and two flat vectors. Commutativity makes the sort unnecessary here; the
+    // order-sensitive exact check still runs on sorted snapshots below, and a collision only
+    // creates a mixed group whose pairs then fail it — correctness never rests on the hash.
+    fn mix(r: u64) -> u64 {
+        // splitmix64 finalizer, used as a per-element mix under wrapping add.
+        let mut z = r.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    let mut bucket_count: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+    let mut col_hash: Vec<u64> = vec![0; n];
+    let mut col_live: Vec<bool> = vec![false; n];
+    for j in 0..n {
+        let Some(ents_raw) = w.cols[j].as_ref() else {
+            continue;
+        };
+        // Scale for value-shape hashing: the max-|v| live entry, ties broken by smallest row id
+        // so a proportional pair picks the SAME anchor entry and lands in the same bucket with
+        // the same sign convention (the vendored rule 13 uses the same tie rule for its scales).
+        let mut scale = 0.0f64;
+        let mut scale_row = usize::MAX;
+        let mut len: u64 = 0;
+        for &(r, v) in ents_raw {
+            if w.row_alive[r] {
+                len += 1;
+                if v.abs() > scale.abs() || (v.abs() == scale.abs() && r < scale_row) {
+                    scale = v;
+                    scale_row = r;
+                }
+            }
+        }
+        if len == 0 {
+            continue; // empty columns are the empty-column rule's business
+        }
+        // Value-aware hash: quantize v/scale at 1e-9 (the DEP_TOL class) so proportional pairs
+        // collide while same-SUPPORT-but-different-shape column families — endemic on B&B-node
+        // models (bin-packing/scheduling patterns) — land in distinct buckets. Without the value
+        // term those families all shared one bucket and the pairwise verify loop ran O(k²) per
+        // family per pass: the whole node-leg tax the first two ABBAs measured (binkar10_1 paid
+        // ~1.2% wall for ZERO merges). Quantization can split a borderline pair across a rounding
+        // edge — a missed REDUCTION, never a wrong answer; the exact DEP_TOL check below stays
+        // the sole admitter.
+        let mut h: u64 = 0;
+        for &(r, v) in ents_raw {
+            if w.row_alive[r] {
+                let q = (v / scale * 1e9).round() as i64 as u64;
+                h = h.wrapping_add(mix((r as u64) ^ q.rotate_left(17)));
+            }
+        }
+        col_hash[j] = h ^ len.rotate_left(32);
+        col_live[j] = true;
+        *bucket_count.entry(col_hash[j]).or_insert(0) += 1;
+    }
+
+    // Pass 2 — materialize sorted live-row snapshots ONLY for columns whose bucket has company,
+    // and group by the same commutative hash.
+    let mut cols: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+    let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for j in 0..n {
+        if !col_live[j] || bucket_count[&col_hash[j]] < 2 {
+            continue;
+        }
+        let ents_raw = w.cols[j].as_ref().expect("screened column is live");
+        let mut ents: Vec<(usize, f64)> = ents_raw
+            .iter()
+            .filter(|&&(r, _)| w.row_alive[r])
+            .copied()
+            .collect();
+        ents.sort_unstable_by_key(|&(r, _)| r);
+        let k = cols.len();
+        cols.push((j, ents));
+        let g = *group_of.entry(col_hash[j]).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(k);
+    }
+
+    let mut changed = false;
+    for group in &groups {
+        for (a, &kj) in group.iter().enumerate() {
+            for &kk in &group[a + 1..] {
+                let (j, ref ents_j) = cols[kj];
+                let (k, ref ents_k) = cols[kk];
+                if w.cols[j].is_none() || w.cols[k].is_none() {
+                    continue; // one was already merged away in this scan
+                }
+                // Proportionality scalar from the first entry pair: a_k = λ·a_j. A near-zero λ
+                // would fold degenerate bounds for nothing — skip like a zero pivot.
+                let lambda = match (ents_k.first(), ents_j.first()) {
+                    (Some(&(_, ak0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ak0 / aj0,
+                    _ => continue,
+                };
+                if !(lambda.is_finite() && lambda.abs() > DEP_TOL) {
+                    continue;
+                }
+                let proportional = ents_j.len() == ents_k.len()
+                    && ents_j
+                        .iter()
+                        .zip(ents_k.iter())
+                        .all(|(&(rj, aj), &(rk, ak))| {
+                            rj == rk && (ak - lambda * aj).abs() <= DEP_TOL * (1.0 + ak.abs())
+                        });
+                if !proportional {
+                    continue;
+                }
+                // The objective must be proportional by the SAME λ — otherwise one direction is
+                // strictly better and this is the dominated-column case, not a merge.
+                if (w.col_obj[k] - lambda * w.col_obj[j]).abs()
+                    > DEP_TOL * (1.0 + w.col_obj[k].abs())
+                {
+                    continue;
+                }
+                // Record pre-merge bounds, then fold the twin into the kept column: the
+                // Minkowski sum [lo_j, hi_j] + λ·[lo_k, hi_k], sides swapped for λ < 0. The
+                // sign cases keep ±inf arithmetic same-signed, so no NaN can form.
+                let (kept_lo, kept_hi) = (w.col_lower[j], w.col_upper[j]);
+                let (twin_lo, twin_hi) = (w.col_lower[k], w.col_upper[k]);
+                if lambda > 0.0 {
+                    w.col_lower[j] = kept_lo + lambda * twin_lo;
+                    w.col_upper[j] = kept_hi + lambda * twin_hi;
+                } else {
+                    w.col_lower[j] = kept_lo + lambda * twin_hi;
+                    w.col_upper[j] = kept_hi + lambda * twin_lo;
+                }
+                // Remove the twin from every live row's CSR entry; its column store goes whole.
+                let twin_rows: Vec<(usize, f64)> =
+                    w.cols[k].as_ref().expect("twin is live").clone();
+                for (r, _) in twin_rows {
+                    if !w.row_alive[r] {
+                        continue;
+                    }
+                    w.row_entries[r].retain(|&(c, _)| c != k);
+                    w.row_nnz[r] -= 1;
+                }
+                w.cols[k] = None;
+                steps.push(Reduction::Merged {
+                    orig_col: k,
+                    kept_orig_col: j,
+                    scale: lambda,
+                    kept_lo,
+                    kept_hi,
+                    twin_lo,
+                    twin_hi,
+                });
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        w.refresh_singletons();
+    }
+    changed
 }
 
 fn remove_dependent_equations(w: &mut Working) -> Result<bool, ()> {
