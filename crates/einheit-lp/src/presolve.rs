@@ -964,6 +964,19 @@ fn run_default(
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
 
+    // #1408 probe: which live rows were equalities AT INPUT, so the per-pass scan below can
+    // separate input equalities from rows our own passes tighten INTO equalities ("manufactured").
+    // HiGHS credits 143 doubleton-equation rows on the zero-equality 80bau3b, so it manufactures
+    // mid-presolve; this measures whether we ever do.
+    #[cfg(feature = "stats")]
+    let input_eq: Vec<bool> = (0..m)
+        .map(|i| {
+            w.row_lower[i].is_finite()
+                && w.row_upper[i].is_finite()
+                && (w.row_upper[i] - w.row_lower[i]).abs() <= EQ_TOL
+        })
+        .collect();
+
     let mut passes: u32 = 0;
     let mut parallel_rows_live = parallel_rows;
     // Duplicate-column merge: like the parallel-row rule, twins are structural (present in the
@@ -1125,6 +1138,36 @@ fn run_default(
         #[cfg(feature = "presolve-profile")]
         pprof::add("h-forcing", _t.elapsed());
         changed |= _fr;
+
+        // #1408 probe: per-pass equality census. `manufactured` = live rows that are equalities
+        // now but were not at input — the only writers that can shrink a row's bound gap are the
+        // (g) parallel-row bound intersection and (h) forcing effects (fixed-column RHS shifts
+        // move both bounds equally). Substitution (e) runs BEFORE (g)/(h) in a pass, so a row
+        // manufactured in pass p is reachable by (e) in pass p+1 iff the fixpoint continues —
+        // the pass index printed here answers reachability directly.
+        #[cfg(feature = "stats")]
+        {
+            let mut live_eq = 0usize;
+            let mut manufactured = 0usize;
+            for (i, &was_eq) in input_eq.iter().enumerate() {
+                if !w.row_alive[i] {
+                    continue;
+                }
+                if w.row_lower[i].is_finite()
+                    && w.row_upper[i].is_finite()
+                    && (w.row_upper[i] - w.row_lower[i]).abs() <= EQ_TOL
+                {
+                    live_eq += 1;
+                    if !was_eq {
+                        manufactured += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "probe.eq_rows pass={passes} live_eq={live_eq} manufactured={manufactured} \
+                 changed={changed}"
+            );
+        }
 
         if !changed {
             break;
