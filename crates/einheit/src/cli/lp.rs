@@ -111,6 +111,7 @@
 //! stats.eta_budget_refactorizes=2
 //! stats.other_refactorizes=0
 //! stats.xb_resyncs=0
+//! stats.xb_periodic_resyncs=34
 //! stats.lu_fill_peak=4821
 //! stats.lu_fill_first=4102
 //! stats.lu_fill_sum=14463
@@ -408,6 +409,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
+    let mut xb_resync_period: Option<u64> = defaults.xb_resync_period;
     // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
     // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
     let mut factorize_backend: Option<String> = None;
@@ -981,6 +983,21 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
                 xb_resync_margin = Some(k);
             }
+            // The sibling cadence seam: the periodic short-chain resync period (compiled 64).
+            // `0` disables the periodic path (margin window + refactorize recomputes remain).
+            "--xb-resync-period" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --xb-resync-period requires a value");
+                    return ExitCode::FAILURE;
+                };
+                let Ok(k) = value.parse::<u64>() else {
+                    eprintln!(
+                        "einheit lp: --xb-resync-period '{value}' is not a non-negative integer"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                xb_resync_period = Some(k);
+            }
             // #1124 INVERT-backend selection (gate wiring: the B arm of the kernel ABBA). Chains
             // `SparseLu::invert_backend` per constructed basis — no process-wide env, so presolve
             // resizing and multi-solve paths all carry the selected kernel. Validated eagerly; a
@@ -1253,6 +1270,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         start_crash,
         node_shape_select,
         xb_resync_margin,
+        xb_resync_period,
         tuned,
         predict_dse_batch,
         predict_refactor_clock,
@@ -1424,6 +1442,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
+                xb_periodic_resyncs: 0,
                 singular_repairs: 0,
                 other_refactorizes: 0,
                 col_ftran_sparse_routes: 0,
@@ -1633,6 +1652,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // analysis), so a nonzero count on a `--start-crash` run flags a non-triangular construction.
         println!("stats.singular_repairs={}", sol.singular_repairs);
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        println!("stats.xb_periodic_resyncs={}", sol.xb_periodic_resyncs);
         println!(
             "stats.col_ftran_sparse_routes={}",
             sol.col_ftran_sparse_routes

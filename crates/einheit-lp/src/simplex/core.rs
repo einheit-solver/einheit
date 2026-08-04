@@ -198,6 +198,11 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
+    /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
+    /// (compiled 64, seam-overridable) from-scratch basic-values recompute off the margin window.
+    /// Surfaced on [`Solution::xb_periodic_resyncs`]; the sweep seam's non-vacuity observable —
+    /// a knob that cannot be shown to have fired is not one worth shipping. Diagnostics only.
+    pub(super) xb_periodic_resyncs: u64,
     /// **#322 basis repairs.** How many mid-solve singular refactorizes were *repaired* by
     /// rank-completion with logicals (rather than aborting the solve with `IterationLimit`): each is
     /// one singular event where [`Basis::dependent_rows`] returned a non-empty deterministic

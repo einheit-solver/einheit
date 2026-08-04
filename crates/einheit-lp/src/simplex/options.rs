@@ -664,6 +664,15 @@ pub struct Options {
     /// solve (#186). Any change needs the same-optimum oracle over the hard tier, not just a wall
     /// number. Observable via `stats.xb_resyncs`.
     pub xb_resync_margin: Option<usize>,
+    /// [`xb_resync_period`](Self::xb_resync_period) overrides `XB_RESYNC_PERIOD` (`64`): off the
+    /// margin window, the basic values are recomputed from scratch every this many pivots. `0`
+    /// disables the periodic path entirely (the margin window and refactorize recomputes remain —
+    /// HiGHS's own cadence recomputes primal values only on INVERT). The compiled `64` predates
+    /// the ADR 0028 margin re-measure and was never swept; at ~62 extra full recomputes per 4000
+    /// iterations it is priced at ~1-2% of heavy wall. Same hazard class as the margin: a longer
+    /// period trades recompute wall against incremental `x_B` drift, so any change needs the
+    /// same-optimum oracle, not just a wall number. Observable via `stats.xb_periodic_resyncs`.
+    pub xb_resync_period: Option<u64>,
     /// **#1296 — the global predictor switch: plain einheit vs *tuned einheit*.** `false` (the
     /// default) is **einheit**: every knob a hand-picked constant, the configuration all standings,
     /// gates and ABBAs measure. `true` is **tuned einheit**: the same solver plus every admitted
@@ -861,9 +870,10 @@ impl Default for Options {
             // #964: the narrow-reopt DSE routing bar is OFF — warm re-solves keep the shipped
             // batched recompute default until the MILP per-lever gate earns the flip.
             dse_reopt_per_row_below: None,
-            // x_B resync cadence: `None` ⇒ the compiled `XB_RESYNC_MARGIN` (50), so the shipped
-            // build is byte-identical to the pre-seam carry.
+            // x_B resync cadence: `None` ⇒ the compiled consts (`XB_RESYNC_MARGIN` 10,
+            // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
+            xb_resync_period: None,
             // #1296: the global predictor switch is OFF — the shipped default is plain einheit,
             // the hand-picked constant configuration every standing and gate measures. `true`
             // selects tuned einheit (the `Predict<Knob>` units), a separate benchmark lane.
@@ -981,6 +991,7 @@ mod tests {
             node_shape_select,
             dse_reopt_per_row_below,
             xb_resync_margin,
+            xb_resync_period,
             tuned,
             predict_dse_batch,
             predict_refactor_clock,
@@ -1061,9 +1072,11 @@ mod tests {
         // #1336: PredictRefactorClock is UNSET too — a second unit must arrive default-off, or
         // the "which einheit did that number measure?" question silently grows a dimension.
         assert_eq!(predict_refactor_clock, None);
-        // x_B resync-margin sweep seam — `None` = the compiled `XB_RESYNC_MARGIN` (50), so the
-        // shipped cadence stays compile-time and byte-identical to the pre-seam carry.
+        // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,
+        // `XB_RESYNC_PERIOD` 64), so the shipped cadence stays compile-time and byte-identical
+        // to the pre-seam carry.
         assert_eq!(xb_resync_margin, None);
+        assert_eq!(xb_resync_period, None);
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().predict_dse_batch_enabled());
         assert!(!Options::default().predict_refactor_clock_enabled());

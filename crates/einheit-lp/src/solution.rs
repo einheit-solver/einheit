@@ -162,6 +162,11 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for issue #42).
     pub xb_resyncs: u64,
+    /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
+    /// (compiled 64) from-scratch basic-values recompute off the margin window above. The
+    /// `--xb-resync-period` sweep seam's non-vacuity observable: an arm that claims to change the
+    /// cadence must move this counter. Diagnostics only.
+    pub xb_periodic_resyncs: u64,
     /// **#322 basis repairs** — how many mid-solve singular refactorizes were *repaired* by
     /// rank-completion with logicals instead of aborting with `IterationLimit`. Each repair
     /// substitutes the logical `−eᵣ` for every dependent basic column (the deterministic set from

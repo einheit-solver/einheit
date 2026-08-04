@@ -244,6 +244,7 @@ impl<
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            xb_periodic_resyncs: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -314,6 +315,7 @@ impl<
             lu_fill_first: self.core.lu_fill_first,
             lu_fill_sum: self.core.lu_fill_sum,
             xb_resyncs: self.core.xb_resyncs,
+            xb_periodic_resyncs: self.core.xb_periodic_resyncs,
             singular_repairs: self.core.singular_repairs,
             other_refactorizes: self.core.other_refactorizes,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -746,6 +748,18 @@ impl<
                 self.dual.ft_update_rejected = !updated; // #844 sustain reads this at the sweep decision
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
+                // Periodic resync predicate, hoisted (clippy: no blocks in conditions): every
+                // `XB_RESYNC_PERIOD` (64) pivots on a short chain. The sweep seam overrides the
+                // compiled cadence; `0` disables the periodic path entirely (`is_multiple_of(0)`
+                // is false for every nonzero iteration count), leaving the margin window +
+                // refactorize recomputes as the only resyncs — the field-parity arm (HiGHS
+                // recomputes primal values only on INVERT). Measured at its knee 2026-08-04:
+                // relaxing OR tightening loses on 3 of 4 Cruise heavies — the refresh buys
+                // iterations, it does not merely cost recompute wall.
+                let periodic_resync_due = {
+                    let period = self.core.opts.xb_resync_period.unwrap_or(XB_RESYNC_PERIOD);
+                    period != 0 && self.core.iters.is_multiple_of(period)
+                };
                 if !updated || self.core.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
@@ -775,8 +789,8 @@ impl<
                     // pattern as `residual_refactorizes` for #42).
                     self.core.xb_resyncs += 1;
                     self.core.recompute_basic_values();
-                } else if self.core.iters.is_multiple_of(XB_RESYNC_PERIOD) {
-                    // Periodic resync: cheap common-case path — every 64 pivots on a short chain.
+                } else if periodic_resync_due {
+                    self.core.xb_periodic_resyncs += 1;
                     self.core.recompute_basic_values();
                 }
                 #[cfg(feature = "iter-profile")]
@@ -1097,6 +1111,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xb_periodic_resyncs: self.core.xb_periodic_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -1168,6 +1183,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xb_periodic_resyncs: self.core.xb_periodic_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
