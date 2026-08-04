@@ -81,8 +81,8 @@ pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense, VarType};
 pub use orchestrator::{Runtime, Serial, SerialRuntime, SolveOrchestrator};
 pub use presolve::{
-    DefaultPresolve, IdentityPresolve, PresolveResult, PresolveStats, PresolveStatus, Presolver,
-    Reductions,
+    DefaultPresolve, IdentityPresolve, ImpliedLayer, PresolveResult, PresolveStats, PresolveStatus,
+    Presolver, Reductions,
 };
 pub use pricing::{Dantzig, Devex, Pricing};
 pub use ratio_test::{Expand, Harris, RatioTest, Standard};

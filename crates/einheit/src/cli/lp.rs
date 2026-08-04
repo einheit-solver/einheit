@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -158,7 +158,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use einheit_lp::model::Lp;
-use einheit_lp::presolve::{DefaultPresolve, PresolveStats, PresolveStatus, Presolver};
+use einheit_lp::presolve::{
+    DefaultPresolve, ImpliedLayer, PresolveStats, PresolveStatus, Presolver,
+};
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use einheit_lp::solution::{NodeShapeRoute, PhaseBreakdown, Solution, Status};
 use einheit_lp::{
@@ -204,6 +206,10 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve-drain",
     "--presolve-revert-sub",
     "--presolve-parallel-rows",
+    // `--presolve-dup-cols` consumes a value too and was missing here, so auto-mode read its
+    // `on`/`off` as the instance path. Same shape as the #1409 flag below.
+    "--presolve-dup-cols",
+    "--presolve-implied-layer",
 ];
 
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
@@ -224,6 +230,7 @@ struct PresolveFlags {
     revert_sub: Option<bool>,
     parallel_rows: Option<bool>,
     dup_cols: Option<bool>,
+    implied_layer: Option<ImpliedLayer>,
 }
 
 impl PresolveFlags {
@@ -280,8 +287,13 @@ impl PresolveFlags {
         };
         // Duplicate-column merge: same chain-on-Some contract (#1196 — a CLI-layer default must
         // never clobber a future library flip).
-        match self.dup_cols {
+        let presolver = match self.dup_cols {
             Some(on) => presolver.dup_cols(on),
+            None => presolver,
+        };
+        // #1409 implied column-bound layer: same chain-on-Some contract.
+        match self.implied_layer {
+            Some(mode) => presolver.implied_layer(mode),
             None => presolver,
         }
     }
@@ -396,6 +408,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // shipped default back to off on every no-flag run (#1196).
     let mut presolve_parallel_rows: Option<bool> = None;
     let mut presolve_dup_cols: Option<bool> = None;
+    let mut presolve_implied_layer: Option<ImpliedLayer> = None;
     // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
@@ -816,6 +829,30 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
+            // #1409: keep propagation-derived column bounds in a separate layer (HiGHS's
+            // implColLower/Upper) instead of materializing them into the model's own bounds;
+            // `off` pins the carry. Subsumes --presolve-implied-width-bar when on.
+            "--presolve-implied-layer" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --presolve-implied-layer needs a value (off|admit|full)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                presolve_implied_layer = match value {
+                    v if v.eq_ignore_ascii_case("off") => Some(ImpliedLayer::Off),
+                    // Layer feeds the implied-free predicate; box geometry unchanged.
+                    v if v.eq_ignore_ascii_case("admit") => Some(ImpliedLayer::Admit),
+                    // …and derived bounds that would box a column stay out of the model.
+                    v if v.eq_ignore_ascii_case("full") => Some(ImpliedLayer::Full),
+                    _ => {
+                        eprintln!(
+                            "einheit lp: --presolve-implied-layer '{value}' is not off|admit|full"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // #1137: select the multi-substitution drain scan (cursor vs the rescan carry).
             "--presolve-drain" => {
                 let Some(value) = args.next() else {
@@ -1212,7 +1249,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1457,6 +1494,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         revert_sub: presolve_revert_sub,
         parallel_rows: presolve_parallel_rows,
         dup_cols: presolve_dup_cols,
+        implied_layer: presolve_implied_layer,
     }
     .build();
     // #1336: the structure scan below is measurement OUTPUT, so its cost is timed and subtracted

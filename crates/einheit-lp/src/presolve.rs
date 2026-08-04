@@ -502,6 +502,24 @@ pub struct DefaultPresolve {
     /// *dominated*-column case, a different rule, deliberately not built here). Same-optimum
     /// class (the split picks one of many optima), gated two-arm.
     dup_cols: bool,
+    /// **#1409 implied column-bound layer** (`false` — the byte-identical carry). Keeps
+    /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
+    /// HiGHS's `implColLower`/`implColUpper`) instead of materializing them into the model's own
+    /// bounds, and consumes that layer in the implied-free pivot test — HiGHS's per-side form
+    /// (`explicit side infinite` OR `implied side at least as tight`), which sees bounds implied
+    /// by **every** row a column appears in rather than the pivot row's own deps. Two things
+    /// follow: the aggregator reaches candidates it currently rejects for lack of a row-local
+    /// box (greenbea's measured 122-row admissibility gap,
+    /// [[2026-08-04-presolve-depth-attribution]]), and the reduced model keeps the raw model's
+    /// box geometry instead of manufacturing boxes for the BFRT to flip
+    /// ([[presolve-box-geometry-is-load-bearing]]). A bound a downstream reduction actually
+    /// **consumes** is seated into the model at that moment (`seat_implied`), so nothing leans
+    /// on a box the solver cannot see. **Subsumes [`implied_width_bar`](Self::implied_width_bar)**
+    /// (#1121): with the layer on no infinite side is ever materialized, so the width bar has
+    /// nothing left to bar. The bar is ignored under **either** non-`Off` mode: `Admit` seats
+    /// exactly as the carry does (so there is no suppression decision to make) and `Full` shields
+    /// every infinite side unconditionally (so a width test would only weaken it).
+    implied_layer: ImpliedLayer,
     /// Size floor for the duplicate-column merge: the rule engages only when the INPUT model has
     /// at least this many rows (`None` ⇒ the compiled [`DUP_COLS_MIN_ROWS`], 1200). The floor is
     /// a measured knee, not a tuning dodge — three 20-cycle ABBAs put the rule's prize at
@@ -511,6 +529,44 @@ pub struct DefaultPresolve {
     /// it. Same class as the `#11` DSE-sustain `m ≥ 600` gate: a compiled constant, plain
     /// einheit. Tests pin `Some(0)` to reach the rule on small fixtures.
     dup_cols_min_rows: Option<usize>,
+}
+
+/// **#1409 implied column-bound layer mode.** Selects how far the layer goes: whether it only
+/// feeds the implied-free predicate, or also keeps its bounds out of the model the solver sees.
+///
+/// The two halves are separable and were measured separately, because the probe found they pull in
+/// opposite directions — the predicate half buys reductions, the geometry half buys HiGHS's
+/// bound-flip rate and costs iterations
+/// ([[2026-08-04-implied-bound-layer-probe]]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImpliedLayer {
+    /// No layer — the byte-identical carry. Propagation materializes as it always has.
+    #[default]
+    Off,
+    /// **Admissibility only.** The layer is maintained and consumed by the implied-free predicate,
+    /// but every derived bound is ALSO seated into the model exactly as the carry seats it, so the
+    /// emitted box geometry is unchanged. Sound because a seated bound is one the rows imply: the
+    /// per-side test then reads `implied >= explicit` precisely on the columns whose explicit bound
+    /// really is redundant, and rejects the rest.
+    Admit,
+    /// **Admissibility plus geometry.** As `Admit`, and additionally a derived bound that would turn
+    /// an INFINITE side finite is kept out of the model — the materialization that manufactures
+    /// boxes. Bounds a downstream reduction consumes are seated at that moment (`seat_implied`).
+    Full,
+}
+
+impl ImpliedLayer {
+    /// Is the layer maintained at all?
+    #[must_use]
+    pub(crate) fn is_on(self) -> bool {
+        !matches!(self, ImpliedLayer::Off)
+    }
+
+    /// Does a derived bound stay out of the model when it would turn an infinite side finite?
+    #[must_use]
+    pub(crate) fn shields_geometry(self) -> bool {
+        matches!(self, ImpliedLayer::Full)
+    }
 }
 
 /// Fill discipline for equality substitution (doubleton and aggregator). Equality
@@ -574,6 +630,7 @@ impl DefaultPresolve {
             drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
+            implied_layer: ImpliedLayer::Off,
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
@@ -600,6 +657,7 @@ impl DefaultPresolve {
             drain_cursor: true,
             aggregator_row_gate: None,
             implied_width_bar: None,
+            implied_layer: ImpliedLayer::Off,
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
@@ -663,6 +721,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn dup_cols(mut self, on: bool) -> Self {
         self.dup_cols = on;
+        self
+    }
+
+    /// **#1409 implied column-bound layer** (builder). See [`Self::implied_layer`] and
+    /// [`ImpliedLayer`]. `Off` (default) is the byte-identical carry.
+    #[must_use]
+    pub fn implied_layer(mut self, mode: ImpliedLayer) -> Self {
+        self.implied_layer = mode;
         self
     }
 
@@ -737,6 +803,7 @@ impl Presolver for DefaultPresolve {
                 self.implied_width_bar,
                 self.parallel_rows,
                 dup_cols,
+                self.implied_layer,
             );
         };
 
@@ -762,6 +829,7 @@ impl Presolver for DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.implied_layer,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
@@ -796,6 +864,7 @@ impl Presolver for DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.implied_layer,
         )
     }
 }
@@ -854,6 +923,29 @@ struct Working {
     row_entries: Vec<Vec<(usize, f64)>>,
     /// Accumulated objective offset from fixed and substituted columns.
     obj_offset: f64,
+    /// **#1409 implied-bound layer.** When `true`, propagation-derived column bounds are kept
+    /// BESIDE the model's own bounds (HiGHS `implColLower`/`implColUpper`) instead of being
+    /// materialized into them. `false` leaves the four arrays below empty and every path
+    /// byte-identical to the carry.
+    impl_layer: bool,
+    /// `Full` only: keep a derived bound OUT of the model when it would turn an infinite side
+    /// finite. `Admit` leaves this false and seats exactly as the carry does, so the emitted box
+    /// geometry is unchanged and only the predicate's reach moves.
+    impl_shield: bool,
+    /// Propagation-derived lower/upper bound per column (`±inf` = none derived). Only the
+    /// **layer** carries a bound whose model side was infinite; a bound tightening an
+    /// already-finite side is still materialized (it cannot change a column's boxed-ness) and
+    /// recorded here too, so the implied-free predicate sees one uniform array.
+    impl_col_lower: Vec<f64>,
+    impl_col_upper: Vec<f64>,
+    /// The live row each side's implied bound was derived from (`usize::MAX` = none). An implied
+    /// bound is a consequence of its source row: once that row dies the bound is reset, so the
+    /// layer only ever holds consequences of the **live** system.
+    impl_src_lower: Vec<usize>,
+    impl_src_upper: Vec<usize>,
+    /// Reverse index row → columns that recorded a bound sourced from it. Entries may be stale
+    /// (a later row re-sourced the column); the `impl_src_*` equality check filters them.
+    row_impl_cols: Vec<Vec<usize>>,
 }
 
 /// #29 presolve-phase profiling (feature `presolve-profile`): thread-local per-phase wall
@@ -920,9 +1012,54 @@ fn run_default(
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
     dup_cols: bool,
+    implied_layer: ImpliedLayer,
+) -> PresolveResult {
+    // Monomorphize on whether the layer exists at all, so the lever-OFF build carries none of its
+    // per-nonzero tests. `Admit` vs `Full` stays a runtime field (`impl_shield`) — that branch only
+    // ever executes on the layer path, which does not exist in the OFF monomorphization.
+    if implied_layer.is_on() {
+        run_default_impl::<true>(
+            lp,
+            aggregator,
+            fill,
+            multi_substitution,
+            drain_cursor,
+            implied_width_bar,
+            parallel_rows,
+            dup_cols,
+            implied_layer,
+        )
+    } else {
+        run_default_impl::<false>(
+            lp,
+            aggregator,
+            fill,
+            multi_substitution,
+            drain_cursor,
+            implied_width_bar,
+            parallel_rows,
+            dup_cols,
+            implied_layer,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // the presolve config axes; the builder is the struct form
+fn run_default_impl<const LAYER: bool>(
+    lp: &Lp,
+    aggregator: bool,
+    fill: FillRules,
+    multi_substitution: bool,
+    drain_cursor: bool,
+    implied_width_bar: Option<f64>,
+    parallel_rows: bool,
+    dup_cols: bool,
+    implied_layer: ImpliedLayer,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
+    #[cfg(feature = "stats")]
+    admit_probe::reset();
     let n = lp.num_cols();
     let m = lp.num_rows();
 
@@ -956,6 +1093,35 @@ fn run_default(
         row_singleton: vec![None; m],
         row_entries,
         obj_offset: lp.obj_offset,
+        impl_layer: implied_layer.is_on(),
+        impl_shield: implied_layer.shields_geometry(),
+        // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
+        // the model's own bounds — the carry stays byte-identical.
+        impl_col_lower: if implied_layer.is_on() {
+            vec![f64::NEG_INFINITY; n]
+        } else {
+            Vec::new()
+        },
+        impl_col_upper: if implied_layer.is_on() {
+            vec![f64::INFINITY; n]
+        } else {
+            Vec::new()
+        },
+        impl_src_lower: if implied_layer.is_on() {
+            vec![usize::MAX; n]
+        } else {
+            Vec::new()
+        },
+        impl_src_upper: if implied_layer.is_on() {
+            vec![usize::MAX; n]
+        } else {
+            Vec::new()
+        },
+        row_impl_cols: if implied_layer.is_on() {
+            vec![Vec::new(); m]
+        } else {
+            Vec::new()
+        },
     };
     w.refresh_singletons();
 
@@ -1019,7 +1185,7 @@ fn run_default(
         // (c) Tighten bounds by constraint propagation.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _pb = propagate_bounds(&mut w, implied_width_bar);
+        let _pb = propagate_bounds::<LAYER>(&mut w, implied_width_bar);
         #[cfg(feature = "presolve-profile")]
         pprof::add("c-propagate", _t.elapsed());
         if _pb == BoundChange::Infeasible {
@@ -1031,11 +1197,15 @@ fn run_default(
             if w.cols[j].is_none() {
                 continue;
             }
-            if w.col_upper[j] < w.col_lower[j] - FIX_TOL {
+            // #1409: reason on the EFFECTIVE box (model ∩ implied layer). A column the layer
+            // pins is genuinely pinned in every feasible point, and fixing it materializes the
+            // bound by construction (the column leaves the model with its value recorded).
+            let (eff_lo, eff_hi) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
+            if eff_hi < eff_lo - FIX_TOL {
                 return infeasible(n);
             }
-            if (w.col_upper[j] - w.col_lower[j]).abs() <= FIX_TOL {
-                let value = w.col_lower[j];
+            if (eff_hi - eff_lo).abs() <= FIX_TOL {
+                let value = eff_lo;
                 w.obj_offset += w.col_obj[j] * value;
                 remove_fixed_column(&mut w, j, value);
                 steps.push(Reduction::Fixed { orig_col: j, value });
@@ -1082,7 +1252,7 @@ fn run_default(
         // (f) Drop dominated constraints.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _dd = drop_dominated_constraints(&mut w);
+        let _dd = drop_dominated_constraints::<LAYER>(&mut w);
         #[cfg(feature = "presolve-profile")]
         pprof::add("f-dominated", _t.elapsed());
         changed |= _dd;
@@ -1134,7 +1304,7 @@ fn run_default(
         //     the #1 missing greenbea reduction). One row per pass; re-enter.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _fr = drop_forcing_rows(&mut w, &mut steps);
+        let _fr = drop_forcing_rows::<LAYER>(&mut w, &mut steps);
         #[cfg(feature = "presolve-profile")]
         pprof::add("h-forcing", _t.elapsed());
         changed |= _fr;
@@ -1176,6 +1346,38 @@ fn run_default(
 
     #[cfg(feature = "presolve-profile")]
     pprof::report();
+
+    // #1409 non-vacuity + geometry census. `admits` is the lever's fire count (pivots the layer
+    // form admitted that the row-local derivation rejects); `boxed` is the shape the SIMPLEX is
+    // handed — the probe's headline, counted here on the presolved column bounds so it is
+    // readable without the `iter-profile` build.
+    #[cfg(feature = "stats")]
+    {
+        let mut boxed = 0usize;
+        let mut live = 0usize;
+        let mut seated = 0usize;
+        for j in 0..n {
+            if w.cols[j].is_none() {
+                continue;
+            }
+            live += 1;
+            let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
+            if lo.is_finite() && hi.is_finite() && lo < hi {
+                boxed += 1;
+            }
+            if implied_layer.is_on()
+                && ((w.impl_col_lower[j].is_finite() && w.impl_col_lower[j] <= lo)
+                    || (w.impl_col_upper[j].is_finite() && w.impl_col_upper[j] >= hi))
+            {
+                seated += 1;
+            }
+        }
+        eprintln!(
+            "probe.implied_layer mode={implied_layer:?} admits={} live_cols={live} \
+             boxed_cols={boxed} seated_cols={seated}",
+            admit_probe::get()
+        );
+    }
 
     let (model, kept_cols) = emit(lp, &w);
     PresolveResult {
@@ -1225,7 +1427,35 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
     }
 }
 
-fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundChange {
+/// **#1409 provenance rule — seat the implied bound a reduction is about to CONSUME.**
+///
+/// The layer's whole point is that a bound implied by rows that *stay* never reaches the solver's
+/// box. But a reduction that **removes** a row or column because that bound holds has consumed
+/// it: the emitted model would no longer enforce what the reduction leaned on. So the moment a
+/// row-dropping or column-fixing rule decides on the strength of an effective bound, the sides it
+/// used are materialized into `col_lower`/`col_upper`. Materializing a valid consequence never
+/// cuts a feasible point, so this is sound in both directions; it just costs box shape exactly
+/// where — and only where — something downstream depended on it.
+///
+/// This is the provenance predicate [[presolve-box-geometry-is-load-bearing]] asks for, and the
+/// reason this is not a fourth swing at #1121: #1121 deleted the bound outright, so no consumer
+/// could ever have it.
+fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper: bool) {
+    if !LAYER {
+        return;
+    }
+    if lower && w.impl_col_lower[j] > w.col_lower[j] {
+        w.col_lower[j] = w.impl_col_lower[j];
+    }
+    if upper && w.impl_col_upper[j] < w.col_upper[j] {
+        w.col_upper[j] = w.impl_col_upper[j];
+    }
+}
+
+fn propagate_bounds<const LAYER: bool>(
+    w: &mut Working,
+    implied_width_bar: Option<f64>,
+) -> BoundChange {
     let m = w.row_lower.len();
     let mut any = BoundChange::Unchanged;
     for i in 0..m {
@@ -1244,7 +1474,7 @@ fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundCha
 
         let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
         for &(j, a) in &entries {
-            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             if a > 0.0 {
                 act_min += a * cl;
                 act_max += a * cu;
@@ -1255,7 +1485,7 @@ fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundCha
         }
 
         for &(j, a) in &entries {
-            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             let (rest_min, rest_max) = if a > 0.0 {
                 (act_min - a * cl, act_max - a * cu)
             } else {
@@ -1278,7 +1508,48 @@ fn propagate_bounds(w: &mut Working, implied_width_bar: Option<f64>) -> BoundCha
                     imp_hi = (w.row_lower[i] - rest_max) / a;
                 }
             }
-            let before = (w.col_lower[j], w.col_upper[j]);
+            let before = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
+            // #1409: with the layer on, every derived bound is recorded BESIDE the model (with the
+            // row that implies it), and only a side whose model bound is already finite is also
+            // materialized — a tightening cannot change a column's boxed-ness, while turning an
+            // infinite side finite is exactly the materialization that manufactures the boxes
+            // [[presolve-box-geometry-is-load-bearing]] measured. The #1121 width bar is SUBSUMED:
+            // no infinite side is ever seated at derivation time, so the bar has nothing to bar.
+            if LAYER {
+                w.note_implied(j, imp_lo, imp_hi, i);
+                let lo_seat = if !w.impl_shield || w.col_lower[j].is_finite() {
+                    imp_lo
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let hi_seat = if !w.impl_shield || w.col_upper[j].is_finite() {
+                    imp_hi
+                } else {
+                    f64::INFINITY
+                };
+                match tighten_col(w, j, lo_seat, hi_seat) {
+                    BoundChange::Infeasible => return BoundChange::Infeasible,
+                    _ => {
+                        let (nl, nu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
+                        // The effective box can close even while the model box stays wide —
+                        // that is a genuine infeasibility the model-only check cannot see.
+                        if nl > nu + FIX_TOL {
+                            return BoundChange::Infeasible;
+                        }
+                        if nl != before.0 || nu != before.1 {
+                            if a > 0.0 {
+                                act_min += a * (nl - before.0);
+                                act_max += a * (nu - before.1);
+                            } else {
+                                act_min += a * (nu - before.1);
+                                act_max += a * (nl - before.0);
+                            }
+                            any = BoundChange::Tightened;
+                        }
+                    }
+                }
+                continue;
+            }
             // #1121: suppress materializing an implied bound that would turn an INFINITE side of
             // this column finite while leaving a box wider than the bar — redundant for the solver
             // (implied by the rows), harmful at the BoundFlip handoff (the greenbea injection).
@@ -1654,6 +1925,71 @@ fn pivot_is_implied_free(
         return true; // genuinely free
     }
 
+    // #1409 — HiGHS's per-side form (`HPresolve::isImpliedFree` = `isLowerImplied &&
+    // isUpperImplied`): a side is implied when the explicit bound is infinite (nothing to lose)
+    // OR the separately-maintained implied bound is at least as tight (the explicit bound is
+    // redundant). The implied bounds are the best over **every** row the column appears in, not
+    // just the pivot row — which is the admissibility our row-local derivation below cannot
+    // reach, and the 122-row greenbea gap [[2026-08-04-presolve-depth-attribution]] measured.
+    // Both are consequences of LIVE rows (`Working::forget_implied_from`), so the pivot's box is
+    // genuinely redundant and the substitution drops no constraint.
+    if w.impl_layer {
+        let lower_implied = lo_p == f64::NEG_INFINITY || w.impl_col_lower[cand_j] >= lo_p - FIX_TOL;
+        let upper_implied = hi_p == f64::INFINITY || w.impl_col_upper[cand_j] <= hi_p + FIX_TOL;
+        let layer_ok = lower_implied && upper_implied;
+        // The UNION of the two tests, not a replacement. Both are independently sound, and
+        // neither dominates: the layer sees every row but is only as fresh as the last
+        // propagation pass, while the row-local derivation is computed against the state at
+        // substitution time and can be tighter on a column the pass has since bounded further.
+        // (HiGHS needs no such fallback because it maintains its implied bounds incrementally.)
+        // Short-circuiting on `layer_ok` also makes the common case CHEAPER than the carry — the
+        // O(row) re-derivation only runs on candidates the layer cannot settle.
+        let admitted = layer_ok || pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries);
+        // Non-vacuity counter (`stats` only, and the whole re-derivation scan compiles out with
+        // it): how many pivots the layer form admits that the row-local derivation below would
+        // have rejected. This is the arm that proves the lever FIRED — expected > 0 on the
+        // equality-rich greenbea and 0 on the equality-free 80bau3b.
+        #[cfg(feature = "stats")]
+        if layer_ok && !pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries) {
+            admit_probe::bump();
+        }
+        return admitted;
+    }
+    pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries)
+}
+
+/// #1409 non-vacuity counter for the implied-free layer — measurement only, fully gated.
+#[cfg(feature = "stats")]
+mod admit_probe {
+    use std::cell::Cell;
+    thread_local! {
+        static ADMITS: Cell<u64> = const { Cell::new(0) };
+    }
+    pub(super) fn bump() {
+        ADMITS.with(|c| c.set(c.get() + 1));
+    }
+    pub(super) fn reset() {
+        ADMITS.with(|c| c.set(0));
+    }
+    pub(super) fn get() -> u64 {
+        ADMITS.with(Cell::get)
+    }
+}
+
+/// The carry's **row-local** implied-free derivation: the implied box comes from the pivot row's
+/// own deps alone, so a pivot whose box is implied by some *other* row is invisible to it.
+fn pivot_is_implied_free_rowlocal(
+    w: &Working,
+    i: usize,
+    cand_j: usize,
+    cand_a: f64,
+    entries: &[(usize, f64)],
+) -> bool {
+    let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
+    if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
+        return true; // genuinely free
+    }
+
     // Deps' activity interval [act_min, act_max] from their current boxes.
     let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
     for &(dep_j, b) in entries {
@@ -1685,7 +2021,7 @@ fn pivot_is_implied_free(
 
 /// Drop rows whose activity `[act_min, act_max]` (from current column bounds)
 /// lies inside `[row_lo, row_hi]`. Returns `true` if any rows were dropped.
-fn drop_dominated_constraints(w: &mut Working) -> bool {
+fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
     let m = w.row_lower.len();
     let mut any = false;
 
@@ -1707,8 +2043,10 @@ fn drop_dominated_constraints(w: &mut Working) -> bool {
         let mut min_bounded = true;
         let mut max_bounded = true;
 
+        // #1409: reason on the EFFECTIVE box so the rule keeps the carry's reach, then seat
+        // whatever it leaned on (below) — the layer only shields bounds nothing consumed.
         for &(j, a) in &entries {
-            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             if a > 0.0 {
                 if cl.is_finite() {
                     act_min += a * cl;
@@ -1742,6 +2080,22 @@ fn drop_dominated_constraints(w: &mut Working) -> bool {
             !w.row_upper[i].is_finite() || (max_bounded && act_max <= w.row_upper[i] + FIX_TOL);
 
         if lo_ok && hi_ok {
+            // Seat the sides the redundancy argument used: `act_min` reads the lower bound of a
+            // positive coefficient (upper of a negative), `act_max` the other side. Dropping the
+            // row without seating them would leave the emitted model unable to reproduce the
+            // argument that justified the drop.
+            let need_min = w.row_lower[i].is_finite();
+            let need_max = w.row_upper[i].is_finite();
+            if LAYER && (need_min || need_max) {
+                for &(j, a) in &entries {
+                    let (lower, upper) = if a > 0.0 {
+                        (need_min, need_max)
+                    } else {
+                        (need_max, need_min)
+                    };
+                    seat_implied::<LAYER>(w, j, lower, upper);
+                }
+            }
             drop_row(w, i);
             any = true;
         }
@@ -1786,7 +2140,7 @@ const FORCING_TOL: f64 = 1e-9;
 /// Requires the binding-side activity to be fully **finite** — an unbounded
 /// variable on the forcing side leaves the activity interval open, so no exact
 /// match is possible and the row is skipped.
-fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
+fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
     let m = w.row_lower.len();
 
     for i in 0..m {
@@ -1806,8 +2160,11 @@ fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
         // whether each end is finite (an open end can never force).
         let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
         let (mut min_finite, mut max_finite) = (true, true);
+        // #1409: the EFFECTIVE box, as in the dominated rule — a forcing argument is a valid
+        // deduction from any live consequence, and every column it touches is fixed (hence
+        // materialized) right below.
         for &(j, a) in &entries {
-            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             if a > 0.0 {
                 if cl.is_finite() {
                     act_min += a * cl;
@@ -1853,14 +2210,14 @@ fn drop_forcing_rows(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
             // Forced at min → activity-minimizing bound; at max → maximizing bound.
             let value = if force_min {
                 if a > 0.0 {
-                    w.col_lower[j]
+                    w.eff_lower::<LAYER>(j)
                 } else {
-                    w.col_upper[j]
+                    w.eff_upper::<LAYER>(j)
                 }
             } else if a > 0.0 {
-                w.col_upper[j]
+                w.eff_upper::<LAYER>(j)
             } else {
-                w.col_lower[j]
+                w.eff_lower::<LAYER>(j)
             };
             debug_assert!(value.is_finite(), "forcing-row fixed to a non-finite bound");
             // Pin the box to the forced value so the fold is exact, then remove.
@@ -2158,6 +2515,11 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                     w.row_nnz[r] -= 1;
                 }
                 w.cols[k] = None;
+                // #1409: `x_j` now stands for the combined direction `z = x_j + λ·x_k`, so every
+                // implied bound recorded against the two old variables is about something that no
+                // longer exists. Retire both; the next propagation pass re-derives against `z`.
+                w.forget_implied_col(j);
+                w.forget_implied_col(k);
                 steps.push(Reduction::Merged {
                     orig_col: k,
                     kept_orig_col: j,
@@ -2266,6 +2628,10 @@ fn drop_row(w: &mut Working, i: usize) {
     w.row_alive[i] = false;
     w.row_nnz[i] = 0;
     w.row_singleton[i] = None;
+    // #1409: an implied bound is a consequence of its source row; the row leaving the model
+    // retires it. Every row removal in the fixpoint funnels through here, so this is the one
+    // place the layer's live-source invariant needs to hold.
+    w.forget_implied_from(i);
 }
 
 fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
@@ -2287,6 +2653,84 @@ fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
 }
 
 impl Working {
+    /// The lower bound presolve **reasons** with: the model's own bound, tightened by anything the
+    /// implied layer derived.
+    ///
+    /// `LAYER` is a **const** parameter, not the runtime `impl_layer` flag, and deliberately so:
+    /// this is read once per nonzero per pass in the hottest presolve loops, and a runtime test
+    /// would leave the lever-OFF path carrying work the carry does not have — which a same-binary
+    /// ABBA is structurally blind to, because BOTH arms pay it and the ratio cancels. Monomorphized
+    /// on `false` this is `self.col_lower[j]`, the carry's exact instruction stream.
+    #[inline]
+    fn eff_lower<const LAYER: bool>(&self, j: usize) -> f64 {
+        if LAYER {
+            self.col_lower[j].max(self.impl_col_lower[j])
+        } else {
+            self.col_lower[j]
+        }
+    }
+
+    /// The upper bound presolve **reasons** with — see [`Working::eff_lower`].
+    #[inline]
+    fn eff_upper<const LAYER: bool>(&self, j: usize) -> f64 {
+        if LAYER {
+            self.col_upper[j].min(self.impl_col_upper[j])
+        } else {
+            self.col_upper[j]
+        }
+    }
+
+    /// Record a derived bound in the implied layer, sourced from row `src`. Keeps the tightest
+    /// side seen; re-sourcing overwrites the provenance so the reset on row death stays exact.
+    fn note_implied(&mut self, j: usize, lo: f64, hi: f64, src: usize) {
+        if lo > self.impl_col_lower[j] {
+            self.impl_col_lower[j] = lo;
+            self.impl_src_lower[j] = src;
+            self.row_impl_cols[src].push(j);
+        }
+        if hi < self.impl_col_upper[j] {
+            self.impl_col_upper[j] = hi;
+            self.impl_src_upper[j] = src;
+            self.row_impl_cols[src].push(j);
+        }
+    }
+
+    /// Forget every implied bound sourced from row `i` — called the moment the row leaves the
+    /// model. Without this the layer would keep quoting a consequence of a constraint that is
+    /// no longer there, and the implied-free predicate would drop a box nothing enforces.
+    /// Runtime-checked rather than const-generic on purpose: this fires once per ROW REMOVAL, not
+    /// per nonzero per pass, so it is O(rows) over the whole fixpoint — far off the hot path, and
+    /// making it const would force every row-dropping helper to be monomorphized for no measurable
+    /// gain.
+    fn forget_implied_from(&mut self, i: usize) {
+        if !self.impl_layer {
+            return;
+        }
+        let cols = std::mem::take(&mut self.row_impl_cols[i]);
+        for j in cols {
+            if self.impl_src_lower[j] == i {
+                self.impl_col_lower[j] = f64::NEG_INFINITY;
+                self.impl_src_lower[j] = usize::MAX;
+            }
+            if self.impl_src_upper[j] == i {
+                self.impl_col_upper[j] = f64::INFINITY;
+                self.impl_src_upper[j] = usize::MAX;
+            }
+        }
+    }
+
+    /// Forget both implied sides of column `j` — for a column whose identity changes (the
+    /// duplicate-column merge replaces `x_j` by the combined direction `z`) or disappears.
+    fn forget_implied_col(&mut self, j: usize) {
+        if !self.impl_layer {
+            return;
+        }
+        self.impl_col_lower[j] = f64::NEG_INFINITY;
+        self.impl_col_upper[j] = f64::INFINITY;
+        self.impl_src_lower[j] = usize::MAX;
+        self.impl_src_upper[j] = usize::MAX;
+    }
+
     fn refresh_singletons(&mut self) {
         // A singleton row (row_nnz == 1) has exactly one live entry. Read it straight from the
         // maintained row_entries CSR (co-maintained with `cols` at every mutation site) instead
