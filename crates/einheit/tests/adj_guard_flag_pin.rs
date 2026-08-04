@@ -52,13 +52,22 @@ fn orphan_adj_guard_consumption_is_rejected() {
 }
 
 /// **Both valid directions are accepted.** The paired race config (both explicit on) and the old carry
-/// (both explicit off) must each solve, not trip the orphan guard — the old A-arm stays reachable
+/// (all explicit off) must each solve, not trip the orphan guard — the old A-arm stays reachable
 /// post-flip (default-flip-drift-trap-16).
+///
+/// **The old-carry arm grew a third flag at the ADR 0036 flip.** `u_anchor` is default-ON and also
+/// requires `--ft-update-column-u`, so `--no-ft-update-column-u --no-adj-guard-consumption` now
+/// orphans it and is correctly rejected. The invocation changed, not the expectation: the pre-#1136
+/// carry is still reachable, it is just spelled with all three off-switches.
 #[test]
 fn both_directions_are_accepted() {
     for arm in [
         &["--ft-update-column-u", "--adj-guard-consumption"][..],
-        &["--no-ft-update-column-u", "--no-adj-guard-consumption"][..],
+        &[
+            "--no-ft-update-column-u",
+            "--no-adj-guard-consumption",
+            "--no-u-anchor",
+        ][..],
     ] {
         let out = run_lp(arm);
         assert!(

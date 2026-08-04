@@ -26,6 +26,11 @@ fn solve_arm(lp: &Lp, col_u: bool) -> Solution {
         // OFF here (else the col_u=false arm is an orphan config — guard on, delete off — and the arms
         // would measure paired-vs-carry, which is `adj_guard_consumption_gate`'s job, not this one).
         adj_guard_consumption: false,
+        // ADR 0036 adds a THIRD flag to that coupling: the anchored store is default-ON and also
+        // requires `ft_update_column_u`, so the `col_u = false` arm would be the forbidden orphan
+        // and trip the driver's invariant. Pin BOTH arms — this gate isolates the column-U delta
+        // against the row-driven carry, which is a question about neither of the other two flags.
+        u_anchor: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -167,6 +172,7 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
             presolve: PresolveMode::On,
             ft_update_column_u: false,
             adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023)
+            u_anchor: false,              // …and the anchored store (default-ON post-ADR-0036)
             ..Options::default()
         };
         let opts_on = Options {

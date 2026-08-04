@@ -210,6 +210,11 @@ pub struct Solution {
     /// scheme gate's non-vacuity arm can assert `on > 0 && off == 0` — proving the Options→basis
     /// routing genuinely engaged, not just that two identical carries agreed. Diagnostics only.
     pub append_updates: u64,
+    /// **#1136 anchored column store** — how many per-pivot FT commits ran under the anchored
+    /// discipline (base-row labels, unordered lists, swap-with-last delete). Since the ADR 0036 flip
+    /// the store is the **default**, so this reads `> 0` on a normal solve and `0` only under
+    /// `--no-u-anchor`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
+    pub anchor_updates: u64,
     /// **#1163 index-driven dual CHUZR** — how many leaving-row choices ran on the maintained
     /// candidate set under [`Options::chuzr_set`](crate::simplex::Options::chuzr_set). A
     /// guard-only observable: `0` whenever the lever is off (the full-sweep carry), so the gate's

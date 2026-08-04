@@ -25,6 +25,12 @@ fn solve_arm(lp: &Lp, paired: bool) -> Solution {
         presolve: PresolveMode::Off,
         ft_update_column_u: paired,
         adj_guard_consumption: paired,
+        // PIN IT (ADR 0036). The anchored column store is the default since the flip, and its
+        // `patch_adj` never evaluates the width guard at all — it has no width term to trade. So an
+        // unpinned arm would run a configuration in which THIS gate's subject does not exist, and
+        // the ON counter would read 0 by construction. ADR 0023's guard is live only under
+        // `--no-u-anchor`, which is the configuration this gate is about.
+        u_anchor: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -161,13 +167,20 @@ fn paired_is_bit_identical_through_an_ft_chain() {
 fn paired_fires_and_is_bit_identical_on_hard_instances() {
     for name in ["degen3.mps", "25fv47.mps", "greenbea.mps"] {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
-        // The OFF control must be the OLD CARRY (both flags off) — explicitly, since ADR 0023 made
-        // `Options::default()` the paired config (both ON), which would otherwise make this control
-        // fire the guard too and collapse the ON-vs-OFF non-vacuity.
+        // The OFF control must be the OLD CARRY (all three flags off) — explicitly, since ADR 0023
+        // made `Options::default()` the paired config (both ON), which would otherwise make this
+        // control fire the guard too and collapse the ON-vs-OFF non-vacuity.
+        //
+        // ADR 0036 extends the same trap to a third field, and one step further: the anchored column
+        // store is now the default and its `patch_adj` has **no width term to trade**, so it never
+        // evaluates this guard at all. Unpinned, BOTH arms would run it and
+        // `adj_guard_relaxed_patches` would read 0 by construction — not a declined guard, an absent
+        // one. `opts_on` inherits the pin through `..opts_off.clone()`.
         let opts_off = Options {
             presolve: PresolveMode::On,
             ft_update_column_u: false,
             adj_guard_consumption: false,
+            u_anchor: false,
             ..Options::default()
         };
         let opts_on = Options {

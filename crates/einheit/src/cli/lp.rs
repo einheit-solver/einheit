@@ -1209,10 +1209,17 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // #1136: same flag-pinning rule for the anchored store — its payoff IS keeping the
     // column-driven above-window pass warm, so `--u-anchor --no-ft-update-column-u` would run the
     // anchored labels with none of the mechanism they exist to serve and read ≈ 1.00×.
+    //
+    // NOTE since the flip: `u_anchor` is now default-ON, so `--no-ft-update-column-u` alone orphans
+    // it and lands here. That is deliberate and mirrors `--adj-guard-consumption`, which has been
+    // default-ON with the same shape since ADR 0023 — the pre-#1136 carry escape hatch simply grows
+    // one flag, and the message names it rather than leaving the user to guess.
     if u_anchor && !ft_update_column_u {
         eprintln!(
             "einheit lp: --u-anchor requires --ft-update-column-u — the anchored store's whole \
-             payoff is the column-driven above-window pass it keeps warm; pass both, or neither"
+             payoff is the column-driven above-window pass it keeps warm. It is default-ON, so \
+             the full pre-#1136 carry is \
+             `--no-ft-update-column-u --no-adj-guard-consumption --no-u-anchor`"
         );
         return ExitCode::FAILURE;
     }
@@ -1464,6 +1471,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 col_ftran_sparse_routes: 0,
                 adj_guard_relaxed_patches: 0,
                 append_updates: 0,
+                anchor_updates: 0,
                 chuzr_set_scans: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
@@ -1676,7 +1684,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1215: consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
         // have declined). `> 0` on the flipped default (both flags on) — the #1196 CLI-delivery
         // canary reads this off the no-flag binary to prove the flip reaches the timed binary; `== 0`
-        // only under `--no-ft-update-column-u --no-adj-guard-consumption` (the old carry).
+        // only under `--no-ft-update-column-u --no-adj-guard-consumption --no-u-anchor` (the old carry).
         println!(
             "stats.adj_guard_relaxed_patches={}",
             sol.adj_guard_relaxed_patches
@@ -1684,6 +1692,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1156: append updateFT scheme firings (0 under the carry) — the labs harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
+        println!("stats.anchor_updates={}", sol.anchor_updates);
         // #1163: set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
         // --chuzr-set genuinely routed.
         println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);

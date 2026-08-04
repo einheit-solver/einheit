@@ -539,6 +539,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             col_ftran_sparse_routes: 0,
             adj_guard_relaxed_patches: 0,
             append_updates: 0,
+            anchor_updates: 0,
             chuzr_set_scans: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,

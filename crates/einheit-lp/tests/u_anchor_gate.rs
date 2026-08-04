@@ -417,6 +417,10 @@ fn anchor_is_bit_identical_on_a_hard_instance() {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
         let opts_off = Options {
             presolve: PresolveMode::On,
+            // PIN IT. Since the flip, a bare `Options::default()` carries `u_anchor: true`, so an
+            // unpinned carry arm would be the LEVER and this gate would compare the lever against
+            // itself — a vacuous pass on the one assertion that proves bit-identity.
+            u_anchor: false,
             ..Options::default()
         };
         let opts_on = Options {
@@ -435,6 +439,19 @@ fn anchor_is_bit_identical_on_a_hard_instance() {
         assert_eq!(
             on.iters, off.iters,
             "{name}: the anchored store changed the iteration path"
+        );
+        // NON-VACUITY. Bit-identity makes every observable agree between the arms, which is exactly
+        // what would make a mis-wired lever look like a pass — two identical carries agree too. The
+        // guard-only counter is the only thing that distinguishes "identical because the lever is
+        // exact" from "identical because the lever never ran".
+        assert!(
+            on.anchor_updates > 0,
+            "{name}: the anchored store committed no updates — this arm proved nothing"
+        );
+        assert_eq!(
+            off.anchor_updates, 0,
+            "{name}: the carry arm ran the anchored store ({} commits) — it is not a carry",
+            off.anchor_updates
         );
     }
 }

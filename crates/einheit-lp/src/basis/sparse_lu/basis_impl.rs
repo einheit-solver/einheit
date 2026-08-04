@@ -400,6 +400,10 @@ impl Basis for SparseLu {
     fn set_u_anchor(&mut self, on: bool) {
         self.u_anchor = on;
     }
+
+    fn anchor_update_count(&self) -> u64 {
+        self.anchor_updates.get()
+    }
 }
 
 /// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the #1144

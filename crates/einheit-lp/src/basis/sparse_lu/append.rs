@@ -189,6 +189,21 @@ impl SparseLu {
 
         // --- COMMIT (all mutation from here; the bails above left the factorization untouched) ---
 
+        // **#1136 — the invariant that makes this scheme safe under the ANCHORED column store.**
+        // Two mutations below read `u_col_adj` in the carry's frame: the pivotal-row delete calls
+        // `FlatAdj::remove`, a binary search that assumes the sorted invariant the anchored store
+        // drops, and the pivotal-column delete feeds an adjacency label straight to `u_rows` as a
+        // U-position. Both are correct **iff** `u_perm` is the identity — which it is under this
+        // scheme, because `ap_update` never composes a permutation and `ft_update` (the only writer
+        // that would) never runs here. That is a real coupling between two independent seams, so
+        // assert it rather than leave it to a comment: if a future change ever lets a permutation
+        // reach this path, this fires instead of silently corrupting a column list.
+        debug_assert!(
+            !self.u_anchor || self.u_perm.iter().enumerate().all(|(i, &b)| i == b),
+            "#1136: the append scheme's u_col_adj mutations assume label == U-position == base, \
+             which holds only while u_perm is the identity — it is not, and the anchored store is on"
+        );
+
         // Delete the pivotal ROW `r` from every column containing it (row `r`'s own row view
         // enumerates exactly those columns), then empty the row view — row `r` re-enters below as
         // the appended column's pivot with no later columns referencing it yet.

@@ -525,6 +525,14 @@ pub struct Options {
     /// guard. Raced as the paired configuration `ft_update_column_u + adj_guard_consumption` vs the
     /// carry (#1215 re-race of #1214). Affects only [`SparseLu`].
     ///
+    /// **SUPERSEDED ON THE DEFAULT PATH BY [ADR 0036]** — since the anchored column store
+    /// ([`u_anchor`](Self::u_anchor)) became the default, the FT commit's `patch_adj` has **no width
+    /// term to trade**, so it never evaluates this guard at all. That makes this flag **inert** in
+    /// the shipped configuration; it is live only under `--no-u-anchor`, and
+    /// `Solution::adj_guard_relaxed_patches` reads `0` on a default solve by construction rather
+    /// than because the guard declined.
+    ///
+    /// [ADR 0036]: https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0036-anchored-column-store.md
     /// [`ft_update_column_u`]: Self::ft_update_column_u
     pub adj_guard_consumption: bool,
     /// **The anchored column store** (#1136). When `true`, the maintained `u_col_adj` labels its
@@ -849,8 +857,11 @@ impl Default for Options {
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
             adj_guard_consumption: true,
-            // #1136: the anchored column store — a default-off race arm; the carry ships.
-            u_anchor: false,
+            // #1136 / ADR 0036: the anchored column store is PROMOTED to the default.
+            // Bit-identical (iteration counts identical on all 26 ABBA cells), Sprint 0.9710 and
+            // Cruise 0.9659, both p=0.000 against the run's own split-half null, no leg a LOSS.
+            // Old carry: `--no-u-anchor`.
+            u_anchor: true,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -1056,8 +1067,8 @@ mod tests {
         assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
-        // #1136 the anchored column store — a default-off race arm; the carry ships.
-        assert!(!u_anchor);
+        // #1136 / ADR 0036 — the anchored column store is the default. Old carry: `--no-u-anchor`.
+        assert!(u_anchor);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
