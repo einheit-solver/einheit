@@ -1346,6 +1346,28 @@ impl<
                 ip_ftupd_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_ptail_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_hb_calls: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_hb_g0_stop: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_hb_g0_nonboxed: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_ours_flipped: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_flip_hb_stop: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_g0_ours_sum: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_g0_hb_sum: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_groups_flipped: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_degen_flips: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_flip_rows: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_flip_ftrans: std::cell::Cell::new(0),
                 bound_flips: 0,
                 bound_flip_steps: 0,
                 farkas_seed: None,

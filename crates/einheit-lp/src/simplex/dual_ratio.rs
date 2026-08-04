@@ -358,6 +358,50 @@ impl<
                 .set(self.dual.bfrt_bp_total.get() + breakpoints.len() as u64);
         }
 
+        // **HiGHS-band counterfactual (measurement only).** Replay HiGHS's group-0 band on this
+        // very breakpoint list, so the flip-step count ratio can be attributed to the band shape
+        // rather than guessed at. `choosePossible` (`HEkkDualRow.cpp` :80–103) sets
+        // `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` and `chooseFinalWorkGroupQuad` (:317–374) admits
+        // `{j : rⱼ ≤ workTheta}` into group 0; if that group alone already carries the leaving
+        // variable's whole primal motion (`totalChange ≥ totalDelta`) — or holds a non-boxed member,
+        // whose `workRange` is `kHighsInf` and so forces the same break — `chooseFinal` ends with a
+        // single group, `breakGroup = 0`, and an EMPTY flip range `[0, workGroup[0])` (:290–300).
+        // The scan is O(k) and compiles out with the feature.
+        #[cfg(feature = "iter-profile")]
+        let (hb_g0_stop, hb_g0_nonboxed, hb_g0_size, ours_g0_size) = {
+            let mut work_theta = f64::INFINITY;
+            for &(_, r, ap) in &breakpoints {
+                let relaxed = r + feas / ap;
+                if relaxed < work_theta {
+                    work_theta = relaxed;
+                }
+            }
+            let ours_bound = t_min + feas * (1.0 + t_min);
+            let (mut hb_size, mut ours_size) = (0u64, 0u64);
+            let mut hb_absorb = 0.0_f64;
+            let mut hb_nonboxed = false;
+            for &(j, r, ap) in &breakpoints {
+                if r <= ours_bound {
+                    ours_size += 1;
+                }
+                if r <= work_theta {
+                    hb_size += 1;
+                    if self.boxed_flip_side(j).is_none() {
+                        hb_nonboxed = true;
+                        hb_absorb = f64::INFINITY;
+                    } else {
+                        hb_absorb += ap * self.box_width(j);
+                    }
+                }
+            }
+            (
+                hb_nonboxed || hb_absorb >= total_delta,
+                hb_nonboxed,
+                hb_size,
+                ours_size,
+            )
+        };
+
         // 2. Walk breakpoints smallest-ratio first. #1165: the probe measured a 96.6–98.5%
         //    sorted-but-unconsumed tail on the tail-dominated heavies (~3–8 of ~90–260 consumed
         //    per pivot), so the full sort is replaced by a **lazy partial order**: heapify O(k),
@@ -524,6 +568,10 @@ impl<
             }
 
             // Flip the whole group and keep extending the step.
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_groups_flipped
+                .set(self.dual.ip_groups_flipped.get() + 1);
             for &(j, _, _) in &ordered[idx..group_end] {
                 if let Some(new_at) = self.boxed_flip_side(j) {
                     flips.push((j, new_at));
@@ -600,6 +648,28 @@ impl<
         // The entering variable never flips (it enters the basis).
         if let Some(q) = entering {
             flips.retain(|&(j, _)| j != q);
+        }
+
+        // HiGHS-band counterfactual, recorded now that our own flip set is final. `flip_hb_stop` —
+        // our walk flipped where HiGHS's wider group 0 would not have — is the removable share.
+        #[cfg(feature = "iter-profile")]
+        {
+            let d = &self.dual;
+            d.ip_hb_calls.set(d.ip_hb_calls.get() + 1);
+            d.ip_g0_hb_sum.set(d.ip_g0_hb_sum.get() + hb_g0_size);
+            d.ip_g0_ours_sum.set(d.ip_g0_ours_sum.get() + ours_g0_size);
+            if hb_g0_stop {
+                d.ip_hb_g0_stop.set(d.ip_hb_g0_stop.get() + 1);
+            }
+            if hb_g0_nonboxed {
+                d.ip_hb_g0_nonboxed.set(d.ip_hb_g0_nonboxed.get() + 1);
+            }
+            if !flips.is_empty() {
+                d.ip_ours_flipped.set(d.ip_ours_flipped.get() + 1);
+                if hb_g0_stop {
+                    d.ip_flip_hb_stop.set(d.ip_flip_hb_stop.get() + 1);
+                }
+            }
         }
 
         // **Bit-identity guard.** When no flip was taken, the long step degenerated to a single pivot —
@@ -726,7 +796,12 @@ impl<
             }
             let dx = new_val - self.core.x.iget(j);
             if dx == 0.0 {
-                continue; // already on that side (degenerate) — nothing to inject
+                // already on that side (degenerate) — nothing to inject
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_degen_flips
+                    .set(self.dual.ip_degen_flips.get() + 1);
+                continue;
             }
             for &(row, val) in self.core.cols.iref(j) {
                 let slot = rhs.iget_mut(row);
@@ -741,6 +816,17 @@ impl<
             self.core.bfrt_rhs = rhs;
             self.core.bfrt_touched = touched;
             return true;
+        }
+        // The aggregated RHS's nonzero count and the FTRAN call count — the fold's own size, so a
+        // flip-step count difference can be separated from a per-step cost difference.
+        #[cfg(feature = "iter-profile")]
+        {
+            self.dual
+                .ip_flip_rows
+                .set(self.dual.ip_flip_rows.get() + touched.len() as u64);
+            self.dual
+                .ip_flip_ftrans
+                .set(self.dual.ip_flip_ftrans.get() + 1);
         }
         // One FTRAN: col_BFRT = B⁻¹·rhs, then x_B −= col_BFRT (the basic values absorb the flips).
         //

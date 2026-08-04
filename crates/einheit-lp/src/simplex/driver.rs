@@ -981,6 +981,39 @@ impl<
                 self.dual.dse_sweep_visited,
                 self.dual.dse_sweep_scanned
             );
+            // The BFRT flip-step policy probe: our flip-step count against the HiGHS-band
+            // counterfactual replayed on the same breakpoints (see `ip_hb_calls`' field docs).
+            eprintln!(
+                "iter-profile: bfrt_walks={} bfrt_ours_flipped={} bfrt_hb_g0_stop={} \
+                 bfrt_hb_g0_nonboxed={} bfrt_flip_hb_stop={} bfrt_g0_ours_sum={} \
+                 bfrt_g0_hb_sum={} bfrt_groups_flipped={} bfrt_degen_flips={} \
+                 bfrt_flip_ftrans={} bfrt_flip_rows={}",
+                self.dual.ip_hb_calls.get(),
+                self.dual.ip_ours_flipped.get(),
+                self.dual.ip_hb_g0_stop.get(),
+                self.dual.ip_hb_g0_nonboxed.get(),
+                self.dual.ip_flip_hb_stop.get(),
+                self.dual.ip_g0_ours_sum.get(),
+                self.dual.ip_g0_hb_sum.get(),
+                self.dual.ip_groups_flipped.get(),
+                self.dual.ip_degen_flips.get(),
+                self.dual.ip_flip_ftrans.get(),
+                self.dual.ip_flip_rows.get(),
+            );
+            // The BFRT's reach: how many of the columns the simplex was handed are FLIPPABLE
+            // (`boxed_flip_side`'s predicate — both bounds finite and distinct). This is the model
+            // shape the ratio test operates on, so a flip-step count is only comparable across
+            // solvers at a comparable boxed share.
+            let boxed = (0..self.core.ntot)
+                .filter(|&k| {
+                    let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+                    lo.is_finite() && hi.is_finite() && lo < hi
+                })
+                .count();
+            eprintln!(
+                "iter-profile: model_ntot={} model_rows={} model_boxed={boxed}",
+                self.core.ntot, self.core.m
+            );
         }
         // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
         // hyper-sparse enough (`< K_HYPER_FTRAN`) for the reachability path the router never

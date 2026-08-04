@@ -231,6 +231,40 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_ftupd_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_nanos: std::cell::Cell<u64>,
+    /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
+    /// `bound_flip_steps` runs 2–8× HiGHS's `FTRAN_BFRT` call count on the Cruise heavies. The
+    /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: `choosePossible`
+    /// (`HEkkDualRow.cpp` :80–103) sets `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
+    /// whose slack is the tolerance divided by *each candidate's own pivot* — and
+    /// `chooseFinalWorkGroupQuad` (:317–374) makes group 0 `{j : rⱼ ≤ workTheta}`. A `chooseFinal`
+    /// that forms only one group leaves `breakGroup = 0`, so its flip range `[0, workGroup[0])` is
+    /// **empty** (:290–300) — no `FTRAN_BFRT`. Our band is in *ratio* space (`rⱼ ≤ t_min +
+    /// feas·(1+t_min)`), i.e. `|αⱼ|` times narrower. `hb_g0_stop` counts the calls HiGHS's band
+    /// alone would have ended; `flip_hb_stop` is the overlap with our own non-empty flip sets — the
+    /// removable flip-step excess. Every field is a pure counter behind the feature gate, and the
+    /// scans that feed them compile out with it.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_hb_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_hb_g0_stop: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_hb_g0_nonboxed: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ours_flipped: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_flip_hb_stop: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_g0_ours_sum: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_g0_hb_sum: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_groups_flipped: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_degen_flips: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_flip_rows: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_flip_ftrans: std::cell::Cell<u64>,
     /// **#140 BFRT** — total **bound flips** taken across the solve (boxed nonbasics moved to their
     /// opposite bound during the long-step ratio test). Surfaced on [`Solution::bound_flips`]; `0` when
     /// [`DualRatioConfig::bound_flip`] is off or on a 0 %-boxed instance (`degen3`/`25fv47`). With
