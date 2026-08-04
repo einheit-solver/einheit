@@ -309,6 +309,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
     let mut adj_guard_consumption = defaults.adj_guard_consumption; // #1215 consumption-aware guard
+    let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
@@ -547,6 +548,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // (the paired race config); the off-switch keeps a clean A-arm.
             "--adj-guard-consumption" => adj_guard_consumption = true,
             "--no-adj-guard-consumption" => adj_guard_consumption = false,
+            // #1136 the anchored column store — base-id labels, unordered lists,
+            // swap-with-last delete; no class-3 relabel sweep, so no width guard.
+            "--u-anchor" => u_anchor = true,
+            "--no-u-anchor" => u_anchor = false,
             // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
             // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
@@ -1201,6 +1206,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    // #1136: same flag-pinning rule for the anchored store — its payoff IS keeping the
+    // column-driven above-window pass warm, so `--u-anchor --no-ft-update-column-u` would run the
+    // anchored labels with none of the mechanism they exist to serve and read ≈ 1.00×.
+    if u_anchor && !ft_update_column_u {
+        eprintln!(
+            "einheit lp: --u-anchor requires --ft-update-column-u — the anchored store's whole \
+             payoff is the column-driven above-window pass it keeps warm; pass both, or neither"
+        );
+        return ExitCode::FAILURE;
+    }
 
     // Auto-detection already read this instance — reuse that parse rather than paying for a second
     // one. Anything else (an explicit subcommand, or a path this parser resolved differently) loads
@@ -1263,6 +1278,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         ft_scheme_append,
         ft_update_column_u,
         adj_guard_consumption,
+        u_anchor,
         chuzr_set,
         ftran_col_routing,
         drift_check_alpha,

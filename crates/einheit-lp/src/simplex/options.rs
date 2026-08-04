@@ -527,6 +527,20 @@ pub struct Options {
     ///
     /// [`ft_update_column_u`]: Self::ft_update_column_u
     pub adj_guard_consumption: bool,
+    /// **The anchored column store** (#1136). When `true`, the maintained `u_col_adj` labels its
+    /// per-column lists by **base row id** (*anchor*) instead of U-position, drops the sorted-order
+    /// invariant, and deletes by swap-with-last. A base row id is π-invariant, so the FT commit's
+    /// class-3 relabel sweep — one binary-searched label rewrite per nonzero in the whole bump
+    /// window — has nothing to rewrite and is deleted. That is the lever: with the sweep gone the
+    /// patch is width-independent, so it never declines, so the store never goes cold, so the
+    /// column-driven above-window pass runs on every update instead of 19-31% of them.
+    ///
+    /// **Bit-identical when on** — the edge set and values are untouched; only the label frame and
+    /// the intra-list order move, and neither reaches the arithmetic (the colscatter scatters to
+    /// distinct rows; the sparse U reachability sorts `topo` before the numeric pass).
+    /// **Default `false`**: the incumbent sorted U-position store is the shipped carry, raced as its
+    /// own configuration per the #1136 charter. Affects only [`SparseLu`].
+    pub u_anchor: bool,
     /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
     /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
     /// membership fed by every x_B write's support, superset semantics, ascending scan with
@@ -835,6 +849,8 @@ impl Default for Options {
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
             adj_guard_consumption: true,
+            // #1136: the anchored column store — a default-off race arm; the carry ships.
+            u_anchor: false,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -976,6 +992,7 @@ mod tests {
             dse_sweep_sparse,
             ft_update_column_u,
             adj_guard_consumption,
+            u_anchor,
             chuzr_set,
             ftran_col_routing,
             drift_check_alpha,
@@ -1039,6 +1056,8 @@ mod tests {
         assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
+        // #1136 the anchored column store — a default-off race arm; the carry ships.
+        assert!(!u_anchor);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,

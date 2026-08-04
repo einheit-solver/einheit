@@ -427,6 +427,15 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **The anchored column store** (#1136) — label the maintained `u_col_adj` by base row id
+    /// instead of U-position, so the FT commit's class-3 relabel sweep disappears and the patch
+    /// becomes width-independent. Default no-op (only [`SparseLu`] carries the store); the driver
+    /// calls it once from [`Options`](crate::simplex::Options) at construction. **Bit-identical**
+    /// when on; default off, carry sacrosanct.
+    fn set_u_anchor(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).

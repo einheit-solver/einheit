@@ -1120,6 +1120,15 @@ impl<
              without the column-driven delete it is tuned for"
         );
         basis_fact.set_adj_guard_consumption(opts.adj_guard_consumption);
+        // #1136: arm the anchored column store (default off — the sorted U-position store ships).
+        // It supersedes the width guard rather than composing with it: under the anchored labels the
+        // patch has no width term left to trade, so `adj_guard_consumption` becomes inert.
+        debug_assert!(
+            !opts.u_anchor || opts.ft_update_column_u,
+            "u_anchor requires ft_update_column_u — the anchored store's payoff IS the \
+             column-driven above-window pass it keeps warm"
+        );
+        basis_fact.set_u_anchor(opts.u_anchor);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)

@@ -756,6 +756,27 @@ pub struct SparseLu {
     ///
     /// [`set_ft_update_column_u`]: crate::basis::Basis::set_ft_update_column_u
     ft_update_column_u: bool,
+    /// **The ANCHORED column store** (#1136 increment 1) — when `true`, `u_col_adj`'s per-column
+    /// lists carry **base row ids** (*anchors*) instead of U-positions, are **unordered**, and delete
+    /// by swap-with-last. A base row id is π-invariant, so the FT commit's class-3 relabel sweep —
+    /// a `decrement` with a binary search per entry over the whole bump window's nnz — has nothing
+    /// to rewrite and disappears. That is the chain the increment turns on: the sweep is what made
+    /// patching expensive, the expense is why the width guard declined and invalidated the store,
+    /// and a cold store is why the above-window pass falls back to the row-driven scan on 69% of
+    /// degen3's updates. With the sweep gone the patch is width-independent and always runs, so the
+    /// store never goes cold and the column-driven pass fires every update.
+    ///
+    /// **Bit-identical when on.** The store's *contents* are unchanged (same edge set, same values);
+    /// only the label frame and the intra-list order move, and neither reaches the arithmetic: the
+    /// colscatter U back-solve scatters to distinct rows (order-independent), and the sparse U
+    /// reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
+    /// Default `false`; the incumbent sorted U-position store stays the shipped carry.
+    /// See [[highs-updateft-never-rotates]] (provenance: HiGHS's `u_pivot_lookup` indirection).
+    u_anchor: bool,
+    /// Cumulative count of FT updates that committed under the anchored discipline — the lever's
+    /// **public non-vacuity observable**, present in a default release build (`> 0` only when
+    /// [`u_anchor`](Self::u_anchor) is on and the update reached the commit).
+    anchor_updates: std::cell::Cell<u64>,
     /// **#1215 consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on,
     /// the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
     /// (`window_nnz × [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped
@@ -899,9 +920,10 @@ pub struct SparseLu {
     /// length is a no-op. Unlike [`adj_warm_on_cold`](Self::adj_warm_on_cold) — measured a 1.6-2.2x
     /// FT-update regression — this needs no `u_col_adj` at all.
     abover_touched_only: bool,
-    /// #1396 pooled scratch: the injection's `(U-position, value)` pairs, sorted ascending so the
-    /// appends and the class-2 adjacency inserts land in exactly the carry's order.
-    ft_inject_buf: std::cell::RefCell<Vec<(u32, f64)>>,
+    /// #1396 pooled scratch: the injection's `(U-position, anchor, value)` triples, sorted ascending
+    /// by U-position so the appends and the class-2 adjacency inserts land in exactly the carry's
+    /// order. The anchor rides along because the column store's label frame may want either.
+    ft_inject_buf: std::cell::RefCell<Vec<(u32, u32, f64)>>,
     /// #1381 non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
     /// zeroed instead. Pure measurement — absent from a default release build.
     #[cfg(feature = "iter-profile")]
@@ -1180,6 +1202,11 @@ pub struct SparseLu {
     ftp_adj_cold_entry: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_adj_declines: std::cell::Cell<u64>,
+    /// Σ window nonzeros the anchored store did **not** relabel — the class-3 sweep's exact edge
+    /// count, measured on the arm that skips it. This is the mechanism's own size: `0` under the
+    /// carry, and under the lever it is the number of binary-searched label rewrites deleted.
+    #[cfg(feature = "iter-profile")]
+    ftp_class3_skipped: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     ftp_adj_rebuilds: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1653,7 +1680,8 @@ impl Drop for SparseLu {
                      spike_clear_sparse_hits={} spike_clear_zeroed={} spike_clear_would_zero={} \
                      bumpext={} bumpext_len={} inject={} inject_len={} inject_nz={} \
                      coldriven={} support_avail={} scan_sparse_hits={} \
-                     adj_rebuilds={} adj_rebuild_ns={} adj_cold_entry={} adj_declines={} abover_skipped={}",
+                     adj_rebuilds={} adj_rebuild_ns={} adj_cold_entry={} adj_declines={} abover_skipped={} \
+                     anchor_updates={} class3_skipped={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1687,6 +1715,8 @@ impl Drop for SparseLu {
                     self.ftp_adj_cold_entry.get(),
                     self.ftp_adj_declines.get(),
                     self.ftp_abover_skipped.get(),
+                    self.anchor_updates.get(),
+                    self.ftp_class3_skipped.get(),
                 );
             }
         }
@@ -1836,6 +1866,60 @@ impl FlatAdj {
     fn clear_col(&mut self, s: usize) {
         self.live -= self.len[s] as usize; // #1215: whole list's edges leave
         self.len[s] = 0;
+    }
+
+    // --- the ANCHORED discipline's two primitives (#1136 increment 1) ---------------------------
+    //
+    // Under [`SparseLu::u_anchor`] a list's labels are **base row ids**, which the bump permutation
+    // never moves, so the list carries no order worth maintaining: its only consumers are a scatter
+    // to distinct rows and a reachability DFS whose `topo` is sorted before the numeric pass. Append
+    // and swap-with-last replace the sorted insert/remove, and the whole class-3 relabel sweep
+    // (`decrement` over the window's nnz) disappears because there is nothing to relabel.
+
+    /// Append `(k, v)` at the tail of column `s`'s list — the anchored store's unordered insert.
+    /// Grows in place while the slot has spare capacity, else relocates to the arena tail with one
+    /// headroom slot (the same policy [`insert_sorted`](Self::insert_sorted) uses, so the arena
+    /// economics are unchanged and only the ordering discipline differs).
+    fn push(&mut self, s: usize, k: u32, v: f64) {
+        let off = self.off[s] as usize;
+        let n = self.len[s] as usize;
+        debug_assert!(
+            !self.idx[off..off + n].contains(&k),
+            "duplicate adjacency edge"
+        );
+        if n < self.cap[s] as usize {
+            self.idx[off + n] = k;
+            self.val[off + n] = v;
+        } else {
+            let new_off = self.idx.len();
+            self.idx.extend_from_within(off..off + n);
+            self.idx.push(k);
+            self.idx.push(0); // headroom slot (dead until a future in-place append uses it)
+            self.val.extend_from_within(off..off + n);
+            self.val.push(v);
+            self.val.push(0.0);
+            self.off[s] = new_off as u32;
+            self.cap[s] = (n + 2) as u32;
+        }
+        self.len[s] += 1;
+        self.live += 1;
+    }
+
+    /// Remove label `k` from column `s`'s list by moving the **last** entry into its place. Order is
+    /// not preserved — that is the point: the carry's order-preserving `copy_within` exists only to
+    /// keep the sorted invariant the anchored store does not have.
+    fn remove_swap(&mut self, s: usize, k: u32) {
+        let off = self.off[s] as usize;
+        let n = self.len[s] as usize;
+        let Some(pos) = self.idx[off..off + n].iter().position(|&x| x == k) else {
+            debug_assert!(false, "adjacency edge not present");
+            return;
+        };
+        let last = off + n - 1;
+        self.idx[off + pos] = self.idx[last];
+        self.val[off + pos] = self.val[last];
+        self.len[s] -= 1;
+        self.live -= 1;
     }
 }
 
@@ -2033,6 +2117,8 @@ impl SparseLu {
             ft_scheme: FtScheme::Carry,
             ft_update_column_u: false,
             adj_guard_consumption: false,
+            u_anchor: false,
+            anchor_updates: std::cell::Cell::new(0),
             ft_col_drop: Vec::new(),
             col_u_updates: std::cell::Cell::new(0),
             adj_guard_relaxed_patches: std::cell::Cell::new(0),
@@ -2172,6 +2258,8 @@ impl SparseLu {
             #[cfg(feature = "iter-profile")]
             ftp_adj_declines: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
+            ftp_class3_skipped: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
             ftp_adj_rebuilds: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             ftp_adj_rebuild_nanos: std::cell::Cell::new(0),
@@ -2254,6 +2342,13 @@ impl SparseLu {
     #[must_use]
     pub fn col_u_update_count(&self) -> u64 {
         self.col_u_updates.get()
+    }
+
+    /// **Anchored column store** — cumulative count of FT updates committed under the anchored
+    /// discipline (the lever's non-vacuity observable: `> 0` only when `u_anchor` is on).
+    #[must_use]
+    pub fn anchor_update_count(&self) -> u64 {
+        self.anchor_updates.get()
     }
 
     /// Cumulative count of `ftran_sparse_col` calls that took the sparse reachability path — the
@@ -2486,6 +2581,14 @@ impl SparseLu {
     #[must_use]
     pub fn adj_warm_on_cold(mut self, on: bool) -> Self {
         self.adj_warm_on_cold = on;
+        self
+    }
+
+    /// **Chainable anchored column store** (default `false`) — see [`u_anchor`](Self::u_anchor).
+    /// Bit-identical when on; the incumbent sorted U-position store stays the carry.
+    #[must_use]
+    pub fn u_anchor(mut self, on: bool) -> Self {
+        self.u_anchor = on;
         self
     }
 

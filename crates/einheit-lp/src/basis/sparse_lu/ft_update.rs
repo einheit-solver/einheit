@@ -76,13 +76,28 @@ impl SparseLu {
         let mut cur = self.u_col_adj_cur.borrow_mut();
         cur.clear();
         cur.extend_from_slice(&adj.off);
-        for k in 0..m {
-            let (ix, vx) = self.u_rows.row(k);
-            for (&s, &v) in ix.iter().zip(vx) {
-                let c = &mut cur[s as usize];
-                adj.idx[*c as usize] = k as u32;
-                adj.val[*c as usize] = v;
-                *c += 1;
+        // The anchored store labels a row by its **base row id** (`u_perm[k]`), the carry by its
+        // U-position `k`. Branch outside the fill loop, not inside it.
+        if self.u_anchor {
+            for k in 0..m {
+                let label = self.u_perm[k] as u32;
+                let (ix, vx) = self.u_rows.row(k);
+                for (&s, &v) in ix.iter().zip(vx) {
+                    let c = &mut cur[s as usize];
+                    adj.idx[*c as usize] = label;
+                    adj.val[*c as usize] = v;
+                    *c += 1;
+                }
+            }
+        } else {
+            for k in 0..m {
+                let (ix, vx) = self.u_rows.row(k);
+                for (&s, &v) in ix.iter().zip(vx) {
+                    let c = &mut cur[s as usize];
+                    adj.idx[*c as usize] = k as u32;
+                    adj.val[*c as usize] = v;
+                    *c += 1;
+                }
             }
         }
         // #1215: a fresh rebuild packs exactly `acc` live edges (cap == len, no headroom yet).
@@ -115,31 +130,39 @@ impl SparseLu {
                 "u_col_adj.live diverged from Σ len[s] (#1215 counter maintenance)"
             );
         }
-        let patched: Vec<(Vec<u32>, Vec<u64>)> = {
+        // The anchored store's lists carry no order (append + swap-with-last), so the patch and a
+        // fresh rebuild agree as **multisets** of `(label, value)` pairs, not as sequences. Sorting
+        // both sides is not a weaker check — under the anchored discipline the intra-list order is
+        // semantically inert (the only consumers scatter to distinct rows or sort `topo`), so a
+        // sequence comparison would be asserting a property the design does not claim.
+        let anchored = self.u_anchor;
+        let key = |idx: &[u32], val: &[f64]| -> Vec<(u32, u64)> {
+            let mut pairs: Vec<(u32, u64)> = idx
+                .iter()
+                .zip(val)
+                // #1154: compare the value lane by BIT pattern so a signed-zero / NaN slip cannot
+                // hide behind float equality.
+                .map(|(&i, &v)| (i, v.to_bits()))
+                .collect();
+            if anchored {
+                pairs.sort_unstable();
+            }
+            pairs
+        };
+        let patched: Vec<Vec<(u32, u64)>> = {
             let adj = self.u_col_adj.borrow();
             (0..self.m)
-                .map(|s| {
-                    (
-                        adj.row(s).to_vec(),
-                        // #1154: the value lane must match to the BIT (compare the bit patterns
-                        // so a signed-zero / NaN slip cannot hide behind float equality).
-                        adj.row_vals(s).iter().map(|v| v.to_bits()).collect(),
-                    )
-                })
+                .map(|s| key(adj.row(s), adj.row_vals(s)))
                 .collect()
         };
         self.rebuild_u_col_adj();
         let adj = self.u_col_adj.borrow();
-        for (s, (want_idx, want_val)) in patched.iter().enumerate() {
+        for (s, want) in patched.iter().enumerate() {
+            let got = key(adj.row(s), adj.row_vals(s));
             assert_eq!(
-                want_idx,
-                adj.row(s),
-                "u_col_adj commit patch diverged from the rebuild at base column {s}"
-            );
-            let got_val: Vec<u64> = adj.row_vals(s).iter().map(|v| v.to_bits()).collect();
-            assert_eq!(
-                want_val, &got_val,
-                "u_col_adj VALUE lane diverged from the rebuild at base column {s} (#1154)"
+                want, &got,
+                "u_col_adj commit patch diverged from the rebuild at base column {s} \
+                 (label + #1154 value lane)"
             );
         }
     }
@@ -503,8 +526,22 @@ impl SparseLu {
         // cold stretch. Byte-identical: the two above-window branches produce the same `u_rows`
         // (see the Commit B comment below), and a rebuilt store equals the patched one by the
         // `debug_assertions` differential check.
-        if self.adj_warm_on_cold && self.ft_update_column_u && !self.u_col_adj_valid.get() {
+        //
+        // **The anchored store warms unconditionally.** Its whole chain runs off a valid store, and
+        // under the anchored discipline nothing ever declines a patch — so this fires only on the
+        // first update after a refactorize invalidation and then never again for that chain. (The
+        // #1370 measurement that refused warming was taken under the carry's patch cost, where
+        // warming shifted work into a class-3 sweep 5-12x bigger; that sweep does not exist here.)
+        if (self.adj_warm_on_cold || self.u_anchor)
+            && self.ft_update_column_u
+            && !self.u_col_adj_valid.get()
+        {
             self.rebuild_u_col_adj();
+        }
+        if self.u_anchor {
+            // Non-vacuity, release-visible: zero cycles when the lever is off (a predictable branch
+            // on a `bool` field), so the "instrumentation compiles out" bar is met by construction.
+            self.anchor_updates.set(self.anchor_updates.get() + 1);
         }
         let col_driven = self.ft_update_column_u && self.u_col_adj_valid.get();
         if col_driven {
@@ -541,40 +578,49 @@ impl SparseLu {
         // force-patch run, which would otherwise make the ratio bands incomparable between runs.
         #[cfg(feature = "wide-bump-probe")]
         let wbp_band_idx = wbp_band(wbp_window_nnz, wbp_live_nnz);
-        let patch_adj = self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
-            // Patch only when clearly cheaper than the on-demand rebuild it replaces (a wide bump's
-            // class-3 sweep approaches full-rebuild work with worse constants). `idx.len()`
-            // over-approximates the live nnz, which only makes the guard more permissive.
-            let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
-            let adj = self.u_col_adj.borrow();
-            if self.ft_update_column_u && self.adj_guard_consumption {
-                // #1215 consumption-aware guard: the column-driven delete consumes the store EVERY
-                // update, so a wide-bump decline forces Commit B's per-update fallback (not just an
-                // occasional rebuild) — patch far more aggressively. Trade on LIVE nnz (`adj.live`,
-                // exact here since the store is valid), NOT the arena `idx.len()`: the arena inflates
-                // ~10× with insert headroom under patching, so a multiple on it runs away (the #1215
-                // degen3 force-patch blowup). Live nnz is self-capping — `window_nnz ≤ live` always,
-                // so `K = 1.4` declines exactly the top ~29% width (near-full bumps).
-                let relaxed = window_nnz * self.adj_guard_num <= adj.live * self.adj_guard_den;
-                // Non-vacuity canary: count only the bumps the relaxed guard *rescued* — patched here
-                // where the shipped `× 3`-on-arena guard would have declined and invalidated the store.
-                if relaxed && window_nnz * 3 > adj.idx.len() {
-                    self.adj_guard_relaxed_patches
-                        .set(self.adj_guard_relaxed_patches.get() + 1);
-                }
-                relaxed
-            } else {
-                // Carry: the shipped width guard on the arena length (byte-for-byte unchanged).
-                let nnz_u = adj.idx.len();
-                // #1215 probe: the `× 3` multiple is env-tunable under `wide-bump-probe` so a run can
-                // force-patch (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
-                #[cfg(feature = "wide-bump-probe")]
-                {
-                    window_nnz as f64 * self.probe_guard_mult <= nnz_u as f64
-                }
-                #[cfg(not(feature = "wide-bump-probe"))]
-                {
-                    window_nnz * 3 <= nnz_u
+        // **The anchored patch has no width guard, because it has no width term.** Class 3 — the
+        // relabel sweep over `window_nnz`, a binary search per entry — is what the `× 3` / `K = 1.4`
+        // guards were trading against; without it the patch costs `O(nnz(u_rows[s]) + nnz(spike) +
+        // nnz(bump row))`, which is bounded by the spike, not by the bump. Nothing to decline, so the
+        // store never lapses cold and every update keeps the column-driven above-window path.
+        let patch_adj = if self.u_anchor {
+            self.u_col_adj_valid.get()
+        } else {
+            self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
+                // Patch only when clearly cheaper than the on-demand rebuild it replaces (a wide bump's
+                // class-3 sweep approaches full-rebuild work with worse constants). `idx.len()`
+                // over-approximates the live nnz, which only makes the guard more permissive.
+                let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
+                let adj = self.u_col_adj.borrow();
+                if self.ft_update_column_u && self.adj_guard_consumption {
+                    // #1215 consumption-aware guard: the column-driven delete consumes the store EVERY
+                    // update, so a wide-bump decline forces Commit B's per-update fallback (not just an
+                    // occasional rebuild) — patch far more aggressively. Trade on LIVE nnz (`adj.live`,
+                    // exact here since the store is valid), NOT the arena `idx.len()`: the arena inflates
+                    // ~10× with insert headroom under patching, so a multiple on it runs away (the #1215
+                    // degen3 force-patch blowup). Live nnz is self-capping — `window_nnz ≤ live` always,
+                    // so `K = 1.4` declines exactly the top ~29% width (near-full bumps).
+                    let relaxed = window_nnz * self.adj_guard_num <= adj.live * self.adj_guard_den;
+                    // Non-vacuity canary: count only the bumps the relaxed guard *rescued* — patched here
+                    // where the shipped `× 3`-on-arena guard would have declined and invalidated the store.
+                    if relaxed && window_nnz * 3 > adj.idx.len() {
+                        self.adj_guard_relaxed_patches
+                            .set(self.adj_guard_relaxed_patches.get() + 1);
+                    }
+                    relaxed
+                } else {
+                    // Carry: the shipped width guard on the arena length (byte-for-byte unchanged).
+                    let nnz_u = adj.idx.len();
+                    // #1215 probe: the `× 3` multiple is env-tunable under `wide-bump-probe` so a run can
+                    // force-patch (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
+                    #[cfg(feature = "wide-bump-probe")]
+                    {
+                        window_nnz as f64 * self.probe_guard_mult <= nnz_u as f64
+                    }
+                    #[cfg(not(feature = "wide-bump-probe"))]
+                    {
+                        window_nnz * 3 <= nnz_u
+                    }
                 }
             }
         };
@@ -616,18 +662,39 @@ impl SparseLu {
         let wbp_sweep_t0 = std::time::Instant::now();
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
-            // Class 4 — the old bump-pivot row (U-position `s`) leaves every column it is in
-            // (`adj[c] ∋ s ⇔ base column c ∈ u_rows[s]`, still the pre-rewrite row here).
-            for &c in self.u_rows.row_idx(s) {
-                adj.remove(c as usize, s as u32);
-            }
-            // Class 3 — window rows relabel their U-position `k → k−1`: every list naming an old
-            // U-position in `[s+1, t]` rewrites it, found via each row's own (base) column list.
-            // Sortedness holds: every label in `[s+1, t]` decrements together, and no label `s`
-            // remains (class 4 removed them all).
-            for k in (s + 1)..=t {
-                for &c in self.u_rows.row_idx(k) {
-                    adj.decrement(c as usize, k as u32);
+            if self.u_anchor {
+                // Class 4 (anchored) — the old bump-pivot row leaves every column it is in. Its
+                // anchor is `bump_base` (`u_perm[s] == bump_base` by construction), and it keeps
+                // that anchor through the bump, so the row is named the same way before and after.
+                for &c in self.u_rows.row_idx(s) {
+                    adj.remove_swap(c as usize, bump_base as u32);
+                }
+                // **Class 3 does not exist here.** Window rows change U-position (`k → k−1`) but not
+                // their anchor, and the store names them by anchor — so the sweep that rewrote one
+                // label per window nonzero, with a binary search each, has nothing to rewrite. This
+                // is the whole mechanism; the counter below measures exactly what it skipped.
+                #[cfg(feature = "iter-profile")]
+                {
+                    let skipped: u64 = ((s + 1)..=t)
+                        .map(|k| self.u_rows.row_idx(k).len() as u64)
+                        .sum();
+                    self.ftp_class3_skipped
+                        .set(self.ftp_class3_skipped.get() + skipped);
+                }
+            } else {
+                // Class 4 — the old bump-pivot row (U-position `s`) leaves every column it is in
+                // (`adj[c] ∋ s ⇔ base column c ∈ u_rows[s]`, still the pre-rewrite row here).
+                for &c in self.u_rows.row_idx(s) {
+                    adj.remove(c as usize, s as u32);
+                }
+                // Class 3 — window rows relabel their U-position `k → k−1`: every list naming an old
+                // U-position in `[s+1, t]` rewrites it, found via each row's own (base) column list.
+                // Sortedness holds: every label in `[s+1, t]` decrements together, and no label `s`
+                // remains (class 4 removed them all).
+                for k in (s + 1)..=t {
+                    for &c in self.u_rows.row_idx(k) {
+                        adj.decrement(c as usize, k as u32);
+                    }
                 }
             }
             // Class 1b — the leaving column (base `bump_base`) is reused for the spike: empty its
@@ -658,12 +725,27 @@ impl SparseLu {
             // left-shifts (order preserved) and the spike is appended at the row tail either way —
             // but it skips the ~95% of above-window rows that neither drop nor inject.
             let drop_rows = std::mem::take(&mut self.ft_col_drop);
-            for &j in &drop_rows {
-                let ok = self.u_rows.remove_entry(j as usize, bump_base);
-                debug_assert!(
-                    ok,
-                    "u_col_adj[bump_base] named row {j} without the leaving-column entry"
-                );
+            // The captured labels are U-positions under the carry and base row ids (anchors) under
+            // the anchored store; `u_rows` is descriptor-indexed by U-position either way, so the
+            // anchored arm looks the row's position up. Branch outside the loop.
+            if self.u_anchor {
+                for &j in &drop_rows {
+                    let ok = self
+                        .u_rows
+                        .remove_entry(self.u_perm_inv[j as usize], bump_base);
+                    debug_assert!(
+                        ok,
+                        "u_col_adj[bump_base] named anchor {j} without the leaving-column entry"
+                    );
+                }
+            } else {
+                for &j in &drop_rows {
+                    let ok = self.u_rows.remove_entry(j as usize, bump_base);
+                    debug_assert!(
+                        ok,
+                        "u_col_adj[bump_base] named row {j} without the leaving-column entry"
+                    );
+                }
             }
             self.ft_col_drop = drop_rows;
             // #1396 probe: the second `O(m)` spike scan, timed apart from the drop above.
@@ -687,10 +769,12 @@ impl SparseLu {
                     let k = self.u_perm_inv[b as usize];
                     let v = spike[b as usize];
                     if k < s && v != 0.0 {
-                        inject.push((k as u32, v));
+                        // Carry the row's anchor alongside its U-position: the store's label frame
+                        // needs one or the other and the support already knows both.
+                        inject.push((k as u32, b, v));
                     }
                 }
-                inject.sort_unstable_by_key(|&(k, _)| k);
+                inject.sort_unstable_by_key(|&(k, _, _)| k);
                 // The carry's `0..s` loop visits each U-position exactly once, so the appends and
                 // the adjacency inserts are strictly ascending. A duplicate base id in the support
                 // would break that and double-append — cheap to rule out where it costs nothing.
@@ -699,12 +783,12 @@ impl SparseLu {
                     inject.windows(2).all(|w| w[0].0 < w[1].0),
                     "#1396: the spike support yielded a repeated U-position"
                 );
-                for &(k, v) in &inject {
+                for &(k, b, v) in &inject {
                     #[cfg(feature = "iter-profile")]
                     self.ftp_inject_nz.set(self.ftp_inject_nz.get() + 1);
                     self.u_rows.append_entry(k as usize, bump_base, v);
                     if patch_adj {
-                        self.u_col_adj.borrow_mut().insert_sorted(bump_base, k, v);
+                        self.adj_insert(bump_base, k, b, v);
                         #[cfg(feature = "wide-bump-probe")]
                         {
                             self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
@@ -714,7 +798,8 @@ impl SparseLu {
                 *self.ft_inject_buf.borrow_mut() = inject;
             } else {
                 for k in 0..s {
-                    let v = spike[self.u_perm[k]];
+                    let bk = self.u_perm[k];
+                    let v = spike[bk];
                     if v != 0.0 {
                         #[cfg(feature = "iter-profile")]
                         self.ftp_inject_nz.set(self.ftp_inject_nz.get() + 1);
@@ -722,9 +807,7 @@ impl SparseLu {
                         // Class 2 — the injected spike entry (`k` ascending keeps the inserts
                         // ascending).
                         if patch_adj {
-                            self.u_col_adj
-                                .borrow_mut()
-                                .insert_sorted(bump_base, k as u32, v);
+                            self.adj_insert(bump_base, k as u32, bk as u32, v);
                             #[cfg(feature = "wide-bump-probe")]
                             {
                                 self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
@@ -791,9 +874,7 @@ impl SparseLu {
                     if v != 0.0 {
                         self.u_rows.append_entry(k, bump_base, v);
                         if patch_adj {
-                            self.u_col_adj
-                                .borrow_mut()
-                                .insert_sorted(bump_base, k as u32, v);
+                            self.adj_insert(bump_base, k as u32, bk as u32, v);
                             #[cfg(feature = "wide-bump-probe")]
                             {
                                 self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
@@ -830,9 +911,7 @@ impl SparseLu {
                     // Class 2 — the above-window row `k` gains a spike entry at the (cleared) base
                     // column `bump_base`; `k` ascending across this loop keeps the inserts ascending.
                     if patch_adj {
-                        self.u_col_adj
-                            .borrow_mut()
-                            .insert_sorted(bump_base, k as u32, v);
+                        self.adj_insert(bump_base, k as u32, bk as u32, v);
                         #[cfg(feature = "wide-bump-probe")]
                         {
                             self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
@@ -858,11 +937,10 @@ impl SparseLu {
                 self.u_rows.append_entry(k, bump_base, sv);
                 // Class 2 (shifted half) — this row's new U-position is `k − 1` after the rotation
                 // below; old `k` ascending keeps the inserts ascending, and every shifted label
-                // `k − 1 ≥ s` exceeds every above-window label `< s` from the first loop.
+                // `k − 1 ≥ s` exceeds every above-window label `< s` from the first loop. Its
+                // **anchor** `bk` is unchanged by the rotation — that is the whole point.
                 if patch_adj {
-                    self.u_col_adj
-                        .borrow_mut()
-                        .insert_sorted(bump_base, (k - 1) as u32, sv);
+                    self.adj_insert(bump_base, (k - 1) as u32, bk as u32, sv);
                     #[cfg(feature = "wide-bump-probe")]
                     {
                         self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
@@ -943,9 +1021,11 @@ impl SparseLu {
         #[cfg(feature = "wide-bump-probe")]
         let wbp_c5_t0 = std::time::Instant::now();
         if patch_adj {
-            let mut adj = self.u_col_adj.borrow_mut();
+            // The new bump row sits at U-position `t`, and the rotation above already put its
+            // anchor there (`u_perm[t] == bump_base`) — so under the anchored store it re-enters its
+            // columns under the very label class 4 removed it by, one update earlier.
             for &(c, v) in &bump_row {
-                adj.insert_sorted(c, t as u32, v);
+                self.adj_insert(c, t as u32, bump_base as u32, v);
             }
         }
         // #1215 wide-bump-probe: the class-5 bump-row inserts — width-INDEPENDENT (bounded by the
@@ -1000,6 +1080,20 @@ impl SparseLu {
             self.verify_u_col_adj_matches_rebuild();
         }
         true
+    }
+
+    /// Insert one edge into the maintained column store in whichever label frame is live: the
+    /// anchored discipline appends the row's **base id** (`base`, π-invariant, order irrelevant), the
+    /// carry sorted-inserts its **U-position** (`u_pos`). Both callers already hold both, so the
+    /// frame choice costs one predictable branch per inserted edge and nothing in the loop around it.
+    #[inline]
+    fn adj_insert(&self, col: usize, u_pos: u32, base: u32, v: f64) {
+        let mut adj = self.u_col_adj.borrow_mut();
+        if self.u_anchor {
+            adj.push(col, base, v);
+        } else {
+            adj.insert_sorted(col, u_pos, v);
+        }
     }
 
     /// **#626 invariant** — U's diagonal lives only in `diag[]`, so every `u_rows[k]` must be

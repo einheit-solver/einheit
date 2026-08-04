@@ -396,6 +396,10 @@ impl Basis for SparseLu {
     fn set_adj_guard_consumption(&mut self, on: bool) {
         self.adj_guard_consumption = on;
     }
+
+    fn set_u_anchor(&mut self, on: bool) {
+        self.u_anchor = on;
+    }
 }
 
 /// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the #1144

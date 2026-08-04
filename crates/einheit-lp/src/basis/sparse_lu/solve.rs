@@ -220,10 +220,19 @@ impl SparseLu {
                 work[self.piv_col[b]] = xk; // #19 fused permutation scatter (piv_col is base-indexed)
                 if xk != 0.0 {
                     // #1136: `u_col_adj` is base-column indexed, its rows are U-positions; scatter to
-                    // each referencing row's base index `u_perm[row]`.
+                    // each referencing row's base index `u_perm[row]`. Under the anchored store the
+                    // label already IS that base index, so the gather goes away. Both forms scatter
+                    // to distinct rows, so intra-list order never reaches the arithmetic — this stays
+                    // bit-identical whichever frame is live. Branch outside the loop.
                     let (ix, vx) = (adj.row(b), adj.row_vals(b));
-                    for (&row, &uik) in ix.iter().zip(vx) {
-                        out[self.u_perm[row as usize]] -= uik * xk;
+                    if self.u_anchor {
+                        for (&row, &uik) in ix.iter().zip(vx) {
+                            out[row as usize] -= uik * xk;
+                        }
+                    } else {
+                        for (&row, &uik) in ix.iter().zip(vx) {
+                            out[self.u_perm[row as usize]] -= uik * xk;
+                        }
                     }
                 }
             }
@@ -785,15 +794,32 @@ impl SparseLu {
         // #1136: `u_col_adj` is base-column indexed and its rows are U-positions. The L-support is in
         // the base frame; seed the reach at the matching U-positions (`u_perm_inv`) and expand a
         // U-position `i` through its base column `u_perm[i]`. The reach set is U-positions.
-        Self::reach_dfs(
-            &mut reach,
-            l_support.iter().map(|&b| self.u_perm_inv[b]),
-            |i, push| {
-                for &k in u_adj.row(self.u_perm[i]) {
-                    push(k as usize);
-                }
-            },
-        );
+        // The anchored store labels its rows by base id, so an edge is expanded through
+        // `u_perm_inv` to reach the U-position the reach graph is built on — HiGHS pays the same
+        // lookup on the same edge (`u_pivot_lookup`). Order within a list is irrelevant either way:
+        // `reach.topo` is sorted before the numeric pass, so only the reachable SET is observable.
+        // Two closures, one branch outside the DFS — never one inside its edge loop.
+        if self.u_anchor {
+            Self::reach_dfs(
+                &mut reach,
+                l_support.iter().map(|&b| self.u_perm_inv[b]),
+                |i, push| {
+                    for &b in u_adj.row(self.u_perm[i]) {
+                        push(self.u_perm_inv[b as usize]);
+                    }
+                },
+            );
+        } else {
+            Self::reach_dfs(
+                &mut reach,
+                l_support.iter().map(|&b| self.u_perm_inv[b]),
+                |i, push| {
+                    for &k in u_adj.row(self.u_perm[i]) {
+                        push(k as usize);
+                    }
+                },
+            );
+        }
         drop(u_adj);
         #[cfg(feature = "ftran-profile")]
         {
