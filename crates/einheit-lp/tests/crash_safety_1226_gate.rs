@@ -11,6 +11,11 @@
 //!    exact elimination is O(m³) and was **unbounded by `max_iters`/`time_limit`** (seymour-class node
 //!    LPs: ~40–100 s past a 5 s cap). This is not a crash quirk — the same repair path is reachable
 //!    from *every* driver on a big enough LP, so bounding it is fixing the resource-cap contract.
+//!    **The bound is gated by [`bounded_repair_bails_on_an_expired_deadline_and_is_invisible_otherwise`]
+//!    and nowhere else** — that arm is deterministic and instance-free, and is the whole of this
+//!    file's repair coverage. No end-to-end arm can carry it: doing so would require an instance
+//!    that is still pathologically slow, which is a property of the instance, not of the contract
+//!    (#1405).
 //!
 //! The fix threads the solve's resource `deadline` into `dependent_pivots`: reached, the analysis
 //! returns `None` and the driver stops with the resource-limit status, exactly like an unrepairable
@@ -173,13 +178,24 @@ fn resource_cap_is_honored_before_the_simplex_loops() {
     );
 }
 
-// --- End-to-end wedge instances (local cache only; `#[ignore]`'d for CI) ----------------------
+// --- End-to-end crash-path plumbing (local cache only; `#[ignore]`'d for CI) -------------------
 //
 // The seymour / uct-subprob node LPs are large MIPLIB relaxations in the gitignored benchmark cache,
-// not vendored fixtures — so this end-to-end proof is `#[ignore]`'d and run locally with
-// `--run-ignored`. It pins the two wedge shapes the fix targets: seymour is the STARTUP-singular
-// crash (abandoned to all-logical, Optimal, fast), uct-subprob is the MID-SOLVE singular repair
-// (bounded by the deadline, terminates well under the pre-#1226 ~40 s wedge).
+// not vendored fixtures — so this end-to-end arm is `#[ignore]`'d and run locally with
+// `--run-ignored`.
+//
+// **What this arm is, and is not (#1405).** It is integration plumbing for the crash path on large
+// real node LPs: the crash constructs a basis, the solve reaches the true optimum, and the
+// startup-singular case abandons. It is **NOT** coverage of the #1226 deadline bound — that lives in
+// the deterministic mechanism arm above and cannot be carried here.
+//
+// It used to assert that uct-subprob stopped at the resource-limit status under a 5 s cap, on the
+// premise that its mid-solve repair wedged for ~40 s. That assertion was **never true on the tree
+// that shipped it**: run at 873419d0, the #1230 commit that introduced this gate, it fails with the
+// identical `left: Optimal, right: IterationLimit` it fails with today. #1230's own fix un-wedged the
+// instance before the gate reached main, and the hard tier's absence from PR CI let it land red. It
+// pinned a SYMPTOM of one instance's incidental slowness; when the slowness went, the assertion had
+// nothing left to describe. Re-pointed at what is unconditionally true instead.
 
 /// The node-LP cache dir, resolving the main checkout when we run inside a linked worktree (which
 /// does not carry the gitignored `benchmarks/cache/`). Resolution lives in `common` (#1291).
@@ -191,7 +207,7 @@ fn node_lp_cache() -> Option<std::path::PathBuf> {
 
 #[test]
 #[ignore = "reads the local benchmark cache (seymour/uct-subprob node LPs are not vendored fixtures)"]
-fn wedge_instances_are_bounded_under_bare_start_crash() {
+fn crash_path_holds_the_optimum_on_the_large_node_lps() {
     let Some(cache) = node_lp_cache() else {
         panic!(
             "#1226 wedge gate: node-LP cache (benchmarks/cache/node-lp-work) not found — \
@@ -227,25 +243,60 @@ fn wedge_instances_are_bounded_under_bare_start_crash() {
         "seymour: abandon means the O(m³) exact repair is never paid"
     );
 
-    // uct-subprob: the crash factorizes fine at startup but a MID-SOLVE refactorize goes singular,
-    // invoking the exact repair — which the deadline now BOUNDS. Under a 5 s cap it must terminate at
-    // the resource-limit status well under the pre-#1226 ~40 s wedge.
+    // uct-subprob: the crash factorizes fine at startup AND stays non-singular through the solve,
+    // so the exact repair is never entered (`singular_repairs == 0` with an Optimal status — the two
+    // together, because the counter increments only on a repair that SUCCEEDS and so reads 0 both
+    // when no repair ran and when one ran and bailed). What is unconditionally true here is that the
+    // crash path reaches the true optimum, and the oracle for "true" is the same instance solved
+    // WITHOUT the crash.
     let uct = parse_mps(
         &std::fs::read_to_string(cache.join("uct-subprob_root.mps"))
             .expect("read uct-subprob_root.mps"),
     )
     .expect("parse uct-subprob_root");
     let t0 = Instant::now();
-    let sol = solve(&uct, &crash_opts(5.0));
+    let crashed = solve(&uct, &crash_opts(120.0));
     let elapsed = t0.elapsed();
+    let plain = solve(
+        &uct,
+        &Options {
+            driver: Driver::Primal,
+            presolve: PresolveMode::Off,
+            time_limit: Some(120.0),
+            ..Options::default()
+        },
+    );
+
+    // NON-VACUITY, and it is the point: assert the crash was ENTERED, not merely that the answer
+    // looked right. Without this the arm passes unchanged if the crash silently stops constructing
+    // anything — the plain path would still reach the optimum and nothing would notice (#1405).
+    assert!(
+        crashed.crash_seated > 0,
+        "uct-subprob: the crash seated no columns — this arm exercised no crash path at all"
+    );
     assert_eq!(
-        sol.status,
-        Status::IterationLimit,
-        "uct-subprob: the bounded mid-solve repair must stop at the resource-limit status"
+        crashed.status,
+        Status::Optimal,
+        "uct-subprob: the crash path must reach a proven optimum"
+    );
+    assert_eq!(
+        plain.status,
+        Status::Optimal,
+        "uct-subprob: the no-crash oracle must reach a proven optimum"
+    );
+    // The crash may land a different optimal vertex, so compare the OBJECTIVE and feasibility, never
+    // the point (REQ-CORRECT-05). `Relative` because this is a large-magnitude MIPLIB relaxation.
+    common::assert_same_optimum(
+        "uct-subprob",
+        &uct,
+        &plain,
+        &crashed,
+        common::FeasBand::Relative,
     );
     assert!(
-        elapsed < Duration::from_secs(30),
-        "uct-subprob: the deadline must BOUND the O(m³) repair — took {elapsed:?}, well under the \
-         ~40 s pre-#1226 wedge but this exceeded the 30 s ceiling (the bound did not bite)"
+        elapsed < Duration::from_secs(60),
+        "uct-subprob: the crash solve took {elapsed:?} — it completes in ~1 s on the shipped carry, \
+         so this is a real slowdown, not the pre-#1226 wedge (whose bound is gated deterministically \
+         by bounded_repair_bails_on_an_expired_deadline_and_is_invisible_otherwise)"
     );
 }
