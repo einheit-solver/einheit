@@ -1,0 +1,101 @@
+//! **#1410 dual-pin CLI plumbing** — the binary-level complement to the einheit-lp gate
+//! (`presolve_dual_pin_gate.rs`), the same split as the #1278 pair: the unit gate proves the rule
+//! is sound and fires in-process; this proves the flags reach the **binary** and that the shipped
+//! default is what the gate thinks it is.
+//!
+//! Why a CLI test and not just the library pin: a value-taking flag that is not registered in
+//! `VALUE_FLAGS` gets its `on`/`off` swallowed as a positional argument, which in auto-mode is read
+//! as the *instance path* — the exact defect #1409 shipped with `--presolve-dup-cols`. That failure
+//! is invisible to every library-level test, because the library never sees an argv. So:
+//!
+//!   * both flags **accept** `on`/`off` and the run succeeds;
+//!   * an invalid value **exits non-zero** — this is the load-bearing one and it is NOT redundant
+//!     with the accept-value assertion above. A swallowed flag still *succeeds*; what it does is
+//!     consume its value as a path. Only rejecting a bad value proves the parser saw the flag at
+//!     all. And this arm is unwritable in `einheit-lp` — not merely unwritten: the library never
+//!     receives an argv, so no amount of diligence at that level can catch it;
+//!   * `--presolve-dual-pin on` moves `stats.presolve.pinned_rows` off zero on an instance that
+//!     pins, so the flag is wired to the rule and not merely accepted;
+//!   * the no-flag default leaves it at zero (the lever ships OFF), and `pin_fallback` is `false`.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn fixture_path(name: &str) -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push("einheit-lp");
+    p.push("tests");
+    p.push("fixtures");
+    p.push(name);
+    p
+}
+
+fn run_lp(instance: &str, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .arg("lp")
+        .arg(fixture_path(instance))
+        .arg("--presolve")
+        .arg("on")
+        .arg("--stats")
+        .args(extra)
+        .output()
+        .expect("einheit lp runs")
+}
+
+fn stat(stdout: &str, key: &str) -> Option<String> {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(key).map(str::to_owned))
+}
+
+#[test]
+fn both_flags_are_parsed_and_reject_an_invalid_value() {
+    for flag in ["--presolve-dual-pin", "--presolve-dual-pin-all-passes"] {
+        for value in ["on", "off"] {
+            let out = run_lp("afiro.mps", &[flag, value]);
+            assert!(
+                out.status.success(),
+                "{flag} {value} should be accepted: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let bad = run_lp("afiro.mps", &[flag, "yes"]);
+        assert!(
+            !bad.status.success(),
+            "{flag} must REJECT an invalid value — accepting it means the value was swallowed as a \
+             positional argument instead of parsed, the #1409 `--presolve-dup-cols` defect"
+        );
+    }
+}
+
+#[test]
+fn the_shipped_default_is_off_and_the_flag_reaches_the_rule() {
+    // 80bau3b is the cell the rule fires on; afiro pins nothing, so it cannot tell a flag that
+    // works from one that is ignored.
+    let off = run_lp("80bau3b.mps", &[]);
+    assert!(off.status.success());
+    let off_out = String::from_utf8(off.stdout).expect("utf-8");
+    assert_eq!(
+        stat(&off_out, "stats.presolve.pinned_rows=").as_deref(),
+        Some("0"),
+        "the lever ships OFF — a nonzero count here means the compiled default flipped"
+    );
+    assert_eq!(
+        stat(&off_out, "stats.presolve.pin_fallback=").as_deref(),
+        Some("false")
+    );
+
+    let on = run_lp("80bau3b.mps", &["--presolve-dual-pin", "on"]);
+    assert!(on.status.success());
+    let on_out = String::from_utf8(on.stdout).expect("utf-8");
+    let pinned: u32 = stat(&on_out, "stats.presolve.pinned_rows=")
+        .expect("pinned_rows present under --stats")
+        .parse()
+        .expect("pinned_rows is a number");
+    assert!(
+        pinned > 0,
+        "the flag reached the binary but not the rule — accepted and inert is the failure this \
+         arm exists for"
+    );
+}

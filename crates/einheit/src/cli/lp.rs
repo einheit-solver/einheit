@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -210,6 +210,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     // `on`/`off` as the instance path. Same shape as the #1409 flag below.
     "--presolve-dup-cols",
     "--presolve-implied-layer",
+    "--presolve-dual-pin",
+    "--presolve-dual-pin-all-passes",
 ];
 
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
@@ -231,6 +233,8 @@ struct PresolveFlags {
     parallel_rows: Option<bool>,
     dup_cols: Option<bool>,
     implied_layer: Option<ImpliedLayer>,
+    dual_pin: Option<bool>,
+    dual_pin_all_passes: Option<bool>,
 }
 
 impl PresolveFlags {
@@ -292,8 +296,19 @@ impl PresolveFlags {
             None => presolver,
         };
         // #1409 implied column-bound layer: same chain-on-Some contract.
-        match self.implied_layer {
+        let presolver = match self.implied_layer {
             Some(mode) => presolver.implied_layer(mode),
+            None => presolver,
+        };
+        // #1410 the dual pin: same chain-on-Some contract.
+        let presolver = match self.dual_pin {
+            Some(on) => presolver.dual_pin(on),
+            None => presolver,
+        };
+        // #1410 all-passes: re-enables the fixpoint form the first-pass restriction retires, and
+        // re-arms the pre-registered threshold criterion with it.
+        match self.dual_pin_all_passes {
+            Some(on) => presolver.dual_pin_all_passes(on),
             None => presolver,
         }
     }
@@ -410,6 +425,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut presolve_parallel_rows: Option<bool> = None;
     let mut presolve_dup_cols: Option<bool> = None;
     let mut presolve_implied_layer: Option<ImpliedLayer> = None;
+    let mut presolve_dual_pin: Option<bool> = None;
+    let mut presolve_dual_pin_all_passes: Option<bool> = None;
     // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
@@ -858,6 +875,42 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
+            // #1410: run the pin on EVERY fixpoint pass instead of only the first. The shipped
+            // shape is first-pass-only, where the derivation reads exact model data; this restores
+            // the fixpoint form AND re-arms the pre-registered threshold criterion with it.
+            "--presolve-dual-pin-all-passes" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-dual-pin-all-passes needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_dual_pin_all_passes = match value {
+                    v if v.eq_ignore_ascii_case("on") => Some(true),
+                    v if v.eq_ignore_ascii_case("off") => Some(false),
+                    _ => {
+                        eprintln!(
+                            "einheit lp: --presolve-dual-pin-all-passes '{value}' is not on|off"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            // #1410: rewrite rows whose dual is provably one-signed into equations in place, so
+            // the equality-gated substitution rules acquire candidates on a model that has none
+            // (80bau3b: 2227 G + 35 L, zero E). `off` pins the carry.
+            "--presolve-dual-pin" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-dual-pin needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_dual_pin = match value {
+                    v if v.eq_ignore_ascii_case("on") => Some(true),
+                    v if v.eq_ignore_ascii_case("off") => Some(false),
+                    _ => {
+                        eprintln!("einheit lp: --presolve-dual-pin '{value}' is not on|off");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             // #1137: select the multi-substitution drain scan (cursor vs the rescan carry).
             "--presolve-drain" => {
                 let Some(value) = args.next() else {
@@ -1254,7 +1307,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1501,6 +1554,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         parallel_rows: presolve_parallel_rows,
         dup_cols: presolve_dup_cols,
         implied_layer: presolve_implied_layer,
+        dual_pin: presolve_dual_pin,
+        dual_pin_all_passes: presolve_dual_pin_all_passes,
     }
     .build();
     // #1336: the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
@@ -1875,6 +1930,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             fixed_columns,
             merged_columns,
             passes,
+            pinned_rows,
+            pin_fallback,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");
@@ -1886,6 +1943,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.fixed_columns={fixed_columns}");
             println!("stats.presolve.merged_columns={merged_columns}");
             println!("stats.presolve.passes={passes}");
+            println!("stats.presolve.pinned_rows={pinned_rows}");
+            println!("stats.presolve.pin_fallback={pin_fallback}");
         }
         // #1336 structure features of the solve-time model — the degree tails and the tie proxy
         // the refactor-clock router reads. Named under `presolve.` beside the other solve-time

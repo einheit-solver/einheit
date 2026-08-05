@@ -31,7 +31,7 @@
 //! `let (reduced, log) = presolver.presolve(&lp); … solve(&reduced) …;
 //! let x = log.postsolve(&sol.x);`.
 
-use crate::model::Lp;
+use crate::model::{Lp, Sense};
 
 /// One recorded, reversible model reduction. The log stores these in the order
 /// they were applied; [`Reductions::postsolve`] replays them in reverse.
@@ -280,6 +280,19 @@ pub struct PresolveResult {
     /// (binkar10_1's root measured 201 passes under the one-forcing-row-per-pass carry) and the
     /// forcing-drain gate's engagement observable. `0` for the identity/infeasible paths.
     pub passes: u32,
+    /// **#1410** — how many rows **the dual pin** pinned into equations
+    /// (`convert_dual_pin`, private). This is the lever's **non-vacuity** observable and the
+    /// correctness gate asserts on it, so it is algorithm-essential state rather than measurement
+    /// and stays ungated in a default release build (`instrumentation-gating`). `0` whenever the
+    /// lever is off — which is the carry.
+    pub pinned_rows: u32,
+    /// **#1410** — did the **pin fallback** execute? Set when a pinned reduction reached
+    /// `Infeasible` and the whole reduction was therefore re-run with the pin off before anything
+    /// was reported (see `run_default`, private). Ungated for the same reason as
+    /// [`pinned_rows`](Self::pinned_rows): the correctness gate asserts on it, because a guard on a
+    /// rare path that silently never fires would pass a status-only test while the hole it was
+    /// written for stays open.
+    pub pin_fallback: bool,
 }
 
 impl PresolveResult {
@@ -305,6 +318,8 @@ impl PresolveResult {
             fixed_columns: self.reductions.fixed_columns(),
             merged_columns: self.reductions.merged_columns(),
             passes: self.passes,
+            pinned_rows: self.pinned_rows,
+            pin_fallback: self.pin_fallback,
         }
     }
 }
@@ -318,6 +333,12 @@ pub struct PresolveStats {
     pub rows_before: usize,
     /// **#1188** outer fixpoint passes the reduction took (the drip's tell).
     pub passes: u32,
+    /// **#1410** rows **the dual pin** pinned into equations — the lever's firing
+    /// observable. `0` on the carry.
+    pub pinned_rows: u32,
+    /// **#1410** did the pin fallback run? Without this the fallback is invisible from a shipped
+    /// binary — `--stats` could report the pin firing but never whether its backstop engaged.
+    pub pin_fallback: bool,
     /// Row count in the reduced model.
     pub rows_after: usize,
     /// Column count before and after the pass.
@@ -366,6 +387,8 @@ impl Presolver for IdentityPresolve {
             model: lp.clone(),
             reductions: Reductions::identity(lp.num_cols()),
             passes: 0,
+            pinned_rows: 0,
+            pin_fallback: false,
         }
     }
 }
@@ -529,6 +552,26 @@ pub struct DefaultPresolve {
     /// it. Same class as the `#11` DSE-sustain `m ≥ 600` gate: a compiled constant, plain
     /// einheit. Tests pin `Some(0)` to reach the rule on small fixtures.
     dup_cols_min_rows: Option<usize>,
+    /// **#1410 the dual pin** (`false` — the byte-identical carry). Maintains the implied
+    /// **row-dual** bound layer (HiGHS `implRowDualLower`/`implRowDualUpper`) and rewrites a row
+    /// whose dual is provably one-signed into an equation in place, per
+    /// `convert_dual_pin` (private). Nothing is removed, so postsolve is untouched; what changes
+    /// is that the equality-gated doubleton and aggregator rules acquire candidates on a model
+    /// that had none. This is the only route into 80bau3b, whose 2227 `G` + 35 `L` rows leave our
+    /// substitution phase **completely inert** — every fill cap and gate setting returns the
+    /// identical 2021 rows ([[2026-08-04-presolve-depth-attribution]]). Measured admissions: 74
+    /// rows on 80bau3b, **zero** on all nine other suite cells, so the rule is surgical rather
+    /// than broad. Like the parallel-row (ADR 0022) and duplicate-column (ADR 0037) rules it
+    /// **deactivates after a dry pass**, so a cell it cannot help pays one O(nnz) sweep in total,
+    /// not one per fixpoint pass.
+    dual_pin: bool,
+    /// **#1410 — run the dual pin on EVERY fixpoint pass instead of only the first** (`false`, the
+    /// shipped shape). The first pass reads exact model data; later passes read operands already
+    /// rewritten by substitution folds, so only they carry an input-drift exposure — and they were
+    /// measured to buy **zero** additional reduction (61 first-pass pins on 80bau3b reach the same
+    /// reduced model as all 74). `true` restores the fixpoint form for the gate's zero-cost
+    /// assertion, and re-arms the threshold criterion the restriction retires.
+    dual_pin_all_passes: bool,
 }
 
 /// **#1409 implied column-bound layer mode.** Selects how far the layer goes: whether it only
@@ -635,6 +678,10 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             dup_cols_min_rows: None,
+            // #1410: the lever is opt-in; every constructor pins it OFF so the carry stays
+            // byte-identical and no arm inherits it by construction.
+            dual_pin: false,
+            dual_pin_all_passes: false,
         }
     }
 
@@ -662,6 +709,10 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             dup_cols_min_rows: None,
+            // #1410: the lever is opt-in; every constructor pins it OFF so the carry stays
+            // byte-identical and no arm inherits it by construction.
+            dual_pin: false,
+            dual_pin_all_passes: false,
         }
     }
 
@@ -729,6 +780,23 @@ impl DefaultPresolve {
     #[must_use]
     pub fn implied_layer(mut self, mode: ImpliedLayer) -> Self {
         self.implied_layer = mode;
+        self
+    }
+
+    /// **#1410 the dual pin** (builder). See [`Self::dual_pin`] and
+    /// `convert_dual_pin` (private). `false` (default) is the byte-identical carry.
+    #[must_use]
+    pub fn dual_pin(mut self, on: bool) -> Self {
+        self.dual_pin = on;
+        self
+    }
+
+    /// **#1410 run the pin on every fixpoint pass** (builder). See
+    /// [`Self::dual_pin_all_passes`]. `false` (the shipped shape) pins on the first pass only,
+    /// where the derivation reads exact model data.
+    #[must_use]
+    pub fn dual_pin_all_passes(mut self, on: bool) -> Self {
+        self.dual_pin_all_passes = on;
         self
     }
 
@@ -804,6 +872,8 @@ impl Presolver for DefaultPresolve {
                 self.parallel_rows,
                 dup_cols,
                 self.implied_layer,
+                self.dual_pin,
+                self.dual_pin_all_passes,
             );
         };
 
@@ -830,6 +900,8 @@ impl Presolver for DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.implied_layer,
+            self.dual_pin,
+            self.dual_pin_all_passes,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
@@ -865,6 +937,10 @@ impl Presolver for DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.implied_layer,
+            // The lever is one global axis: the #30 REVERT arm inherits it too, so an ABBA
+            // measures a single configuration rather than a per-arm mixture.
+            self.dual_pin,
+            self.dual_pin_all_passes,
         )
     }
 }
@@ -877,6 +953,32 @@ const EQ_TOL: f64 = 1e-10;
 const PIVOT_TOL: f64 = 1e-10;
 /// Coefficients smaller than this after fill-in are dropped as cancellation.
 const FILL_TOL: f64 = 1e-14;
+/// Dual-feasibility tolerance for the implied row-dual layer — HiGHS's shipped
+/// `dual_feasibility_tolerance`. Every sign test in [`convert_dual_pin`] is taken against
+/// it, full-form per `HPresolve.cpp:210-280`; the layer decides whether a row is an **equation**,
+/// so a sloppy tolerance here is a wrong answer, not a slow one.
+const DUAL_FEAS_TOL: f64 = 1e-7;
+// **HiGHS's `threshold = 1000 * dual_feasibility_tolerance` (`HPresolve.cpp:600`) is DELIBERATELY
+// NOT PORTED**, which is a divergence from the port-the-tolerance-discipline-whole rule and so
+// carries its argument here.
+//
+// That margin exists in HiGHS because its implied bounds **feed back** into further derivations, so
+// a chain of micro-tightenings really can walk a value across a threshold. Ours cannot: the
+// activity sums read the row-type box and never the derived bounds, and the update is a single
+// monotone max/min per side. So the margin damps a chain that does not exist here, and it costs two
+// things measured on our own instances — a strictly stronger witness gets rejected for not beating
+// the incumbent by `1e-4` even when it would cross the `1e-7` pin threshold, and, because the
+// update is then **not idempotent under reordering**, the recorded bound becomes a function of
+// COLUMN ORDER (two files differing only by a column swap pinned 0 rows and 1 row).
+//
+// Dropping it makes the update a pure monotone max/min, hence **order-invariant**: the derived
+// bounds are a function of the model alone. Verified with the margin removed — 80bau3b register
+// unchanged (74 pinned, delta 9, identical objective), the column-order pair now agreeing, the gate
+// 10/10, and 40 000 differential trials clean.
+/// HiGHS's `kHighsTiny`. A derived row-dual bound `b` with `|b| * HIGHS_TINY > DUAL_FEAS_TOL` is
+/// discarded as numerically meaningless (`HPresolve.cpp:610`) — a huge bound is round-off, not
+/// information, and it is exactly the shape that would fake a strict sign.
+const HIGHS_TINY: f64 = 1e-14;
 /// Maximum *net* new nonzeros an equality substitution may add before it is skipped. A substitution
 /// that densifies the reduced matrix can make the smaller LP slower to factorize and solve, so we
 /// only substitute when it is fill-neutral-ish. `0` admits the eliminated equality row's reclaim
@@ -1013,39 +1115,70 @@ fn run_default(
     parallel_rows: bool,
     dup_cols: bool,
     implied_layer: ImpliedLayer,
+    dual_pin: bool,
+    all_passes: bool,
 ) -> PresolveResult {
-    // Monomorphize on whether the layer exists at all, so the lever-OFF build carries none of its
-    // per-nonzero tests. `Admit` vs `Full` stays a runtime field (`impl_shield`) — that branch only
-    // ever executes on the layer path, which does not exist in the OFF monomorphization.
-    if implied_layer.is_on() {
-        run_default_impl::<true>(
-            lp,
-            aggregator,
-            fill,
-            multi_substitution,
-            drain_cursor,
-            implied_width_bar,
-            parallel_rows,
-            dup_cols,
-            implied_layer,
-        )
-    } else {
-        run_default_impl::<false>(
-            lp,
-            aggregator,
-            fill,
-            multi_substitution,
-            drain_cursor,
-            implied_width_bar,
-            parallel_rows,
-            dup_cols,
-            implied_layer,
-        )
+    // Monomorphize on whether each layer exists at all, so a lever-OFF build carries none of its
+    // per-nonzero tests — not even a predictable branch. `Admit` vs `Full` stays a runtime field
+    // (`impl_shield`): that branch only ever executes on the column-layer path, which does not
+    // exist in the OFF monomorphization.
+    macro_rules! dispatch {
+        ($layer:literal, $pin:literal) => {
+            run_default_impl::<{ $layer }, { $pin }>(
+                lp,
+                aggregator,
+                fill,
+                multi_substitution,
+                drain_cursor,
+                implied_width_bar,
+                parallel_rows,
+                dup_cols,
+                implied_layer,
+                all_passes,
+            )
+        };
     }
+    if !dual_pin {
+        return if implied_layer.is_on() {
+            dispatch!(true, false)
+        } else {
+            dispatch!(false, false)
+        };
+    }
+    let pinned = if implied_layer.is_on() {
+        dispatch!(true, true)
+    } else {
+        dispatch!(false, true)
+    };
+    // **An infeasibility reached after a pin is not authoritative.** The pin's whole argument is
+    // complementary slackness at an optimal primal-dual pair, so it is vacuous when none exists —
+    // and on an UNBOUNDED primal the dual is empty, the derivation says nothing, and the pin's
+    // tightening can cut the unbounded ray and leave a model that presolve then proves infeasible.
+    // Reporting plain `Infeasible` there would be a wrong answer about the LP, not a lost
+    // reduction. So we re-reduce with the pin OFF and return that: if the honest model is still
+    // proven infeasible the conclusion stands on its own, and otherwise the solver decides
+    // Unbounded vs Optimal on a model no pin touched. Conditioned on a pin having actually FIRED —
+    // with `pinned_rows == 0` the reduction is the carry's and its verdict is the carry's, so there
+    // is nothing to distrust and nothing to redo. `pin_fallback` records that this ran, because a
+    // guard on a rare path that silently never fires would pass a status-only test while the hole
+    // it was written for stays open.
+    //
+    // HiGHS carries the same exposure with a debug-only `assert` (`HPresolve.cpp:268`), which
+    // compiles out of its release build; this is a deliberate divergence, not a port gap.
+    if matches!(pinned.status, PresolveStatus::Infeasible) && pinned.pinned_rows > 0 {
+        let mut honest = if implied_layer.is_on() {
+            dispatch!(true, false)
+        } else {
+            dispatch!(false, false)
+        };
+        honest.pin_fallback = true;
+        return honest;
+    }
+    pinned
 }
 
 #[allow(clippy::too_many_arguments)] // the presolve config axes; the builder is the struct form
-fn run_default_impl<const LAYER: bool>(
+fn run_default_impl<const LAYER: bool, const PIN: bool>(
     lp: &Lp,
     aggregator: bool,
     fill: FillRules,
@@ -1055,6 +1188,7 @@ fn run_default_impl<const LAYER: bool>(
     parallel_rows: bool,
     dup_cols: bool,
     implied_layer: ImpliedLayer,
+    all_passes: bool,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::reset();
@@ -1129,6 +1263,15 @@ fn run_default_impl<const LAYER: bool>(
     // #1137: reused live-entry scratch for the substitution scan — the per-candidate collect ran
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
+    // #1410 dual-pin layer: scratch allocated once and reused across passes; untouched
+    // (and, under `PIN == false`, unreachable) when the lever is off.
+    let mut dual_scratch = DualPinScratch::default();
+    let mut pin_live = PIN;
+    let mut pinned_rows = 0u32;
+    let obj_sign = match lp.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
 
     // #1408 probe: which live rows were equalities AT INPUT, so the per-pass scan below can
     // separate input equalities from rows our own passes tighten INTO equalities ("manufactured").
@@ -1156,6 +1299,53 @@ fn run_default_impl<const LAYER: bool>(
         pprof::bump_pass();
         let mut changed = false;
 
+        // (a0) #1410: rewrite rows whose dual is provably one-signed into equations, in place.
+        //
+        // Runs FIRST in the pass, on the widest box the model will ever have. Order is
+        // load-bearing here and in one direction only: a dual row exists exactly where a column
+        // side is INFINITE, and every later rule in this pass — the singleton-row fold, the
+        // propagation tightening — materializes derived bounds into the model box and so
+        // *destroys* dual rows. On the raw 80bau3b that is 6315 usable dual rows against 1545
+        // after three propagation rounds. Running early costs nothing and is sound for the same
+        // reason it is stronger: the conclusion is about the model as it stands at that moment,
+        // and a conversion valid then stays valid, because it preserves the optimal set.
+        //
+        // Like the parallel-row (ADR 0022) and duplicate-column (ADR 0037) rules it deactivates
+        // after a DRY pass, so an instance it cannot help pays exactly one O(nnz) sweep in total
+        // rather than one per fixpoint pass — the admission-cost discipline #1409 cost us
+        // ([[admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
+        if PIN && pin_live {
+            #[cfg(feature = "presolve-profile")]
+            let _t = std::time::Instant::now();
+            let converted = convert_dual_pin(&mut w, &mut dual_scratch, obj_sign);
+            #[cfg(feature = "presolve-profile")]
+            pprof::add("a0-dual-pin", _t.elapsed());
+            pinned_rows += converted;
+            if converted > 0 {
+                changed = true;
+            }
+            // **FIRST PASS ONLY (the shipped shape) — this closes the input-drift channel by
+            // construction rather than by a tolerance.**
+            //
+            // The derivation is `b = c_j / a_rj`, exact given its inputs; but `c_j` and `a_rj` are
+            // themselves rewritten by earlier reductions (`col_obj[dep] -= c_pivot · sub_coeff`,
+            // and the coefficient folds), so on a LATER pass the decision reads operands carrying
+            // accumulated round-off, and a marginal pin could in principle be decided by drift.
+            // On the FIRST pass there is no such exposure at all: `col_obj` is still `lp.obj` and
+            // the matrix is still the input's, so the pin reads exact model data.
+            //
+            // Restricting to pass one costs nothing measurable: a one-sweep build pins 61 on
+            // 80bau3b against 74 over the full fixpoint and reaches the **identical** reduced model
+            // (rows 2262 → 2012, same objective) — the 13 later pins buy zero reduction. So the
+            // choice is between a drift exposure guarded by a measured tolerance margin and one
+            // that cannot arise, at equal reduction. `dual_pin_all_passes` re-enables the fixpoint
+            // form for the gate's zero-cost assertion and for anyone who later has a reason to want
+            // it — at which point the pre-registered threshold criterion re-arms (see the run page).
+            // First-pass-only ⇒ never live again. All-passes ⇒ live until a dry sweep
+            // (the ADR 0022 / ADR 0037 deactivation pattern).
+            pin_live = all_passes && converted > 0;
+        }
+
         // (a) Fold singleton rows into column bounds.
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 1 {
@@ -1164,7 +1354,7 @@ fn run_default_impl<const LAYER: bool>(
             let (j, a) = w.row_singleton[i].expect("singleton row has its entry");
             let (lo, hi) = bound_from_singleton(w.row_lower[i], w.row_upper[i], a);
             if tighten_col(&mut w, j, lo, hi) == BoundChange::Infeasible {
-                return infeasible(n);
+                return infeasible_after(n, pinned_rows);
             }
             drop_row(&mut w, i);
             changed = true;
@@ -1176,7 +1366,7 @@ fn run_default_impl<const LAYER: bool>(
                 continue;
             }
             if w.row_lower[i] > FIX_TOL || w.row_upper[i] < -FIX_TOL {
-                return infeasible(n);
+                return infeasible_after(n, pinned_rows);
             }
             drop_row(&mut w, i);
             changed = true;
@@ -1189,7 +1379,7 @@ fn run_default_impl<const LAYER: bool>(
         #[cfg(feature = "presolve-profile")]
         pprof::add("c-propagate", _t.elapsed());
         if _pb == BoundChange::Infeasible {
-            return infeasible(n);
+            return infeasible_after(n, pinned_rows);
         }
 
         // (d) Remove fixed columns.
@@ -1202,7 +1392,7 @@ fn run_default_impl<const LAYER: bool>(
             // bound by construction (the column leaves the model with its value recorded).
             let (eff_lo, eff_hi) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             if eff_hi < eff_lo - FIX_TOL {
-                return infeasible(n);
+                return infeasible_after(n, pinned_rows);
             }
             if (eff_hi - eff_lo).abs() <= FIX_TOL {
                 let value = eff_lo;
@@ -1229,7 +1419,7 @@ fn run_default_impl<const LAYER: bool>(
         let mut cursor = 0usize;
         loop {
             match reduce_one_substitution(&mut w, m, aggregator, fill, cursor, &mut subst_entries) {
-                Err(()) => return infeasible(n),
+                Err(()) => return infeasible_after(n, pinned_rows),
                 Ok(Some((step, at))) => {
                     steps.push(step);
                     changed = true;
@@ -1281,7 +1471,7 @@ fn run_default_impl<const LAYER: bool>(
         #[cfg(feature = "presolve-profile")]
         pprof::add("g-depeq", _t.elapsed());
         match _de {
-            Err(()) => return infeasible(n),
+            Err(()) => return infeasible_after(n, pinned_rows),
             Ok(dropped) => changed |= dropped,
         }
 
@@ -1389,6 +1579,8 @@ fn run_default_impl<const LAYER: bool>(
             steps,
         },
         passes,
+        pinned_rows,
+        pin_fallback: false,
     }
 }
 
@@ -2017,6 +2209,393 @@ fn pivot_is_implied_free_rowlocal(
     };
     // Implied box must be no looser than the explicit box (allow a tolerance).
     imp_lo >= lo_p - FIX_TOL && imp_hi <= hi_p + FIX_TOL
+}
+
+/// Reusable scratch for the implied row-dual layer, allocated once per `run_default_impl` and
+/// reused across fixpoint passes so a multi-pass reduction pays no repeated allocation. Left
+/// empty — and never touched — when the lever is off.
+#[derive(Default)]
+struct DualPinScratch {
+    /// The row dual's **model** box, from the row type alone (HiGHS `rowDualLower`/`rowDualUpper`,
+    /// `HPresolve.cpp:93`): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
+    /// equality's or a ranged row's unrestricted. This is the sign restriction the conversion
+    /// proves is *already implied*.
+    y_lo: Vec<f64>,
+    y_hi: Vec<f64>,
+    /// The **implied** row-dual bounds propagated from the dual rows (HiGHS `implRowDualLower`/
+    /// `implRowDualUpper`, `HPresolve.h:80-81`). `±inf` = nothing derived.
+    impl_lo: Vec<f64>,
+    impl_hi: Vec<f64>,
+    /// The column whose dual row produced each side's current implied bound — that row's
+    /// **witness** (`usize::MAX` = none). The witness is not bookkeeping: it is the variable that
+    /// makes a single pin harmless, and [`pins_are_independent`] needs it by name.
+    wit_lo: Vec<usize>,
+    wit_hi: Vec<usize>,
+    /// Candidate pins `(row, witness, at_lower)` before the independence filter.
+    cand: Vec<(usize, usize, bool)>,
+    /// Selection working sets: rows admitted so far, and the witness columns they spent.
+    taken_row: Vec<bool>,
+    taken_wit: Vec<bool>,
+}
+
+/// **Implied equations** — HiGHS's `isImpliedEquationAtLower` / `isImpliedEquationAtUpper`
+/// (`HPresolve.cpp:262`), applied as the in-place row rewrite at `HPresolve.cpp:3557`. Returns how
+/// many rows were converted.
+///
+/// If the implied lower bound on a row's dual is **strictly** positive then, by complementary
+/// slackness, that row is tight at its lower bound in every optimal solution — it *is* an equation,
+/// and rewriting `row_upper := row_lower` preserves the optimal set. Symmetrically for a strictly
+/// negative implied upper bound at `row_upper`. Nothing is removed, so **postsolve needs no record**
+/// (HiGHS says the same in place: "postsolve will not know about this conversion").
+///
+/// This is the door into 80bau3b, which has **zero** equality rows on input (2227 `G` + 35 `L`) and
+/// is therefore completely inert to our equality-gated substitution
+/// ([[2026-08-04-presolve-depth-attribution]]). The conversion manufactures the equations the
+/// doubleton and aggregator rules then consume — the same order HiGHS gets its 143 doubleton and
+/// 176 aggregator rows there in, on a model with no equalities to start from.
+///
+/// **The derivation.** For each column `j` the dual constraint is `Σ_i a_ij·y_i ≤ c_j` when `x_j`
+/// has no upper bound (its reduced cost cannot be negative) and `≥ c_j` when it has no lower bound;
+/// a boxed column restricts nothing and is skipped. Bounding every term but one over the row-dual
+/// box then bounds the remaining `y_r`. On 80bau3b the witnesses are two-nonzero columns with
+/// negative cost and no upper bound: `c_j = −0.3`, `a_rj = −1` in the demand row and `+1` in another
+/// `≥` row whose dual is non-negative, giving `−y_r ≤ −0.3`, i.e. `y_r ≥ 0.3 > 0`.
+///
+/// **Conservative by construction.** The dual row is formed only from a column side that is
+/// literally infinite in the working model. HiGHS also admits a side whose *implied* bound is
+/// strictly tighter than the model's (`isUpperStrictlyImplied`), which it can do because it never
+/// materializes; we do, so that form would need the separate implied-column layer (`ImpliedLayer`,
+/// #1409) and its source-retirement to stay non-circular. Admitting fewer dual rows only ever
+/// derives fewer bounds — it cannot make a conversion wrong.
+///
+/// **Exposure to state — this is where the rule shipped a WRONG ANSWER, and what now guards it.**
+/// The reasoning is complementary slackness at an optimal primal-dual pair, so it presumes one
+/// exists. On an **unbounded** model the dual is empty and every derived bound is vacuous. The
+/// first build guarded only the *wrong-status* shape (unbounded → pinned-infeasible) and the
+/// hazard turned out to be the *wrong-number* shape: two mutually blocking pins collapsed an
+/// unbounded model onto a point and returned `Optimal 0.0`, which is strictly worse because
+/// nothing about it looks wrong. A randomized differential found eight such cases in 20 000 small
+/// LPs, across every branch of the derivation.
+///
+/// **Correctness rests on [`pins_are_independent`], and only on it.** A single pin provably cannot
+/// remove unboundedness, so restricting the admitted set to pins with independent witnesses
+/// restores that per-pin argument for the whole set. The empty-implied-dual-box screen is a cheap
+/// *early refusal* and is **provably redundant given the filter** — the compensation argument
+/// covers any witness-independent set, screen or no screen, and 20 000 differential trials with the
+/// screen removed found nothing. It is kept because it refuses earlier and cheaper, and it must not
+/// be described as a correctness guard: someone would eventually delete the filter and keep the
+/// screen, which is the one combination that does not hold (an interlock need not announce itself
+/// as a contradiction — see the gate's consistent-box arm).
+///
+/// [`run_default`]'s re-reduce-on-`Infeasible` fallback is a **narrower backstop than it looks**:
+/// it only sees infeasibility that PRESOLVE proves. A pin-induced infeasibility discovered by the
+/// simplex downstream walks straight past it, which is how three of those eight cases reported
+/// `Infeasible` on an unbounded model with the fallback never running.
+fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u32 {
+    let m = w.row_lower.len();
+    let n = w.cols.len();
+    s.y_lo.clear();
+    s.y_hi.clear();
+    s.impl_lo.clear();
+    s.impl_hi.clear();
+    s.impl_lo.resize(m, f64::NEG_INFINITY);
+    s.impl_hi.resize(m, f64::INFINITY);
+    s.wit_lo.clear();
+    s.wit_hi.clear();
+    s.wit_lo.resize(m, usize::MAX);
+    s.wit_hi.resize(m, usize::MAX);
+    // The selection sets are per-SWEEP, and cross-pass independence still holds — with no
+    // cross-pass bookkeeping — for a reason worth stating because it is invisible in the code.
+    // A row pinned in an earlier pass is an EQUALITY by this one, so its dual is unrestricted
+    // (`y_lo = -inf`, `y_hi = +inf`) and it contributes an infinite term to BOTH activity sums.
+    // Any column touching it therefore already carries one infinity from that row alone; to be a
+    // witness for some other row `r` the column needs `n_inf <= 1` with the single infinity AT
+    // `r`, so a column touching a previously-pinned row is rejected as a dual row outright.
+    // **A witness can never appear in an already-pinned row**, which is exactly the independence
+    // condition, extended across passes for free.
+    //
+    // This is also why the pin count recovers over the fixpoint: a candidate rejected in pass 1
+    // for conflicting with an admitted pin is re-offered in pass 2 against a fresh set, and its
+    // former rival is no longer a candidate (it is an equality now). Single-pass reasoning
+    // therefore under-predicts the total, which is the difference between an offline replication's
+    // 61 and the binary's 74 on 80bau3b — both correct, about different things.
+    s.cand.clear();
+    s.taken_row.clear();
+    s.taken_wit.clear();
+    s.taken_row.resize(m, false);
+    s.taken_wit.resize(n, false);
+
+    // The row dual's model box from the row type (HPresolve.cpp:93). A row with no upper bound
+    // (`a·x ≥ l`) has `y ≥ 0`; with no lower bound (`a·x ≤ u`) has `y ≤ 0`; an equality or a ranged
+    // row is unrestricted; a free row's dual is pinned to 0 by both.
+    s.y_lo.extend(w.row_upper.iter().map(|&hi| {
+        if hi == f64::INFINITY {
+            0.0
+        } else {
+            f64::NEG_INFINITY
+        }
+    }));
+    s.y_hi.extend(w.row_lower.iter().map(|&lo| {
+        if lo == f64::NEG_INFINITY {
+            0.0
+        } else {
+            f64::INFINITY
+        }
+    }));
+
+    for j in 0..n {
+        let Some(entries) = w.cols[j].as_ref() else {
+            continue;
+        };
+        // The dual row `Σ_i a_ij·y_i ∈ [dr_lo, dr_hi]`, from the column's own box.
+        // `obj_sign` normalizes a MAXIMIZATION model to the minimization form the dual signs
+        // below assume (`max c'x` ≡ `min (−c)'x`). Every other presolve rule is sense-agnostic —
+        // bound propagation, singleton rows and substitution never read the objective's DIRECTION
+        // — so this is the first rule that must know, and getting it wrong on a `Sense::Maximize`
+        // model would invert every conclusion into a wrong answer rather than a missed reduction.
+        let cost = obj_sign * w.col_obj[j];
+        let dr_lo = if w.col_lower[j] == f64::NEG_INFINITY {
+            cost
+        } else {
+            f64::NEG_INFINITY
+        };
+        let dr_hi = if w.col_upper[j] == f64::INFINITY {
+            cost
+        } else {
+            f64::INFINITY
+        };
+        if dr_lo == f64::NEG_INFINITY && dr_hi == f64::INFINITY {
+            continue; // a boxed column restricts no dual row
+        }
+
+        // Activity bounds of the dual row over the row-dual box, with infinite-contribution
+        // counts so a single infinite term can still be the one we solve for.
+        //
+        // **Anti-circularity — and it covers exactly ONE of the two feedback channels here.**
+        //
+        // *Bound channel (closed).* These sums read `y_lo`/`y_hi` — the row-type box — and NEVER
+        // the derived `impl_lo`/`impl_hi`. That is HiGHS's `…Orig` channel
+        // (`getResidualSumLowerOrig`, `HPresolve.cpp:663`) reproduced by construction: no derived
+        // bound is ever an input to deriving another, within a sweep or across them (the arrays
+        // are cleared at every sweep and have a single consumer, and the accumulation is a
+        // monotone max/min per side). So a bound cannot end up justified by itself through a
+        // chain.
+        //
+        // *Model channel (OPEN by construction, and this is not a defect).* A pin rewrites
+        // `row_upper := row_lower`, which changes that row's TYPE, which changes `y_lo`/`y_hi` on
+        // the NEXT sweep — a pinned row's dual becomes unrestricted. So pin decisions do influence
+        // later derivations. That is sound for a different reason than the bound channel: each pin
+        // is a discrete, irreversible model change carrying its own complementary-slackness
+        // argument against the model as it stood, and it preserves that model's optimal set, so a
+        // later sweep reasons about an equivalent problem. What protects a marginal pin is the
+        // strict `> DUAL_FEAS_TOL` test, not any damping of the bound channel.
+        //
+        // Stating this as one line ("derived bounds never feed back") is too strong and invites
+        // the conclusion that no feedback exists at all. Two channels, two arguments.
+        let (mut sum_min, mut sum_max) = (0.0f64, 0.0f64);
+        let (mut n_inf_min, mut n_inf_max) = (0usize, 0usize);
+        for &(i, a) in entries {
+            if !w.row_alive[i] || a == 0.0 {
+                continue;
+            }
+            let (t_min, t_max) = if a > 0.0 {
+                (a * s.y_lo[i], a * s.y_hi[i])
+            } else {
+                (a * s.y_hi[i], a * s.y_lo[i])
+            };
+            if t_min.is_finite() {
+                sum_min += t_min;
+            } else {
+                n_inf_min += 1;
+            }
+            if t_max.is_finite() {
+                sum_max += t_max;
+            } else {
+                n_inf_max += 1;
+            }
+        }
+        // **Invariant the unbounded guard depends on: these sums are always exactly ZERO** — and
+        // with it, the derivation has NO floating-point accumulation path at all. Each derived
+        // bound is exactly `c_j / a_rj`, one correctly-rounded division, never a running sum, so a
+        // whole class of accumulation attack does not exist here. The machinery below looks like
+        // it could accumulate; it cannot, and that is a property to preserve deliberately.
+        // `y_lo[i] ∈ {0, −∞}` and `y_hi[i] ∈ {0, +∞}` by construction — the row-type box is the
+        // only input — so every FINITE contribution is `a·0 = 0` and only the infinite ones are
+        // counted. Two consequences, both load-bearing for [`pins_are_independent`]:
+        //
+        //   * the derived bound is always `b = c_j / a_rj`, so the pin condition `b > 0` forces
+        //     `c_j < 0` (at-lower; mirrored at-upper) **unconditionally** rather than typically —
+        //     which is exactly the term that makes the compensated ray `d + θ·e_w` improve the
+        //     objective, so the release-valve argument needs no case analysis;
+        //   * a finite contribution requires that row's `y` bound to BE zero, which happens
+        //     exactly for `a > 0` in a `≥` row and `a < 0` in a `≤` row — i.e. every other row the
+        //     witness touches is one that raising the witness only relaxes.
+        //
+        // Feeding derived bounds into these sums would break BOTH (nonzero residuals, and `y`
+        // bounds that are neither 0 nor infinite), so the anti-circularity rule above is not only
+        // about circularity — it is what keeps the unbounded guard's proof valid.
+        //
+        // HiGHS's `checkUpdateRowDualImpliedBounds`: a side is usable only when the dual row is
+        // bounded on it and at most ONE contribution to the opposing activity is infinite.
+        let use_hi = dr_hi.is_finite() && n_inf_min <= 1;
+        let use_lo = dr_lo.is_finite() && n_inf_max <= 1;
+        if !use_hi && !use_lo {
+            continue;
+        }
+
+        for &(r, a) in entries {
+            if !w.row_alive[r] || a == 0.0 {
+                continue;
+            }
+            let (t_min, t_max) = if a > 0.0 {
+                (a * s.y_lo[r], a * s.y_hi[r])
+            } else {
+                (a * s.y_hi[r], a * s.y_lo[r])
+            };
+            // `a·y_r ≤ dr_hi − (min of the other terms)`
+            if use_hi {
+                let residual = if t_min.is_finite() {
+                    (n_inf_min == 0).then_some(sum_min - t_min)
+                } else {
+                    (n_inf_min == 1).then_some(sum_min)
+                };
+                if let Some(res) = residual {
+                    record_row_dual_bound(s, r, j, (dr_hi - res) / a, a > 0.0);
+                }
+            }
+            // `a·y_r ≥ dr_lo − (max of the other terms)`
+            if use_lo {
+                let residual = if t_max.is_finite() {
+                    (n_inf_max == 0).then_some(sum_max - t_max)
+                } else {
+                    (n_inf_max == 1).then_some(sum_max)
+                };
+                if let Some(res) = residual {
+                    record_row_dual_bound(s, r, j, (dr_lo - res) / a, a < 0.0);
+                }
+            }
+        }
+    }
+
+    // **Screen: an EMPTY implied dual box refuses the whole sweep.** The bounds above are derived
+    // over a RELAXATION of the dual (only necessary conditions), so if any row's implied box —
+    // intersected with the sign restriction its row type imposes — is empty, the relaxation is
+    // empty, hence the true dual is empty, hence NO optimal primal-dual pair exists and every pin
+    // this sweep could make is vacuous. Cheap, and it catches the interlock below before the
+    // structural test has to. It is a screen and not a proof: an interlock need not announce
+    // itself as a contradiction, which is why the filter afterwards is the load-bearing guard.
+    for i in 0..m {
+        if !w.row_alive[i] {
+            continue;
+        }
+        let lo = s.impl_lo[i].max(s.y_lo[i]);
+        let hi = s.impl_hi[i].min(s.y_hi[i]);
+        if lo > hi + DUAL_FEAS_TOL {
+            return 0;
+        }
+    }
+
+    for i in 0..m {
+        if !w.row_alive[i] || w.row_nnz[i] == 0 {
+            continue;
+        }
+        let (lo, hi) = (w.row_lower[i], w.row_upper[i]);
+        if (hi - lo).abs() <= EQ_TOL {
+            continue; // already an equality
+        }
+        // Strictly one-signed row dual ⟹ tight at that side in every optimal solution.
+        if lo.is_finite() && s.impl_lo[i] > DUAL_FEAS_TOL && s.wit_lo[i] != usize::MAX {
+            s.cand.push((i, s.wit_lo[i], true));
+        } else if hi.is_finite() && s.impl_hi[i] < -DUAL_FEAS_TOL && s.wit_hi[i] != usize::MAX {
+            s.cand.push((i, s.wit_hi[i], false));
+        }
+    }
+
+    // **Selection order is a free choice, and it decides the whole prize.** The independence
+    // condition below holds for ANY admitted set, so among the valid sets we should take the one
+    // downstream can actually consume — and only a row that is (or becomes) a DOUBLETON is ever
+    // substituted, since a longer pinned row needs a row-local implied-free pivot it does not
+    // have. Taking candidates in row order discards exactly the short rows that pay: on 80bau3b
+    // that is the difference between 9 reduced rows and ZERO, at an identical pin count. Sorted
+    // by (row length, row index) so the choice is deterministic as well as productive.
+    s.cand.sort_by_key(|&(i, _, _)| (w.row_entries[i].len(), i));
+
+    let mut converted = 0u32;
+    for k in 0..s.cand.len() {
+        let (i, wit, at_lower) = s.cand[k];
+        if !pins_are_independent(w, s, i, wit) {
+            continue;
+        }
+        if at_lower {
+            w.row_upper[i] = w.row_lower[i];
+        } else {
+            w.row_lower[i] = w.row_upper[i];
+        }
+        s.taken_row[i] = true;
+        s.taken_wit[wit] = true;
+        converted += 1;
+    }
+    converted
+}
+
+/// **The guard that keeps a pin set from destroying unboundedness.** Admit `row` (witness `wit`)
+/// only if no already-admitted pin shares a row with it through a witness.
+///
+/// A single pin can never remove unboundedness, and the witness is why. The witness column is by
+/// construction unbounded in exactly the direction its pinned row blocks, and every OTHER row it
+/// appears in is *growth-safe* — a `≥` row with a positive coefficient or a `≤` row with a negative
+/// one — because anything else contributes a second infinite term to the dual-row activity and the
+/// `n_inf ≤ 1` test rejects the column outright. So the witness is a **release valve**: given any
+/// ray `d` of the honest model, `d' = d + θ·e_w` with `θ = (a_r·d)/|a_rw| ≥ 0` cancels the pinned
+/// row's activity change, stays feasible in every other row because `w` only grows, and improves
+/// the objective further because `c_w < 0`. `d'` is still a ray, so the pinned model is still
+/// unbounded.
+///
+/// That argument needs each row's compensation to be **independent**. It breaks exactly when two
+/// pinned rows each contain the other's witness: the valves block each other, the compensations
+/// have no simultaneous solution, and the pins can collapse an unbounded model onto a point —
+/// which is a WRONG ANSWER (`Optimal 0.0` on an unbounded LP), not a lost reduction. Requiring the
+/// witnesses to be independent across the admitted set restores the per-row argument.
+///
+/// Cost is one pass over the candidate's row support and its witness's column support.
+fn pins_are_independent(w: &Working, s: &DualPinScratch, row: usize, wit: usize) -> bool {
+    // This row must not contain a witness already spent by another admitted pin.
+    if w.row_entries[row]
+        .iter()
+        .any(|&(j, _)| j != wit && w.cols[j].is_some() && s.taken_wit[j])
+    {
+        return false;
+    }
+    // …and this row's own witness must not appear in any already-admitted row.
+    match w.cols[wit].as_ref() {
+        Some(entries) => !entries
+            .iter()
+            .any(|&(i, _)| i != row && w.row_alive[i] && s.taken_row[i]),
+        None => false,
+    }
+}
+
+/// Record a derived bound on row `r`'s dual: an **upper** bound when `upper` is set, else a lower.
+///
+/// One guard, ported (`HPresolve.cpp:610`): a bound so large that `|b|·kHighsTiny` exceeds the dual
+/// tolerance is round-off rather than information — exactly the shape that would fake a strict sign.
+/// HiGHS's *second* guard, its `1000 × dual_feasibility_tolerance` margin, is deliberately not
+/// ported; the argument sits with the constant it replaced.
+fn record_row_dual_bound(s: &mut DualPinScratch, r: usize, j: usize, bound: f64, upper: bool) {
+    if !bound.is_finite() || bound.abs() * HIGHS_TINY > DUAL_FEAS_TOL {
+        return;
+    }
+    // Plain monotone max/min — no margin, hence order-invariant. See the note on the deleted
+    // `DUAL_BOUND_MARGIN` above.
+    if upper {
+        if bound < s.impl_hi[r] {
+            s.impl_hi[r] = bound;
+            s.wit_hi[r] = j;
+        }
+    } else if bound > s.impl_lo[r] {
+        s.impl_lo[r] = bound;
+        s.wit_lo[r] = j;
+    }
 }
 
 /// Drop rows whose activity `[act_min, act_max]` (from current column bounds)
@@ -2833,12 +3412,24 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     (model, kept_cols)
 }
 
+/// An infeasible verdict that still reports how many rows the dual pin had converted before the
+/// contradiction was found — so [`run_default`]'s fallback, and the gate that watches it, can tell
+/// "infeasible with a pin in play" from "infeasible on a model the pin never touched".
+fn infeasible_after(orig_num_cols: usize, pinned_rows: u32) -> PresolveResult {
+    PresolveResult {
+        pinned_rows,
+        ..infeasible(orig_num_cols)
+    }
+}
+
 fn infeasible(orig_num_cols: usize) -> PresolveResult {
     PresolveResult {
         status: PresolveStatus::Infeasible,
         model: Lp::default(),
         reductions: Reductions::identity(orig_num_cols),
         passes: 0,
+        pinned_rows: 0,
+        pin_fallback: false,
     }
 }
 
@@ -2876,5 +3467,10 @@ mod tests {
             "revert arm drains multi-substitution (#1188 flip)"
         );
         assert!(s.parallel_rows, "parallel-row merge on (#1193 flip)");
+        assert!(
+            !s.dual_pin,
+            "#1410 the dual pin ships OFF — the lever is default-off until a wall verdict \
+             says otherwise, and the ABBA's A arm is this config"
+        );
     }
 }
