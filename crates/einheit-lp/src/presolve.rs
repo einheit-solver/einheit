@@ -31,6 +31,8 @@
 //! `let (reduced, log) = presolver.presolve(&lp); … solve(&reduced) …;
 //! let x = log.postsolve(&sol.x);`.
 
+use std::cell::RefCell;
+
 use crate::model::{Lp, Sense};
 
 /// One recorded, reversible model reduction. The log stores these in the order
@@ -1048,6 +1050,24 @@ struct Working {
     /// Reverse index row → columns that recorded a bound sourced from it. Entries may be stale
     /// (a later row re-sourced the column); the `impl_src_*` equality check filters them.
     row_impl_cols: Vec<Vec<usize>>,
+    /// **#1421 net-fill scan scratch.** Two stamp arrays (length `n`) that turn the exact fill
+    /// scan's membership test from a linear row walk per *(row, dep)* pair into an `O(1)` lookup.
+    /// `RefCell` because `choose_substitution_pivot` takes `&Working` — the same interior-mutability
+    /// idiom the factorization scratch uses. Stamped by a monotone generation so neither array is
+    /// ever cleared; retained across passes, so the hot path allocates nothing.
+    fill_scan: RefCell<FillScanScratch>,
+}
+
+/// #1421 scratch for the exact net-fill scan. `dep_stamp[col] == dep_gen` marks a dependency of the
+/// candidate under test; `seen_stamp[col] == row_gen` marks one already counted in the row under
+/// test, which makes the hit count robust to a duplicated column in a row's entry list rather than
+/// relying on it not occurring.
+#[derive(Debug, Default)]
+struct FillScanScratch {
+    dep_stamp: Vec<u32>,
+    seen_stamp: Vec<u32>,
+    dep_gen: u32,
+    row_gen: u32,
 }
 
 /// #29 presolve-phase profiling (feature `presolve-profile`): thread-local per-phase wall
@@ -1231,6 +1251,12 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         impl_shield: implied_layer.shields_geometry(),
         // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
         // the model's own bounds — the carry stays byte-identical.
+        fill_scan: RefCell::new(FillScanScratch {
+            dep_stamp: vec![0; n],
+            seen_stamp: vec![0; n],
+            dep_gen: 0,
+            row_gen: 0,
+        }),
         impl_col_lower: if implied_layer.is_on() {
             vec![f64::NEG_INFINITY; n]
         } else {
@@ -2048,31 +2074,61 @@ fn choose_substitution_pivot(
         // the pivot column, minus the equality row's reclaimed nonzeros. Track the
         // *per-row* fill too — a substitution can be net-sparsifying yet dump many
         // deps into one row, densifying it (the dense-row LU pathology).
+        //
+        // **#1421.** The count is unchanged; only how membership is tested moves. The carry asked
+        // `row_entries[row_i].iter().any(|col| col == dep_j)` once per *(row, dep)* pair — a linear
+        // row walk inside a double loop, `O(rows × deps × row_len)`. Stamping the deps once per
+        // candidate and walking each row's entries **once** against the stamp gives
+        // `O(rows × (row_len + deps))`, a factor of `deps` off the dominant term. This is the stage
+        // #1409's looser admission buys candidates into (24212 admitted on greenbea, 59 surviving),
+        // so its constant is what made that lever unaffordable
+        // ([[admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
+        //
+        // `w.cols[col].is_some()` is dropped from the test deliberately, not by oversight: every
+        // call site builds `entries` filtered to live columns, so each `dep_j` is live and the
+        // conjunct was constant-true. Asserted below in debug rather than argued.
         let elim_rows = w.cols[cand_j].as_ref().expect("candidate is live");
+        let mut scan = w.fill_scan.borrow_mut();
+        scan.dep_gen = scan.dep_gen.wrapping_add(1);
+        let dep_gen = scan.dep_gen;
+        let mut deps_count = 0usize;
+        for &(dep_j, _) in entries {
+            if dep_j == cand_j {
+                continue;
+            }
+            debug_assert!(
+                w.cols[dep_j].is_some(),
+                "#1421: entries must be pre-filtered to live columns — dep {dep_j} is dead, so \
+                 dropping the is_some() conjunct from the membership test would change the count"
+            );
+            scan.dep_stamp[dep_j] = dep_gen;
+            deps_count += 1;
+        }
         let mut added = 0isize;
         let mut row_pathology = false;
         for &(row_i, _) in elim_rows {
             if row_i == i || !w.row_alive[row_i] {
                 continue;
             }
-            let mut row_fill = 0usize;
-            for &(dep_j, _) in entries {
-                if dep_j == cand_j {
-                    continue;
-                }
-                let present = w.row_entries[row_i]
-                    .iter()
-                    .any(|&(col, _)| col == dep_j && w.cols[col].is_some());
-                if !present {
-                    row_fill += 1;
+            // One walk of the row, counting how many deps it already holds. The per-row stamp makes
+            // a repeated column in `row_entries` count once, matching `.any()`'s semantics.
+            scan.row_gen = scan.row_gen.wrapping_add(1);
+            let row_gen = scan.row_gen;
+            let mut hits = 0usize;
+            for &(col, _) in &w.row_entries[row_i] {
+                if scan.dep_stamp[col] == dep_gen && scan.seen_stamp[col] != row_gen {
+                    scan.seen_stamp[col] = row_gen;
+                    hits += 1;
                 }
             }
+            let row_fill = deps_count - hits;
             added += row_fill as isize;
             if row_fill > fill.max_row_fill {
                 row_pathology = true; // would densify a single row — reject
                 break;
             }
         }
+        drop(scan);
         if row_pathology {
             continue;
         }
