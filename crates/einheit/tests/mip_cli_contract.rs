@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y integer in [0, 1] (MARKER block + explicit UP bounds).
 /// LP relaxation −4.5 (x=1, y=3/4); MIP optimum −3 at (1, 0).
@@ -29,11 +30,26 @@ BOUNDS
 ENDATA
 ";
 
-fn run(args: &[&str]) -> HashMap<String, String> {
+/// Materialize the instance at a path **unique to this call**.
+///
+/// It used to be one shared `tiny.mps` per process, written by all four call sites below. libtest
+/// runs these tests on parallel threads, so one thread's `fs::write` — truncate, then write — was
+/// observable by another thread's freshly spawned `einheit` as an empty file, and the assertion
+/// that fired was `out.status.success()` with `MPS parse error: empty model (no rows or columns)`
+/// behind it. It only bit under load, so a single run of this binary was green and a loaded
+/// `cargo test --workspace` was not: measured 2 failures in 40 loaded runs on an unmodified tree.
+/// A per-call filename removes the shared mutable file rather than narrowing the window.
+fn write_instance() -> std::path::PathBuf {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("tiny.mps");
+    let path = dir.join(format!("tiny-{}.mps", SEQ.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&path, TINY_MPS).unwrap();
+    path
+}
+
+fn run(args: &[&str]) -> HashMap<String, String> {
+    let path = write_instance();
 
     let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
         .arg("mip")
@@ -56,10 +72,7 @@ fn run(args: &[&str]) -> HashMap<String, String> {
 
 /// Raw stdout/stderr + success, for the cases that must assert on a REJECTION.
 fn raw(args: &[&str]) -> (bool, String) {
-    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("tiny.mps");
-    std::fs::write(&path, TINY_MPS).unwrap();
+    let path = write_instance();
     let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
         .arg("mip")
         .arg(&path)
@@ -214,10 +227,7 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
     let obj: f64 = kv["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "routing changed the answer");
 
-    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("tiny.mps");
-    std::fs::write(&path, TINY_MPS).unwrap();
+    let path = write_instance();
     for bad in [
         &["--dse-reopt-per-row-below"][..],
         &["--dse-reopt-per-row-below", "0"][..],
@@ -238,10 +248,7 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
 
 #[test]
 fn mip_gap_flag_rejects_out_of_range_values() {
-    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("tiny.mps");
-    std::fs::write(&path, TINY_MPS).unwrap();
+    let path = write_instance();
     for bad in ["1.5", "-0.1", "1.0", "nan"] {
         let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
             .arg("mip")
