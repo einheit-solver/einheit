@@ -540,6 +540,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             adj_guard_relaxed_patches: 0,
             append_updates: 0,
             anchor_updates: 0,
+            shift_elim_updates: 0,
+            shift_elim_entries: 0,
             chuzr_set_scans: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
@@ -1130,6 +1132,10 @@ impl<
              column-driven above-window pass it keeps warm"
         );
         basis_fact.set_u_anchor(opts.u_anchor);
+        // #1403: the shifted-row append reads the nonzeros the elimination already walked past
+        // (default off — the second window gather is the carry). Independent of every other FT seam:
+        // the elimination runs unconditionally, so there is no arming flag to pin alongside it.
+        basis_fact.set_ft_shift_rides_elim(opts.ft_shift_rides_elim);
 
         // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
         // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)

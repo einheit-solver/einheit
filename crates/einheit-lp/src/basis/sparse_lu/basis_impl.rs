@@ -401,8 +401,20 @@ impl Basis for SparseLu {
         self.u_anchor = on;
     }
 
+    fn set_ft_shift_rides_elim(&mut self, on: bool) {
+        self.ft_shift_rides_elim = on;
+    }
+
     fn anchor_update_count(&self) -> u64 {
         self.anchor_updates.get()
+    }
+
+    fn shift_elim_update_count(&self) -> u64 {
+        self.shift_elim_updates.get()
+    }
+
+    fn shift_elim_entry_count(&self) -> u64 {
+        self.shift_elim_entries.get()
     }
 }
 

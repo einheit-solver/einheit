@@ -436,6 +436,31 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **The shifted-row append rides the elimination's walk** (#1403) — the FT update gathers the
+    /// bump window twice (elim reads `spike[u_perm[k]]` at every position, then the append pass
+    /// re-reads the same positions to test one nonzero); this collects the nonzeros in the first
+    /// walk and deletes the second. Default no-op (only [`SparseLu`] runs an FT update); the driver
+    /// calls it once from [`Options`](crate::simplex::Options) at construction. **Bit-identical**
+    /// when on; default off, carry sacrosanct.
+    fn set_ft_shift_rides_elim(&mut self, on: bool) {
+        let _ = on;
+    }
+
+    /// **#1403**: how many FT updates took the shifted-row append off elim's list. Defaults to `0`
+    /// for implementations without an FT update — the guard-only counter shape the lever gate's
+    /// non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
+    /// [`Solution::shift_elim_updates`](crate::solution::Solution).
+    fn shift_elim_update_count(&self) -> u64 {
+        0
+    }
+
+    /// **#1403**: how many shifted-row spike nonzeros were appended off elim's list — the coverage
+    /// half of the non-vacuity pair. Surfaced on
+    /// [`Solution::shift_elim_entries`](crate::solution::Solution).
+    fn shift_elim_entry_count(&self) -> u64 {
+        0
+    }
+
     /// **#1144**: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).

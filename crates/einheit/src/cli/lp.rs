@@ -330,6 +330,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
     let mut adj_guard_consumption = defaults.adj_guard_consumption; // #1215 consumption-aware guard
     let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
+    let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
@@ -574,6 +575,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // swap-with-last delete; no class-3 relabel sweep, so no width guard.
             "--u-anchor" => u_anchor = true,
             "--no-u-anchor" => u_anchor = false,
+            // #1403 the shifted-row append reads the nonzeros the elimination already walked
+            // past, instead of gathering the bump window a second time.
+            "--ft-shift-rides-elim" => ft_shift_rides_elim = true,
+            "--no-ft-shift-rides-elim" => ft_shift_rides_elim = false,
             // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
             // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
@@ -1347,6 +1352,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         ft_update_column_u,
         adj_guard_consumption,
         u_anchor,
+        ft_shift_rides_elim,
         chuzr_set,
         ftran_col_routing,
         drift_check_alpha,
@@ -1535,6 +1541,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 adj_guard_relaxed_patches: 0,
                 append_updates: 0,
                 anchor_updates: 0,
+                shift_elim_updates: 0,
+                shift_elim_entries: 0,
                 chuzr_set_scans: 0,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
@@ -1756,6 +1764,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
         println!("stats.anchor_updates={}", sol.anchor_updates);
+        println!("stats.shift_elim_updates={}", sol.shift_elim_updates);
+        println!("stats.shift_elim_entries={}", sol.shift_elim_entries);
         // #1163: set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
         // --chuzr-set genuinely routed.
         println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);

@@ -924,6 +924,25 @@ pub struct SparseLu {
     /// by U-position so the appends and the class-2 adjacency inserts land in exactly the carry's
     /// order. The anchor rides along because the column store's label frame may want either.
     ft_inject_buf: std::cell::RefCell<Vec<(u32, u32, f64)>>,
+    /// **#1403 seam — the shifted-row append rides the elimination's own walk.** The FT update walks
+    /// the bump window `[s+1, t]` twice: the elimination reads `spike[u_perm[k]]` at every position,
+    /// and the append pass then re-gathers the identical positions to test one nonzero. The spike is
+    /// **0.3–2.0% dense**, so the second walk reads structural zero 98%+ of the time — and unlike the
+    /// [`ft_spike_scan_sparse`](Self::ft_spike_scan_sparse) pair it needs no support to be armed,
+    /// because elim runs on **every** update. Default `false`; the window gather stays the carry.
+    ft_shift_rides_elim: bool,
+    /// #1403 pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by
+    /// the elimination in ascending U-position — the carry's exact append and class-2 insert order.
+    ft_shift_nz: Vec<(u32, u32, f64)>,
+    /// Cumulative count of FT updates whose shifted-row append read elim's list — the #1403 lever's
+    /// **public non-vacuity observable**, present in a default release build (`> 0` only when
+    /// [`ft_shift_rides_elim`](Self::ft_shift_rides_elim) is on and the update reached the commit).
+    shift_elim_updates: std::cell::Cell<u64>,
+    /// Cumulative shifted-row spike nonzeros appended off elim's list (#1403). The update counter
+    /// above proves the *branch* ran; this proves it had something to do — an FT chain whose bumps
+    /// are all one position wide would fire the branch on every update and still cover nothing.
+    /// Accumulated once per update (`+= len`), never per entry, so the timed arm pays one add.
+    shift_elim_entries: std::cell::Cell<u64>,
     /// #1381 non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
     /// zeroed instead. Pure measurement — absent from a default release build.
     #[cfg(feature = "iter-profile")]
@@ -1681,7 +1700,8 @@ impl Drop for SparseLu {
                      bumpext={} bumpext_len={} inject={} inject_len={} inject_nz={} \
                      coldriven={} support_avail={} scan_sparse_hits={} \
                      adj_rebuilds={} adj_rebuild_ns={} adj_cold_entry={} adj_declines={} abover_skipped={} \
-                     anchor_updates={} class3_skipped={}",
+                     anchor_updates={} class3_skipped={} \
+                     shift_elim_updates={} shift_elim_entries={}",
                     self.ftp_spike_nanos.get(),
                     self.ftp_elim_nanos.get(),
                     self.ftp_commit_nanos.get(),
@@ -1717,6 +1737,8 @@ impl Drop for SparseLu {
                     self.ftp_abover_skipped.get(),
                     self.anchor_updates.get(),
                     self.ftp_class3_skipped.get(),
+                    self.shift_elim_updates.get(),
+                    self.shift_elim_entries.get(),
                 );
             }
         }
@@ -2154,6 +2176,11 @@ impl SparseLu {
             // #1370 / ADR 0035: Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
             abover_touched_only: true,
             ft_inject_buf: std::cell::RefCell::new(Vec::new()),
+            // #1403: default off until the ship-gate says otherwise; the window gather is the carry.
+            ft_shift_rides_elim: false,
+            ft_shift_nz: Vec::new(),
+            shift_elim_updates: std::cell::Cell::new(0),
+            shift_elim_entries: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             spike_clear_sparse_hits: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
@@ -2590,6 +2617,30 @@ impl SparseLu {
     pub fn u_anchor(mut self, on: bool) -> Self {
         self.u_anchor = on;
         self
+    }
+
+    /// **#1403 — chainable shifted-row append off elim's walk** (default `false`). The elimination
+    /// already visits every U-position in the bump window and already loads the spike entry there;
+    /// this makes the append pass read that result instead of gathering the window a second time.
+    /// Bit-identical: elim collects in ascending U-position, which is the carry's append order.
+    #[must_use]
+    pub fn ft_shift_rides_elim(mut self, on: bool) -> Self {
+        self.ft_shift_rides_elim = on;
+        self
+    }
+
+    /// Cumulative FT updates whose shifted-row append read elim's list — the #1403 non-vacuity
+    /// observable, present in a default release build.
+    #[must_use]
+    pub fn shift_elim_update_count(&self) -> u64 {
+        self.shift_elim_updates.get()
+    }
+
+    /// Cumulative shifted-row spike nonzeros appended off elim's list (#1403) — the coverage half of
+    /// the non-vacuity pair: `> 0` proves the bump windows carried entries to append.
+    #[must_use]
+    pub fn shift_elim_entry_count(&self) -> u64 {
+        self.shift_elim_entries.get()
     }
 
     /// **#1396 — chainable support-driven spike scans** (default `true` since ADR 0034). Replaces the update's two

@@ -549,6 +549,29 @@ pub struct Options {
     /// **Default `false`**: the incumbent sorted U-position store is the shipped carry, raced as its
     /// own configuration per the #1136 charter. Affects only [`SparseLu`].
     pub u_anchor: bool,
+    /// **The shifted-row append rides the elimination's walk** (#1403). The FT update gathers the
+    /// bump window `[s+1, t]` **twice**: the elimination visits every U-position in it and loads
+    /// `spike[u_perm[k]]` there, and the shifted-row append pass then re-walks the identical
+    /// positions to test that same value for one nonzero. The spike is 0.3–2.0% dense, so the second
+    /// walk reads a structural zero 98%+ of the time. When `true`, the elimination records the
+    /// nonzeros it is already holding and the append pass reads that list.
+    ///
+    /// Unlike the [`ft_spike_scan_sparse`] pair (ADR 0034), this needs **no support to be armed** —
+    /// the elimination runs on every update, so the lever's coverage is 100% rather than the sparse
+    /// stash's 9–86%. **Bit-identical when on**: elim collects in ascending U-position, which is
+    /// exactly the order the carry's window loop appends and inserts in, so `u_rows` and the class-2
+    /// adjacency inserts see the same sequence of calls with the same values.
+    ///
+    /// **Default `true` since [ADR 0038]** — promoted on the two-tier ship-gate: Cruise **0.9936**
+    /// and Sprint **0.9967** against each run's own split-half A/A null, no leg reading LOSS, and
+    /// the iteration counts identical on all 26 cells (bit-identity leaves no pivot-path lottery in
+    /// the ABBA at all). The old window-gather carry is `--no-ft-shift-rides-elim`.
+    /// Affects only [`SparseLu`].
+    ///
+    /// [ADR 0038]: https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0038-shifted-row-append-rides-elim.md
+    ///
+    /// [`ft_spike_scan_sparse`]: crate::basis::SparseLu::ft_spike_scan_sparse
+    pub ft_shift_rides_elim: bool,
     /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
     /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
     /// membership fed by every x_B write's support, superset semantics, ascending scan with
@@ -862,6 +885,11 @@ impl Default for Options {
             // Cruise 0.9659, both p=0.000 against the run's own split-half null, no leg a LOSS.
             // Old carry: `--no-u-anchor`.
             u_anchor: true,
+            // #1403 / ADR 0038: the shifted-row append off elim's walk is PROMOTED to the default.
+            // Bit-identical (iteration counts identical on all 26 ABBA cells), Cruise 0.9936 and
+            // Sprint 0.9967 against each run's own split-half null, no leg reading LOSS.
+            // Old carry: `--no-ft-shift-rides-elim`.
+            ft_shift_rides_elim: true,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
@@ -1004,6 +1032,7 @@ mod tests {
             ft_update_column_u,
             adj_guard_consumption,
             u_anchor,
+            ft_shift_rides_elim,
             chuzr_set,
             ftran_col_routing,
             drift_check_alpha,
@@ -1069,6 +1098,9 @@ mod tests {
         assert!(adj_guard_consumption);
         // #1136 / ADR 0036 — the anchored column store is the default. Old carry: `--no-u-anchor`.
         assert!(u_anchor);
+        // #1403 / ADR 0038 — the shifted-row append rides elim's walk by default.
+        // Old carry: `--no-ft-shift-rides-elim`.
+        assert!(ft_shift_rides_elim);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,

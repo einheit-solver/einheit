@@ -215,6 +215,15 @@ pub struct Solution {
     /// the store is the **default**, so this reads `> 0` on a normal solve and `0` only under
     /// `--no-u-anchor`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
     pub anchor_updates: u64,
+    /// **#1403 shifted-row append off elim's walk** — how many FT updates read the elimination's
+    /// list of shifted-row spike nonzeros instead of re-gathering the bump window. A guard-only
+    /// observable: `0` whenever the lever is off (the window gather carry), so the gate's
+    /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
+    pub shift_elim_updates: u64,
+    /// **#1403** — how many shifted-row spike nonzeros were appended off the elimination's list. The
+    /// coverage half of the pair: `shift_elim_updates > 0` proves the branch ran, this proves the
+    /// bump windows actually carried entries. Diagnostics only.
+    pub shift_elim_entries: u64,
     /// **#1163 index-driven dual CHUZR** — how many leaving-row choices ran on the maintained
     /// candidate set under [`Options::chuzr_set`](crate::simplex::Options::chuzr_set). A
     /// guard-only observable: `0` whenever the lever is off (the full-sweep carry), so the gate's

@@ -167,6 +167,74 @@ impl SparseLu {
         }
     }
 
+    /// The FT elimination's walk over the bump window `(s, t]`: forward-eliminate the bump row
+    /// against each shifted row (ascending U-position), clearing the bump row's entry in the shifted
+    /// row's base column `bk` with that row's diagonal as pivot and recording one row-eta multiplier
+    /// keyed by `bk` (base — π-invariant, #1136). Fill lands in `acc` and is tracked in
+    /// `acc_support`; `shifted_meta` collects the `(dest, diag)` pairs the commit rewrites.
+    ///
+    /// **`RIDES` is #1403's selector and is a const, not a flag.** When true the walk also records
+    /// the shifted rows' spike nonzeros into `shift_nz`, so the commit's append pass can read them
+    /// instead of gathering this same window a second time. When false that recording — including
+    /// the `sv != 0.0` test feeding it — does not exist in the monomorphization at all, so the
+    /// default path executes exactly the carry's instructions. A runtime `bool` tested per position
+    /// would have taxed the carry for a lever that ships off, and would have taxed it *equally in
+    /// both arms* of a same-binary ABBA, where it cancels and is therefore invisible.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn eliminate_bump_window<const RIDES: bool>(
+        &self,
+        s: usize,
+        t: usize,
+        bump_base: usize,
+        spike: &[f64],
+        acc: &mut [f64],
+        acc_support: &mut Vec<usize>,
+        shifted_meta: &mut Vec<(usize, f64)>,
+        mults: &mut Vec<(usize, f64)>,
+        shift_nz: &mut Vec<(u32, u32, f64)>,
+    ) {
+        for k in (s + 1)..=t {
+            let bk = self.u_perm[k]; // base row of the shifted row at U-position k
+            let sv = spike[bk]; // its spike sub-diagonal entry
+            if RIDES && sv != 0.0 {
+                // #1403: `sv` is already in a register — the commit's append pass would otherwise
+                // re-gather it. Ascending `k` here IS the carry's append and class-2 insert order.
+                shift_nz.push((k as u32, bk as u32, sv));
+            }
+            // `new_step(k)` restricted to this window is exactly `k - 1` (`s < k ≤ t`): the shifted
+            // row's NEW U-position, and the diag rewrite key.
+            let dest = k - 1;
+            let (ix, vx) = self.u_rows.row(k);
+            // #626: the diagonal lives in `diag[k]` (no longer scanned out of `u_rows[k]`).
+            let diag_k = self.diag[k];
+            shifted_meta.push((dest, diag_k));
+            if acc[bk] != 0.0 && diag_k != 0.0 {
+                let f = acc[bk] / diag_k;
+                if f != 0.0 {
+                    mults.push((bk, f));
+                    // #626/#1136: `u_rows[k]` is off-diagonals only, base column ids → no relabel and
+                    // no entry equals `bk` (the diagonal), so the old `c != dest` guard is dropped.
+                    for (&cb, &val) in ix.iter().zip(vx) {
+                        let c = cb as usize;
+                        if acc[c] == 0.0 {
+                            acc_support.push(c);
+                        }
+                        acc[c] -= f * val;
+                    }
+                    // The spike sub-diagonal — the last entry of the shifted row (at `bump_base`).
+                    if sv != 0.0 && bump_base != bk {
+                        if acc[bump_base] == 0.0 {
+                            acc_support.push(bump_base);
+                        }
+                        acc[bump_base] -= f * sv;
+                    }
+                    acc[bk] = 0.0; // eliminated
+                }
+            }
+        }
+    }
+
     /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
     /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
@@ -432,37 +500,42 @@ impl SparseLu {
         shifted_meta.reserve(t - s);
         let mut mults = std::mem::take(&mut self.ft_mults);
         mults.clear();
-        for k in (s + 1)..=t {
-            let bk = self.u_perm[k]; // base row of the shifted row at U-position k
-            let sv = spike[bk]; // its spike sub-diagonal entry
-            let dest = new_step(k); // = k - 1, the shifted row's NEW U-position (diag rewrite key)
-            let (ix, vx) = self.u_rows.row(k);
-            // #626: the diagonal lives in `diag[k]` (no longer scanned out of `u_rows[k]`).
-            let diag_k = self.diag[k];
-            shifted_meta.push((dest, diag_k));
-            if acc[bk] != 0.0 && diag_k != 0.0 {
-                let f = acc[bk] / diag_k;
-                if f != 0.0 {
-                    mults.push((bk, f));
-                    // #626/#1136: `u_rows[k]` is off-diagonals only, base column ids → no relabel and
-                    // no entry equals `bk` (the diagonal), so the old `c != dest` guard is dropped.
-                    for (&cb, &val) in ix.iter().zip(vx) {
-                        let c = cb as usize;
-                        if acc[c] == 0.0 {
-                            acc_support.push(c);
-                        }
-                        acc[c] -= f * val;
-                    }
-                    // The spike sub-diagonal — the last entry of the shifted row (at `bump_base`).
-                    if sv != 0.0 && bump_base != bk {
-                        if acc[bump_base] == 0.0 {
-                            acc_support.push(bump_base);
-                        }
-                        acc[bump_base] -= f * sv;
-                    }
-                    acc[bk] = 0.0; // eliminated
-                }
-            }
+        // **#1403 — the shifted-row append can ride this walk**, so the window is gathered once
+        // instead of twice. The selector is a **const generic**, not a runtime branch: with `RIDES`
+        // false the recording folds out of the monomorphization entirely, so the default path
+        // executes the carry's instructions and nothing else. A `bool` field tested per position
+        // would have taxed the carry for a default-off lever — and, worse, taxed it *equally in both
+        // arms* of a same-binary ABBA, where it cancels and cannot be seen.
+        let rides_elim = self.ft_shift_rides_elim;
+        if rides_elim {
+            let mut shift_nz = std::mem::take(&mut self.ft_shift_nz);
+            shift_nz.clear(); // pooled: capacity is retained across updates, never reallocated
+            self.eliminate_bump_window::<true>(
+                s,
+                t,
+                bump_base,
+                &spike,
+                &mut acc,
+                &mut acc_support,
+                &mut shifted_meta,
+                &mut mults,
+                &mut shift_nz,
+            );
+            self.ft_shift_nz = shift_nz; // hand the pooled buffer back before the bail below (#1025)
+        } else {
+            // The sink is dead in this monomorphization — never pushed to, so it never allocates and
+            // the optimizer drops it. It exists only to keep ONE copy of the elimination body.
+            self.eliminate_bump_window::<false>(
+                s,
+                t,
+                bump_base,
+                &spike,
+                &mut acc,
+                &mut acc_support,
+                &mut shifted_meta,
+                &mut mults,
+                &mut Vec::new(),
+            );
         }
         if acc[bump_base].abs() <= ZERO_PIVOT {
             for &c in &acc_support {
@@ -930,20 +1003,63 @@ impl SparseLu {
         // Shifted rows (U-positions `s+1..=t` → positions `s..t-1`): #1136 — base entries need no
         // relabel; just append the spike sub-diagonal entry (at base column `bump_base`), then rotate
         // the descriptors below (payloads never move — the rotation is the whole point of the π).
-        for k in (s + 1)..=t {
-            let bk = self.u_perm[k];
-            let sv = spike[bk];
-            if sv != 0.0 {
-                self.u_rows.append_entry(k, bump_base, sv);
+        // #1403: the elimination above already walked `(s+1)..=t` and already loaded
+        // `spike[u_perm[k]]` at every one of those positions — so it handed us the nonzeros and
+        // this pass reads its list instead of gathering the window a second time. The list is in
+        // ascending `k` because elim built it in ascending `k`, so the appends and the class-2
+        // inserts land in the carry's exact sequence; what changes is which positions are *visited*,
+        // never what is written. Falls back to the window gather when the lever is off.
+        if rides_elim {
+            let shift_nz = std::mem::take(&mut self.ft_shift_nz);
+            // Non-vacuity, release-visible: zero cycles when the lever is off (a predictable branch
+            // on a `bool` field), so the "instrumentation compiles out" bar is met by construction.
+            self.shift_elim_updates
+                .set(self.shift_elim_updates.get() + 1);
+            self.shift_elim_entries
+                .set(self.shift_elim_entries.get() + shift_nz.len() as u64);
+            // A dropped spike sub-diagonal would corrupt `U` silently and only surface as a wrong
+            // answer many pivots later — re-derive the carry's list where it costs nothing.
+            #[cfg(debug_assertions)]
+            {
+                let derived: Vec<(u32, u32, f64)> = ((s + 1)..=t)
+                    .filter_map(|k| {
+                        let bk = self.u_perm[k];
+                        (spike[bk] != 0.0).then_some((k as u32, bk as u32, spike[bk]))
+                    })
+                    .collect();
+                debug_assert_eq!(
+                    shift_nz, derived,
+                    "#1403: elim's shifted-row nonzeros do not match the window gather"
+                );
+            }
+            for &(k, bk, sv) in &shift_nz {
+                self.u_rows.append_entry(k as usize, bump_base, sv);
                 // Class 2 (shifted half) — this row's new U-position is `k − 1` after the rotation
                 // below; old `k` ascending keeps the inserts ascending, and every shifted label
                 // `k − 1 ≥ s` exceeds every above-window label `< s` from the first loop. Its
                 // **anchor** `bk` is unchanged by the rotation — that is the whole point.
                 if patch_adj {
-                    self.adj_insert(bump_base, (k - 1) as u32, bk as u32, sv);
+                    self.adj_insert(bump_base, k - 1, bk, sv);
                     #[cfg(feature = "wide-bump-probe")]
                     {
                         self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                    }
+                }
+            }
+            self.ft_shift_nz = shift_nz;
+        } else {
+            for k in (s + 1)..=t {
+                let bk = self.u_perm[k];
+                let sv = spike[bk];
+                if sv != 0.0 {
+                    self.u_rows.append_entry(k, bump_base, sv);
+                    // Class 2 (shifted half) — see the lever branch above.
+                    if patch_adj {
+                        self.adj_insert(bump_base, (k - 1) as u32, bk as u32, sv);
+                        #[cfg(feature = "wide-bump-probe")]
+                        {
+                            self.wbp.borrow_mut().inserts[wbp_band_idx] += 1;
+                        }
                     }
                 }
             }
