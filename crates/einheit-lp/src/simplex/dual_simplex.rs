@@ -117,6 +117,37 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **#1165** BFRT calls that reached the sort (breakpoints non-empty). Measurement only.
     #[cfg(feature = "stats")]
     pub(super) bfrt_calls: std::cell::Cell<u64>,
+    /// **#1432 fixed-nonbasic census (feature `stats`).** Collected breakpoints whose variable is
+    /// **fixed** (`lo == hi`). A fixed variable cannot move, so it imposes no dual sign condition and
+    /// the ratio it contributes bounds the step against a wall that is not there — HiGHS excludes the
+    /// class outright via `nonbasicMove == 0`. `bfrt_bp_fixed / bfrt_bp_total` is the **share**: the
+    /// list-length cost of admitting them. Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_bp_fixed: std::cell::Cell<u64>,
+    /// **#1432** nonbasics that passed the `|α| > feas` guard, i.e. the pivot row's usable nonbasic
+    /// support — the denominator that is *not* `m`. Measurement only; compiles out.
+    /// **#1432** of the fixed breakpoints, how many are **logicals** (`j >= n`), i.e. equality-row
+    /// slacks. The remainder are fixed STRUCTURAL columns (`FX` bounds and presolve-propagated fixes),
+    /// a second population the equality-row census does not see. Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_bp_fixed_logical: std::cell::Cell<u64>,
+    /// **#1432** of the minimum-ratio wins by a fixed variable, how many were logicals.
+    /// Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_fixed_won_logical: std::cell::Cell<u64>,
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_scanned_total: std::cell::Cell<u64>,
+    /// **#1432** of those, how many were fixed — the fixed **population** present in the pivot row,
+    /// counted before the sign-eligibility filter. Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_scanned_fixed: std::cell::Cell<u64>,
+    /// **#1432** BFRT calls whose standard-test incumbent (the minimum-ratio pick) turned out to be a
+    /// **fixed** variable — the **win rate**, and the number that actually matters. Share measures
+    /// wasted list length; this measures whether the spurious wall genuinely shortened the dual step
+    /// and changed which variable entered. The two can differ by orders of magnitude.
+    /// Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) bfrt_fixed_won: std::cell::Cell<u64>,
     /// **#1176 walk-skip probe (feature `stats`).** BFRT walks that stopped at the FIRST group
     /// because it held a non-boxed member — the class a pre-sort O(k) check could answer without
     /// the sort+walk (the predicate is order-independent, unlike the absorption sum). Sizes the

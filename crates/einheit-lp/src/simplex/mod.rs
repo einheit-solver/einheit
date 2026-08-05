@@ -557,6 +557,18 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             #[cfg(feature = "stats")]
             bfrt_calls: 0,
             #[cfg(feature = "stats")]
+            bfrt_bp_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won: 0,
+            #[cfg(feature = "stats")]
             bfrt_g1_nonboxed: 0,
             #[cfg(feature = "stats")]
             bfrt_g1_absorb: 0,
@@ -1314,6 +1326,18 @@ impl<
                 bfrt_bp_consumed: std::cell::Cell::new(0),
                 #[cfg(feature = "stats")]
                 bfrt_calls: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_bp_fixed: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_bp_fixed_logical: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_fixed_won_logical: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_scanned_total: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_scanned_fixed: std::cell::Cell::new(0),
+                #[cfg(feature = "stats")]
+                bfrt_fixed_won: std::cell::Cell::new(0),
                 #[cfg(feature = "stats")]
                 bfrt_g1_nonboxed: std::cell::Cell::new(0),
                 #[cfg(feature = "stats")]

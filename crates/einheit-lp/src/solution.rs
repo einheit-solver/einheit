@@ -275,6 +275,29 @@ pub struct Solution {
     pub bfrt_bp_consumed: u64,
     #[cfg(feature = "stats")]
     pub bfrt_calls: u64,
+    /// **#1432 fixed-nonbasic census (feature `stats`).** Collected breakpoints whose variable is
+    /// fixed (`lo == hi`), so it imposes no dual sign condition and bounds the step against a wall
+    /// that is not there. `bfrt_bp_fixed / bfrt_bp_total` is the **share** — the list-length cost.
+    #[cfg(feature = "stats")]
+    pub bfrt_bp_fixed: u64,
+    /// **#1432** nonbasics passing the `|α| > feas` guard: the pivot row's usable nonbasic support,
+    /// the denominator that is not `m`.
+    /// **#1432** of the fixed breakpoints, how many are logicals (equality-row slacks); the rest are
+    /// fixed structural columns — a second population the equality-row census does not see.
+    #[cfg(feature = "stats")]
+    pub bfrt_bp_fixed_logical: u64,
+    /// **#1432** of the minimum-ratio wins by a fixed variable, how many were logicals.
+    #[cfg(feature = "stats")]
+    pub bfrt_fixed_won_logical: u64,
+    #[cfg(feature = "stats")]
+    pub bfrt_scanned_total: u64,
+    /// **#1432** of those, how many were fixed — the population in the row, before sign-eligibility.
+    #[cfg(feature = "stats")]
+    pub bfrt_scanned_fixed: u64,
+    /// **#1432** BFRT calls whose minimum-ratio pick was a fixed variable — the **win rate**, i.e.
+    /// whether the spurious wall actually shortened the step rather than merely lengthening a list.
+    #[cfg(feature = "stats")]
+    pub bfrt_fixed_won: u64,
     /// **#1176 walk-skip probe (feature `stats`).** BFRT walk stop-cause split: first-group stop
     /// with a non-boxed member (order-independent — the skippable class) / first-group stop by
     /// absorption (needs the sorted sum) / walked past group 1 or exhausted.

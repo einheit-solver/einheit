@@ -301,6 +301,21 @@ impl<
             if a.abs() <= feas {
                 return; // sub-feasibility pivot can't bound the step (near-singular guard)
             }
+            // #1432 census (feature `stats`): the pivot row's usable nonbasic support, and how much
+            // of it is FIXED — counted here, before the sign-eligibility filter, so the population is
+            // separated from the admitted list. The `lo == hi` read is per-candidate scan work, so
+            // the whole scan sits inside the gate, not merely the increment.
+            #[cfg(feature = "stats")]
+            {
+                self.dual
+                    .bfrt_scanned_total
+                    .set(self.dual.bfrt_scanned_total.get() + 1);
+                if self.core.lo.iget(j) == self.core.hi.iget(j) {
+                    self.dual
+                        .bfrt_scanned_fixed
+                        .set(self.dual.bfrt_scanned_fixed.get() + 1);
+                }
+            }
             let sa = s * a;
             let eligible = match at {
                 NonbasicAt::Lower => sa < 0.0,
@@ -325,6 +340,23 @@ impl<
             if ratio < t_min {
                 t_min = ratio;
             }
+            // #1432 census (feature `stats`): this candidate was ADMITTED to the list. If it is
+            // fixed, HiGHS's `nonbasicMove == 0` would have kept it out entirely.
+            #[cfg(feature = "stats")]
+            if self.core.lo.iget(j) == self.core.hi.iget(j) {
+                self.dual
+                    .bfrt_bp_fixed
+                    .set(self.dual.bfrt_bp_fixed.get() + 1);
+                // Split structural from logical: `j >= n` is a row's slack, so a fixed one is an
+                // equality row. The remainder are fixed STRUCTURAL columns (`FX` bounds, or fixes
+                // presolve propagated) — a second population the equality-row census cannot see, and
+                // the reason 80bau3b reads a non-zero share despite having no equality rows at all.
+                if j >= self.core.n {
+                    self.dual
+                        .bfrt_bp_fixed_logical
+                        .set(self.dual.bfrt_bp_fixed_logical.get() + 1);
+                }
+            }
             breakpoints.push((j, ratio, pivot));
         };
         let sparse_alpha =
@@ -345,6 +377,23 @@ impl<
             .set(self.dual.ip_collect_nanos.get() + ip_t0.elapsed().as_nanos() as u64);
         #[cfg(feature = "iter-profile")]
         let ip_t1 = std::time::Instant::now();
+        // #1432 census (feature `stats`): did a FIXED variable take the minimum ratio? `std_best` is
+        // the standard test's incumbent — the smallest-ratio pick with the largest-pivot tiebreak — so
+        // this is exactly the case where the spurious wall bound the dual step and changed the
+        // entering choice. Share measures wasted list length; this measures behaviour.
+        #[cfg(feature = "stats")]
+        if let Some((jb, _, _)) = std_best
+            && self.core.lo.iget(jb) == self.core.hi.iget(jb)
+        {
+            self.dual
+                .bfrt_fixed_won
+                .set(self.dual.bfrt_fixed_won.get() + 1);
+            if jb >= self.core.n {
+                self.dual
+                    .bfrt_fixed_won_logical
+                    .set(self.dual.bfrt_fixed_won_logical.get() + 1);
+            }
+        }
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal (#14)
         }

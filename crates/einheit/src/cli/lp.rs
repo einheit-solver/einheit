@@ -1613,6 +1613,18 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 #[cfg(feature = "stats")]
                 bfrt_calls: 0,
                 #[cfg(feature = "stats")]
+                bfrt_bp_fixed: 0,
+                #[cfg(feature = "stats")]
+                bfrt_bp_fixed_logical: 0,
+                #[cfg(feature = "stats")]
+                bfrt_fixed_won_logical: 0,
+                #[cfg(feature = "stats")]
+                bfrt_scanned_total: 0,
+                #[cfg(feature = "stats")]
+                bfrt_scanned_fixed: 0,
+                #[cfg(feature = "stats")]
+                bfrt_fixed_won: 0,
+                #[cfg(feature = "stats")]
                 bfrt_g1_nonboxed: 0,
                 #[cfg(feature = "stats")]
                 bfrt_g1_absorb: 0,
@@ -1855,6 +1867,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.bfrt_bp_total={}", sol.bfrt_bp_total);
             println!("stats.bfrt_bp_consumed={}", sol.bfrt_bp_consumed);
             println!("stats.bfrt_calls={}", sol.bfrt_calls);
+            println!("stats.bfrt_bp_fixed={}", sol.bfrt_bp_fixed);
+            println!("stats.bfrt_bp_fixed_logical={}", sol.bfrt_bp_fixed_logical);
+            println!(
+                "stats.bfrt_fixed_won_logical={}",
+                sol.bfrt_fixed_won_logical
+            );
+            println!("stats.bfrt_scanned_total={}", sol.bfrt_scanned_total);
+            println!("stats.bfrt_scanned_fixed={}", sol.bfrt_scanned_fixed);
+            println!("stats.bfrt_fixed_won={}", sol.bfrt_fixed_won);
             // #1176 walk-skip probe: BFRT walk stop-cause split.
             println!("stats.bfrt_g1_nonboxed={}", sol.bfrt_g1_nonboxed);
             println!("stats.bfrt_g1_absorb={}", sol.bfrt_g1_absorb);

@@ -268,6 +268,18 @@ impl<
             #[cfg(feature = "stats")]
             bfrt_calls: 0,
             #[cfg(feature = "stats")]
+            bfrt_bp_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won: 0,
+            #[cfg(feature = "stats")]
             bfrt_g1_nonboxed: 0,
             #[cfg(feature = "stats")]
             bfrt_g1_absorb: 0,
@@ -341,6 +353,18 @@ impl<
             bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
             #[cfg(feature = "stats")]
             bfrt_calls: self.dual.bfrt_calls.get(),
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed: self.dual.bfrt_bp_fixed.get(),
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed_logical: self.dual.bfrt_bp_fixed_logical.get(),
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won_logical: self.dual.bfrt_fixed_won_logical.get(),
+            #[cfg(feature = "stats")]
+            bfrt_scanned_total: self.dual.bfrt_scanned_total.get(),
+            #[cfg(feature = "stats")]
+            bfrt_scanned_fixed: self.dual.bfrt_scanned_fixed.get(),
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won: self.dual.bfrt_fixed_won.get(),
             #[cfg(feature = "stats")]
             bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
             #[cfg(feature = "stats")]
@@ -1174,6 +1198,18 @@ impl<
                     #[cfg(feature = "stats")]
                     bfrt_calls: self.dual.bfrt_calls.get(),
                     #[cfg(feature = "stats")]
+                    bfrt_bp_fixed: self.dual.bfrt_bp_fixed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_fixed_logical: self.dual.bfrt_bp_fixed_logical.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_fixed_won_logical: self.dual.bfrt_fixed_won_logical.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_scanned_total: self.dual.bfrt_scanned_total.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_scanned_fixed: self.dual.bfrt_scanned_fixed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_fixed_won: self.dual.bfrt_fixed_won.get(),
+                    #[cfg(feature = "stats")]
                     bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
                     #[cfg(feature = "stats")]
                     bfrt_g1_absorb: self.dual.bfrt_g1_absorb.get(),
@@ -1248,6 +1284,18 @@ impl<
                     bfrt_bp_consumed: self.dual.bfrt_bp_consumed.get(),
                     #[cfg(feature = "stats")]
                     bfrt_calls: self.dual.bfrt_calls.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_fixed: self.dual.bfrt_bp_fixed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_bp_fixed_logical: self.dual.bfrt_bp_fixed_logical.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_fixed_won_logical: self.dual.bfrt_fixed_won_logical.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_scanned_total: self.dual.bfrt_scanned_total.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_scanned_fixed: self.dual.bfrt_scanned_fixed.get(),
+                    #[cfg(feature = "stats")]
+                    bfrt_fixed_won: self.dual.bfrt_fixed_won.get(),
                     #[cfg(feature = "stats")]
                     bfrt_g1_nonboxed: self.dual.bfrt_g1_nonboxed.get(),
                     #[cfg(feature = "stats")]
