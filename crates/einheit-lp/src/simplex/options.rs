@@ -304,14 +304,35 @@ pub struct DualRatioConfig {
     /// stable-pivot floor). Fewer, more stable pivots on degenerate rows. **Default `None`** (opt-in,
     /// ADR 0002). Disabled under Bland and under BFRT. HiGHS `dual_simplex_pivot_growth_tolerance`.
     pub pivot_growth: Option<f64>,
+    /// **#1432 — the movability screen.** Refuse ratio-test candidacy to **fixed** nonbasics
+    /// (`lo == hi`). A variable that cannot move imposes no dual sign condition — its reduced cost
+    /// may take any sign at optimality — so the ratio it would contribute bounds the dual step
+    /// against a wall that does not exist. Measured cost of admitting them: fixed variables take the
+    /// *minimum* ratio on 14.4% of BFRT calls on 80bau3b and 14.3% on greenbea
+    /// ([[2026-08-05-cruise-census]]).
+    ///
+    /// **Default `true` — the carry (ADR 0039).** Promoted on a ship-gate ABBA that won both tiers
+    /// (Sprint cross-section 0.9099, Cruise 0.9452, every cell `obj_ok`) and moved the *count* lane
+    /// no earlier lever reached: greenbea 3326 → 2611 iterations. `true` selects the
+    /// [`DualBfrtScreenedRatio`](crate::DualBfrtScreenedRatio) monomorphization; `false` restores
+    /// [`DualBfrtRatio`](crate::DualBfrtRatio), the pre-#1432 behaviour, with its original codegen.
+    ///
+    /// **Known cost, not yet removed (#1441):** the test reads `lo`/`hi`, two indexed loads the
+    /// candidate loop does not otherwise make, so cells with no fixed nonbasics pay it for nothing —
+    /// the node leg loses on both tiers. HiGHS's equivalent is free because `nonbasicMove` is already
+    /// in a register for its own multiply. Traced from HiGHS's `nonbasicMove == 0`; the *screen* is
+    /// our name.
+    pub movability_screen: bool,
 }
 
 impl Default for DualRatioConfig {
     fn default() -> Self {
-        // The carry: BFRT armed (#582); the largeAlpha band off (exact smallest-ratio test).
+        // The carry: BFRT armed (#582); the largeAlpha band off (exact smallest-ratio test); the
+        // #1432 movability screen off (fixed nonbasics still admitted, as before).
         Self {
             bound_flip: true,
             pivot_growth: None,
+            movability_screen: true,
         }
     }
 }
@@ -1017,6 +1038,7 @@ mod tests {
                         DualRatioConfig {
                             bound_flip,
                             pivot_growth,
+                            movability_screen,
                         },
                     positive_edge:
                         PositiveEdgeConfig {
@@ -1076,6 +1098,12 @@ mod tests {
         // Dual ratio test — BFRT armed (#582), largeAlpha band off.
         assert!(bound_flip); // #140/#582 BFRT armed
         assert_eq!(pivot_growth, None);
+        // #1432 movability screen — PROMOTED to the carry (ADR 0039). Ship-gate ABBA won both tiers
+        // (Sprint 0.9099, Cruise 0.9452, every cell obj_ok); the first lever in the factor-1.3
+        // campaign to move the COUNT lane (greenbea 3326 → 2611 iterations). Ships with a known,
+        // measured loss class on the node leg whose cause is the test's per-candidate load cost, not
+        // the mechanism — #1441 removes it.
+        assert!(movability_screen);
         // #513 dual positive edge — armed at the verified psi.
         assert!(positive_edge_enabled);
         assert_eq!(positive_edge_psi, Some(0.5));

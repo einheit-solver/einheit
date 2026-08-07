@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -210,6 +210,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     // `on`/`off` as the instance path. Same shape as the #1409 flag below.
     "--presolve-dup-cols",
     "--presolve-implied-layer",
+    "--dual-movability-screen",
     "--presolve-dual-pin",
     "--presolve-dual-pin-all-passes",
 ];
@@ -337,6 +338,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // CLI reads the carry value from `defaults.dual.<strategy>.<field>`, then a flag may override it).
     let mut dual_perturb = defaults.dual.perturb;
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
+    // #1432 movability screen: refuse ratio-test candidacy to fixed nonbasics. Default-off.
+    let mut dual_movability_screen = defaults.dual.ratio.movability_screen;
     let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
     let mut start_crash = defaults.start_crash; // #1203 primal start-construction crash (default-off, --start-crash)
     let mut node_shape_select = defaults.node_shape_select; // #1203 inc2 node-shape selector (default-off)
@@ -897,6 +900,23 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // #1410: rewrite rows whose dual is provably one-signed into equations in place, so
             // the equality-gated substitution rules acquire candidates on a model that has none
             // (80bau3b: 2227 G + 35 L, zero E). `off` pins the carry.
+            // #1432: a nonbasic that cannot move imposes no dual sign condition, so the ratio it
+            // contributes bounds the dual step against a wall that is not there. `on` screens the
+            // class out of candidacy (HiGHS's nonbasicMove == 0); `off` pins the carry.
+            "--dual-movability-screen" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --dual-movability-screen needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                dual_movability_screen = match value {
+                    v if v.eq_ignore_ascii_case("on") => true,
+                    v if v.eq_ignore_ascii_case("off") => false,
+                    _ => {
+                        eprintln!("einheit lp: --dual-movability-screen '{value}' is not on|off");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--presolve-dual-pin" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-dual-pin needs a value (on|off)");
@@ -1307,7 +1327,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1393,6 +1413,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             ratio: simplex::DualRatioConfig {
                 bound_flip: bound_flip_ratio,
                 pivot_growth: dual_pivot_growth,
+                movability_screen: dual_movability_screen,
             },
             positive_edge: simplex::PositiveEdgeConfig {
                 enabled: dual_positive_edge,

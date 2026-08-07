@@ -151,6 +151,7 @@ fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
                 ratio: DualRatioConfig {
                     bound_flip: false,
                     pivot_growth: Some(tau),
+                    movability_screen: false,
                 },
                 ..DualConfig::default()
             },

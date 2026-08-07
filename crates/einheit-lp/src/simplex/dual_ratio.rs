@@ -115,19 +115,34 @@ impl<
                 let j = j as usize;
                 dual_consider_entering(
                     &self.core.status,
+                    &self.core.lo,
+                    &self.core.hi,
                     d,
                     feas,
                     s,
                     bland,
                     j,
                     alpha.iget(j),
+                    DR::SCREENS_FIXED,
                     &mut best,
                 );
             }
         } else {
             // Dense pivot row (or fat scatter support): sweep all ntot.
             for (j, &a) in alpha.iter().enumerate() {
-                dual_consider_entering(&self.core.status, d, feas, s, bland, j, a, &mut best);
+                dual_consider_entering(
+                    &self.core.status,
+                    &self.core.lo,
+                    &self.core.hi,
+                    d,
+                    feas,
+                    s,
+                    bland,
+                    j,
+                    a,
+                    DR::SCREENS_FIXED,
+                    &mut best,
+                );
             }
         }
 
@@ -302,9 +317,12 @@ impl<
                 return; // sub-feasibility pivot can't bound the step (near-singular guard)
             }
             // #1432 census (feature `stats`): the pivot row's usable nonbasic support, and how much
-            // of it is FIXED — counted here, before the sign-eligibility filter, so the population is
-            // separated from the admitted list. The `lo == hi` read is per-candidate scan work, so
-            // the whole scan sits inside the gate, not merely the increment.
+            // of it is FIXED. Counted BEFORE the screen deliberately, so the census still reports the
+            // population that was *present* even when the screen refuses it. That ordering is what
+            // makes the firing observable work: screen ON reads `bfrt_scanned_fixed > 0` (fixed
+            // candidates were there) with `bfrt_bp_fixed == 0` (none admitted), which no vacuous
+            // fixture can fake. The `lo == hi` read is per-candidate scan work, so the whole scan
+            // sits inside the gate, not merely the increment.
             #[cfg(feature = "stats")]
             {
                 self.dual
@@ -315,6 +333,14 @@ impl<
                         .bfrt_scanned_fixed
                         .set(self.dual.bfrt_scanned_fixed.get() + 1);
                 }
+            }
+            // #1432 movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
+            // dual sign condition — its reduced cost may take any sign at optimality — and the ratio
+            // it would contribute bounds the step against a wall that is not there. `SCREENS_FIXED`
+            // is monomorphized, so the carry (`DualBfrtRatio`) compiles this away entirely and pays
+            // no branch on a loop that runs hundreds of thousands of times per solve.
+            if DR::SCREENS_FIXED && self.core.lo.iget(j) == self.core.hi.iget(j) {
+                return;
             }
             let sa = s * a;
             let eligible = match at {

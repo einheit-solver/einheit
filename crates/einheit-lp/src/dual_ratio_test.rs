@@ -55,6 +55,24 @@ pub trait DualRatioTest {
     /// smallest-ratio textbook path. Replaces the runtime `opts.dual.ratio.bound_flip` branch with a
     /// monomorphized constant, so the hot loop carries no branch.
     const USES_BOUND_FLIP: bool;
+
+    /// **#1432 — the movability screen.** Whether this rule excludes **fixed** nonbasics (`lo == hi`)
+    /// from ratio-test candidacy.
+    ///
+    /// A fixed variable cannot move, so it imposes **no dual sign condition**: its reduced cost may
+    /// take any sign at optimality, and the ratio it contributes bounds the dual step against a wall
+    /// that does not exist. [[2026-08-05-cruise-census]] measured fixed variables taking the
+    /// *minimum* ratio on 14.4% of BFRT calls on 80bau3b and 14.3% on greenbea, so the cost is the
+    /// step length, not merely a longer candidate list.
+    ///
+    /// A monomorphized constant rather than a runtime flag, for the same reason as
+    /// [`USES_BOUND_FLIP`](Self::USES_BOUND_FLIP) and more so: the test is **per candidate**, on a
+    /// loop that runs hundreds of thousands of times per solve, so `false` must compile to exactly
+    /// the carry's code with no branch to skip.
+    ///
+    /// Traced from HiGHS, which folds the same exclusion into its admission predicate as
+    /// `nonbasicMove == 0` (`HEkkDualRow::choosePossible`); the *screen* is our name for it.
+    const SCREENS_FIXED: bool = false;
 }
 
 /// The exact smallest-ratio dual ratio test (with the #359 largeAlpha band): one pivot per iteration,
@@ -76,4 +94,21 @@ pub struct DualBfrtRatio;
 impl DualRatioTest for DualBfrtRatio {
     type Config = DualRatioConfig;
     const USES_BOUND_FLIP: bool = true;
+}
+
+/// **#1432 — the BFRT with the movability screen.** Identical to [`DualBfrtRatio`] in every respect
+/// except that fixed nonbasics (`lo == hi`) are refused candidacy in the dual ratio test, because a
+/// variable that cannot move imposes no dual sign condition and so cannot legitimately bound the dual
+/// step. Default-off: the carry stays [`DualBfrtRatio`], which monomorphizes exactly as before.
+///
+/// Selected by `--dual-movability-screen on`. See
+/// [[2026-08-05-movability-screen]] for the ship-gate and
+/// [[2026-08-05-cruise-census]] for the measured prize.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DualBfrtScreenedRatio;
+
+impl DualRatioTest for DualBfrtScreenedRatio {
+    type Config = DualRatioConfig;
+    const USES_BOUND_FLIP: bool = true;
+    const SCREENS_FIXED: bool = true;
 }

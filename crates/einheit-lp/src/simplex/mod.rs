@@ -30,7 +30,9 @@
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
 use crate::dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
-use crate::dual_ratio_test::{DualBfrtRatio, DualRatioTest, DualTextbookRatio};
+use crate::dual_ratio_test::{
+    DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio,
+};
 use crate::model::{Lp, Sense};
 use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -635,7 +637,10 @@ type CarryStrategies = (
     Standard,
     Serial,
     DualSteepestEdge,
-    DualBfrtRatio,
+    // #1432 / ADR 0039: the movability screen was promoted, so the carry's dual ratio test is the
+    // screened arm. `DualBfrtRatio` remains the unscreened composition, reachable via
+    // `--dual-movability-screen off`.
+    DualBfrtScreenedRatio,
     BoundFlipPhase1,
 );
 
@@ -708,19 +713,53 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
     use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
-    let mut sol = match (
-        opts.edge_weight,
+    // #1432: the ratio axis is three-valued once the movability screen exists — textbook, BFRT, and
+    // BFRT+screen. Widening THIS axis (8 -> 12 arms) rather than adding a fourth boolean one (which
+    // would double the whole table to 16) keeps `DualBfrtRatio`'s monomorphization exactly as before,
+    // so the carry's codegen is untouched by a default-off lever.
+    enum RatioPick {
+        Textbook,
+        Bfrt,
+        BfrtScreened,
+    }
+    use RatioPick::{Bfrt as RBfrt, BfrtScreened as RScreened, Textbook as RTextbook};
+    let ratio_pick = match (
         opts.dual.ratio.bound_flip,
-        opts.dual_phase1,
+        opts.dual.ratio.movability_screen,
     ) {
-        (EwDse, true, PhBoundFlip) => run!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
-        (EwDse, true, PhCostShift) => run!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
-        (EwDse, false, PhBoundFlip) => run!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1),
-        (EwDse, false, PhCostShift) => run!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1),
-        (EwDantzig, true, PhBoundFlip) => run!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
-        (EwDantzig, true, PhCostShift) => run!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
-        (EwDantzig, false, PhBoundFlip) => run!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
-        (EwDantzig, false, PhCostShift) => run!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
+        (false, _) => RTextbook,
+        (true, false) => RBfrt,
+        (true, true) => RScreened,
+    };
+    let mut sol = match (opts.edge_weight, ratio_pick, opts.dual_phase1) {
+        (EwDse, RScreened, PhBoundFlip) => {
+            run!(DualSteepestEdge, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDse, RScreened, PhCostShift) => {
+            run!(DualSteepestEdge, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDantzig, RScreened, PhBoundFlip) => {
+            run!(DualDantzig, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDantzig, RScreened, PhCostShift) => {
+            run!(DualDantzig, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDse, RBfrt, PhBoundFlip) => run!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
+        (EwDse, RBfrt, PhCostShift) => run!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
+        (EwDse, RTextbook, PhBoundFlip) => {
+            run!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1)
+        }
+        (EwDse, RTextbook, PhCostShift) => {
+            run!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1)
+        }
+        (EwDantzig, RBfrt, PhBoundFlip) => run!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
+        (EwDantzig, RBfrt, PhCostShift) => run!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
+        (EwDantzig, RTextbook, PhBoundFlip) => {
+            run!(DualDantzig, DualTextbookRatio, BoundFlipPhase1)
+        }
+        (EwDantzig, RTextbook, PhCostShift) => {
+            run!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
+        }
     };
     sol.predict_dse_batch = predicted;
     sol.predict_refactor_clock = predicted_clock;
@@ -1534,12 +1573,19 @@ impl<
 #[allow(clippy::too_many_arguments)] // the flattened captures of the former closure
 fn dual_consider_entering(
     status: &[VarStatus],
+    lo: &[f64],
+    hi: &[f64],
     d: &[f64],
     feas: f64,
     s: f64,
     bland: bool,
     j: usize,
     a: f64,
+    // `DR::SCREENS_FIXED` at every call site. Not a const generic only because an associated const
+    // cannot be used as one on stable (`generic_const_exprs`); every caller is monomorphized on
+    // `DR`, so this argument IS a compile-time constant there and the branch folds away — the carry
+    // pays nothing.
+    screen_fixed: bool,
     best: &mut Option<(usize, f64, f64)>,
 ) {
     let VarStatus::Nonbasic(at) = status[j] else {
@@ -1547,6 +1593,13 @@ fn dual_consider_entering(
     };
     if a.abs() <= feas {
         return; // a sub-feasibility pivot can't bound the step (near-singular guard)
+    }
+    // #1432 movability screen — the same predicate as the BFRT collect closure, applied here so the
+    // whole form is ported rather than only the path the census measured. A fixed variable cannot
+    // move, so no sign condition on its reduced cost holds it, and the ratio it would contribute is
+    // a wall that is not there. `SCREEN_FIXED` is a const generic: `false` compiles away.
+    if screen_fixed && lo[j] == hi[j] {
+        return;
     }
     let sa = s * a;
     // Eligibility by the side `j` sits at (see `dual_ratio_test`'s doc): the dual motion must push

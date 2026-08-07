@@ -75,7 +75,7 @@ pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use builder::{BuildError, LpBuilder, VarRef};
 pub use dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
 pub use dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
-pub use dual_ratio_test::{DualBfrtRatio, DualRatioTest, DualTextbookRatio};
+pub use dual_ratio_test::{DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
 pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense, VarType};

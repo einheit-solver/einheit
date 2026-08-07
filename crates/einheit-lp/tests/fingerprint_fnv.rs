@@ -39,11 +39,14 @@ const GOLDENS: &[Golden] = &[
         x_len: 32,
         bv_len: 21,
     },
+    // Re-captured with the refactor golden at the movability-screen default flip (ADR 0039):
+    // adlittle's path moves (87 → 90 iterations), afiro's does not. The objective agrees with its
+    // prior capture to 1.0e-15 relative — a different pivot order, not a different optimum.
     Golden {
         name: "adlittle.mps",
-        obj_bits: 4686987960775506521,
-        x_fnv: 4690326297962883413,
-        bv_fnv: 12485710285924274732,
+        obj_bits: 4686987960775506529,
+        x_fnv: 14650941305196339626,
+        bv_fnv: 16513493195410758879,
         x_len: 97,
         bv_len: 53,
     },

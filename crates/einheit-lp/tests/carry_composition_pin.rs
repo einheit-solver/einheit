@@ -124,7 +124,10 @@ fn the_pinned_composition_names_the_carry_strategies() {
         "Standard",
         "Serial",
         "DualSteepestEdge",
-        "DualBfrtRatio",
+        // #1432 / ADR 0039 promoted the movability screen, so the carry's dual ratio test is the
+        // screened arm. Note this string is NOT a superstring of `DualBfrtRatio` — the pin caught
+        // the promotion rather than sliding past it.
+        "DualBfrtScreenedRatio",
         "BoundFlipPhase1",
     ] {
         assert!(
