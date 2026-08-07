@@ -212,7 +212,10 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// size: samply self-time scatters the m near-empty BTRANs into `reach`/`sort`/scatter buckets and
     /// under-attributes them, so a per-call timer is the only honest sizing of "is the recompute the
     /// residual wall driver on this instance?". Printed to stderr at solve end.
-    #[cfg(feature = "ftran-profile")]
+    // #1136: also under `iter-profile` so the per-leg table CLOSES over the DSE lane —
+    // the recompute was previously visible only in a different (slower) build, which made
+    // its share incomparable with the other legs.
+    #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
     pub(super) dse_recompute_nanos: u64,
     /// **Per-recompute nanos DISTRIBUTION (feature `ftran-profile`).** Each individual
     /// [`recompute_dse_weights`](Solver::recompute_dse_weights) pass's wall, in call order — so a

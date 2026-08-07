@@ -512,13 +512,14 @@ impl<
             && !self.dual.dse_sustain_active
             && !self.dual.dse_weight.is_empty()
         {
-            #[cfg(feature = "ftran-profile")]
+            #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             let rc_t0 = std::time::Instant::now();
             let batched = self.recompute_dse_weights();
-            #[cfg(feature = "ftran-profile")]
+            #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             {
                 let dt = rc_t0.elapsed().as_nanos() as u64;
                 self.dual.dse_recompute_nanos += dt;
+                #[cfg(feature = "ftran-profile")]
                 self.dual.dse_recompute_samples.push(dt);
             }
             self.dual.dse_recomputes += 1;
@@ -1000,6 +1001,9 @@ impl<
             line("pivot_xfold", self.dual.ip_xfold_nanos.get());
             line("pivot_ftupd", self.dual.ip_ftupd_nanos.get());
             line("pivot_tail", self.dual.ip_ptail_nanos.get());
+            // #1136: the DSE exact-weight recompute — previously visible only under
+            // `ftran-profile`, so the leg table did not close over the DSE lane.
+            line("dse_recompute", self.dual.dse_recompute_nanos);
             line("upd_duals", self.dual.ip_upd_duals_nanos.get());
             line("dse_update", self.dual.ip_dse_nanos.get());
             eprintln!(

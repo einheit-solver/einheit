@@ -1088,13 +1088,16 @@ impl<
                 // refreshed the weights exactly there, so a second recompute is wasted work.
                 // Under sustain layer 3 never runs, so the divergence net must fire regardless.
                 if (interval_due || smart_due) && (!refactorized || self.dual.dse_sustain_active) {
-                    #[cfg(feature = "ftran-profile")]
+                    #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
                     let rc_t0 = std::time::Instant::now();
                     let batched = self.recompute_dse_weights();
-                    #[cfg(feature = "ftran-profile")]
+                    #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
                     {
                         let dt = rc_t0.elapsed().as_nanos() as u64;
                         self.dual.dse_recompute_nanos += dt;
+                        // The per-sample histogram allocates; keep it to `ftran-profile` so the
+                        // `iter-profile` leg table stays a fair comparison against its other legs.
+                        #[cfg(feature = "ftran-profile")]
                         self.dual.dse_recompute_samples.push(dt);
                     }
                     self.dual.dse_recomputes += 1;

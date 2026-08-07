@@ -1400,7 +1400,7 @@ impl<
                 tau_ftran_nanos: 0,
                 #[cfg(feature = "ftran-profile")]
                 validation_btran_nanos: 0,
-                #[cfg(feature = "ftran-profile")]
+                #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
                 dse_recompute_nanos: 0,
                 #[cfg(feature = "ftran-profile")]
                 dse_recompute_samples: Vec::new(),
