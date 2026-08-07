@@ -209,6 +209,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     // `--presolve-dup-cols` consumes a value too and was missing here, so auto-mode read its
     // `on`/`off` as the instance path. Same shape as the #1409 flag below.
     "--presolve-dup-cols",
+    "--presolve-absorb-slack",
     "--presolve-implied-layer",
     "--dual-movability-screen",
     "--presolve-dual-pin",
@@ -233,6 +234,7 @@ struct PresolveFlags {
     revert_sub: Option<bool>,
     parallel_rows: Option<bool>,
     dup_cols: Option<bool>,
+    absorb_slack: Option<bool>,
     implied_layer: Option<ImpliedLayer>,
     dual_pin: Option<bool>,
     dual_pin_all_passes: Option<bool>,
@@ -294,6 +296,11 @@ impl PresolveFlags {
         // never clobber a future library flip).
         let presolver = match self.dup_cols {
             Some(on) => presolver.dup_cols(on),
+            None => presolver,
+        };
+        // #1446 zero-cost singleton-column absorption: same chain-on-Some contract.
+        let presolver = match self.absorb_slack {
+            Some(on) => presolver.absorb_slack_cols(on),
             None => presolver,
         };
         // #1409 implied column-bound layer: same chain-on-Some contract.
@@ -427,6 +434,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // shipped default back to off on every no-flag run (#1196).
     let mut presolve_parallel_rows: Option<bool> = None;
     let mut presolve_dup_cols: Option<bool> = None;
+    let mut presolve_absorb_slack: Option<bool> = None;
     let mut presolve_implied_layer: Option<ImpliedLayer> = None;
     let mut presolve_dual_pin: Option<bool> = None;
     let mut presolve_dual_pin_all_passes: Option<bool> = None;
@@ -850,6 +858,22 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     v if v.eq_ignore_ascii_case("off") => Some(false),
                     _ => {
                         eprintln!("einheit lp: --presolve-dup-cols '{value}' is not on|off");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            // #1446: absorb zero-cost singleton columns into their row's bounds (the column-side
+            // dual of the singleton-row fold); `off` pins the carry.
+            "--presolve-absorb-slack" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-absorb-slack needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                presolve_absorb_slack = match value {
+                    v if v.eq_ignore_ascii_case("on") => Some(true),
+                    v if v.eq_ignore_ascii_case("off") => Some(false),
+                    _ => {
+                        eprintln!("einheit lp: --presolve-absorb-slack '{value}' is not on|off");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -1574,6 +1598,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         revert_sub: presolve_revert_sub,
         parallel_rows: presolve_parallel_rows,
         dup_cols: presolve_dup_cols,
+        absorb_slack: presolve_absorb_slack,
         implied_layer: presolve_implied_layer,
         dual_pin: presolve_dual_pin,
         dual_pin_all_passes: presolve_dual_pin_all_passes,
@@ -1971,6 +1996,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             nnz_after,
             fixed_columns,
             merged_columns,
+            absorbed_columns,
             passes,
             pinned_rows,
             pin_fallback,
@@ -1984,6 +2010,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.nnz_after={nnz_after}");
             println!("stats.presolve.fixed_columns={fixed_columns}");
             println!("stats.presolve.merged_columns={merged_columns}");
+            println!("stats.presolve.absorbed_columns={absorbed_columns}");
             println!("stats.presolve.passes={passes}");
             println!("stats.presolve.pinned_rows={pinned_rows}");
             println!("stats.presolve.pin_fallback={pin_fallback}");

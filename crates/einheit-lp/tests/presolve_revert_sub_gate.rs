@@ -82,6 +82,12 @@ fn revert_doubleton_chain_lp() -> Lp {
     // The chain tail anchors the chain\'s value; pad vars live in wide boxes.
     col_lower[chain - 1] = 0.0;
     col_upper[chain - 1] = 100.0;
+    // #1446: the tail is a COLUMN SINGLETON (it appears only in the last link), so at zero cost the
+    // slack-absorption rule folds it into that row's bounds and the chain collapses from the tail
+    // instead of dripping — the fixture would stop exercising the drip it exists to measure. A
+    // nonzero cost puts it outside the rule (which admits only zero-cost singletons) and restores
+    // the ten-link drip.
+    obj[chain - 1] = 1.0;
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
     for k in 0..chain - 1 {
         let mut c = vec![0.0; n];

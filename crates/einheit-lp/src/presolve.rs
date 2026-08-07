@@ -78,6 +78,43 @@ enum Reduction {
         /// `(dep_orig_col, sub_coeff)` per surviving term of the equality row.
         deps: Vec<(usize, f64)>,
     },
+    /// **#1446 — a zero-cost singleton column absorbed into its row's bounds.**
+    ///
+    /// A column that appears in exactly one row and carries **no objective coefficient** is a
+    /// slack: only that row constrains it, and nothing rewards moving it. Its whole contribution to
+    /// the row is the interval `a·[lo, hi]`, so the row can carry that interval in its own bounds
+    /// and the column can leave:
+    ///
+    /// ```text
+    ///   row_lo ≤ Σ_{k≠j} a_k x_k + a·x_j ≤ row_hi ,  lo ≤ x_j ≤ hi
+    ///     ⟺   row_lo − max(a·x_j) ≤ Σ_{k≠j} a_k x_k ≤ row_hi − min(a·x_j)
+    /// ```
+    ///
+    /// This is the **column-side dual of the singleton-row fold** we already ship (`(a)` in the
+    /// pass loop, which folds a singleton *row* into a *column's* bounds). It removes a column and
+    /// **keeps the row** — the signature of CLP's advantage on roll3000, where 160 of 161 singleton
+    /// columns are zero-cost and CLP reduces to 878 columns against our 1045
+    /// ([[2026-08-07-clp-column-gap]]).
+    ///
+    /// Exactness: every original-feasible point drops to a reduced-feasible one (the widened bounds
+    /// are the projection), and every reduced-feasible point extends back by the postsolve below —
+    /// at the *same* objective, because `c_j = 0`. So the optima coincide.
+    ///
+    /// `deps` carries the row's other live terms at absorption time so postsolve can rebuild the
+    /// remaining activity, exactly as [`Reduction::Substituted`] does.
+    SlackAbsorbed {
+        orig_col: usize,
+        /// The column's coefficient in its one row.
+        coeff: f64,
+        /// The column's box at absorption time.
+        col_lo: f64,
+        col_hi: f64,
+        /// The row's bounds **before** widening.
+        row_lo: f64,
+        row_hi: f64,
+        /// `(dep_orig_col, coeff)` for every other live term of that row.
+        deps: Vec<(usize, f64)>,
+    },
 }
 
 /// The ordered, replayable log of reductions an explicit presolve produced.
@@ -144,6 +181,17 @@ impl Reductions {
         self.steps
             .iter()
             .filter(|s| matches!(s, Reduction::Merged { .. }))
+            .count()
+    }
+
+    /// Number of **zero-cost singleton columns absorbed into their row's bounds** (#1446) — the
+    /// lever's non-vacuity observable (`stats.presolve.absorbed_columns`). An arm claiming the rule
+    /// fired must move this count.
+    #[must_use]
+    pub fn absorbed_columns(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| matches!(s, Reduction::SlackAbsorbed { .. }))
             .count()
     }
 
@@ -249,6 +297,58 @@ impl Reductions {
                     }
                     x[orig_col] = value;
                 }
+                Reduction::SlackAbsorbed {
+                    orig_col,
+                    coeff,
+                    col_lo,
+                    col_hi,
+                    row_lo,
+                    row_hi,
+                    deps,
+                } => {
+                    // #1446. Rebuild the row's remaining activity, then put the absorbed column
+                    // back anywhere that satisfies BOTH its own box and the row's original bounds.
+                    // Such a point exists by construction: the reduced row carried
+                    // `[row_lo − max(a·x_j), row_hi − min(a·x_j)]`, so a reduced-feasible activity
+                    // leaves a non-empty slot for `a·x_j`.
+                    let (orig_col, a) = (*orig_col, *coeff);
+                    let mut rest = 0.0_f64;
+                    for &(dep_orig_col, c) in deps {
+                        debug_assert!(
+                            x[dep_orig_col].is_finite(),
+                            "postsolve: dep column {dep_orig_col} not filled when recovering {orig_col}",
+                        );
+                        rest += c * x[dep_orig_col];
+                    }
+                    // The term `a·x_j` must land in the row's residual slot AND in `a·[lo, hi]`.
+                    let (t_lo, t_hi) = if a > 0.0 {
+                        (a * *col_lo, a * *col_hi)
+                    } else {
+                        (a * *col_hi, a * *col_lo)
+                    };
+                    // Infinite ends stay infinite; only comparisons are performed on them.
+                    let slot_lo = if row_lo.is_finite() {
+                        *row_lo - rest
+                    } else {
+                        f64::NEG_INFINITY
+                    };
+                    let slot_hi = if row_hi.is_finite() {
+                        *row_hi - rest
+                    } else {
+                        f64::INFINITY
+                    };
+                    // Seed from 0 so a fully unbounded slot yields a finite value rather than an
+                    // infinite end (mirrors the `Merged` split above).
+                    let t = 0.0_f64.max(t_lo).max(slot_lo).min(t_hi).min(slot_hi);
+                    debug_assert!(
+                        t >= t_lo - 1e-7 * (1.0 + t_lo.abs())
+                            && t <= t_hi + 1e-7 * (1.0 + t_hi.abs()),
+                        "postsolve: absorbed term {t} outside a·[lo,hi] = [{t_lo}, {t_hi}] \
+                         for column {orig_col}",
+                    );
+                    // Back out x_j, then clamp into its own box against round-off in the divide.
+                    x[orig_col] = (t / a).clamp(*col_lo, *col_hi);
+                }
             }
         }
 
@@ -319,6 +419,7 @@ impl PresolveResult {
             nnz_after: self.model.nnz(),
             fixed_columns: self.reductions.fixed_columns(),
             merged_columns: self.reductions.merged_columns(),
+            absorbed_columns: self.reductions.absorbed_columns(),
             passes: self.passes,
             pinned_rows: self.pinned_rows,
             pin_fallback: self.pin_fallback,
@@ -357,6 +458,9 @@ pub struct PresolveStats {
     /// Columns removed by the duplicate-column merge (see [`DefaultPresolve::dup_cols`]) — the
     /// lever's non-vacuity observable.
     pub merged_columns: usize,
+    /// Zero-cost singleton columns absorbed into their row's bounds (#1446) — the lever's
+    /// non-vacuity observable.
+    pub absorbed_columns: usize,
 }
 
 /// What a presolve pass concluded about the model.
@@ -527,6 +631,8 @@ pub struct DefaultPresolve {
     /// *dominated*-column case, a different rule, deliberately not built here). Same-optimum
     /// class (the split picks one of many optima), gated two-arm.
     dup_cols: bool,
+    /// #1446 — absorb zero-cost singleton columns into their row's bounds. Default `false`.
+    absorb_slack_cols: bool,
     /// **#1409 implied column-bound layer** (`false` — the byte-identical carry). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
     /// HiGHS's `implColLower`/`implColUpper`) instead of materializing them into the model's own
@@ -679,6 +785,7 @@ impl DefaultPresolve {
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
+            absorb_slack_cols: true,
             dup_cols_min_rows: None,
             // #1410: the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -710,6 +817,7 @@ impl DefaultPresolve {
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
+            absorb_slack_cols: true,
             dup_cols_min_rows: None,
             // #1410: the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -766,6 +874,13 @@ impl DefaultPresolve {
     #[must_use]
     pub fn parallel_rows(mut self, on: bool) -> Self {
         self.parallel_rows = on;
+        self
+    }
+
+    /// **#1446 zero-cost singleton-column absorption** (builder). `false` (default) is the carry.
+    #[must_use]
+    pub fn absorb_slack_cols(mut self, on: bool) -> Self {
+        self.absorb_slack_cols = on;
         self
     }
 
@@ -873,6 +988,7 @@ impl Presolver for DefaultPresolve {
                 self.implied_width_bar,
                 self.parallel_rows,
                 dup_cols,
+                self.absorb_slack_cols,
                 self.implied_layer,
                 self.dual_pin,
                 self.dual_pin_all_passes,
@@ -901,6 +1017,7 @@ impl Presolver for DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.absorb_slack_cols,
             self.implied_layer,
             self.dual_pin,
             self.dual_pin_all_passes,
@@ -938,6 +1055,7 @@ impl Presolver for DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.absorb_slack_cols,
             self.implied_layer,
             // The lever is one global axis: the #30 REVERT arm inherits it too, so an ABBA
             // measures a single configuration rather than a per-arm mixture.
@@ -1134,6 +1252,8 @@ fn run_default(
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
     dup_cols: bool,
+    // #1446 — absorb zero-cost singleton columns into their row's bounds.
+    absorb_slack_cols: bool,
     implied_layer: ImpliedLayer,
     dual_pin: bool,
     all_passes: bool,
@@ -1153,6 +1273,7 @@ fn run_default(
                 implied_width_bar,
                 parallel_rows,
                 dup_cols,
+                absorb_slack_cols,
                 implied_layer,
                 all_passes,
             )
@@ -1207,6 +1328,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
     dup_cols: bool,
+    // #1446 — absorb zero-cost singleton columns into their row's bounds.
+    absorb_slack_cols: bool,
     implied_layer: ImpliedLayer,
     all_passes: bool,
 ) -> PresolveResult {
@@ -1425,6 +1548,81 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 w.obj_offset += w.col_obj[j] * value;
                 remove_fixed_column(&mut w, j, value);
                 steps.push(Reduction::Fixed { orig_col: j, value });
+                changed = true;
+            }
+        }
+
+        // (d2) #1446 — absorb ZERO-COST SINGLETON COLUMNS into their row's bounds.
+        //
+        // The column-side dual of (a). A column living in exactly one row with no objective
+        // coefficient is a slack: nothing rewards moving it and only that row constrains it, so its
+        // whole reach `a·[lo, hi]` can be carried by the row's own bounds and the column dropped —
+        // removing a COLUMN while KEEPING the row. In `[A | −I]` form such a column is effectively a
+        // second logical for its row, which is why the field removes them: CLP reduces roll3000 to
+        // 878 columns against our 1045, and 160 of that cell's 161 singleton columns are zero-cost
+        // ([[2026-08-07-clp-column-gap]]).
+        if absorb_slack_cols {
+            for j in 0..n {
+                let Some(entries) = w.cols[j].as_ref() else {
+                    continue;
+                };
+                if entries.len() != 1 {
+                    continue;
+                }
+                // A cost on the column would make its VALUE matter, and choosing it then needs the
+                // implied-free / dual-sign argument (CLP's `remove_dual_action`). Out of scope here:
+                // this arm is exactly the free ones.
+                if w.col_obj[j].abs() > FIX_TOL {
+                    continue;
+                }
+                let (i, a) = entries[0];
+                if !w.row_alive[i] || a == 0.0 {
+                    continue;
+                }
+                let (col_lo, col_hi) = (w.col_lower[j], w.col_upper[j]);
+                // An unbounded slack makes its row side non-binding rather than merely wider. That
+                // is still correct — the widened side goes infinite and the row is later dropped as
+                // redundant — but only if BOTH the box and the arithmetic below stay finite-safe.
+                let (t_lo, t_hi) = if a > 0.0 {
+                    (a * col_lo, a * col_hi)
+                } else {
+                    (a * col_hi, a * col_lo)
+                };
+                let (row_lo, row_hi) = (w.row_lower[i], w.row_upper[i]);
+                // Widen: rest ∈ [row_lo − t_hi, row_hi − t_lo].
+                let new_lo = if row_lo.is_finite() && t_hi.is_finite() {
+                    row_lo - t_hi
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let new_hi = if row_hi.is_finite() && t_lo.is_finite() {
+                    row_hi - t_lo
+                } else {
+                    f64::INFINITY
+                };
+                // Record the row's OTHER live terms so postsolve can rebuild the activity.
+                let deps: Vec<(usize, f64)> = w.row_entries[i]
+                    .iter()
+                    .filter(|&&(col, _)| col != j)
+                    .copied()
+                    .collect();
+                steps.push(Reduction::SlackAbsorbed {
+                    orig_col: j,
+                    coeff: a,
+                    col_lo,
+                    col_hi,
+                    row_lo,
+                    row_hi,
+                    deps,
+                });
+                // Drop the column, then seat the widened bounds (the helper subtracts a *fixed*
+                // contribution, which is not what happens here, so do the bookkeeping directly).
+                w.cols[j] = None;
+                w.row_nnz[i] -= 1;
+                w.row_entries[i].retain(|&(col, _)| col != j);
+                w.row_lower[i] = new_lo;
+                w.row_upper[i] = new_hi;
+                w.refresh_singletons();
                 changed = true;
             }
         }

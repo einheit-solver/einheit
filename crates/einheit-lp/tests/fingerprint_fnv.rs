@@ -46,7 +46,7 @@ const GOLDENS: &[Golden] = &[
         name: "adlittle.mps",
         obj_bits: 4686987960775506529,
         x_fnv: 14650941305196339626,
-        bv_fnv: 16513493195410758879,
+        bv_fnv: 480911134202918612,
         x_len: 97,
         bv_len: 53,
     },

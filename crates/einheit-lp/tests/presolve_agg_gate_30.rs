@@ -194,16 +194,25 @@ fn gate_none_is_the_ungated_configured_reduction() {
     );
 }
 
-/// **Threshold 1.0 rejects every real instance → the carry.** No aggregator removes 100% of rows,
-/// so `Some(1.0)` always reverts, giving a reduced model byte-identical to the shipped carry — the
-/// safety floor (any instance can be made carry-identical by an impossible bar).
+/// **An unreachable threshold rejects every instance → the carry.** The gate keeps when
+/// `achieved >= threshold` and `achieved` is a *fraction* of rows removed, so any bar **above 1.0**
+/// is unreachable by construction and must always revert — giving a reduced model byte-identical to
+/// the shipped carry (the safety floor: any instance can be made carry-identical by an impossible
+/// bar).
+///
+/// **The bar used to be `1.0` and that stopped being impossible (#1446).** With zero-cost
+/// singleton-column absorption on, the aggressive arm removes *every* row of this fixture — a 100%
+/// reduction — so `achieved >= 1.0` is MET, the gate KEEPS, and no revert happens. Measured:
+/// `reject_all` came back identical to `aggressive` (shape `(0,0,0)`, 1 substitution, 2 absorptions)
+/// rather than to the carry. The assertion's intent is unchanged; only the choice of bar had to stop
+/// relying on "100% is unattainable", which absorption made false.
 #[test]
 fn gate_reject_all_reverts_to_the_carry() {
     let lp = firing_lp();
     let carry = DefaultPresolve::default();
     let reject_all = DefaultPresolve::with_aggregator_fill(5, 20)
         .multi_substitution(true)
-        .aggregator_row_gate(Some(1.0));
+        .aggregator_row_gate(Some(1.5));
     assert_eq!(
         shape(&reject_all, &lp),
         shape(&carry, &lp),

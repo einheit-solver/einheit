@@ -139,7 +139,13 @@ fn multisub_preserves_infeasible_status() {
 fn multisub_preserves_unbounded_status() {
     let lp = build(
         Sense::Minimize,
-        &[-1.0, 0.0, 0.0, 0.0], // x, y, a, b
+        // #1446: `y` is a COLUMN SINGLETON (row 1 only). At zero cost the slack-absorption rule folds
+        // it into that row's bounds, which deletes the second doubleton before the drain can
+        // substitute it — the arm then reports 1 substitution and the status assertion below goes
+        // vacuous. A small nonzero cost puts `y` outside the rule (it admits only zero-cost
+        // singletons) while keeping the ray unbounded: the objective along it is `(c_y − 1)·y − 1`,
+        // still → −∞ for any `c_y < 1`.
+        &[-1.0, 0.25, 0.0, 0.0], // x, y, a, b
         &[(0.0, INF), (0.0, INF), (0.0, INF), (0.0, INF)],
         &[
             (vec![-1.0, 0.0, 1.0, 0.0], 0.0, 0.0), // a - x = 0  (doubleton: a = x)
