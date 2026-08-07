@@ -549,6 +549,13 @@ impl<
         // recompute them fresh against the new factors (done lazily at the dual loop's top, so
         // primal-driver refactorizes pay nothing here).
         self.dual.dual_d_valid = false;
+        // #1453: ρ = B⁻ᵀe_p was solved against the factors just discarded, so it is no longer the
+        // pivotal row of B⁻¹ — the same staleness `dual_d_valid` records one line above. Drop the
+        // #1156 handshake's tag so the update takes the plain `update` path rather than handing a
+        // stale row to `update_with_pivot_row`. The carry ignores ρ, so this is invisible in a
+        // release build; the append scheme CONSUMES it as the PF eta, where a stale row is a
+        // correctness defect and not merely a tripped debug assertion.
+        self.core.rho_row = None;
         // #513 positive-edge jump-detection: B⁻¹ changed wholesale, so the compatibility partition (a
         // B⁻¹·aggregate FTRAN) is stale — force a rebuild on the next dual-loop iteration (which first
         // recomputes the reduced costs the rebuild's degenerate set needs). `iters` ≤ next ⇒ "rebuild
