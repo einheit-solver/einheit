@@ -146,6 +146,16 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// products are summed in the dense sweep's exact (storage) order — bit-identical sums, not
     /// merely the same support. Reused so the projection never allocates.
     pub(super) scatter_buf: Vec<(u64, f64)>,
+    /// Scratch (#1449): the same products regrouped into per-column runs as `(rank, value)`. Each
+    /// run is rank-ordered in place before it is summed, which is what keeps the sparse path
+    /// bit-identical to the dense sweep without a global sort.
+    pub(super) scatter_dst: Vec<(u32, f64)>,
+    /// Scratch (#1449): per-column product count for the current projection, `ntot`-sized. Reset to
+    /// zero column-by-column as each run is consumed, so it never costs an `O(ntot)` clear.
+    pub(super) col_count: Vec<u32>,
+    /// Scratch (#1449): per-column write cursor into `scatter_dst`, `ntot`-sized. Rewritten from
+    /// `col_count` on every projection, so it needs no clearing.
+    pub(super) col_cursor: Vec<u32>,
     /// Scratch: every `α` position the previous scatter wrote. Zeroing exactly these before the
     /// next scatter keeps `alpha_buf` all-zero off the live support without an `O(ntot)` clear.
     pub(super) alpha_touched: Vec<u32>,
@@ -371,7 +381,20 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                     }
                 }
                 self.alpha_touched.clear();
-                // Gather the touched products, keyed by (column, within-column rank).
+                // #1449: bucket the products by column instead of sorting all of them.
+                //
+                // The sum for `α_j` must run in rank (= storage) order — that is what makes this
+                // path bit-identical to the dense sweep. But `α` writes are INDEPENDENT ACROSS
+                // COLUMNS, so no *global* order is required: only each column's own run must be
+                // rank-ordered. The carry paid `O(n log n)` over every product (~10³ per pivot) to
+                // get an order it only needed within each small group.
+                //
+                // Counting-scatter instead: count per column, lay the runs out contiguously, then
+                // rank-order each run in place. Runs hold one entry per support row that hits the
+                // column — 1–3 here — so the in-place pass is a short insertion sort and the whole
+                // regroup is O(n) plus a negligible tail. **Bit-identical**: every `α_j` sums the
+                // same products in the same rank order as before.
+                let rank_mask: u64 = (1u64 << RANK_BITS) - 1;
                 self.scatter_buf.clear();
                 for &r in &self.rho_buf.index {
                     let rr = rho[r as usize];
@@ -379,26 +402,66 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                         continue; // same skip as the dense sweep's guard (explicit-zero support)
                     }
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
+                        let j = view.col[k] as usize;
+                        // First product for this column in this projection: it joins the bucket
+                        // list, which doubles as `alpha_touched` (the next call's clear list).
+                        if self.col_count[j] == 0 {
+                            #[allow(clippy::cast_possible_truncation)] // j came from a u32 index
+                            self.alpha_touched.push(j as u32);
+                        }
+                        self.col_count[j] += 1;
                         let key = (u64::from(view.col[k]) << RANK_BITS) | u64::from(view.rank[k]);
                         self.scatter_buf.push((key, rr * view.val[k]));
                     }
                 }
-                // Sort, then sum each column's run in rank (= storage) order — the dense sweep's
-                // exact addition sequence. Keys are unique, so the unstable sort is total.
-                self.scatter_buf.sort_unstable_by_key(|&(key, _)| key);
-                let mut k = 0;
-                while k < self.scatter_buf.len() {
-                    let j = (self.scatter_buf[k].0 >> RANK_BITS) as usize;
+                // `alpha_touched` MUST ascend in `j`: the dual ratio test walks it as its candidate
+                // list and its breakpoint selection is order-sensitive (`dual_ratio.rs`: "`alpha_
+                // touched` ascends in `j` (the scatter is sorted …)"). The carry got that ordering
+                // free from the global sort; the bucket regroup has to restore it explicitly.
+                //
+                // This is still the cheap side of the trade: `t` u32 column ids rather than `n`
+                // 16-byte `(key, value)` pairs, and `t <= n` always.
+                self.alpha_touched.sort_unstable();
+                // Bucket starts, assigned in ascending column order.
+                let mut off: u32 = 0;
+                for &jj in &self.alpha_touched {
+                    self.col_cursor[jj as usize] = off;
+                    off += self.col_count[jj as usize];
+                }
+                // Lay each product down in its column's run, in gather order for now.
+                self.scatter_dst.clear();
+                self.scatter_dst.resize(self.scatter_buf.len(), (0, 0.0));
+                for &(key, v) in &self.scatter_buf {
+                    let j = (key >> RANK_BITS) as usize;
+                    let p = self.col_cursor[j] as usize;
+                    self.col_cursor[j] += 1;
+                    // `rank` fits RANK_BITS by construction (it was packed from a u32).
+                    #[allow(clippy::cast_possible_truncation)]
+                    let rank = (key & rank_mask) as u32;
+                    self.scatter_dst[p] = (rank, v);
+                }
+                // Rank-order each run, then sum it — the dense sweep's exact addition sequence.
+                let mut base = 0usize;
+                for &jj in &self.alpha_touched {
+                    let j = jj as usize;
+                    let n = self.col_count[j] as usize;
+                    let run = &mut self.scatter_dst[base..base + n];
+                    for i in 1..n {
+                        let x = run[i];
+                        let mut t = i;
+                        while t > 0 && run[t - 1].0 > x.0 {
+                            run[t] = run[t - 1];
+                            t -= 1;
+                        }
+                        run[t] = x;
+                    }
                     let mut s = 0.0;
-                    while k < self.scatter_buf.len()
-                        && (self.scatter_buf[k].0 >> RANK_BITS) as usize == j
-                    {
-                        s += self.scatter_buf[k].1;
-                        k += 1;
+                    for &(_, v) in run.iter() {
+                        s += v;
                     }
                     alpha[j] = s;
-                    #[allow(clippy::cast_possible_truncation)] // j came from a u32 column index
-                    self.alpha_touched.push(j as u32);
+                    self.col_count[j] = 0; // reset for the next projection
+                    base += n;
                 }
             }
             _ => {

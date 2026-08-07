@@ -1284,6 +1284,11 @@ impl<
                 alpha_buf: vec![0.0; ntot],
                 row_view,
                 scatter_buf: Vec::new(),
+                // #1449: the per-column bucket regroup. `col_count`/`col_cursor` are indexed by
+                // column so they are `ntot`-sized; `scatter_dst` grows to the product count.
+                scatter_dst: Vec::new(),
+                col_count: vec![0; ntot],
+                col_cursor: vec![0; ntot],
                 alpha_touched: Vec::new(),
                 alpha_dense: false,
                 iters: 0,
