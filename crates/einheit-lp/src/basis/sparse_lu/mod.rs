@@ -2439,6 +2439,42 @@ impl SparseLu {
         self.l_cols.total_nnz() + self.u_rows.total_nnz()
     }
 
+    /// **#1136 measurement: the level-schedule DEPTH of `L`** — the longest path in the dependency
+    /// DAG that the BTRAN's back-`Lᵀ` solve walks.
+    ///
+    /// That solve runs `for k in (0..m).rev()`, a **total order the mathematics does not require**:
+    /// `out[k]` depends only on `out[step]` for `step ∈ l_cols[k]` (all `step > k`), not on every
+    /// later row. This returns the depth of that DAG, which is what actually bounds the solve's
+    /// critical path.
+    ///
+    /// The reading:
+    /// - `depth ≈ m` — the chain is genuinely serial; the loop's order is forced and there is no
+    ///   parallelism to recover.
+    /// - `depth ≪ m` — the serial loop leaves up to `m / depth` unexploited. That ratio is an
+    ///   **upper bound on the mechanism**, not on wall: a wavefront pays scheduling overhead and
+    ///   loses locality, and the measured per-row cost is already ~one dependent miss latency.
+    ///
+    /// Read-only `O(nnz(L))`; tooling only, never on a solve path.
+    #[must_use]
+    pub fn l_level_depth(&self) -> usize {
+        let m = self.m;
+        if m == 0 {
+            return 0;
+        }
+        let mut level = vec![0u32; m];
+        // Descending is the solve's own order, so every `step > k` is already levelled when `k` is
+        // reached — one pass, no worklist.
+        for k in (0..m).rev() {
+            let (ix, _) = self.l_cols.row(k);
+            let mut best = 0u32;
+            for &step in ix {
+                best = best.max(level[step as usize] + 1);
+            }
+            level[k] = best;
+        }
+        level.iter().copied().max().unwrap_or(0) as usize + 1
+    }
+
     /// **#830 FMA-count probe (feature `solve-fma-count`).** Read the running solve-FMA counter.
     /// Measurement tooling for `basis_probe`; compiles out of a default release build.
     #[cfg(feature = "solve-fma-count")]

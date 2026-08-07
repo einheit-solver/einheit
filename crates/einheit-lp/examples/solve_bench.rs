@@ -278,11 +278,16 @@ fn main() {
     let ftran_density = ftran_nnz_total as f64 / (qs.len().max(1) * warm) as f64 / m as f64;
 
     let backend = lu.invert_backend_name();
+    // #1136: the L dependency-DAG depth vs m — decides whether the back-Lᵀ solve's
+    // serial `for k in (0..m).rev()` is forced or is leaving parallelism unexploited.
+    let depth = lu.l_level_depth();
+    let fill = lu.base_lu_nnz();
     println!(
-        "=== {name} === m={m} ntot={ntot} backend={backend} basis={basis_label} \
+        "=== {name} === m={m} ntot={ntot} backend={backend} basis={basis_label} l_depth={depth} m_over_depth={:.1} fill={fill} \
          btran_ns={btran_ns:.0} ftran_ns={ftran_ns:.0} \
          btran_density={btran_density:.4} ftran_density={ftran_density:.4} \
          rows_sampled={} cols_sampled={}",
+        m as f64 / depth as f64,
         rows.len(),
         qs.len()
     );
