@@ -63,6 +63,77 @@ fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
     cols
 }
 
+/// Parse a HiGHS `HiGHS_basis_file v2` into our basic-variable list.
+///
+/// **Why this exists (#1136):** timing our kernels at *our own* optimal basis conflates two things —
+/// how fast the kernel is, and which basis the search walked to. HiGHS ends at a different basis, so
+/// any cross-solver kernel claim carries that confound. Reading HiGHS's basis lets us time **our**
+/// FTRAN/BTRAN on **HiGHS's** `B` and separate the two.
+///
+/// Format: `# Columns n` then `n` `<name> <status>` lines, `# Rows m` then `m` more. Status `1` is
+/// basic (`HighsBasisStatus::kBasic`); 0/2 are at-lower/at-upper.
+///
+/// **Positional, not by name.** HiGHS writes columns and rows in model order and we parse the same
+/// MPS, so index *i* here is index *i* there. The counts are asserted against `n`/`m` precisely
+/// because that is the assumption's failure mode — a mismatch means the orders diverged and the
+/// mapping would be silently wrong rather than absent.
+fn read_highs_basis(path: &str, n: usize, m: usize) -> Vec<usize> {
+    let text = std::fs::read_to_string(path).expect("read basis file");
+    let mut basic = Vec::with_capacity(m);
+    let mut section = 0u8; // 0 = preamble, 1 = columns, 2 = rows
+    let (mut ncols, mut nrows) = (0usize, 0usize);
+    let (mut ci, mut ri) = (0usize, 0usize);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("# Columns") {
+            ncols = rest.trim().parse().expect("column count");
+            section = 1;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# Rows") {
+            nrows = rest.trim().parse().expect("row count");
+            section = 2;
+            continue;
+        }
+        if section == 0 || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let status: u32 = match line.rsplit_once(char::is_whitespace) {
+            Some((_, s)) => s.trim().parse().expect("basis status"),
+            None => continue,
+        };
+        match section {
+            1 => {
+                if status == 1 {
+                    basic.push(ci);
+                }
+                ci += 1;
+            }
+            _ => {
+                if status == 1 {
+                    basic.push(n + ri);
+                }
+                ri += 1;
+            }
+        }
+    }
+    assert_eq!(
+        ncols, n,
+        "basis file column count != model n — orders diverged"
+    );
+    assert_eq!(
+        nrows, m,
+        "basis file row count != model m — orders diverged"
+    );
+    assert_eq!(
+        basic.len(),
+        m,
+        "basis file lists {} basics != m={m}",
+        basic.len()
+    );
+    basic
+}
+
 /// Min-of-batches per call, in ns. `REPS` calls per batch amortise the clock; the min across
 /// batches rejects preemption and turbo spikes, the same shape `factorize_bench` uses.
 fn timed<F: FnMut()>(batches: usize, reps: usize, mut f: F) -> f64 {
@@ -84,7 +155,7 @@ fn timed<F: FnMut()>(batches: usize, reps: usize, mut f: F) -> f64 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("usage: solve_bench <instance.mps> [name]");
+        eprintln!("usage: solve_bench <instance.mps> [name] [highs_basis_file]");
         std::process::exit(2);
     }
     let mps_path = &args[0];
@@ -106,24 +177,31 @@ fn main() {
     let m = lp.num_rows();
     let ntot = cols.len();
 
-    // Our own optimal basis (live solve, presolve/scaling off = the carry factorize config). This
-    // solve is ALWAYS the shipped carry so every arm times the same `B`.
-    let opts = simplex::Options {
-        presolve: simplex::PresolveMode::Off,
-        ..Default::default()
+    // The basis to time at. Either HiGHS's (third arg — see `read_highs_basis` for why that matters)
+    // or our own optimal basis from a live solve. The live solve is ALWAYS the shipped carry, so
+    // every arm times the same `B`.
+    let basis_src = args.get(2).cloned();
+    let (basic, basis_label) = match basis_src.as_deref() {
+        Some(path) => (read_highs_basis(path, lp.num_cols(), m), "highs"),
+        None => {
+            let opts = simplex::Options {
+                presolve: simplex::PresolveMode::Off,
+                ..Default::default()
+            };
+            let sol = simplex::solve_with_pricing(&lp, &opts, SparseLu::new(m), Devex::new());
+            if sol.basic_vars.len() != m {
+                eprintln!(
+                    "solve_bench: our solve returned {} basics != m={m}",
+                    sol.basic_vars.len()
+                );
+                std::process::exit(1);
+            }
+            (sol.basic_vars, "ours")
+        }
     };
-    let sol = simplex::solve_with_pricing(&lp, &opts, SparseLu::new(m), Devex::new());
-    if sol.basic_vars.len() != m {
-        eprintln!(
-            "solve_bench: our solve returned {} basics != m={m}",
-            sol.basic_vars.len()
-        );
-        std::process::exit(1);
-    }
-    let basic = sol.basic_vars.clone();
     let store = ColStore {
         cols: cols.clone(),
-        basis: sol.basic_vars,
+        basis: basic.clone(),
     };
 
     let mut lu = match timed_backend.as_deref() {
@@ -201,7 +279,7 @@ fn main() {
 
     let backend = lu.invert_backend_name();
     println!(
-        "=== {name} === m={m} ntot={ntot} backend={backend} \
+        "=== {name} === m={m} ntot={ntot} backend={backend} basis={basis_label} \
          btran_ns={btran_ns:.0} ftran_ns={ftran_ns:.0} \
          btran_density={btran_density:.4} ftran_density={ftran_density:.4} \
          rows_sampled={} cols_sampled={}",
