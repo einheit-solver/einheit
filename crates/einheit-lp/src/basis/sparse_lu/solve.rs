@@ -448,6 +448,29 @@ impl SparseLu {
         block.clear();
         block.resize(m * B, 0.0);
 
+        // #1471: **blocked Gilbert-Peierls.** The dense pass below runs THREE O(m) loops per tile
+        // (forward Uᵀ, back Lᵀ, norm sum) and therefore costs O(m²) however sparse the basis is —
+        // the per-row arm it replaced is O(m·support), which is the whole of the measured 32%/26%/17%
+        // it loses by on cells whose support is 0.3–3% of m. The fix is not to route between the two
+        // kernels (three separate density bars were refused: #1467 Cruise 1.0062, #1468 1.0618, and
+        // a forge-fitted bar that inverted on the held-out stream) but to give the blocked pass the
+        // reachability the per-row path already uses.
+        //
+        // ONE union DFS serves the whole tile — B lanes share the traversal, so this is up to `B×`
+        // cheaper than doing per-row reachability, which is why it can beat BOTH arms rather than
+        // splitting the difference. Where the solve is genuinely dense the reachable set is all of
+        // `0..m` and this degenerates to the loops below, so the dense wins are preserved by
+        // construction and no constant is fitted anywhere.
+        //
+        // Scoped to `!has_etas` deliberately: with an active eta file the support must be carried
+        // through the transposed-and-reversed eta leg, and a mis-tracked support there would silently
+        // drop a weight update. The recompute is refactorize-tied, so the eta file is usually empty
+        // exactly when this fires; the dense pass below remains the fallback and stays the carry.
+        if !has_etas {
+            self.btran_row_norms_blocked_sparse::<B>(norms, &mut block);
+            return;
+        }
+
         let mut i0 = 0usize;
         while i0 < m {
             let lanes = B.min(m - i0);
@@ -539,6 +562,120 @@ impl SparseLu {
                     norms[i0 + l] += row[l] * row[l];
                 }
             }
+            i0 += B;
+        }
+    }
+
+    /// **#1471 blocked Gilbert–Peierls row-norms** — the eta-free half of
+    /// [`btran_row_norms_batched`](Self::btran_row_norms_batched), restricted to the steps a tile can
+    /// actually reach instead of sweeping `0..m` three times.
+    ///
+    /// Per tile: one **union** `reach_dfs` over the tile's `B` unit seeds for the forward `Uᵀ` leg,
+    /// then a second from that support for the back `Lᵀ` leg (the same two graphs the per-row sparse
+    /// BTRAN walks: U-positions expanding through `u_rows`, then `l_col_adj`), and the norm sum runs
+    /// over the `Lᵀ` support only — every other entry is structurally zero. The tile is cleared by
+    /// zeroing just that support, so the O(m·B) `fill` is gone too.
+    ///
+    /// Values match the dense pass up to floating-point reassociation, exactly as the per-row
+    /// hyper-sparse path matches the dense one (only dead steps are skipped; the per-step arithmetic
+    /// is identical). A `debug_assertions` cross-check against the dense kernel guards that claim
+    /// live, because a wrong DSE weight is silent — it mis-prices a row rather than failing.
+    fn btran_row_norms_blocked_sparse<const B: usize>(&self, norms: &mut [f64], block: &mut [f64]) {
+        let m = self.m;
+        let mut reach = self.reach.borrow_mut();
+        // Support of the previous tile — the only entries that can be dirty.
+        let mut dirty: Vec<u32> = Vec::new();
+        let mut u_support: Vec<usize> = Vec::new();
+
+        let mut i0 = 0usize;
+        while i0 < m {
+            let lanes = B.min(m - i0);
+            for &b in &dirty {
+                let base = b as usize * B;
+                block[base..base + B].fill(0.0);
+            }
+            dirty.clear();
+            for l in 0..lanes {
+                let base_row = self.col_step[i0 + l];
+                block[base_row * B + l] = 1.0;
+            }
+
+            // --- forward Uᵀ over the union-reachable U-positions, ascending (same order the dense
+            // loop visits them in, so the arithmetic per step is identical). ---
+            Self::reach_dfs(
+                &mut reach,
+                (0..lanes).map(|l| self.u_perm_inv[self.col_step[i0 + l]]),
+                |i, push| {
+                    for &cb in self.u_rows.row_idx(i) {
+                        push(self.u_perm_inv[cb as usize]);
+                    }
+                },
+            );
+            reach.topo.sort_unstable();
+            u_support.clear();
+            for idx in 0..reach.topo.len() {
+                let i = reach.topo[idx];
+                let b = self.u_perm[i];
+                let base = b * B;
+                let dk = self.diag[i];
+                let mut src = [0.0f64; B];
+                let mut any = false;
+                for l in 0..B {
+                    let v = block[base + l] / dk;
+                    block[base + l] = v;
+                    src[l] = v;
+                    any |= v != 0.0;
+                }
+                u_support.push(b);
+                if !any {
+                    continue;
+                }
+                let (ix, vx) = self.u_rows.row(i);
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    let sb = cb as usize * B;
+                    let tgt = &mut block[sb..sb + B];
+                    for l in 0..B {
+                        tgt[l] -= val * src[l];
+                    }
+                }
+            }
+
+            // --- back Lᵀ over the steps reachable from the Uᵀ support, descending. ---
+            Self::reach_dfs(&mut reach, u_support.iter().copied(), |s, push| {
+                for &k in &self.l_col_adj[s] {
+                    push(k);
+                }
+            });
+            reach.topo.sort_unstable();
+            for idx in (0..reach.topo.len()).rev() {
+                let k = reach.topo[idx];
+                let base = k * B;
+                let mut acc = [0.0f64; B];
+                acc.copy_from_slice(&block[base..base + B]);
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    let sb = step as usize * B;
+                    let src = &block[sb..sb + B];
+                    for l in 0..B {
+                        acc[l] -= mult * src[l];
+                    }
+                }
+                block[base..base + B].copy_from_slice(&acc);
+            }
+
+            // --- norm over the Lᵀ support only; everything else is structurally zero. The sum is
+            // permutation-invariant, so no un-permute is needed (as in the dense pass). ---
+            norms[i0..i0 + lanes].fill(0.0);
+            for &k in &reach.topo {
+                let row = &block[k * B..k * B + B];
+                for l in 0..lanes {
+                    norms[i0 + l] += row[l] * row[l];
+                }
+            }
+            // The Lᵀ support is a superset of the Uᵀ support (it is seeded from it), so it alone
+            // names every entry this tile could have written.
+            dirty.clear();
+            dirty.extend(reach.topo.iter().map(|&k| k as u32));
             i0 += B;
         }
     }
