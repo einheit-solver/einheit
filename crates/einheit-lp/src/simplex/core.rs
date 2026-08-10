@@ -505,6 +505,14 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // exactly (to the bit, including signed zeros) — same playbook as the #15 ColStats gate.
         #[cfg(debug_assertions)]
         for (j, col) in self.cols.iter().enumerate() {
+            // #1483 narrowed the contract: the scatter no longer computes `α` for BASIC columns (their
+            // value is the identity row of `B⁻¹B` and the dual ratio test never reads it), so the
+            // sparse-vs-dense equivalence is asserted over the NONBASIC columns the projection still
+            // produces. Asserting over basic `j` compares against a value we deliberately do not
+            // compute — the gate would be checking the pre-#1483 contract against post-#1483 code.
+            if matches!(self.status[j], VarStatus::Basic) {
+                continue;
+            }
             let mut s = 0.0;
             for &(r, v) in col {
                 let rr = rho[r];
