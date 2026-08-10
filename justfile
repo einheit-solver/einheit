@@ -227,9 +227,20 @@ docs-check:
 
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 
-# Install + pin the reference solvers (macOS) and fetch the quick + medium instances.
+# Dispatches to the per-OS installer — Homebrew on macOS, pacman on Arch-family Linux — both of
+# which end by writing benchmarks/solvers.lock through the shared write-solvers-lock.sh. On any
+# other platform, install HiGHS and SCIP yourself and run `benchmarks/write-solvers-lock.sh
+# manual`; the instance fetch is platform-agnostic either way.
+# Install + pin the reference solvers and fetch the quick + medium instances.
 bench-setup:
-    ./benchmarks/setup-macos.sh
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -s)" in
+        Darwin) ./benchmarks/setup-macos.sh ;;
+        Linux)  ./benchmarks/setup-arch.sh ;;
+        *)      echo "unsupported platform $(uname -s) — install HiGHS + SCIP by hand, then" \
+                     "run benchmarks/write-solvers-lock.sh manual" >&2; exit 1 ;;
+    esac
     uv run --project benchmarks bench --root benchmarks setup-instances --suite quick
     uv run --project benchmarks bench --root benchmarks setup-instances --suite medium
 
