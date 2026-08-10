@@ -403,6 +403,22 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                     }
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
                         let j = view.col[k] as usize;
+                        // #1483: a BASIC column's pivot-row entry is analytically known — `α_p` is the
+                        // p-th row of `B⁻¹B = I`, so it is 1 at `basis[p]` and 0 at every other basic
+                        // column — and the dual ratio test only ever selects a NONBASIC entering
+                        // column. Computing them numerically is pure waste: measured **48.7%** of
+                        // degen3's PRICE products, 21–31% on 25fv47/greenbea/80bau3b. Skipping here
+                        // drops the scatter push, the bucket bookkeeping, the per-column rank sort and
+                        // the sum for that share, and shrinks `alpha_touched` (which `dual_ratio.rs`
+                        // then walks) by the same amount.
+                        //
+                        // **Behaviour-preserving, not merely same-optimum**: identical iteration counts
+                        // AND identical objectives on all 16 Cruise cells. `alpha_touched` still
+                        // ascends in `j` — entries are omitted, never reordered — which the dual ratio
+                        // test depends on and which #1449's rewrite broke.
+                        if matches!(self.status[j], VarStatus::Basic) {
+                            continue;
+                        }
                         // First product for this column in this projection: it joins the bucket
                         // list, which doubles as `alpha_touched` (the next call's clear list).
                         if self.col_count[j] == 0 {
