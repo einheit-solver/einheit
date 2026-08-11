@@ -16,8 +16,11 @@ use einheit::lp::builder::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef
 use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
-use einheit::lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve as rust_solve};
-use einheit::lp::solution::Status;
+use einheit::lp::simplex::{
+    Driver, EdgeWeightMode, Options, PresolveMode, WarmStart as RustWarmStart,
+    reoptimize as rust_reoptimize, solve as rust_solve,
+};
+use einheit::lp::solution::{BasisStatus, Status};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -108,6 +111,48 @@ struct PySolution {
     /// under the primal driver and for any non-infeasible status.
     #[pyo3(get)]
     farkas_ray: Option<Vec<f64>>,
+    /// **Per-variable basis statement**, length `n + m` (structurals then logicals), as the
+    /// strings `"basic"` / `"lower"` / `"upper"` / `"free"`.
+    ///
+    /// This is what [`reoptimize`] takes back as its warm start: hand a child node the parent's
+    /// `basis` and its bound changes, and the dual simplex resumes from that basis instead of
+    /// re-solving cold. Exposed so a *Python-side* branch-and-bound can drive the same warm
+    /// re-solve loop a real MIP search performs.
+    #[pyo3(get)]
+    basis: Vec<String>,
+    /// Refactorizations performed during the solve — the LU-rebuild count, which is the cost term
+    /// that dominates SHORT warm re-solves (a re-solve of a handful of pivots amortizes a rebuild
+    /// far worse than a cold solve of thousands).
+    #[pyo3(get)]
+    refactorizations: u64,
+    /// Solve-only wall seconds, as the solver itself measured it — excludes parse and setup, so it
+    /// is the apples-to-apples counterpart of the field's in-process timers.
+    #[pyo3(get)]
+    wall_secs: f64,
+}
+
+/// Map a Rust [`BasisStatus`] to the string the Python surface uses (and back, below).
+fn basis_to_str(b: BasisStatus) -> &'static str {
+    match b {
+        BasisStatus::Basic => "basic",
+        BasisStatus::NonbasicLower => "lower",
+        BasisStatus::NonbasicUpper => "upper",
+        BasisStatus::NonbasicFree => "free",
+    }
+}
+
+fn basis_from_str(s: &str) -> PyResult<BasisStatus> {
+    Ok(match s {
+        "basic" => BasisStatus::Basic,
+        "lower" => BasisStatus::NonbasicLower,
+        "upper" => BasisStatus::NonbasicUpper,
+        "free" => BasisStatus::NonbasicFree,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "basis entries must be \"basic\" / \"lower\" / \"upper\" / \"free\", got {other:?}"
+            )));
+        }
+    })
 }
 
 #[pymethods]
@@ -378,13 +423,101 @@ fn solve(
         };
     }
     // The simplex is pure CPU with no Python callbacks — drop the GIL for the solve.
-    let sol = py.detach(|| rust_solve(&lp.inner, &opts));
+    // Wall is measured HERE, around the solve only: the model is already parsed, so this is the
+    // solve-only quantity, symmetric with `highspy`'s perf_counter around `run()` (#636/#638).
+    let (sol, wall) = py.detach(|| {
+        let t0 = std::time::Instant::now();
+        let sol = rust_solve(&lp.inner, &opts);
+        (sol, t0.elapsed().as_secs_f64())
+    });
     Ok(PySolution {
         status: sol.status.as_str().to_owned(),
         objective: sol.objective,
         x: sol.x,
         iterations: sol.iters,
         farkas_ray: sol.farkas_ray,
+        basis: sol
+            .var_status
+            .iter()
+            .map(|b| basis_to_str(*b).to_owned())
+            .collect(),
+        refactorizations: sol.refactorizes,
+        wall_secs: wall,
+    })
+}
+
+/// Re-solve `lp` under a child node's bounds by **dual warm start** from a parent basis.
+///
+/// This is the entry a branch-and-bound search uses on every branch, and the one a cold-start
+/// benchmark never exercises: after a bound change the parent basis is still *dual* feasible, so
+/// the dual simplex resumes from it — typically in a handful of iterations — instead of rebuilding
+/// from an all-slack start. Exposed to Python (#1494) so the warm-re-solve tier can drive einheit
+/// symmetrically with `highspy` and `pywraplp`, which are incremental in-process.
+///
+/// - `basis` — the parent's [`Solution.basis`], length `n + m`.
+/// - `bound_changes` — the node's **absolute** bounds as `(col, lo, hi)` triples, overriding `lp`'s.
+///
+/// The driver is pinned to dual (warm start's entry requirement) and presolve is **not** applied:
+/// the caller owns the model space, exactly as `einheit-mip`'s own driver does. Use `float("inf")`
+/// / `float("-inf")` for infinite bounds. Raises `ValueError` on a malformed basis string, a wrong
+/// basis length, or an out-of-range column index.
+#[pyfunction]
+#[pyo3(signature = (lp, basis, bound_changes, *, max_iters=None))]
+fn reoptimize(
+    py: Python<'_>,
+    lp: &PyLp,
+    basis: Vec<String>,
+    bound_changes: Vec<(usize, f64, f64)>,
+    max_iters: Option<u64>,
+) -> PyResult<PySolution> {
+    let ntot = lp.inner.num_cols() + lp.inner.num_rows();
+    if basis.len() != ntot {
+        return Err(PyValueError::new_err(format!(
+            "basis must have one entry per structural + logical variable (n + m = {ntot}), got {}",
+            basis.len()
+        )));
+    }
+    let n = lp.inner.num_cols();
+    if let Some(&(col, _, _)) = bound_changes.iter().find(|&&(c, _, _)| c >= n) {
+        return Err(PyValueError::new_err(format!(
+            "bound_changes column {col} is out of range (the model has {n} columns)"
+        )));
+    }
+    let statuses: Vec<BasisStatus> = basis
+        .iter()
+        .map(|s| basis_from_str(s))
+        .collect::<PyResult<_>>()?;
+
+    let mut opts = Options {
+        driver: Driver::Dual,
+        ..Options::default()
+    };
+    if let Some(cap) = max_iters {
+        opts.max_iters = cap;
+    }
+
+    let (sol, wall) = py.detach(|| {
+        let warm = RustWarmStart {
+            basis: &statuses,
+            bound_changes: &bound_changes,
+        };
+        let t0 = std::time::Instant::now();
+        let sol = rust_reoptimize(&lp.inner, &warm, &opts);
+        (sol, t0.elapsed().as_secs_f64())
+    });
+    Ok(PySolution {
+        status: sol.status.as_str().to_owned(),
+        objective: sol.objective,
+        x: sol.x,
+        iterations: sol.iters,
+        farkas_ray: sol.farkas_ray,
+        basis: sol
+            .var_status
+            .iter()
+            .map(|b| basis_to_str(*b).to_owned())
+            .collect(),
+        refactorizations: sol.refactorizes,
+        wall_secs: wall,
     })
 }
 
@@ -400,5 +533,6 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_mps, m)?)?;
     m.add_function(wrap_pyfunction!(parse_lp, m)?)?;
     m.add_function(wrap_pyfunction!(solve, m)?)?;
+    m.add_function(wrap_pyfunction!(reoptimize, m)?)?;
     Ok(())
 }

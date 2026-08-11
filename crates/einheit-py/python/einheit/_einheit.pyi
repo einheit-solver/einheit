@@ -66,6 +66,22 @@ class Solution:
         """Simplex iterations performed."""
 
     @property
+    def basis(self) -> list[str]:
+        """Per-variable basis statement, length ``n + m`` (structurals then logicals).
+
+        Entries are ``"basic"`` / ``"lower"`` / ``"upper"`` / ``"free"``. Hand this back to
+        :func:`reoptimize` as a child node's warm start.
+        """
+
+    @property
+    def refactorizations(self) -> int:
+        """LU rebuilds during the solve — the cost term that dominates SHORT warm re-solves."""
+
+    @property
+    def wall_secs(self) -> float:
+        """Solve-only wall seconds (the model is already parsed, so parse is excluded)."""
+
+    @property
     def is_optimal(self) -> bool:
         """``True`` iff the solve reached a proven optimum."""
 
@@ -209,4 +225,31 @@ def solve(
 
     Raises ``ValueError`` on an unrecognised ``driver`` or ``edge_weight`` string.
     Releases the GIL while the CPU-bound simplex runs.
+    """
+
+def reoptimize(
+    lp: Lp,
+    basis: list[str],
+    bound_changes: list[tuple[int, float, float]],
+    *,
+    max_iters: int | None = None,
+) -> Solution:
+    """Re-solve ``lp`` under a child node's bounds by **dual warm start** from a parent basis.
+
+    The entry a branch-and-bound search takes on every branch, and the one a cold-start
+    benchmark never exercises: after a bound change the parent basis is still dual feasible,
+    so the dual simplex resumes from it — typically in a handful of iterations — rather than
+    rebuilding from an all-slack start.
+
+    Parameters:
+        basis: the parent's :attr:`Solution.basis`, length ``n + m``.
+        bound_changes: the node's **absolute** bounds as ``(col, lo, hi)``, overriding ``lp``'s.
+            Use ``float("inf")`` / ``float("-inf")`` for infinite sides.
+        max_iters: cap simplex iterations; ``None`` uses the Rust default.
+
+    The driver is pinned to dual (warm start's entry requirement) and presolve is **not**
+    applied — the caller owns the model space, exactly as ``einheit-mip``'s own driver does.
+
+    Raises ``ValueError`` on a malformed basis string, a wrong basis length, or an
+    out-of-range column index. Releases the GIL while the CPU-bound simplex runs.
     """

@@ -31,6 +31,7 @@ from einheit._einheit import (
     __version__,
     parse_lp,
     parse_mps,
+    reoptimize,
     solve,
 )
 
@@ -42,5 +43,6 @@ __all__ = [
     "__version__",
     "parse_lp",
     "parse_mps",
+    "reoptimize",
     "solve",
 ]
