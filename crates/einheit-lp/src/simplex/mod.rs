@@ -141,12 +141,25 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// Our recompute is an **exact** `‖B⁻ᵀeᵢ‖²` pass: `m` BTRANs ([`recompute_dse_weights`](Self::recompute_dse_weights)),
 /// orders of magnitude more expensive. Firing *that* every 25 pivots is what made smart-#22 wall-NEGATIVE
 /// (`greenbea` `376` recomputes ≈ `900k` BTRANs, `4.16→20.98s` — see [[dse-weight-rot-guard-22-design]]).
-/// HiGHS keeps its *exact* m-BTRAN recompute on the **refactorize cadence** (its layer 3) — and so do we:
-/// [`refactorize_basis`](Self::refactorize_basis) recomputes the weights on every from-scratch rebuild
-/// (~every `DEFAULT_ETA_BUDGET` pivots). So the periodic floor here is set well **above** that rebuild
-/// cadence; in a normal solve a refactorize-tied recompute resets the clock before this floor is reached,
-/// and the floor only fires if the basis runs an unusually long stretch between refactorizes. The actual
-/// period is `max(this, m / RLV_DIVISOR)`. (`dse-weight-refresh`, the #25 trace; #396 cost correction.)
+/// **CORRECTION (2026-08-11).** This docstring previously claimed *"HiGHS keeps its exact m-BTRAN
+/// recompute on the refactorize cadence (its layer 3) — and so do we"*. **HiGHS does no such thing.**
+/// Verified in the vendored source at `04024d701f`, the githash the installed CLI reports:
+/// `computeDualSteepestEdgeWeights` has exactly two call sites — `HEkkDual.cpp:171` with
+/// `initial = true` (solve init) and `HEkkDebug.cpp:1552` (debug-only). There is **no mid-solve full
+/// recompute in HiGHS's production path at all**; when its weights drift or DSE turns out to be
+/// expensive, it switches DSE→Devex ([[highs-dse-abandonment-switch]]). The claim mattered because it
+/// was the in-code justification for this constant, so an implementer reading only the source would
+/// conclude our schedule matches the field winner's when it is the opposite of it.
+///
+/// What is true of *our* carry: [`refactorize_basis`](Self::refactorize_basis) recomputes the weights on
+/// every from-scratch rebuild (~every `DEFAULT_ETA_BUDGET` pivots) — but only while `sustain` is
+/// inactive, i.e. below [`DSE_SUSTAIN_MIN_ROWS`]. The periodic floor here is set well **above** that
+/// rebuild cadence, so in a normal sub-`DSE_SUSTAIN_MIN_ROWS` solve the refactorize-tied recompute
+/// resets the clock before this floor is reached, and the floor only fires if the basis runs an
+/// unusually long stretch between refactorizes. Above the sustain bar both are off and the **divergence
+/// trigger is the only reset** — which is what fires the 22 ms recomputes measured at `m = 5998` in
+/// [[2026-08-11-large-m-dse-recompute-profile]]. The actual period is `max(this, m / RLV_DIVISOR)`.
+/// (`dse-weight-refresh`, the #25 trace; #396 cost correction.)
 const DSE_RECOMPUTE_PERIOD_MIN: u64 = 250;
 
 /// **#22 DSE weight-rot guard — relative-period divisor.** The periodic-reset cadence is
