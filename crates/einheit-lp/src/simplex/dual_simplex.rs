@@ -299,6 +299,17 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_ftupd_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_nanos: std::cell::Cell<u64>,
+    /// **#1505 `pivot_tail` split.** The tail wraps a three-way mutually exclusive branch, and the
+    /// ladder showed it is the **superlinear** sub-leg (9.9× against m's 8.3×, 54% of `pivot` at
+    /// m=7000). Cadence and per-event cost imply *opposite* levers, so they must be separated: these
+    /// three time the branches while `eta_budget_refactorizes` / `xb_resyncs` /
+    /// `xb_periodic_resyncs` already count their events. Time ÷ count is the per-event cost.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ptail_rebuild_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ptail_longchain_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_ptail_periodic_nanos: std::cell::Cell<u64>,
     /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
     /// `bound_flip_steps` runs 2–8× HiGHS's `FTRAN_BFRT` call count on the Cruise heavies. The
     /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: `choosePossible`

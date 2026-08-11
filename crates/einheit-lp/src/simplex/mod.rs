@@ -1373,6 +1373,12 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 ip_ptail_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
+                ip_ptail_rebuild_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_ptail_longchain_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_ptail_periodic_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
                 ip_hb_calls: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_hb_g0_stop: std::cell::Cell::new(0),

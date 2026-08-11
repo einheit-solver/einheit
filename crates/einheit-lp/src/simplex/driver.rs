@@ -825,6 +825,8 @@ impl<
                 if !updated || self.core.basis_fact.needs_refactorize() {
                     // Eta budget hit or a singular update: count this trigger (diagnostics only),
                     // then rebuild. This is the frequency Forrest–Tomlin cuts.
+                    #[cfg(feature = "iter-profile")]
+                    let ptail_t = std::time::Instant::now();
                     self.core.eta_budget_refactorizes += 1;
                     self.refactorize_basis();
                     if self.core.singular_basis {
@@ -835,6 +837,13 @@ impl<
                         return true;
                     }
                     self.core.recompute_basic_values();
+                    // #1505: rebuild branch = refactorize + the resync it forces. Divided by
+                    // `eta_budget_refactorizes` this is the per-rebuild cost the ladder needs.
+                    #[cfg(feature = "iter-profile")]
+                    self.dual.ip_ptail_rebuild_nanos.set(
+                        self.dual.ip_ptail_rebuild_nanos.get()
+                            + ptail_t.elapsed().as_nanos() as u64,
+                    );
                 } else if self.core.basis_fact.eta_count()
                     >= self
                         .core
@@ -849,11 +858,25 @@ impl<
                     // ill-conditioned, budget-capped solve (#186). Resync every pivot in that
                     // window; count it so a gate can assert the guard demonstrably fired (same
                     // pattern as `residual_refactorizes` for #42).
+                    #[cfg(feature = "iter-profile")]
+                    let ptail_lc_t = std::time::Instant::now();
                     self.core.xb_resyncs += 1;
                     self.core.recompute_basic_values();
+                    #[cfg(feature = "iter-profile")]
+                    self.dual.ip_ptail_longchain_nanos.set(
+                        self.dual.ip_ptail_longchain_nanos.get()
+                            + ptail_lc_t.elapsed().as_nanos() as u64,
+                    );
                 } else if periodic_resync_due {
+                    #[cfg(feature = "iter-profile")]
+                    let ptail_pp_t = std::time::Instant::now();
                     self.core.xb_periodic_resyncs += 1;
                     self.core.recompute_basic_values();
+                    #[cfg(feature = "iter-profile")]
+                    self.dual.ip_ptail_periodic_nanos.set(
+                        self.dual.ip_ptail_periodic_nanos.get()
+                            + ptail_pp_t.elapsed().as_nanos() as u64,
+                    );
                 }
                 #[cfg(feature = "iter-profile")]
                 self.dual
@@ -1025,6 +1048,9 @@ impl<
             line("pivot_xfold", self.dual.ip_xfold_nanos.get());
             line("pivot_ftupd", self.dual.ip_ftupd_nanos.get());
             line("pivot_tail", self.dual.ip_ptail_nanos.get());
+            line("ptail_rebuild", self.dual.ip_ptail_rebuild_nanos.get());
+            line("ptail_longchain", self.dual.ip_ptail_longchain_nanos.get());
+            line("ptail_periodic", self.dual.ip_ptail_periodic_nanos.get());
             // #1136: the DSE exact-weight recompute — previously visible only under
             // `ftran-profile`, so the leg table did not close over the DSE lane.
             line("dse_recompute", self.dual.dse_recompute_nanos);
