@@ -1742,6 +1742,20 @@ impl Drop for SparseLu {
                 );
             }
         }
+        // #1505 INVERT phase clock: where a from-scratch LU rebuild's nanos go. `calls` is the
+        // non-vacuity read (it must match `stats.refactorizes`; zero means the instrumented kernel
+        // never ran); `alloc` is a strict subset of `setup + peel + bumpinit`, so the phase totals
+        // sum to `invert` on their own and `alloc / invert` is the hoist's exact prize.
+        #[cfg(feature = "iter-profile")]
+        {
+            let snap = factorize::invert_profile::snapshot();
+            let line = snap
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("iter-profile: invert {line}");
+        }
     }
 }
 

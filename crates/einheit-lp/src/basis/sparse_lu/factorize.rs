@@ -13,6 +13,103 @@ use crate::unchecked::IndexUnchecked;
 /// "Not linked / list end" sentinel for [`CountLinks`].
 const NO_LINK: usize = usize::MAX;
 
+/// **#1505 INVERT phase clock** — where a from-scratch LU rebuild's nanoseconds actually go, split
+/// into the setup that *prepares* the elimination and the elimination itself.
+///
+/// [[2026-08-12-lu-rebuild-cost-anatomy/verdict]] ended the rebuild-cost chain at "~196 ns per
+/// elimination step", a figure derived by dividing the *whole* rebuild by `m` — i.e. by attributing
+/// every nanosecond of [`BumpInvert::invert`] to the elimination loop. `invert` is three phases and
+/// only one of them eliminates: the flat-CSR build (Phase A), the triangular peel (Phase B), and the
+/// bump's Markowitz initialization + elimination (Phase C). This clock splits them so the
+/// attribution is measured instead of assumed, and separately isolates the **allocation subset** —
+/// the ~1 MB of O(m) zero-initialized vectors the constructors mint on *every* rebuild — because
+/// that is exactly the slice a hoisted reuse buffer could remove and nothing else.
+///
+/// Process-wide atomics rather than fields on `SparseLu`: the kernel is a zero-sized marker behind a
+/// `dyn` seam with no handle on the basis, and a rebuild is cold (once per refactorize, never per
+/// pivot), so the contention that would rule this out on a hot path does not exist. Counters are
+/// monotonic for the process; a single-solve CLI run reads them directly.
+///
+/// **Measurement only, so it is gated.** Per `CLAUDE.md` §"Instrumentation must compile out of
+/// release" the whole module — statics, `Instant` pairs, and the `fetch_add`s — is absent from a
+/// default release build. The [`invert_phase!`] macro wraps a *region* rather than guarding an
+/// increment, so with the feature off there is no clock read to elide: the expansion is the region's
+/// own code, unchanged.
+#[cfg(feature = "iter-profile")]
+pub(super) mod invert_profile {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Phase A — the flat CSR active-submatrix build (both column passes, the arenas, `row_live`).
+    pub(super) static SETUP_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The **constructor subset** of Phase A + Phase C's init: `vec![…; m]`,
+    /// `FlatRows::with_row_lens`, `FlatLists::with_lens`, `ColStats::new`, `CountLinks::new`,
+    /// `ScanMarks::new`, and the two peel worklist collects. A strict subset of
+    /// `SETUP_NANOS + PEEL_NANOS + BUMPINIT_NANOS`, and the exact prize of a hoist.
+    pub(super) static ALLOC_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// Phase B — the triangular peel, worklist builds included.
+    pub(super) static PEEL_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// Phase C's initialization: the bump adjacency, `ColStats`, row links, scan marks and the
+    /// build pass over the live rows — everything before `markowitz_eliminate_flat`.
+    pub(super) static BUMPINIT_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// Phase C's elimination proper — `markowitz_eliminate_flat`.
+    pub(super) static ELIM_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The closing `remap_steps` permutation pass.
+    pub(super) static REMAP_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// Completed `BumpInvert::invert` calls. The non-vacuity read: it must equal
+    /// `stats.refactorizes`, and a zero here means the instrumented kernel never ran — a failed
+    /// run, not a null result.
+    pub(super) static CALLS: AtomicU64 = AtomicU64::new(0);
+    /// `Σ m` and `Σ peeled` over those calls. The elimination loop runs over the **bump only**
+    /// (`m − peeled` steps), so without these two a per-step cost read off `ELIM_NANOS` silently
+    /// divides by the wrong step count — which is how "~196 ns per elimination step" came to be
+    /// stated for a loop that never took `m` steps.
+    pub(super) static STEPS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEELED: AtomicU64 = AtomicU64::new(0);
+
+    /// Add `by` to one accumulator.
+    #[inline]
+    pub(super) fn add(acc: &AtomicU64, by: u64) {
+        acc.fetch_add(by, Ordering::Relaxed);
+    }
+
+    /// Every accumulator, in print order: `(label, nanos)`.
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 9] {
+        [
+            ("calls", CALLS.load(Ordering::Relaxed)),
+            ("steps", STEPS.load(Ordering::Relaxed)),
+            ("peeled", PEELED.load(Ordering::Relaxed)),
+            ("setup", SETUP_NANOS.load(Ordering::Relaxed)),
+            ("alloc", ALLOC_NANOS.load(Ordering::Relaxed)),
+            ("peel", PEEL_NANOS.load(Ordering::Relaxed)),
+            ("bumpinit", BUMPINIT_NANOS.load(Ordering::Relaxed)),
+            ("elim", ELIM_NANOS.load(Ordering::Relaxed)),
+            ("remap", REMAP_NANOS.load(Ordering::Relaxed)),
+        ]
+    }
+}
+
+/// Time one region of [`BumpInvert::invert`] into an [`invert_profile`] accumulator, evaluating to
+/// whatever the region evaluates to. With `iter-profile` off this expands to the region's own block
+/// and nothing else — no clock, no branch, no accumulator (the "gate the scan, not the increment"
+/// bar).
+///
+/// An early `return` out of the region (a singular basis) skips the accumulation; an aborted rebuild
+/// is not a measurement, so that is the wanted behaviour rather than a leak.
+#[cfg(feature = "iter-profile")]
+macro_rules! invert_phase {
+    ($acc:ident, $body:block) => {{
+        let __t = std::time::Instant::now();
+        let __r = $body;
+        invert_profile::add(&invert_profile::$acc, __t.elapsed().as_nanos() as u64);
+        __r
+    }};
+}
+
+#[cfg(not(feature = "iter-profile"))]
+macro_rules! invert_phase {
+    ($acc:ident, $body:block) => {{ $body }};
+}
+
 /// Doubly-linked **count buckets** (Suhl–Suhl / MA48 / HiGHS lineage — markowitz-candidate-limit):
 /// `head[k]` chains the live ids whose count is exactly `k`, so the pivot search visits candidates
 /// in ascending-count order instead of sweeping the whole active submatrix (the sweep profiled at
@@ -901,165 +998,178 @@ impl InvertKernel for BumpInvert {
         // The `flat_csc_invert` build verbatim: one contiguous arena, rows filled in
         // column-ascending order at zero relocation. `col_len` doubles as the peel's live count
         // per column (a killed or absent column reads 0, so no separate liveness array).
-        let mut row_len = vec![0usize; m];
-        let mut col_len = vec![0usize; m];
-        for (j, cl) in col_len.iter_mut().enumerate() {
-            cols.column(j, &mut |i, v| {
-                if v != 0.0 {
-                    row_len[i] += 1;
-                    *cl += 1;
-                }
-            });
-        }
-        let mut rows = FlatRows::with_row_lens(&row_len);
-        for j in 0..m {
-            cols.column(j, &mut |i, v| {
-                if v != 0.0 {
-                    rows.append_entry(i, j, v);
-                }
-            });
-        }
-        // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no fill, so
-        // nothing is pushed after this build) and validated on read, entries going stale as rows
-        // die.
-        let mut col_rows = FlatLists::with_lens(&col_len, 0);
-        for i in 0..m {
-            for &ju in rows.row_idx(i) {
-                col_rows.push(ju as usize, i as u32);
+        let (mut rows, col_rows, mut row_live, mut col_count) = invert_phase!(SETUP_NANOS, {
+            let (mut row_len, mut col_len) =
+                invert_phase!(ALLOC_NANOS, { (vec![0usize; m], vec![0usize; m]) });
+            for (j, cl) in col_len.iter_mut().enumerate() {
+                cols.column(j, &mut |i, v| {
+                    if v != 0.0 {
+                        row_len[i] += 1;
+                        *cl += 1;
+                    }
+                });
             }
-        }
-        let mut row_live = vec![true; m];
-        let mut col_count = col_len;
+            let mut rows = invert_phase!(ALLOC_NANOS, { FlatRows::with_row_lens(&row_len) });
+            for j in 0..m {
+                cols.column(j, &mut |i, v| {
+                    if v != 0.0 {
+                        rows.append_entry(i, j, v);
+                    }
+                });
+            }
+            // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no fill, so
+            // nothing is pushed after this build) and validated on read, entries going stale as rows
+            // die.
+            let mut col_rows = invert_phase!(ALLOC_NANOS, { FlatLists::with_lens(&col_len, 0) });
+            for i in 0..m {
+                for &ju in rows.row_idx(i) {
+                    col_rows.push(ju as usize, i as u32);
+                }
+            }
+            let row_live = invert_phase!(ALLOC_NANOS, { vec![true; m] });
+            (rows, col_rows, row_live, col_len)
+        });
 
         // ================= Phase B — the triangular PEEL =================
         // Worklists of singleton candidates; stale entries are re-validated on pop (counts move
         // while queued). Every peeled pivot is arithmetic-free: a column singleton has no other
         // row to eliminate from; a row singleton's pivot row has no off-pivot columns to spread.
-        let mut col_q: Vec<usize> = (0..m).filter(|&j| col_count[j] == 1).collect();
-        let mut row_q: Vec<usize> = (0..m).filter(|&i| rows.row_len(i) == 1).collect();
-        let mut peeled = 0usize;
-        // Reused per-pivot scratch (the alloc discipline: zero steady-state allocation in the
-        // pivot loops; `push_row` copies out of these).
-        let mut l_scratch: Vec<(usize, f64)> = Vec::new();
-        let mut u_offdiag_scratch: Vec<(usize, f64)> = Vec::new();
+        let peeled = invert_phase!(PEEL_NANOS, {
+            let (mut col_q, mut row_q) = invert_phase!(ALLOC_NANOS, {
+                (
+                    (0..m)
+                        .filter(|&j| col_count[j] == 1)
+                        .collect::<Vec<usize>>(),
+                    (0..m)
+                        .filter(|&i| rows.row_len(i) == 1)
+                        .collect::<Vec<usize>>(),
+                )
+            });
+            let mut peeled = 0usize;
+            // Reused per-pivot scratch (the alloc discipline: zero steady-state allocation in the
+            // pivot loops; `push_row` copies out of these).
+            let mut l_scratch: Vec<(usize, f64)> = Vec::new();
+            let mut u_offdiag_scratch: Vec<(usize, f64)> = Vec::new();
 
-        // Unchecked-index precondition (#1023): every id below — worklist pops, adjacency entries,
-        // row payload columns — is a row/col id `< m` by construction (the build scattered only
-        // such ids), and `col_count`/`row_live`/`out.row_step`/`out.col_step` all have length `m`.
-        while let Some(pivot) = {
-            // Pop a validated singleton: columns first (HFactor's order), then rows.
-            let mut found: Option<(usize, usize, f64, bool)> = None; // (pr, pc, pval, is_col_singleton)
-            while let Some(j) = col_q.pop() {
-                if col_count.iget(j) != 1 {
-                    continue; // stale
-                }
-                // The sole live row holding j, via the validated adjacency; if every listed row
-                // is dead (fully stale), the count still promises a live entry — scan for it.
-                let hit = col_rows
-                    .list(j)
-                    .iter()
-                    .find_map(|&iu| {
-                        let i = iu as usize;
-                        (row_live.iget(i))
-                            .then(|| rows.get(i, j).map(|v| (i, v)))
-                            .flatten()
-                    })
-                    .or_else(|| {
-                        (0..m).find_map(|i| {
+            // Unchecked-index precondition (#1023): every id below — worklist pops, adjacency entries,
+            // row payload columns — is a row/col id `< m` by construction (the build scattered only
+            // such ids), and `col_count`/`row_live`/`out.row_step`/`out.col_step` all have length `m`.
+            while let Some(pivot) = {
+                // Pop a validated singleton: columns first (HFactor's order), then rows.
+                let mut found: Option<(usize, usize, f64, bool)> = None; // (pr, pc, pval, is_col_singleton)
+                while let Some(j) = col_q.pop() {
+                    if col_count.iget(j) != 1 {
+                        continue; // stale
+                    }
+                    // The sole live row holding j, via the validated adjacency; if every listed row
+                    // is dead (fully stale), the count still promises a live entry — scan for it.
+                    let hit = col_rows
+                        .list(j)
+                        .iter()
+                        .find_map(|&iu| {
+                            let i = iu as usize;
                             (row_live.iget(i))
                                 .then(|| rows.get(i, j).map(|v| (i, v)))
                                 .flatten()
                         })
-                    });
-                if let Some((pr, pval)) = hit {
-                    found = Some((pr, j, pval, true));
-                    break;
-                }
-            }
-            if found.is_none() {
-                while let Some(i) = row_q.pop() {
-                    if !row_live.iget(i) || rows.row_len(i) != 1 {
-                        continue; // stale
+                        .or_else(|| {
+                            (0..m).find_map(|i| {
+                                (row_live.iget(i))
+                                    .then(|| rows.get(i, j).map(|v| (i, v)))
+                                    .flatten()
+                            })
+                        });
+                    if let Some((pr, pval)) = hit {
+                        found = Some((pr, j, pval, true));
+                        break;
                     }
-                    let (ix, vx) = rows.row(i);
-                    found = Some((i, ix[0] as usize, vx[0], false));
-                    break;
                 }
-            }
-            found
-        } {
-            let (pr, pc, pval, is_col_singleton) = pivot;
-            if pval == 0.0 {
-                return false; // structurally singleton on an exact zero — singular
-            }
-            let step = peeled;
-            peeled += 1;
-            row_live.iset(pr, false);
-            l_scratch.clear();
-            let l_col = &mut l_scratch;
-            u_offdiag_scratch.clear();
+                if found.is_none() {
+                    while let Some(i) = row_q.pop() {
+                        if !row_live.iget(i) || rows.row_len(i) != 1 {
+                            continue; // stale
+                        }
+                        let (ix, vx) = rows.row(i);
+                        found = Some((i, ix[0] as usize, vx[0], false));
+                        break;
+                    }
+                }
+                found
+            } {
+                let (pr, pc, pval, is_col_singleton) = pivot;
+                if pval == 0.0 {
+                    return false; // structurally singleton on an exact zero — singular
+                }
+                let step = peeled;
+                peeled += 1;
+                row_live.iset(pr, false);
+                l_scratch.clear();
+                let l_col = &mut l_scratch;
+                u_offdiag_scratch.clear();
 
-            if is_col_singleton {
-                // No other row holds pc — no elimination. One pass over the pivot row emits the
-                // off-diagonal U entries and retires their live counts; new column singletons
-                // join the worklist. The row's arena payload is abandoned in place (the arena is
-                // freed wholesale at drop), never rewritten or copied back.
-                let (ix, vx) = rows.row(pr);
-                for (&cu, &v) in ix.iter().zip(vx) {
-                    let c = cu as usize;
-                    if c == pc {
-                        continue;
+                if is_col_singleton {
+                    // No other row holds pc — no elimination. One pass over the pivot row emits the
+                    // off-diagonal U entries and retires their live counts; new column singletons
+                    // join the worklist. The row's arena payload is abandoned in place (the arena is
+                    // freed wholesale at drop), never rewritten or copied back.
+                    let (ix, vx) = rows.row(pr);
+                    for (&cu, &v) in ix.iter().zip(vx) {
+                        let c = cu as usize;
+                        if c == pc {
+                            continue;
+                        }
+                        u_offdiag_scratch.push((c, v));
+                        let cc = col_count.iget(c) - 1;
+                        col_count.iset(c, cc);
+                        if cc == 1 {
+                            col_q.push(c);
+                        }
                     }
-                    u_offdiag_scratch.push((c, v));
-                    let cc = col_count.iget(c) - 1;
-                    col_count.iset(c, cc);
-                    if cc == 1 {
-                        col_q.push(c);
+                } else {
+                    // Row singleton: the pivot row has no off-pivot columns, so eliminating pc from
+                    // the other rows is a pure entry DROP (mult recorded, no arithmetic elsewhere) —
+                    // a swap-remove inside each row's arena slot, no reallocation.
+                    for &iu in col_rows.list(pc) {
+                        let i = iu as usize;
+                        if !row_live.iget(i) || i == pr {
+                            continue;
+                        }
+                        let (ix, vx) = rows.row_mut(i);
+                        let Some(p) = ix.iter().position(|&c| c as usize == pc) else {
+                            continue; // stale adjacency entry
+                        };
+                        // `p` and `last` index the row's own slices, in range by `position`/`len`.
+                        let mult = vx.iget(p) / pval;
+                        if mult != 0.0 {
+                            l_col.push((i, mult));
+                        }
+                        let last = ix.len() - 1;
+                        ix.iset(p, ix.iget(last));
+                        vx.iset(p, vx.iget(last));
+                        rows.truncate_row(i, last);
+                        if last == 0 {
+                            return false; // a live row emptied → singular
+                        }
+                        if last == 1 {
+                            row_q.push(i);
+                        }
                     }
+                    // Sort by row id so the L column is deterministic regardless of adjacency order
+                    // (the incumbent's elim ordering discipline).
+                    l_col.sort_unstable_by_key(|&(i, _)| i);
                 }
-            } else {
-                // Row singleton: the pivot row has no off-pivot columns, so eliminating pc from
-                // the other rows is a pure entry DROP (mult recorded, no arithmetic elsewhere) —
-                // a swap-remove inside each row's arena slot, no reallocation.
-                for &iu in col_rows.list(pc) {
-                    let i = iu as usize;
-                    if !row_live.iget(i) || i == pr {
-                        continue;
-                    }
-                    let (ix, vx) = rows.row_mut(i);
-                    let Some(p) = ix.iter().position(|&c| c as usize == pc) else {
-                        continue; // stale adjacency entry
-                    };
-                    // `p` and `last` index the row's own slices, in range by `position`/`len`.
-                    let mult = vx.iget(p) / pval;
-                    if mult != 0.0 {
-                        l_col.push((i, mult));
-                    }
-                    let last = ix.len() - 1;
-                    ix.iset(p, ix.iget(last));
-                    vx.iset(p, vx.iget(last));
-                    rows.truncate_row(i, last);
-                    if last == 0 {
-                        return false; // a live row emptied → singular
-                    }
-                    if last == 1 {
-                        row_q.push(i);
-                    }
-                }
-                // Sort by row id so the L column is deterministic regardless of adjacency order
-                // (the incumbent's elim ordering discipline).
-                l_col.sort_unstable_by_key(|&(i, _)| i);
-            }
-            col_count.iset(pc, 0);
+                col_count.iset(pc, 0);
 
-            out.piv_row.push(pr);
-            out.piv_col.push(pc);
-            out.row_step.iset(pr, step);
-            out.col_step.iset(pc, step);
-            out.diag.push(pval);
-            out.u_rows.push_row(&u_offdiag_scratch);
-            out.l_cols.push_row(l_col);
-        }
+                out.piv_row.push(pr);
+                out.piv_col.push(pc);
+                out.row_step.iset(pr, step);
+                out.col_step.iset(pc, step);
+                out.diag.push(pval);
+                out.u_rows.push_row(&u_offdiag_scratch);
+                out.l_cols.push_row(l_col);
+            }
+            peeled
+        });
 
         // ================= Phase C — Markowitz on the BUMP =================
         // The ONE proven flat elimination loop (`markowitz_eliminate_flat`, shared with
@@ -1067,48 +1177,62 @@ impl InvertKernel for BumpInvert {
         // arena, and the row buckets never see the peeled majority. The bump adjacency is
         // rebuilt (the peel's lists carry dead ids), exact-sized from a count pass.
         if peeled < m {
-            let mut bump_col_len = vec![0usize; m];
-            for (i, &live) in row_live.iter().enumerate() {
-                if live {
-                    for &ju in rows.row_idx(i) {
-                        bump_col_len[ju as usize] += 1;
+            let (mut bump_col_rows, mut stats, mut row_links, mut marks) =
+                invert_phase!(BUMPINIT_NANOS, {
+                    let mut bump_col_len = invert_phase!(ALLOC_NANOS, { vec![0usize; m] });
+                    for (i, &live) in row_live.iter().enumerate() {
+                        if live {
+                            for &ju in rows.row_idx(i) {
+                                bump_col_len[ju as usize] += 1;
+                            }
+                        }
                     }
-                }
-            }
-            // 2 slots of slack per column so the first couple of fill entries land in place.
-            let mut bump_col_rows = FlatLists::with_lens(&bump_col_len, 2);
-            let mut stats = ColStats::new(m);
-            let mut row_links = CountLinks::new(m);
-            for (i, &live) in row_live.iter().enumerate() {
-                if !live {
-                    continue;
-                }
-                let (ix, vx) = rows.row(i);
-                for (&ju, &v) in ix.iter().zip(vx) {
-                    let j = ju as usize;
-                    stats.insert(j, v);
-                    bump_col_rows.push(j, i as u32);
-                }
-                row_links.link(i, rows.row_len(i));
-            }
-            let mut marks = ScanMarks::new(m);
-            if !markowitz_eliminate_flat(
-                m,
-                peeled,
-                &mut rows,
-                &mut row_live,
-                &mut stats,
-                &mut row_links,
-                &mut bump_col_rows,
-                &mut marks,
-                search_limit,
-                out,
-            ) {
+                    // 2 slots of slack per column so the first couple of fill entries land in place.
+                    let mut bump_col_rows =
+                        invert_phase!(ALLOC_NANOS, { FlatLists::with_lens(&bump_col_len, 2) });
+                    let mut stats = invert_phase!(ALLOC_NANOS, { ColStats::new(m) });
+                    let mut row_links = invert_phase!(ALLOC_NANOS, { CountLinks::new(m) });
+                    for (i, &live) in row_live.iter().enumerate() {
+                        if !live {
+                            continue;
+                        }
+                        let (ix, vx) = rows.row(i);
+                        for (&ju, &v) in ix.iter().zip(vx) {
+                            let j = ju as usize;
+                            stats.insert(j, v);
+                            bump_col_rows.push(j, i as u32);
+                        }
+                        row_links.link(i, rows.row_len(i));
+                    }
+                    let marks = invert_phase!(ALLOC_NANOS, { ScanMarks::new(m) });
+                    (bump_col_rows, stats, row_links, marks)
+                });
+            let eliminated = invert_phase!(ELIM_NANOS, {
+                markowitz_eliminate_flat(
+                    m,
+                    peeled,
+                    &mut rows,
+                    &mut row_live,
+                    &mut stats,
+                    &mut row_links,
+                    &mut bump_col_rows,
+                    &mut marks,
+                    search_limit,
+                    out,
+                )
+            });
+            if !eliminated {
                 return false;
             }
         }
 
-        remap_steps(m, out);
+        invert_phase!(REMAP_NANOS, { remap_steps(m, out) });
+        #[cfg(feature = "iter-profile")]
+        {
+            invert_profile::add(&invert_profile::CALLS, 1);
+            invert_profile::add(&invert_profile::STEPS, m as u64);
+            invert_profile::add(&invert_profile::PEELED, peeled as u64);
+        }
         true
     }
 }
