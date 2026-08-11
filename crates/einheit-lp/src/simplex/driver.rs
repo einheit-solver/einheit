@@ -290,6 +290,18 @@ impl<
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
             #[cfg(feature = "stats")]
+            dse_cost_tau_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_ep_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_aq_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_costly_iters: 0,
+            #[cfg(feature = "stats")]
+            dse_cost_eval_iters: 0,
+            #[cfg(feature = "stats")]
+            dse_cost_measure_max: 0.0,
+            #[cfg(feature = "stats")]
             chuzr_sweep_calls: 0,
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: 0,
@@ -375,6 +387,18 @@ impl<
             validation_btran_support_sum: self.dual.validation_btran_support_sum,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
+            #[cfg(feature = "stats")]
+            dse_cost_tau_density: self.dual.dse_cost_tau_density,
+            #[cfg(feature = "stats")]
+            dse_cost_ep_density: self.dual.dse_cost_ep_density,
+            #[cfg(feature = "stats")]
+            dse_cost_aq_density: self.dual.dse_cost_aq_density,
+            #[cfg(feature = "stats")]
+            dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
+            #[cfg(feature = "stats")]
+            dse_cost_eval_iters: self.dual.dse_cost_eval_iters,
+            #[cfg(feature = "stats")]
+            dse_cost_measure_max: self.dual.dse_cost_measure_max,
             #[cfg(feature = "stats")]
             chuzr_sweep_calls: self.dual.chuzr_sweep_calls,
             #[cfg(feature = "stats")]
@@ -1231,6 +1255,18 @@ impl<
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
                     #[cfg(feature = "stats")]
+                    dse_cost_tau_density: self.dual.dse_cost_tau_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_ep_density: self.dual.dse_cost_ep_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_aq_density: self.dual.dse_cost_aq_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
+                    #[cfg(feature = "stats")]
+                    dse_cost_eval_iters: self.dual.dse_cost_eval_iters,
+                    #[cfg(feature = "stats")]
+                    dse_cost_measure_max: self.dual.dse_cost_measure_max,
+                    #[cfg(feature = "stats")]
                     chuzr_sweep_calls: self.dual.chuzr_sweep_calls,
                     #[cfg(feature = "stats")]
                     chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
@@ -1317,6 +1353,18 @@ impl<
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
+                    #[cfg(feature = "stats")]
+                    dse_cost_tau_density: self.dual.dse_cost_tau_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_ep_density: self.dual.dse_cost_ep_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_aq_density: self.dual.dse_cost_aq_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
+                    #[cfg(feature = "stats")]
+                    dse_cost_eval_iters: self.dual.dse_cost_eval_iters,
+                    #[cfg(feature = "stats")]
+                    dse_cost_measure_max: self.dual.dse_cost_measure_max,
                     #[cfg(feature = "stats")]
                     chuzr_sweep_calls: self.dual.chuzr_sweep_calls,
                     #[cfg(feature = "stats")]

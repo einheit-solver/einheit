@@ -1688,6 +1688,10 @@ impl<
                     if density < crate::basis::K_HYPER_BTRAN {
                         self.dual.validation_btran_sparse_routable += 1;
                     }
+                    // #1515: this same ρ = B⁻ᵀe_p is HiGHS's `row_ep` — a denominator term of the
+                    // DSE-affordability measure, because pivoting needs it regardless of pricing.
+                    self.dual.dse_cost_ep_density =
+                        Self::dse_cost_ewma(self.dual.dse_cost_ep_density, support, self.core.m);
                 }
                 // Observe the divergence of the cheap weight from the exact — both directions (a rotted-
                 // *large* weight never trips the accept-threshold but still signals broad rot worth a

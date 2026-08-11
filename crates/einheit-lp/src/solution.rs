@@ -319,6 +319,34 @@ pub struct Solution {
     /// Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
+    /// **#1515 DSE-affordability sensor** — final EWMA of the τ-FTRAN's own result density (HiGHS
+    /// `row_DSE_density`), the numerator of its `costly_DSE_measure`. Cannot be read off the shared
+    /// `ftran_density`, which blends τ with the BFRT flip-fold solve. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_tau_density: f64,
+    /// **#1515** final EWMA of the pivotal-row BTRAN density (HiGHS `row_ep_density`) — a denominator
+    /// term: work the iteration performs anyway. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_ep_density: f64,
+    /// **#1515** final EWMA of the entering-column FTRAN density (HiGHS `col_aq_density`) — the other
+    /// denominator term. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_aq_density: f64,
+    /// **#1515** iterations whose `costly_DSE_measure` cleared HiGHS's bar (`> 1000` with τ density
+    /// `> 0.01`). HiGHS switches DSE→Devex once this exceeds 5% of the iterations, after at least
+    /// `0.1·(n+m)` of them — so `dse_cost_costly_iters / dse_cost_eval_iters` is the "would the field
+    /// winner have abandoned DSE here?" ratio. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_costly_iters: u64,
+    /// **#1515** iterations on which the measure could be evaluated (all denominator terms seeded) —
+    /// the denominator of that ratio. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_eval_iters: u64,
+    /// **#1515** the largest `costly_DSE_measure` observed. Reported because a zero
+    /// `dse_cost_costly_iters` cannot distinguish "nowhere near the bar" from "just under it", and the
+    /// two imply very different things about porting the switch. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_measure_max: f64,
     /// **#574 CHUZR scan-share probe** — how many O(m) leaving-row sweeps (`dual_choose_leaving`) ran
     /// across the solve. Total row-visits are `chuzr_sweep_calls · m`; `chuzr_sweep_calls / iters` is the
     /// re-choose storm amplification (the scaffold to decide whether HiGHS's incremental infeasibility
@@ -470,4 +498,117 @@ pub struct Solution {
     /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
     /// the same rule the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]]).
     pub adaptive_refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
+}
+
+impl Solution {
+    /// The outcome when **presolve proved infeasibility structurally** and no simplex ran.
+    ///
+    /// Exists to have exactly ONE definition of "no solve happened". It previously lived as a literal
+    /// in `simplex::solve_with_presolve` **and** a second copy in the CLI, and the copies drifted: the
+    /// CLI's never gained the `stats`-gated fields, so `--features einheit-lp/stats` **did not
+    /// compile** — silently, because nothing builds that feature. Since `stats` is the designated gate
+    /// for all new pure-measurement instrumentation, the rot blocked adding any. One constructor means
+    /// a new field is a one-place change.
+    #[must_use]
+    pub fn structurally_infeasible() -> Self {
+        Self {
+            status: Status::Infeasible,
+            objective: f64::NAN,
+            x: Vec::new(),
+            iters: 0,
+            residual_refactorizes: 0,
+            eta_budget_refactorizes: 0,
+            refactorizes: 0,
+            lu_fill_peak: 0,
+            lu_fill_first: 0,
+            lu_fill_sum: 0,
+            xb_resyncs: 0,
+            xb_periodic_resyncs: 0,
+            singular_repairs: 0,
+            other_refactorizes: 0,
+            col_ftran_sparse_routes: 0,
+            adj_guard_relaxed_patches: 0,
+            append_updates: 0,
+            anchor_updates: 0,
+            shift_elim_updates: 0,
+            shift_elim_entries: 0,
+            chuzr_set_scans: 0,
+            dse_rechooses: 0,
+            dse_recomputes: 0,
+            dse_batched_recomputes: 0,
+            dse_refactor_sweeps: 0,
+            positive_edge_overrides: 0,
+            #[cfg(feature = "stats")]
+            validation_btran_count: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_consumed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_calls: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_bp_fixed_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won_logical: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_total: 0,
+            #[cfg(feature = "stats")]
+            bfrt_scanned_fixed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_fixed_won: 0,
+            #[cfg(feature = "stats")]
+            bfrt_g1_nonboxed: 0,
+            #[cfg(feature = "stats")]
+            bfrt_g1_absorb: 0,
+            #[cfg(feature = "stats")]
+            bfrt_multi_group: 0,
+            #[cfg(feature = "stats")]
+            validation_btran_support_sum: 0,
+            #[cfg(feature = "stats")]
+            validation_btran_sparse_routable: 0,
+            #[cfg(feature = "stats")]
+            dse_cost_tau_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_ep_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_aq_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_costly_iters: 0,
+            #[cfg(feature = "stats")]
+            dse_cost_eval_iters: 0,
+            #[cfg(feature = "stats")]
+            dse_cost_measure_max: 0.0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_calls: 0,
+            #[cfg(feature = "stats")]
+            chuzr_sweep_nanos: 0,
+            dual_cycle_breaks: 0,
+            #[cfg(feature = "stats")]
+            degenerate_dual_pivots: 0,
+            #[cfg(feature = "stats")]
+            zero_primal_step_pivots: 0,
+            bound_flips: 0,
+            bound_flip_steps: 0,
+            bound_flip_phase1_fell_back: false,
+            bound_flip_handoff_iters: 0,
+            farkas_ray: None,
+            phases: PhaseBreakdown::default(),
+            // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
+            dse_weights: None,
+            basic_vars: Vec::new(),
+            var_status: Vec::new(),
+            // Presolve proved infeasibility structurally — no simplex composition ran (#1034).
+            composition: "",
+            // Presolve-proven infeasible — no crash construction ran (#1203).
+            crash_seated: 0,
+            crash_abandoned: false, // #1226: no crash ran
+            // Presolve-proven infeasible — the selector never ran (#1203 inc2).
+            node_shape_route: NodeShapeRoute::Off,
+            // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
+            adaptive_dse_batch: None,
+            adaptive_refactor_clock: None,
+        }
+    }
 }

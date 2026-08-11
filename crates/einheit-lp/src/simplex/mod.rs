@@ -536,93 +536,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     let result = DefaultPresolve::shipped().presolve(lp);
     match result.status {
         // Presolve proved infeasibility structurally — no solve needed.
-        PresolveStatus::Infeasible => Solution {
-            status: Status::Infeasible,
-            objective: f64::NAN,
-            x: Vec::new(),
-            iters: 0,
-            residual_refactorizes: 0,
-            eta_budget_refactorizes: 0,
-            refactorizes: 0,
-            lu_fill_peak: 0,
-            lu_fill_first: 0,
-            lu_fill_sum: 0,
-            xb_resyncs: 0,
-            xb_periodic_resyncs: 0,
-            singular_repairs: 0,
-            other_refactorizes: 0,
-            col_ftran_sparse_routes: 0,
-            adj_guard_relaxed_patches: 0,
-            append_updates: 0,
-            anchor_updates: 0,
-            shift_elim_updates: 0,
-            shift_elim_entries: 0,
-            chuzr_set_scans: 0,
-            dse_rechooses: 0,
-            dse_recomputes: 0,
-            dse_batched_recomputes: 0,
-            dse_refactor_sweeps: 0,
-            positive_edge_overrides: 0,
-            #[cfg(feature = "stats")]
-            validation_btran_count: 0,
-            #[cfg(feature = "stats")]
-            bfrt_bp_total: 0,
-            #[cfg(feature = "stats")]
-            bfrt_bp_consumed: 0,
-            #[cfg(feature = "stats")]
-            bfrt_calls: 0,
-            #[cfg(feature = "stats")]
-            bfrt_bp_fixed: 0,
-            #[cfg(feature = "stats")]
-            bfrt_bp_fixed_logical: 0,
-            #[cfg(feature = "stats")]
-            bfrt_fixed_won_logical: 0,
-            #[cfg(feature = "stats")]
-            bfrt_scanned_total: 0,
-            #[cfg(feature = "stats")]
-            bfrt_scanned_fixed: 0,
-            #[cfg(feature = "stats")]
-            bfrt_fixed_won: 0,
-            #[cfg(feature = "stats")]
-            bfrt_g1_nonboxed: 0,
-            #[cfg(feature = "stats")]
-            bfrt_g1_absorb: 0,
-            #[cfg(feature = "stats")]
-            bfrt_multi_group: 0,
-            #[cfg(feature = "stats")]
-            validation_btran_support_sum: 0,
-            #[cfg(feature = "stats")]
-            validation_btran_sparse_routable: 0,
-            #[cfg(feature = "stats")]
-            chuzr_sweep_calls: 0,
-            #[cfg(feature = "stats")]
-            chuzr_sweep_nanos: 0,
-            dual_cycle_breaks: 0,
-            #[cfg(feature = "stats")]
-            degenerate_dual_pivots: 0,
-            #[cfg(feature = "stats")]
-            zero_primal_step_pivots: 0,
-            bound_flips: 0,
-            bound_flip_steps: 0,
-            bound_flip_phase1_fell_back: false,
-            bound_flip_handoff_iters: 0,
-            farkas_ray: None,
-            phases: PhaseBreakdown::default(),
-            // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
-            dse_weights: None,
-            basic_vars: Vec::new(),
-            var_status: Vec::new(),
-            // Presolve proved infeasibility structurally — no simplex composition ran (#1034).
-            composition: "",
-            // Presolve-proven infeasible — no crash construction ran (#1203).
-            crash_seated: 0,
-            crash_abandoned: false, // #1226: no crash ran
-            // Presolve-proven infeasible — the selector never ran (#1203 inc2).
-            node_shape_route: NodeShapeRoute::Off,
-            // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
-            adaptive_dse_batch: None,
-            adaptive_refactor_clock: None,
-        },
+        PresolveStatus::Infeasible => Solution::structurally_infeasible(),
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
             // Lift the reduced primal to original coordinates and re-report the objective on the
@@ -1408,6 +1322,18 @@ impl<
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
+                #[cfg(feature = "stats")]
+                dse_cost_tau_density: 0.0,
+                #[cfg(feature = "stats")]
+                dse_cost_ep_density: 0.0,
+                #[cfg(feature = "stats")]
+                dse_cost_aq_density: 0.0,
+                #[cfg(feature = "stats")]
+                dse_cost_costly_iters: 0,
+                #[cfg(feature = "stats")]
+                dse_cost_eval_iters: 0,
+                #[cfg(feature = "stats")]
+                dse_cost_measure_max: 0.0,
                 #[cfg(feature = "stats")]
                 chuzr_sweep_calls: 0,
                 #[cfg(feature = "stats")]

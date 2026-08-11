@@ -172,6 +172,40 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_sparse_routable: u64,
+    /// **#1515 DSE-affordability sensor — the τ-FTRAN's OWN result density** (`row_DSE_density` in
+    /// HiGHS's vocabulary), maintained on HiGHS's symmetric EWMA (`kRunningAverageMultiplier = 0.05`)
+    /// rather than our asymmetric [`observe_density`] rule, because the whole point is to evaluate
+    /// *their* criterion on *our* solves and a different smoothing would not be the same test.
+    ///
+    /// Why it cannot be read off `ftran_density`: that estimator is **shared** between the τ solve
+    /// (`dse_form_tau`) and the BFRT flip-fold solve, and blending them destroys the ratio the
+    /// criterion is made of — if τ is dense and the other sparse, the shared average reports
+    /// something in between and the signal is gone. This is the sensor
+    /// [[highs-dse-abandonment-switch]] says we lack. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_tau_density: f64,
+    /// **#1515** the pivotal-row BTRAN's result density (HiGHS `row_ep_density`) — one of the
+    /// denominator terms: work the iteration performs *anyway*. Same EWMA rule as
+    /// [`dse_cost_tau_density`](Self::dse_cost_tau_density). Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_ep_density: f64,
+    /// **#1515** the entering-column FTRAN's result density (HiGHS `col_aq_density`) — the other
+    /// denominator term, also work the iteration performs anyway. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_aq_density: f64,
+    /// **#1515** iterations whose `costly_DSE_measure` cleared HiGHS's bar — the numerator of the
+    /// "would `switchToDevex` have fired?" test. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_costly_iters: u64,
+    /// **#1515** iterations on which the measure was evaluated at all (all three densities seeded),
+    /// i.e. the denominator of that test. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_eval_iters: u64,
+    /// **#1515** the largest `costly_DSE_measure` seen, so a cell that never clears the bar still
+    /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
+    /// near" from "just under". Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) dse_cost_measure_max: f64,
     /// **#574 CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
     /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
     /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`

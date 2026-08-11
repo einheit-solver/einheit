@@ -49,6 +49,68 @@ impl<
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
         );
+        // #1515 DSE-affordability sensor: τ's OWN result density (HiGHS `row_DSE_density`). Pure
+        // measurement — the `len` read and the EWMA both compile out of a default release build, so
+        // this is not a "cheap branch" on the hot path but zero cycles when off.
+        #[cfg(feature = "stats")]
+        {
+            let support = self.dual.dse_tau.index.len();
+            self.dual.dse_cost_tau_density =
+                Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
+        }
+    }
+
+    /// **#1515** HiGHS's `updateOperationResultDensity` — a symmetric EWMA at
+    /// `kRunningAverageMultiplier = 0.05` (`HConst.h:36`, `HEkkControl.cpp:45`).
+    ///
+    /// Deliberately **not** our [`observe_density`] rule, which ramps up fast (`0.5·(d+obs)` when
+    /// rising) because it drives a *routing* decision that must react within a pivot or two. This
+    /// sensor exists to evaluate HiGHS's own affordability criterion on our solves, and a different
+    /// smoothing would not be the same test.
+    #[cfg(feature = "stats")]
+    pub(super) fn dse_cost_ewma(prev: f64, support: usize, m: usize) -> f64 {
+        if m == 0 {
+            return prev;
+        }
+        const K_RUNNING_AVERAGE_MULTIPLIER: f64 = 0.05;
+        let obs = support as f64 / m as f64;
+        (1.0 - K_RUNNING_AVERAGE_MULTIPLIER) * prev + K_RUNNING_AVERAGE_MULTIPLIER * obs
+    }
+
+    /// **#1515** evaluate HiGHS's `costly_DSE_measure` for this iteration and accumulate the
+    /// "would `switchToDevex` have fired?" counters. Observation only — nothing here changes a
+    /// decision; the point is to learn whether the criterion even *fires* on our gap cells before
+    /// a dual Devex is built for it to switch to.
+    ///
+    /// **Our denominator is a SUBSET of HiGHS's.** Theirs is
+    /// `max(row_ep_density, col_aq_density, row_ap_density)`; we omit `row_ap` (the PRICE row),
+    /// whose result is indexed over columns rather than rows and so is not comparable to the other
+    /// two without a separate convention. A smaller denominator makes the ratio LARGER, so our
+    /// measure is an **upper bound** on HiGHS's — it can over-report "costly", never under-report
+    /// it. That direction is the safe one for a sensor whose job is to decide whether to invest:
+    /// a negative reading is trustworthy, a positive one warrants checking `row_ap` before building.
+    #[cfg(feature = "stats")]
+    pub(super) fn dse_cost_observe_iteration(&mut self) {
+        const COSTLY_DSE_MEASURE_LIMIT: f64 = 1000.0;
+        const COSTLY_DSE_MINIMUM_DENSITY: f64 = 0.01;
+        let denom = self
+            .dual
+            .dse_cost_ep_density
+            .max(self.dual.dse_cost_aq_density);
+        if denom <= 0.0 {
+            return; // not yet seeded — HiGHS also skips the test when its denominator is 0
+        }
+        let ratio = self.dual.dse_cost_tau_density / denom;
+        let measure = ratio * ratio;
+        self.dual.dse_cost_eval_iters += 1;
+        if measure > self.dual.dse_cost_measure_max {
+            self.dual.dse_cost_measure_max = measure;
+        }
+        if measure > COSTLY_DSE_MEASURE_LIMIT
+            && self.dual.dse_cost_tau_density > COSTLY_DSE_MINIMUM_DENSITY
+        {
+            self.dual.dse_cost_costly_iters += 1;
+        }
     }
 
     /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
@@ -78,6 +140,19 @@ impl<
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
+        // #1515: `col` is â_q = B⁻¹a_q — HiGHS's `col_aq`, the other denominator term (work pivoting
+        // performs anyway). The support count is an O(m) scan, so the SCAN itself is inside the cfg —
+        // not merely the accumulate — per the instrumentation-gating rule. With the feature off this
+        // whole block, including the loop, is absent from the binary.
+        #[cfg(feature = "stats")]
+        {
+            let support = col.iter().filter(|&&v| v != 0.0).count();
+            self.dual.dse_cost_aq_density =
+                Self::dse_cost_ewma(self.dual.dse_cost_aq_density, support, self.core.m);
+            // All three terms are now current for this pivot, so evaluate the criterion here rather
+            // than at an arbitrary point in the loop.
+            self.dse_cost_observe_iteration();
+        }
         let alpha_p = col.iget(p);
         let w_p_in = self.dual.dse_weight.iget(p); // already CHUZR-validated against the exact ρᵀρ
         // A near-zero pivot would have refactorized in `apply_step`; guard anyway so the recurrence is
