@@ -42,42 +42,42 @@ The two are pinned separately and on purpose, by two tests that fail loudly if e
 `carry_identity_is_pinned` holds the `Options` **values**, and `carry_composition_pin` holds the
 strategy **identity** those values erase to. Neither can move silently.
 
-## Which einheit are you running?
+## Adaptive knobs — decided from your model
 
-There are two configurations of the solver, and one flag names which:
+There is **one einheit**: the best configuration we have proven, identified by its commit. Most of
+its knobs are hand-picked constants. Some are **adaptive** — decided from the input rather than
+compiled in — and that is not a second solver: the same model gets the same decision, and every run
+says what it chose.
 
-- **einheit** — `tuned: false`, the default. Every knob a hand-picked constant. This is the build all
-  published numbers measure.
-- **tuned einheit** — `--tuned` (`Options::tuned = true`). The same solver with the **admitted**
-  *per-instance* predictors armed: small decision trees, fitted offline, that pick a knob's value
-  from the model in front of them at solve time. `--tuned` arms only units that have **won their
-  benchmark gate** — a unit that hasn't (today that is every unit: Predicted DSE recompute is
-  parked after its gate refused — see [Factorization](/einheit/config/factorization/)) stays
-  reachable through its own explicit flag but is never armed by the switch, so the tuned lane can
-  never be made slower than plain einheit by a predictor that lost to it. With no admitted units,
-  `--tuned` runs exactly plain einheit (and still labels the run `stats.tuned=1`).
+Einheit adapts at two cadences:
 
-The line between them is **per-instance decision-making at solve time**, not tuning. A constant we
-chose by measurement is still plain einheit — that is what every default here is. A value chosen
-freshly for each model is tuned einheit.
+- **Instance-adaptive** — decided once, before the solve, from your model's shape. A small decision
+  tree, fitted offline and compiled in as readable Rust. Each such route has its own flag, and each
+  ships **off by default until it wins its benchmark gate**; today both are off (the DSE-recompute
+  route is parked after its gate refused — see
+  [Factorization](/einheit/config/factorization/)), reachable through their own flags for
+  experiments.
+- **Iteration-adaptive** — decided repeatedly *during* the solve, from what the solve is doing:
+  hyper-sparse routing on a running density estimate, drift-triggered refactorization, EXPAND's
+  drifting feasibility tolerance. These have no on/off switch of their own; they are simply how the
+  engine works.
 
-<Aside type="tip" title="Why they are kept apart">
-A solver whose knobs move with every input is a different machine on every row of a benchmark, and
-the reason to be able to read a solver's mechanics is that reading them is how you improve them. So
-the predictors sit behind one switch and race as a **second lane** rather than being folded into the
-defaults — a unit wins its way into the tuned lane, never into plain einheit. See
-[ADR 0026](https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0026-global-predictor-switch.md).
+<Aside type="tip" title="One solver, one standing">
+A mechanism becomes an einheit default by beating the shipped carry on the benchmarks — whether what
+it ships is a better constant, a per-instance route, or a per-iteration feedback loop. Nothing is
+held back because of what *kind* of mechanism it is, and there is no second configuration to compare
+against. See
+[ADR 0041](https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0041-adaptiveness-is-einheit.md).
 </Aside>
 
-Each unit also has its own flag, and an explicit setting **wins over the master switch in both
-directions** — `--tuned --no-predict-dse-batch` arms the lane but disarms that one unit;
-`--predict-dse-batch` alone arms one unit without the lane. A pin on the knob a predictor *routes*
-(here `--no-dse-recompute-batched`) outranks both: if you pinned the knob, you pinned the knob. In
-the library this is why a unit's option is `Option<bool>` rather than `bool` — `None` means *unset*,
-and only `None` follows `tuned`.
+An explicit setting on a route **wins in both directions** — `--no-adaptive-dse-batch` disarms it,
+`--adaptive-dse-batch` arms it. A pin on the knob a route *decides* (here
+`--no-dse-recompute-batched`) outranks the route: if you pinned the knob, you pinned the knob. In the
+library this is why a route's option is `Option<bool>` rather than `bool` — `None` means *unset*, and
+only `None` takes the compiled default.
 
-Every `--stats` run prints `stats.tuned=0|1`, so which lane produced a number is always readable off
-the output rather than reconstructed from the command line.
+Every `--stats` run prints a `stats.adaptive.*` line for each route that actually ran, so what a
+solve decided is readable off the output rather than reconstructed from the command line.
 
 ## The three layers
 

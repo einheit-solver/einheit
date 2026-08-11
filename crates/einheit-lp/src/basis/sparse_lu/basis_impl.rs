@@ -32,13 +32,13 @@ impl Basis for SparseLu {
     }
 
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
-        // #1278: the PredictDseBatch routing seam — same Cell the CLI's explicit
+        // #1278: the instance-adaptive DSE-recompute seam — same Cell the CLI's explicit
         // `--[no-]dse-recompute-batched` setter writes.
         self.set_dse_recompute_batched(batched);
     }
 
     fn set_refactor_clock_hint(&self, alpha: Option<f64>) {
-        // #1336: the PredictRefactorClock routing seam — same Cell the chainable
+        // #1336: the instance-adaptive refactorize-clock seam — same Cell the chainable
         // `refactor_clock` / `refactor_clock_off` builders and the CLI's `--refactor-clock` write.
         self.set_refactor_clock_alpha(alpha);
     }

@@ -1,45 +1,38 @@
-//! Learned config predictors — the **`Predict<Knob>`** units (#1275).
-//!
-//! A `Predict<Knob>` unit chooses a config knob's value **per instance** from cheap model
-//! features, using a small decision tree fitted offline (in the repo's `predict/` Python package)
-//! on a forge synthetic tuning corpus and exported here as **generated Rust** — the solver binary
-//! carries no inference dependency, and a prediction costs a handful of integer reads and
-//! comparisons, once per solve.
+//! **Instance-adaptive units** — a knob's value chosen **once per solve** from the model's own
+//! shape, by a small decision tree fitted offline (in the repo's `adaptive/` Python package) on a
+//! forge synthetic corpus and exported here as **generated Rust**. The solver binary carries no
+//! inference dependency, and a decision costs a handful of integer reads and comparisons.
 //!
 //! Two contracts every unit holds:
 //!
-//! - **Feature identity.** Features are computed in-process at the point the knob is set, from
-//!   the same quantities the training rows recorded (the solver's own `stats.*` output) — one
+//! - **Feature identity.** Features are computed in-process at the point the knob is set, from the
+//!   same quantities the training rows recorded (the solver's own `stats.*` output) — one
 //!   implementation of the truth, so training and inference cannot drift.
-//! - **Fit on forge, promote on the committed public suites** (ADR 0025). A unit ships
-//!   default-off and joins the **tuned einheit** lane only by the lever-promotion protocol:
-//!   held-out falsification (every routing direction,
-//!   [[2026-07-24-a-router-flip-needs-a-held-out-true-positive]]) plus the ship-gate at the unit's
-//!   pre-registered prize tier (ADR 0027).
+//! - **Fit on forge, promote on the committed public suites** (ADR 0025). A unit ships default-off
+//!   and becomes an einheit default only by the lever-promotion protocol: held-out falsification in
+//!   every routing direction ([[2026-07-24-a-router-flip-needs-a-held-out-true-positive]]) plus the
+//!   ship-gate at the unit's pre-registered prize tier (ADR 0027).
 //!
-//! The units are [`dse_batch`] — **PredictDseBatch** (#1278), routing the DSE-weight recompute
-//! through the batched B⁻ᵀ row-norms kernel or the per-row BTRAN carry (#964's crossover) — and
-//! [`refactor_clock`] — **PredictRefactorClock** (#1336), choosing the synthetic refactorize
-//! clock's α per instance.
+//! The units are [`dse_batch`] (#1278), routing the DSE-weight recompute through the batched B⁻ᵀ
+//! row-norms kernel or the per-row BTRAN carry (#964's crossover), and [`refactor_clock`] (#1336),
+//! choosing the synthetic refactorize clock's α per instance.
 
 mod dse_batch_tree;
 mod refactor_clock_tree;
 
 use crate::basis::DEFAULT_REFACTOR_CLOCK_ALPHA;
 
-/// **Admission status of PredictDseBatch** — whether the unit belongs to the set the global
-/// `tuned` switch arms. `false`: the unit exists as a parked investment (the #1287 verdict —
-/// every ship-gate refused under the current gate; too challenging for now, standing for the
-/// future) and is reachable only through its explicit per-unit option, so experiments and
-/// re-races can run it while `--tuned` cannot be made worse than the go-to lane by a unit that
-/// lost to it. Flips to `true` only by an **admission ADR** when the unit wins its ship-gate
-/// (`train-predictor` skill, step 6).
-pub const DSE_BATCH_ADMITTED: bool = false;
+/// **Whether [`dse_batch`] is on by default** — the one place einheit's default for this knob is
+/// stated. `false`: the unit is a parked investment (the #1287 verdict — every ship-gate refused
+/// under the current gate; too challenging for now, standing for the future) and is reachable only
+/// through its explicit option, so experiments and re-races can still run it. Flips to `true` by an
+/// ADR recording a ship-gate win, exactly as any other lever earns its default.
+pub const DSE_BATCH_DEFAULT: bool = false;
 
-/// **Admission status of PredictRefactorClock** (#1336) — the same contract as
-/// [`DSE_BATCH_ADMITTED`]. `false` until an admission ADR records a ship-gate win at the unit's
-/// pre-registered prize tier (Cruise, ADR 0027) **and** Sprint no-regression.
-pub const REFACTOR_CLOCK_ADMITTED: bool = false;
+/// **Whether [`refactor_clock`] is on by default** (#1336) — the same contract as
+/// [`DSE_BATCH_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's pre-registered
+/// prize tier (Cruise, ADR 0027) **and** Sprint no-regression.
+pub const REFACTOR_CLOCK_DEFAULT: bool = false;
 
 /// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
 /// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis
@@ -47,8 +40,8 @@ pub const REFACTOR_CLOCK_ADMITTED: bool = false;
 ///
 /// One struct rather than one per unit: the raw dimensions are the same three integers for every
 /// knob, and *which* derived axes a unit reads is a property of its fitted tree — recorded in the
-/// generated artifact, not in the type. That keeps the training-side derivation
-/// (`predict.units`) the single place a unit's axes are declared.
+/// generated artifact, not in the type. That keeps the training-side derivation (`adaptive.units`)
+/// the single place a unit's axes are declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelDims {
     /// Constraint rows `m` of the solve-time model.
@@ -84,7 +77,7 @@ fn quantile(sorted: &[usize], q: f64) -> usize {
 impl ModelDims {
     /// The dimensions and cheap structure of a model, read at the solve entry (the point the knob
     /// is set). One `O(nnz + n log n)` pass, once per solve, and only on a path that asked for it
-    /// — plain einheit never calls this.
+    /// — a solve with no instance-adaptive unit armed never calls this.
     #[must_use]
     pub fn of(lp: &crate::Lp) -> Self {
         let (rows, cols) = (lp.num_rows(), lp.num_cols());
@@ -154,7 +147,7 @@ impl ModelDims {
     }
 
     /// Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The mechanism-true
-    /// routing axis for PredictDseBatch (#1287): the batched-vs-per-row DSE recompute trade rides
+    /// routing axis for [`dse_batch`] (#1287): the batched-vs-per-row DSE recompute trade rides
     /// on BTRAN fill, which column depth tracks where raw density does not — the suite's
     /// ~1%-density industrial LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same
     /// density.
@@ -167,7 +160,7 @@ impl ModelDims {
         }
     }
 
-    /// Mean nonzeros per row `nnz / rows`; `0.0` for a rowless model. PredictRefactorClock's added
+    /// Mean nonzeros per row `nnz / rows`; `0.0` for a rowless model. [`refactor_clock`]'s added
     /// axis (#1336): the clock's trigger is `eta-file nnz > α × base fill`, so what it balances is
     /// eta growth (which column depth tracks) against base fill (which mean row degree tracks —
     /// how far each pivot row spreads fill during elimination). An axis-aligned tree cannot form
@@ -193,7 +186,7 @@ fn within<const N: usize>(v: &[f64; N], lo: &[f64; N], hi: &[f64; N]) -> bool {
 ///
 /// A generated tree honors a deviation from the shipped constant only when this holds — evidence
 /// generalizes around each contributing family's observed region, the gaps between families stay
-/// silence, and outside every box the router ships the constant rather than extrapolate (the
+/// silence, and outside every box the unit ships the constant rather than extrapolate (the
 /// #1287 v4 ship-gate misroutes were exactly such extrapolations on the `col_nnz_mean` axis).
 ///
 /// Every axis of the fitted feature vector is fenced although not all are algebraically
@@ -204,17 +197,17 @@ fn within_any<const N: usize>(v: &[f64; N], boxes: &[([f64; N], [f64; N])]) -> b
     boxes.iter().any(|(lo, hi)| within(v, lo, hi))
 }
 
-/// **PredictDseBatch**: `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms
-/// kernel (the #922 shipped default), `false` through the per-row BTRAN carry. The decision is
-/// the fitted tree in `dse_batch_tree` (generated — see its provenance header); the #964 prize is
-/// reclaiming the tiny-instance regression the static default pays while keeping the batched win
-/// everywhere it is real.
+/// `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms kernel (the #922
+/// shipped default), `false` through the per-row BTRAN carry. The decision is the fitted tree in
+/// `dse_batch_tree` (generated — see its provenance header); the #964 prize is reclaiming the
+/// tiny-instance regression the static default pays while keeping the batched win everywhere it is
+/// real.
 #[must_use]
 pub fn dse_batch(features: &ModelDims) -> bool {
     dse_batch_tree::route(features)
 }
 
-/// The α the **PredictRefactorClock** unit routes an instance to (#1336).
+/// The α an instance is routed to by [`refactor_clock`] (#1336).
 ///
 /// Three classes, exactly the arms the corpus measured and the [[predict-knob-ceilings]] audit
 /// scored: the shipped constant, a twice-as-eager clock, and the clock disarmed. Audit 3 measured
@@ -247,10 +240,10 @@ impl RefactorClockRoute {
     }
 }
 
-/// **PredictRefactorClock**: which synthetic refactorize clock α this instance should run under.
-/// The decision is the fitted tree in `refactor_clock_tree` (generated — see its provenance
-/// header). The prize is [[predict-knob-ceilings]] audit 3's measured heterogeneity: different
-/// instances want genuinely different refactorize cadences, and the spread is large.
+/// Which synthetic refactorize clock α this instance should run under. The decision is the fitted
+/// tree in `refactor_clock_tree` (generated — see its provenance header). The prize is
+/// [[predict-knob-ceilings]] audit 3's measured heterogeneity: different instances want genuinely
+/// different refactorize cadences, and the spread is large.
 #[must_use]
 pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
     refactor_clock_tree::route(features)

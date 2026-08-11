@@ -1,14 +1,14 @@
-//! **#1336 PredictRefactorClock CLI plumbing** — the binary-level complement to the einheit-lp
-//! gate (`predict_refactor_clock_gate.rs`). The unit gate proves the router routes and preserves
+//! **#1336 instance-adaptive refactorize-clock CLI plumbing** — the binary-level complement to the einheit-lp
+//! gate (`adaptive_refactor_clock_gate.rs`). The unit gate proves the router routes and preserves
 //! the optimum in-process; this test proves the flags reach the **binary** and the routed α
-//! surfaces on `stats.predict.refactor_clock`:
+//! surfaces on `stats.adaptive.refactor_clock`:
 //!
-//!   * `--predict-refactor-clock --stats` → the key is present (the α itself, or `0` for
+//!   * `--adaptive-refactor-clock --stats` → the key is present (the α itself, or `0` for
 //!     disarmed — which α is the fitted tree's business, not this test's);
 //!   * default (no flag) → absent (the router is default-off, so plain einheit is unchanged);
-//!   * `--predict-refactor-clock --no-predict-refactor-clock` → absent (last flag wins, and the
+//!   * `--adaptive-refactor-clock --no-adaptive-refactor-clock` → absent (last flag wins, and the
 //!     off-switch really switches off);
-//!   * `--predict-refactor-clock --refactor-clock 1.5` → absent — an explicit pin on the routed
+//!   * `--adaptive-refactor-clock --refactor-clock 1.5` → absent — an explicit pin on the routed
 //!     knob itself always wins over the router (the precedence contract in the CLI docs).
 
 use std::path::PathBuf;
@@ -41,11 +41,11 @@ fn run_lp(extra: &[&str]) -> String {
     String::from_utf8(out.stdout).expect("stdout is utf-8")
 }
 
-const KEY: &str = "stats.predict.refactor_clock=";
+const KEY: &str = "stats.adaptive.refactor_clock=";
 
 #[test]
 fn the_flag_surfaces_the_routed_alpha_on_stats() {
-    let stdout = run_lp(&["--predict-refactor-clock"]);
+    let stdout = run_lp(&["--adaptive-refactor-clock"]);
     let line = stdout
         .lines()
         .find(|l| l.starts_with(KEY))
@@ -71,7 +71,7 @@ fn the_router_is_off_by_default() {
 
 #[test]
 fn the_off_switch_switches_it_off() {
-    let stdout = run_lp(&["--predict-refactor-clock", "--no-predict-refactor-clock"]);
+    let stdout = run_lp(&["--adaptive-refactor-clock", "--no-adaptive-refactor-clock"]);
     assert!(!stdout.contains(KEY), "--no- must win as the later flag");
 }
 
@@ -80,10 +80,10 @@ fn an_explicit_knob_pin_outranks_the_router() {
     // A user who pinned `--refactor-clock` pinned the knob: the router stands down entirely
     // rather than fighting the pin, and records nothing.
     for pin in [["--refactor-clock", "1.5"], ["--refactor-clock", "off"]] {
-        let stdout = run_lp(&["--predict-refactor-clock", pin[0], pin[1]]);
+        let stdout = run_lp(&["--adaptive-refactor-clock", pin[0], pin[1]]);
         assert!(
             !stdout.contains(KEY),
-            "{pin:?} must outrank --predict-refactor-clock, got:\n{stdout}"
+            "{pin:?} must outrank --adaptive-refactor-clock, got:\n{stdout}"
         );
     }
 }

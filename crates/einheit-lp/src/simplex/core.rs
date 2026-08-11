@@ -196,7 +196,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// `nnz(L)+nnz(U)` of the **first** from-scratch factorization — the synthetic clock's own
     /// denominator at the moment it starts running (#1336). Unlike the peak and the sum, this is
     /// arm-invariant: the initial factor precedes any clock decision, so every α arm sees the
-    /// same value, which is what lets a `Predict<Knob>` unit read it as a feature rather than as
+    /// same value, which is what lets an instance-adaptive unit read it as a feature rather than as
     /// an outcome. `0` until the first factorization lands.
     pub(super) lu_fill_first: u64,
     /// Sum of base `nnz(L) + nnz(U)` over every refactorize this solve (see `lu_fill_peak`). Mean

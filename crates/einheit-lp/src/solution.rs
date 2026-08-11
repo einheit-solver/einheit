@@ -451,23 +451,23 @@ pub struct Solution {
     ///
     /// [`solve`]: crate::simplex::solve
     pub node_shape_route: NodeShapeRoute,
-    /// **#1278 PredictDseBatch — the routed decision, when the predictor ran.** `None` unless the
+    /// **#1278 — the routed DSE-recompute decision, when the route ran.** `None` unless the
     /// unit was armed
-    /// ([`predict_dse_batch_enabled`](crate::simplex::Options::predict_dse_batch_enabled) — tuned
-    /// einheit, or an explicit [`predict_dse_batch`](crate::simplex::Options::predict_dse_batch));
-    /// `Some(batched)` records what [`crate::predict::dse_batch`] chose for this instance
+    /// ([`adaptive_dse_batch_enabled`](crate::simplex::Options::adaptive_dse_batch_enabled) — tuned
+    /// einheit, or an explicit [`adaptive_dse_batch`](crate::simplex::Options::adaptive_dse_batch));
+    /// `Some(batched)` records what [`crate::adaptive::instance::dse_batch`] chose for this instance
     /// (`true` = the batched B⁻ᵀ kernel, `false` = the per-row BTRAN carry). The non-vacuity
     /// observable: a gate proves the predictor fired — and chose differently from the static
     /// default somewhere — by reading this, not by trusting the flag.
-    pub predict_dse_batch: Option<bool>,
-    /// **#1336 PredictRefactorClock — the routed α, when the predictor ran.** `None` unless the
+    pub adaptive_dse_batch: Option<bool>,
+    /// **#1336 — the routed refactorize-clock α, when the route ran.** `None` unless the
     /// unit was armed
-    /// ([`predict_refactor_clock_enabled`](crate::simplex::Options::predict_refactor_clock_enabled));
-    /// `Some(route)` records what [`crate::predict::refactor_clock`] chose for this instance.
+    /// ([`adaptive_refactor_clock_enabled`](crate::simplex::Options::adaptive_refactor_clock_enabled));
+    /// `Some(route)` records what [`crate::adaptive::instance::refactor_clock`] chose for this instance.
     ///
     /// Recording the route is a *firing canary*, not proof the knob changed work — two α values
     /// can produce the identical refactorize schedule. The gate's non-vacuity arm pairs this with
     /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
     /// the same rule the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]]).
-    pub predict_refactor_clock: Option<crate::predict::RefactorClockRoute>,
+    pub adaptive_refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
 }

@@ -607,8 +607,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
             // Presolve-proven infeasible — the selector never ran (#1203 inc2).
             node_shape_route: NodeShapeRoute::Off,
             // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
-            predict_dse_batch: None,
-            predict_refactor_clock: None,
+            adaptive_dse_batch: None,
+            adaptive_refactor_clock: None,
         },
         PresolveStatus::Reduced => {
             let mut sol = solve_fn(&result.model);
@@ -680,25 +680,28 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     ratio: R,
     orchestrator: O,
 ) -> Solution {
-    // #1278 PredictDseBatch: decide the DSE-recompute route per instance BEFORE the solve, at the
-    // one point every composition funnels through. Features are the solve-time model dimensions —
-    // the model this entry was handed, the same model whose basis the routed kernel factors. The
-    // hint is a no-op on basis impls without the batched kernel. The #1296 resolver decides whether
-    // the unit is armed at all (explicit knob > the global `tuned` switch > unset); on plain
-    // einheit — the default — this branch costs one bool test and the carry is byte-identical. The
-    // warm-start `reoptimize` path does NOT predict (the MILP tiny-reopt question is #964's
-    // follow-up, measured separately).
-    let predicted = if opts.predict_dse_batch_enabled() {
-        let choice = crate::predict::dse_batch(&crate::predict::ModelDims::of(lp));
+    // #1278: decide the DSE-recompute route per instance BEFORE the solve, at the one point every
+    // composition funnels through. Features are the solve-time model dimensions — the model this
+    // entry was handed, the same model whose basis the routed kernel factors. The hint is a no-op
+    // on basis impls without the batched kernel. The resolver decides whether the route is armed
+    // at all (a pin on the routed knob > the unit's own flag > the compiled default); with it
+    // unarmed this branch costs one bool test and the carry is byte-identical. The warm-start
+    // `reoptimize` path does NOT route (the MILP tiny-reopt question is #964's follow-up, measured
+    // separately).
+    let predicted = if opts.adaptive_dse_batch_enabled() {
+        let choice =
+            crate::adaptive::instance::dse_batch(&crate::adaptive::instance::ModelDims::of(lp));
         basis.set_dse_recompute_batched_hint(choice);
         Some(choice)
     } else {
         None
     };
-    // #1336 PredictRefactorClock: the same seam for the synthetic refactorize clock's α. Both
-    // units read the same solve-time model dimensions, so the features are derived once.
-    let predicted_clock = if opts.predict_refactor_clock_enabled() {
-        let route = crate::predict::refactor_clock(&crate::predict::ModelDims::of(lp));
+    // #1336: the same seam for the synthetic refactorize clock's α. Both units read the same
+    // solve-time model dimensions, so the features are derived once.
+    let predicted_clock = if opts.adaptive_refactor_clock_enabled() {
+        let route = crate::adaptive::instance::refactor_clock(
+            &crate::adaptive::instance::ModelDims::of(lp),
+        );
         basis.set_refactor_clock_hint(route.alpha());
         Some(route)
     } else {
@@ -761,8 +764,8 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
             run!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
         }
     };
-    sol.predict_dse_batch = predicted;
-    sol.predict_refactor_clock = predicted_clock;
+    sol.adaptive_dse_batch = predicted;
+    sol.adaptive_refactor_clock = predicted_clock;
     sol
 }
 

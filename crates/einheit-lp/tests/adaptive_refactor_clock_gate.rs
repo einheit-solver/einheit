@@ -1,9 +1,9 @@
-//! **The #1336 PredictRefactorClock lever gate** — same-optimum + non-vacuity for the three-class
+//! **The #1336 instance-adaptive refactorize-clock lever gate** — same-optimum + non-vacuity for the three-class
 //! synthetic-clock router (the lever-gate skill's two arms).
 //!
 //! The predictor only *chooses among* α values the clock already supports — every one of them a
 //! shipped-correct path since ADR 0017 — so the correctness question is narrow: arming
-//! `predict_refactor_clock` must not change the answer. The non-vacuity question is the one a
+//! `adaptive_refactor_clock` must not change the answer. The non-vacuity question is the one a
 //! router owes, and for THIS knob it has a sharper form than "the route was recorded". The clock
 //! runs on every update regardless, so a recorded route is a firing canary, not proof the knob
 //! changed work: two α values can produce the identical refactorize schedule. The arm below
@@ -20,10 +20,10 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
+use einheit_lp::adaptive::instance::{ModelDims, RefactorClockRoute, refactor_clock};
 use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::predict::{ModelDims, RefactorClockRoute, refactor_clock};
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
 
@@ -99,7 +99,7 @@ fn solve(lp: &Lp, opts: &simplex::Options) -> einheit_lp::Solution {
 
 fn armed() -> simplex::Options {
     simplex::Options {
-        predict_refactor_clock: Some(true),
+        adaptive_refactor_clock: Some(true),
         ..simplex::Options::default()
     }
 }
@@ -158,7 +158,7 @@ fn same_optimum_with_the_router_armed_and_the_route_recorded() {
         let carry = solve(&lp, &simplex::Options::default());
         assert_eq!(carry.status, Status::Optimal, "{name}: carry must solve");
         assert_eq!(
-            carry.predict_refactor_clock, None,
+            carry.adaptive_refactor_clock, None,
             "{name}: the router is default-off; the carry must record no route"
         );
 
@@ -176,7 +176,7 @@ fn same_optimum_with_the_router_armed_and_the_route_recorded() {
         // The recorded route must agree with the pure tree on the same features — the plumbing
         // applies what the tree chose, not something else.
         let route = predicted
-            .predict_refactor_clock
+            .adaptive_refactor_clock
             .expect("armed ⇒ the route must be recorded");
         assert_eq!(route, refactor_clock(&ModelDims::of(&lp)), "{name}");
     }
@@ -191,7 +191,7 @@ fn same_optimum_on_a_real_netlib_instance() {
     let predicted = solve(&lp, &armed());
     assert_eq!(carry.status, Status::Optimal);
     assert_eq!(predicted.status, Status::Optimal);
-    assert!(predicted.predict_refactor_clock.is_some());
+    assert!(predicted.adaptive_refactor_clock.is_some());
     assert_same_optimum("afiro", &lp, &carry, &predicted, FeasBand::Absolute);
 }
 
@@ -203,11 +203,11 @@ fn the_carry_route_reproduces_the_compiled_default_exactly() {
     let lp = diagonal_lp(50);
     let carry = solve(&lp, &simplex::Options::default());
     let pinned = simplex::Options {
-        predict_refactor_clock: Some(true),
+        adaptive_refactor_clock: Some(true),
         ..simplex::Options::default()
     };
     let routed = solve(&lp, &pinned);
-    if routed.predict_refactor_clock == Some(RefactorClockRoute::Carry) {
+    if routed.adaptive_refactor_clock == Some(RefactorClockRoute::Carry) {
         assert_eq!(
             routed.refactorizes, carry.refactorizes,
             "routing to the carry class must run the compiled default's schedule exactly"

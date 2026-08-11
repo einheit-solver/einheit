@@ -1,10 +1,10 @@
-//! **The #1278 PredictDseBatch lever gate** — same-optimum + non-vacuity for the first
-//! `Predict<Knob>` unit (the lever-gate skill's two arms).
+//! **The #1278 instance-adaptive DSE-recompute lever gate** — same-optimum + non-vacuity for the first
+//! instance-adaptive unit (the lever-gate skill's two arms).
 //!
 //! The predictor only *chooses between* the two already-gated #922 kernel paths (both are
-//! shipped-correct), so the correctness question is narrow: arming `predict_dse_batch` must not
+//! shipped-correct), so the correctness question is narrow: arming `adaptive_dse_batch` must not
 //! change the answer, and the non-vacuity question is the one a router owes — that the prediction
-//! *fired* (recorded on [`Solution::predict_dse_batch`]) and that it can *differ from the static
+//! *fired* (recorded on [`Solution::adaptive_dse_batch`]) and that it can *differ from the static
 //! default* on a real solve, in **both** directions.
 //!
 //! The probe models are mostly built (plus one generated committed fixture, `midband-probe.mps`,
@@ -16,10 +16,10 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
+use einheit_lp::adaptive::instance::{ModelDims, dse_batch};
 use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
 use einheit_lp::mps::parse_mps;
-use einheit_lp::predict::{ModelDims, dse_batch};
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
 
@@ -93,12 +93,12 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
         );
         assert_eq!(carry.status, Status::Optimal);
         assert_eq!(
-            carry.predict_dse_batch, None,
+            carry.adaptive_dse_batch, None,
             "the predictor is default-off; the carry must record no route"
         );
 
         let predict_opts = simplex::Options {
-            predict_dse_batch: Some(true),
+            adaptive_dse_batch: Some(true),
             ..simplex::Options::default()
         };
         let predicted = simplex::solve_with_pricing(
@@ -121,8 +121,8 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
 
         // Non-vacuity arm 1: the prediction fired and was recorded.
         let route = predicted
-            .predict_dse_batch
-            .expect("predict_dse_batch armed ⇒ the route must be recorded");
+            .adaptive_dse_batch
+            .expect("adaptive_dse_batch armed ⇒ the route must be recorded");
         // The recorded route must agree with the pure tree on the same features.
         assert_eq!(route, dse_batch(&ModelDims::of(&lp)));
         seen_batched |= route;
@@ -153,7 +153,7 @@ fn same_optimum_on_a_real_netlib_instance() {
         Devex::new(),
     );
     let predict_opts = simplex::Options {
-        predict_dse_batch: Some(true),
+        adaptive_dse_batch: Some(true),
         ..simplex::Options::default()
     };
     let predicted = simplex::solve_with_pricing(
@@ -164,6 +164,6 @@ fn same_optimum_on_a_real_netlib_instance() {
     );
     assert_eq!(carry.status, Status::Optimal);
     assert_eq!(predicted.status, Status::Optimal);
-    assert!(predicted.predict_dse_batch.is_some());
+    assert!(predicted.adaptive_dse_batch.is_some());
     assert_same_optimum("afiro", &lp, &carry, &predicted, FeasBand::Absolute);
 }

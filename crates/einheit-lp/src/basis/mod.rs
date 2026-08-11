@@ -24,7 +24,7 @@
 mod sparse_lu;
 
 /// The shipped synthetic-clock α (#1131, ADR 0017). Re-exported crate-internally so
-/// [`crate::predict::RefactorClockRoute::Carry`] resolves to *the compiled default itself* rather
+/// [`crate::adaptive::instance::RefactorClockRoute::Carry`] resolves to *the compiled default itself* rather
 /// than to a copy of its number — if the default ever moves, the router's carry class moves with
 /// it instead of silently becoming a lever.
 pub(crate) use sparse_lu::DEFAULT_REFACTOR_CLOCK_ALPHA;
@@ -250,12 +250,12 @@ pub trait Basis {
         Some(Vec::new())
     }
 
-    /// **#1278 PredictDseBatch routing hint.** Route the DSE-weight recompute through the batched
-    /// B⁻ᵀ row-norms kernel (`true`, the #922 shipped default) or the per-row BTRAN carry
-    /// (`false`) — the seam [`crate::predict::dse_batch`] applies its per-instance decision
-    /// through when the unit is armed
-    /// ([`Options::predict_dse_batch_enabled`](crate::simplex::Options::predict_dse_batch_enabled),
-    /// i.e. tuned einheit or an explicit pin). A *hint* because only an implementation with the batched kernel has anything to route:
+    /// **#1278 instance-adaptive DSE-recompute hint.** Route the DSE-weight recompute through the
+    /// batched B⁻ᵀ row-norms kernel (`true`, the #922 shipped default) or the per-row BTRAN carry
+    /// (`false`) — the seam [`crate::adaptive::instance::dse_batch`] applies its per-instance
+    /// decision through here when the unit is armed
+    /// ([`Options::adaptive_dse_batch_enabled`](crate::simplex::Options::adaptive_dse_batch_enabled)).
+    /// A *hint* because only an implementation with the batched kernel has anything to route:
     /// the default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it
     /// rather than emulate a knob they don't have. [`SparseLu`] forwards to its
     /// `set_dse_recompute_batched` setter.
@@ -263,12 +263,12 @@ pub trait Basis {
         let _ = batched;
     }
 
-    /// **#1336 PredictRefactorClock routing hint.** Set the synthetic refactorize clock's α for
+    /// **#1336 instance-adaptive refactorize-clock hint.** Set the synthetic refactorize clock's α for
     /// this solve — `Some(α)` refactorizes once the eta file's accumulated multiplier nnz exceeds
     /// `α × base fill`, `None` disarms the clock back to the eta-count budget and the residual
-    /// trigger. The seam [`crate::predict::refactor_clock`] applies its per-instance decision
+    /// trigger. The seam [`crate::adaptive::instance::refactor_clock`] applies its per-instance decision
     /// through here when the unit is armed
-    /// ([`Options::predict_refactor_clock_enabled`](crate::simplex::Options::predict_refactor_clock_enabled)).
+    /// ([`Options::adaptive_refactor_clock_enabled`](crate::simplex::Options::adaptive_refactor_clock_enabled)).
     /// A *hint* because only an implementation with a synthetic clock has anything to set: the
     /// default is a no-op, so impls without one ([`DenseInverse`]) honestly ignore it rather than
     /// emulate a knob they don't have. [`SparseLu`] forwards to its α setter.

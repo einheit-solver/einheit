@@ -974,7 +974,7 @@ pub struct SparseLu {
     /// carry. Dense instances hit the clock early (frequent refreshes); hyper-sparse chains hit
     /// it late (long chains).
     ///
-    /// A `Cell` because the **PredictRefactorClock** routing seam
+    /// A `Cell` because the **instance-adaptive refactorize-clock** seam
     /// ([`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint)) writes it
     /// through `&self` at the solve entry, exactly as the DSE-batch hint writes its own. `Cell` is
     /// `repr(transparent)`, so `needs_refactorize`'s read is the same load it was as a plain field.

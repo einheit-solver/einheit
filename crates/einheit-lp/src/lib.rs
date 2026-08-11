@@ -49,6 +49,7 @@
 //! println!("{:?} {}", sol.status, sol.objective);
 //! ```
 
+pub mod adaptive;
 pub mod basis;
 pub mod builder;
 /// Firing canaries proving a default-off code path ran (measurement only, `stats`-gated).
@@ -62,7 +63,6 @@ pub mod lp_format;
 pub mod model;
 pub mod mps;
 pub mod orchestrator;
-pub mod predict;
 pub mod presolve;
 pub mod pricing;
 pub mod ratio_test;

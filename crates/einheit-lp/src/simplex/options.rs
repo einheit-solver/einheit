@@ -739,111 +739,78 @@ pub struct Options {
     /// period trades recompute wall against incremental `x_B` drift, so any change needs the
     /// same-optimum oracle, not just a wall number. Observable via `stats.xb_periodic_resyncs`.
     pub xb_resync_period: Option<u64>,
-    /// **#1296 — the global predictor switch: plain einheit vs *tuned einheit*.** `false` (the
-    /// default) is **einheit**: every knob a hand-picked constant, the configuration all standings,
-    /// gates and ABBAs measure. `true` is **tuned einheit**: the same solver plus every admitted
-    /// `Predict<Knob>` unit — the learned routers that choose a knob *per instance* at solve time
-    /// (today exactly one, [`predict_dse_batch`](Self::predict_dse_batch)).
-    ///
-    /// The soul's *"One solver to understand; predictors race beside it"*: a machine whose knobs
-    /// move with every input cannot be read plainly, and reading it plainly is how its mechanics
-    /// improve. So the predictors live behind **one** switch and race as a **second benchmark
-    /// lane**, never folded into the defaults. The line is *per-instance decision-making*, not
-    /// tuning: a constant tuned offline against the forge corpus is simply a better constant and
-    /// belongs to plain einheit.
-    ///
-    /// **Precedence.** A per-unit knob is an `Option<bool>`: `Some(_)` is an explicit setting and
-    /// always wins, in **both** directions (`Some(false)` disarms a unit under `tuned: true`;
-    /// `Some(true)` arms one under `tuned: false`); `None` means *unset*, and the unit follows this
-    /// master switch. Resolve a unit through its `*_enabled` accessor
-    /// ([`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled)) — never read the raw field.
-    /// The CLI exposes `--tuned` / `--no-tuned`, and a pin on the *routed knob itself* (e.g.
-    /// `--no-dse-recompute-batched`) outranks both.
-    ///
-    /// A unit joins the set this switch enables only by winning the same ship-gate as any lever;
-    /// winning admits it to the tuned lane, never into plain einheit's defaults.
-    pub tuned: bool,
-    /// **#1278 PredictDseBatch — the first `Predict<Knob>` unit.** When armed, the solve entry
-    /// predicts, per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the #922 kernel)
-    /// should run or the per-row BTRAN carry should — a decision tree fitted offline on a forge
-    /// tuning corpus (#1275; trained in `predict/`, exported as generated Rust in
-    /// [`crate::predict`]). The prize is #964: static-ON regresses tiny warm-started instances
-    /// ~3% (the batched kernel's fixed setup never amortizes) while winning ~10% elsewhere; the
-    /// predictor keeps both sides. Features are the **solve-time model dimensions** (rows, cols,
-    /// nnz of the model the entry receives — post-presolve in the presolved pipelines), computed
-    /// in-process at the point the knob is set, identical to how the training rows were measured.
-    /// The routed decision is applied through
+    /// **#1278 — the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
+    /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the #922 kernel) should run
+    /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
+    /// (#1275; trained in `adaptive/`, exported as generated Rust in
+    /// [`crate::adaptive::instance`]). The prize is #964: static-ON regresses tiny warm-started
+    /// instances ~3% (the batched kernel's fixed setup never amortizes) while winning ~10%
+    /// elsewhere; routing keeps both sides. Features are the **solve-time model dimensions** (rows,
+    /// cols, nnz of the model the entry receives — post-presolve in the presolved pipelines),
+    /// computed in-process at the point the knob is set, identical to how the training rows were
+    /// measured. The routed decision is applied through
     /// [`Basis::set_dse_recompute_batched_hint`](crate::basis::Basis::set_dse_recompute_batched_hint)
     /// (a no-op for basis impls without the batched kernel) and surfaced on
-    /// [`Solution::predict_dse_batch`](crate::solution::Solution::predict_dse_batch) (the
+    /// [`Solution::adaptive_dse_batch`](crate::solution::Solution::adaptive_dse_batch) (the
     /// non-vacuity observable).
     ///
-    /// **Tri-state (#1296).** `None` (the default) is *unset* — the unit follows the global
-    /// [`tuned`](Self::tuned) switch, so a default `Options` runs plain einheit and no prediction
-    /// happens. `Some(true)`/`Some(false)` is an explicit setting that outranks `tuned` in both
-    /// directions. Read it through [`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled),
-    /// never directly. The CLI exposes `--predict-dse-batch` / `--no-predict-dse-batch`, and an
-    /// explicit `--dse-recompute-batched` / `--no-dse-recompute-batched` (a pin on the routed knob
-    /// itself) always wins over the predictor. Only meaningful under `--edge-weight steepest`
-    /// (like the knob it routes).
-    pub predict_dse_batch: Option<bool>,
-    /// **#1336 PredictRefactorClock — the second `Predict<Knob>` unit.** When armed, the solve
-    /// entry predicts, per instance, which synthetic refactorize clock α this model should run
-    /// under: the shipped constant, the eager arm, or the clock disarmed
-    /// ([`crate::predict::RefactorClockRoute`]). The prize is the heterogeneity the
+    /// **Tri-state.** `None` (the default) is *unset* — the unit takes einheit's compiled default,
+    /// [`crate::adaptive::instance::DSE_BATCH_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
+    /// setting that outranks it. Read it through
+    /// [`adaptive_dse_batch_enabled`](Self::adaptive_dse_batch_enabled), never directly. The CLI
+    /// exposes `--adaptive-dse-batch` / `--no-adaptive-dse-batch`, and an explicit
+    /// `--dse-recompute-batched` / `--no-dse-recompute-batched` (a pin on the routed knob itself)
+    /// always wins over the route. Only meaningful under `--edge-weight steepest` (like the knob it
+    /// routes).
+    pub adaptive_dse_batch: Option<bool>,
+    /// **#1336 — the instance-adaptive refactorize-clock route.** When armed, the solve entry
+    /// decides, per instance, which synthetic refactorize clock α this model should run under: the
+    /// shipped constant, the eager arm, or the clock disarmed
+    /// ([`crate::adaptive::instance::RefactorClockRoute`]). The prize is the heterogeneity the
     /// [[predict-knob-ceilings]] audits measured — a 0.9173 per-instance oracle over these three
     /// arms on the Cruise cross-section, where no single α collects the spread (25fv47 −22% and
     /// greenbea −10% eager; sctap2, roll3000 and degen3 disarmed; 80bau3b and csched007 keeping
     /// the constant).
     ///
-    /// Features are the **solve-time model dimensions** ([`crate::predict::ModelDims`]) — the
-    /// model this entry receives, post-presolve in the presolved pipelines — computed in-process
-    /// at the point the knob is set, identical to how the training rows were measured. The routed
-    /// decision is applied through
+    /// Features are the **solve-time model dimensions**
+    /// ([`crate::adaptive::instance::ModelDims`]) — the model this entry receives, post-presolve in
+    /// the presolved pipelines — computed in-process at the point the knob is set, identical to how
+    /// the training rows were measured. The routed decision is applied through
     /// [`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint) (a no-op
     /// for basis impls without a synthetic clock) and surfaced on
-    /// [`Solution::predict_refactor_clock`](crate::solution::Solution::predict_refactor_clock).
+    /// [`Solution::adaptive_refactor_clock`](crate::solution::Solution::adaptive_refactor_clock).
     ///
-    /// **Tri-state (#1296).** `None` (the default) is *unset* — the unit follows the global
-    /// [`tuned`](Self::tuned) switch, so a default `Options` runs plain einheit and no prediction
-    /// happens. `Some(true)`/`Some(false)` is an explicit setting that outranks `tuned` in both
-    /// directions. Read it through
-    /// [`predict_refactor_clock_enabled`](Self::predict_refactor_clock_enabled), never directly.
-    /// The CLI exposes `--predict-refactor-clock` / `--no-predict-refactor-clock`, and an explicit
-    /// `--refactor-clock` (a pin on the routed knob itself) always wins over the predictor.
-    pub predict_refactor_clock: Option<bool>,
+    /// **Tri-state.** `None` (the default) is *unset* — the unit takes einheit's compiled default,
+    /// [`crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT`]. `Some(true)`/`Some(false)` is an
+    /// explicit setting that outranks it. Read it through
+    /// [`adaptive_refactor_clock_enabled`](Self::adaptive_refactor_clock_enabled), never directly.
+    /// The CLI exposes `--adaptive-refactor-clock` / `--no-adaptive-refactor-clock`, and an
+    /// explicit `--refactor-clock` (a pin on the routed knob itself) always wins over the route.
+    pub adaptive_refactor_clock: Option<bool>,
 }
 
 impl Options {
-    /// Resolve **PredictDseBatch** against the global [`tuned`](Self::tuned) switch (#1296): an
-    /// explicit [`predict_dse_batch`](Self::predict_dse_batch) setting wins in either direction,
-    /// otherwise the unit follows the master switch **if and only if it is admitted**
-    /// ([`crate::predict::DSE_BATCH_ADMITTED`]).
-    ///
-    /// `--tuned` arms the **admitted set** — the units that have won their ship-gate — never every
-    /// unit that exists (user directive, 2026-08-01): a refused or not-yet-raced unit stays in the
-    /// tree as a parked investment, reachable only by its explicit per-unit flag (for experiments
-    /// and re-races), and cannot make the tuned lane worse than the go-to lane it lost to. With no
-    /// admitted units, tuned einheit honestly equals plain einheit.
+    /// Whether the instance-adaptive DSE-recompute route runs: an explicit
+    /// [`adaptive_dse_batch`](Self::adaptive_dse_batch) setting wins in either direction, otherwise
+    /// einheit's compiled default ([`crate::adaptive::instance::DSE_BATCH_DEFAULT`]) decides.
     ///
     /// This is the single option-resolution site for the unit — the solve entry consults it, never
-    /// the raw field, so the precedence rule cannot drift between call sites. Every future
-    /// `Predict<Knob>` unit gets the same accessor shape and its own admission constant.
+    /// the raw field, so the rule cannot drift between call sites. Every instance-adaptive unit
+    /// gets the same accessor shape and its own default constant, and a unit's default flips only
+    /// by an ADR recording a ship-gate win, exactly as any other lever earns its default.
     #[must_use]
-    pub fn predict_dse_batch_enabled(&self) -> bool {
-        self.predict_dse_batch
-            .unwrap_or(self.tuned && crate::predict::DSE_BATCH_ADMITTED)
+    pub fn adaptive_dse_batch_enabled(&self) -> bool {
+        self.adaptive_dse_batch
+            .unwrap_or(crate::adaptive::instance::DSE_BATCH_DEFAULT)
     }
 
-    /// Resolve **PredictRefactorClock** against the global [`tuned`](Self::tuned) switch — the
-    /// same shape as [`predict_dse_batch_enabled`](Self::predict_dse_batch_enabled): an explicit
-    /// [`predict_refactor_clock`](Self::predict_refactor_clock) setting wins in either direction,
-    /// otherwise the unit follows the master switch **if and only if it is admitted**
-    /// ([`crate::predict::REFACTOR_CLOCK_ADMITTED`]).
+    /// Whether the instance-adaptive refactorize-clock route runs — the same shape as
+    /// [`adaptive_dse_batch_enabled`](Self::adaptive_dse_batch_enabled), over
+    /// [`crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT`].
     #[must_use]
-    pub fn predict_refactor_clock_enabled(&self) -> bool {
-        self.predict_refactor_clock
-            .unwrap_or(self.tuned && crate::predict::REFACTOR_CLOCK_ADMITTED)
+    pub fn adaptive_refactor_clock_enabled(&self) -> bool {
+        self.adaptive_refactor_clock
+            .unwrap_or(crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT)
     }
 }
 
@@ -950,14 +917,11 @@ impl Default for Options {
             // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
             xb_resync_period: None,
-            // #1296: the global predictor switch is OFF — the shipped default is plain einheit,
-            // the hand-picked constant configuration every standing and gate measures. `true`
-            // selects tuned einheit (the `Predict<Knob>` units), a separate benchmark lane.
-            tuned: false,
-            // #1278: PredictDseBatch is UNSET — it follows `tuned`, so the default runs no
-            // prediction (carry sacrosanct). `Some(_)` pins the unit explicitly either way.
-            predict_dse_batch: None,
-            predict_refactor_clock: None,
+            // #1278/#1336: both instance-adaptive units are UNSET — each takes its compiled
+            // default constant, today `false` for both, so the shipped build runs no per-instance
+            // routing. `Some(_)` pins a unit explicitly either way.
+            adaptive_dse_batch: None,
+            adaptive_refactor_clock: None,
         }
     }
 }
@@ -1071,9 +1035,8 @@ mod tests {
             dse_reopt_per_row_below,
             xb_resync_margin,
             xb_resync_period,
-            tuned,
-            predict_dse_batch,
-            predict_refactor_clock,
+            adaptive_dse_batch,
+            adaptive_refactor_clock,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -1153,79 +1116,58 @@ mod tests {
         // #964: the narrow-reopt DSE routing bar is off — warm re-solves keep the batched default
         // until the MILP per-lever gate earns the flip.
         assert_eq!(dse_reopt_per_row_below, None);
-        // #1296: the shipped build is PLAIN einheit — the global predictor switch is off and the
-        // per-unit knob is unset, so nothing per-instance decides anything at solve time.
-        assert!(!tuned);
-        // #1278: PredictDseBatch is UNSET (follows `tuned`) — a default-off race arm until #1287
-        // resolves; when it wins it is admitted to the tuned lane, not to this default.
-        assert_eq!(predict_dse_batch, None);
-        // #1336: PredictRefactorClock is UNSET too — a second unit must arrive default-off, or
-        // the "which einheit did that number measure?" question silently grows a dimension.
-        assert_eq!(predict_refactor_clock, None);
+        // #1278: the instance-adaptive DSE-recompute route is UNSET (it takes
+        // `DSE_BATCH_DEFAULT`) — a default-off race arm until #1287 resolves.
+        assert_eq!(adaptive_dse_batch, None);
+        // #1336: the instance-adaptive refactorize-clock route is UNSET too.
+        assert_eq!(adaptive_refactor_clock, None);
         // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,
         // `XB_RESYNC_PERIOD` 64), so the shipped cadence stays compile-time and byte-identical
         // to the pre-seam carry.
         assert_eq!(xb_resync_margin, None);
         assert_eq!(xb_resync_period, None);
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
-        assert!(!Options::default().predict_dse_batch_enabled());
-        assert!(!Options::default().predict_refactor_clock_enabled());
+        assert!(!Options::default().adaptive_dse_batch_enabled());
+        assert!(!Options::default().adaptive_refactor_clock_enabled());
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);
     }
 
-    /// **#1296 precedence — all four (tuned × explicit) combinations.** The rule the whole switch
-    /// rests on: an explicit per-unit setting outranks the master switch in *both* directions, and
-    /// an unset unit follows it. Asserted on the resolver the solve entry actually calls, so a
-    /// future unit copying this shape inherits a tested contract rather than a convention.
+    /// **Precedence — an explicit per-unit setting outranks the compiled default in *both*
+    /// directions, and an unset unit takes that default.** Asserted on the resolvers the solve
+    /// entry actually calls, so a future unit copying this shape inherits a tested contract rather
+    /// than a convention. The unset arms track the default *constants* rather than a hardcoded
+    /// `false`, so flipping one by ADR keeps the contract tested instead of breaking an
+    /// expectation that was only incidentally true.
     #[test]
-    fn tuned_master_and_explicit_knob_precedence() {
-        let resolve = |tuned: bool, explicit: Option<bool>| {
+    fn explicit_unit_setting_outranks_the_compiled_default() {
+        let resolve = |explicit: Option<bool>| {
             Options {
-                tuned,
-                predict_dse_batch: explicit,
+                adaptive_dse_batch: explicit,
                 ..Options::default()
             }
-            .predict_dse_batch_enabled()
+            .adaptive_dse_batch_enabled()
         };
-
-        // Unset ⇒ the master switch decides — but only over the ADMITTED set (2026-08-01):
-        // `--tuned` arms a unit iff it has won its ship-gate. This assertion tracks the
-        // admission constant, so flipping admission (by ADR) keeps the contract tested
-        // rather than breaking a hardcoded expectation.
-        assert!(!resolve(false, None), "plain einheit runs no predictor");
-        assert_eq!(
-            resolve(true, None),
-            crate::predict::DSE_BATCH_ADMITTED,
-            "tuned arms exactly the admitted set — a parked unit stays off under --tuned"
-        );
-        // Explicit ON wins regardless of admission (experiments and re-races run parked units).
-        assert!(resolve(false, Some(true)));
-        // The second unit resolves by the same rule, tracking its own admission constant.
-        let resolve_clock = |tuned: bool, explicit: Option<bool>| {
-            Options {
-                tuned,
-                predict_refactor_clock: explicit,
-                ..Options::default()
-            }
-            .predict_refactor_clock_enabled()
-        };
-        assert!(!resolve_clock(false, None));
-        assert_eq!(
-            resolve_clock(true, None),
-            crate::predict::REFACTOR_CLOCK_ADMITTED
-        );
-        assert!(resolve_clock(false, Some(true)));
-        assert!(!resolve_clock(true, Some(false)));
-
-        // Explicit OFF wins under an armed master — the direction a naive `tuned || knob` breaks.
+        assert_eq!(resolve(None), crate::adaptive::instance::DSE_BATCH_DEFAULT);
+        assert!(resolve(Some(true)), "explicit ON runs a parked unit");
         assert!(
-            !resolve(true, Some(false)),
-            "an explicit predictor-off must beat --tuned"
+            !resolve(Some(false)),
+            "explicit OFF disarms a defaulted unit"
         );
-        // Explicit agreeing with the master is a no-op either way.
-        assert!(resolve(true, Some(true)));
-        assert!(!resolve(false, Some(false)));
+
+        let resolve_clock = |explicit: Option<bool>| {
+            Options {
+                adaptive_refactor_clock: explicit,
+                ..Options::default()
+            }
+            .adaptive_refactor_clock_enabled()
+        };
+        assert_eq!(
+            resolve_clock(None),
+            crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT
+        );
+        assert!(resolve_clock(Some(true)));
+        assert!(!resolve_clock(Some(false)));
     }
 }

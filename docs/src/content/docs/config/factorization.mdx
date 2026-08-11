@@ -125,30 +125,28 @@ On the MIP side, `einheit mip --dse-reopt-per-row-below M` routes node **re-solv
 back to the per-row kernel while cold solves keep the batched default — see
 [Node-LP DSE routing](/einheit/config/mip/#node-lp-dse-routing).
 
-### Predicted DSE recompute <B k="off">off</B> · `--predict-dse-batch` <B k="path">path change</B>
+### Instance-adaptive DSE recompute <B k="off">off</B> · `--adaptive-dse-batch` <B k="path">path change</B>
 
-**PredictDseBatch** — the first learned config predictor (`Predict<Knob>` unit): choose the batched
-kernel or the per-row carry **per instance**, from the solve-time model dimensions (rows, cols,
-nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and compiled in
-as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by default; when
-armed, the routed decision surfaces as `stats.predict.dse_batch` (`1` = batched, `0` = per-row).
-Outside the training corpus's covered density range the predictor ships the static default rather
-than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it routes.
+Choose the batched kernel or the per-row carry **per instance**, from the solve-time model dimensions
+(rows, cols, nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and
+compiled in as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by
+default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` =
+per-row). Outside the training corpus's covered density range the route ships the static default
+rather than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it decides.
 
-Being a per-instance decision, it belongs to **tuned einheit** and `--tuned` arms it along with every
-other predictor — see [Which einheit are you running?](/einheit/config/#which-einheit-are-you-running).
-The precedence, strongest first:
+See [Adaptive knobs](/einheit/config/#adaptive-knobs--decided-from-your-model). The precedence,
+strongest first:
 
-| You pass | Predictor | Why |
+| You pass | Route | Why |
 | --- | --- | --- |
-| `--[no-]dse-recompute-batched` | off | You pinned the knob it routes — the pin wins outright |
-| `--[no-]predict-dse-batch` | as you asked | An explicit per-unit setting beats the master switch, both directions |
-| `--tuned` | on | Nothing explicit; the unit follows the lane |
-| nothing | off | Plain einheit |
+| `--[no-]dse-recompute-batched` | off | You pinned the knob it decides — the pin wins outright |
+| `--[no-]adaptive-dse-batch` | as you asked | An explicit setting beats the compiled default, both directions |
+| nothing | off | The compiled default, today off |
 
-Library: `Options::predict_dse_batch`, an `Option<bool>` — `None` (the default) means *unset* and
-follows `Options::tuned`; `Some(_)` pins it. Resolve it with `Options::predict_dse_batch_enabled()`
-rather than reading the field, so the table above holds at every call site.
+Library: `Options::adaptive_dse_batch`, an `Option<bool>` — `None` (the default) means *unset* and
+takes the compiled default `adaptive::instance::DSE_BATCH_DEFAULT`; `Some(_)` pins it. Resolve it
+with `Options::adaptive_dse_batch_enabled()` rather than reading the field, so the table above holds
+at every call site.
 
 ### DSE batch tile <B k="carry">32</B> · `--dse-batch-tile N`
 

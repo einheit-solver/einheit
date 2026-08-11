@@ -119,18 +119,18 @@ matching CLI flags).
 
 [Full detail →](/einheit/config/factorization/)
 
-## Predictors — tuned einheit
+## Instance-adaptive routes
 
-Per-instance decision-makers, all behind one switch. Off, you are running **einheit**; on, **tuned
-einheit** — a separate configuration, and every published number says which. An explicit per-unit
-setting beats the master switch in both directions, and a pin on the knob a unit *routes* beats both.
+Knobs decided once per solve from the model's shape, by a fitted tree compiled in as generated Rust.
+Each ships off until it wins its benchmark gate. An explicit setting beats the compiled default in
+both directions, and a pin on the knob a route *decides* beats both.
 
 | Option | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
-| `tuned` | `--tuned` / `--no-tuned` | <B k="off">false</B> | Arm every admitted `Predict<Knob>` unit at once. `false` is the hand-picked constant configuration — the build every standing measures. |
-| `predict_dse_batch` | `--[no-]predict-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | **PredictDseBatch** — pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` follows `tuned`; `Some(_)` pins it. Routed decision surfaces as `stats.predict.dse_batch`. |
+| `adaptive_dse_batch` | `--[no-]adaptive-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
+| `adaptive_refactor_clock` | `--[no-]adaptive-refactor-clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
 
-[Full detail →](/einheit/config/#which-einheit-are-you-running)
+[Full detail →](/einheit/config/#adaptive-knobs--decided-from-your-model)
 
 ## Presolve
 

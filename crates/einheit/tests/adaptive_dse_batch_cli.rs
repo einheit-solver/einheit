@@ -1,12 +1,12 @@
-//! **#1278 PredictDseBatch CLI plumbing** — the binary-level complement to the einheit-lp gate
-//! (`predict_dse_batch_gate.rs`), same split as the #922 pair: the unit gate proves the predictor
+//! **#1278 instance-adaptive DSE-recompute CLI plumbing** — the binary-level complement to the einheit-lp gate
+//! (`adaptive_dse_batch_gate.rs`), same split as the #922 pair: the unit gate proves the predictor
 //! routes and preserves the optimum in-process; this test proves the flags reach the **binary**
-//! and the routed decision surfaces on `stats.predict.dse_batch`:
+//! and the routed decision surfaces on `stats.adaptive.dse_batch`:
 //!
-//!   * `--predict-dse-batch --stats` → the key is present (0 or 1 — the route itself is the
+//!   * `--adaptive-dse-batch --stats` → the key is present (0 or 1 — the route itself is the
 //!     fitted tree's business, not this test's);
 //!   * default (no flag) → absent (the predictor is default-off);
-//!   * `--predict-dse-batch --no-dse-recompute-batched` → absent — an explicit knob pin always
+//!   * `--adaptive-dse-batch --no-dse-recompute-batched` → absent — an explicit knob pin always
 //!     wins over the predictor (the precedence contract in the CLI docs).
 
 use std::path::PathBuf;
@@ -41,9 +41,9 @@ fn run_lp(extra: &[&str]) -> String {
 
 #[test]
 fn predict_flag_surfaces_the_route_on_stats() {
-    let stdout = run_lp(&["--predict-dse-batch"]);
+    let stdout = run_lp(&["--adaptive-dse-batch"]);
     assert!(
-        stdout.contains("stats.predict.dse_batch="),
+        stdout.contains("stats.adaptive.dse_batch="),
         "armed predictor must surface its route; stdout:\n{stdout}"
     );
 }
@@ -52,16 +52,16 @@ fn predict_flag_surfaces_the_route_on_stats() {
 fn default_run_records_no_route() {
     let stdout = run_lp(&[]);
     assert!(
-        !stdout.contains("stats.predict.dse_batch="),
+        !stdout.contains("stats.adaptive.dse_batch="),
         "default-off predictor must not surface a route; stdout:\n{stdout}"
     );
 }
 
 #[test]
 fn explicit_knob_pin_wins_over_the_predictor() {
-    let stdout = run_lp(&["--predict-dse-batch", "--no-dse-recompute-batched"]);
+    let stdout = run_lp(&["--adaptive-dse-batch", "--no-dse-recompute-batched"]);
     assert!(
-        !stdout.contains("stats.predict.dse_batch="),
+        !stdout.contains("stats.adaptive.dse_batch="),
         "an explicit --no-dse-recompute-batched must stand the predictor down; stdout:\n{stdout}"
     );
 }
@@ -70,9 +70,9 @@ fn explicit_knob_pin_wins_over_the_predictor() {
 fn no_predict_off_switch_cancels_the_flag() {
     // The off-switch is future gate wiring: after a default flip it is the ONLY way to reach the
     // A arm (default-flip-drift-trap-16), so its parse is pinned now, last-flag-wins.
-    let stdout = run_lp(&["--predict-dse-batch", "--no-predict-dse-batch"]);
+    let stdout = run_lp(&["--adaptive-dse-batch", "--no-adaptive-dse-batch"]);
     assert!(
-        !stdout.contains("stats.predict.dse_batch="),
-        "--no-predict-dse-batch must cancel a preceding --predict-dse-batch; stdout:\n{stdout}"
+        !stdout.contains("stats.adaptive.dse_batch="),
+        "--no-adaptive-dse-batch must cancel a preceding --adaptive-dse-batch; stdout:\n{stdout}"
     );
 }

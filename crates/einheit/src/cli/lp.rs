@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -43,17 +43,17 @@
 //!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
 //!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
-//! - `--predict-dse-batch`: **#1278 PredictDseBatch** — predict, per instance, whether the #922
+//! - `--adaptive-dse-batch`: **#1278 instance-adaptive DSE recompute** — decide, per instance, whether the #922
 //!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
 //!   (a decision tree fitted on a forge tuning corpus, #1275; the #964 crossover). Default-off
-//!   race arm; `--no-predict-dse-batch` is the OFF arm, and an explicit
+//!   race arm; `--no-adaptive-dse-batch` is the OFF arm, and an explicit
 //!   `--[no-]dse-recompute-batched` always wins over the predictor. The routed decision is on
-//!   `stats.predict.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
-//! - `--predict-refactor-clock`: **#1336 PredictRefactorClock** — predict, per instance, which
+//!   `stats.adaptive.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
+//! - `--adaptive-refactor-clock`: **#1336 instance-adaptive refactorize clock** — decide, per instance, which
 //!   synthetic refactorize clock α this model runs under (the shipped constant, the eager α=1.0
 //!   arm, or the clock disarmed), from the same solve-time model dimensions. Default-off race arm;
-//!   `--no-predict-refactor-clock` is the OFF arm, and an explicit `--refactor-clock` always wins
-//!   over the predictor. The routed α is on `stats.predict.refactor_clock` — the α itself, with
+//!   `--no-adaptive-refactor-clock` is the OFF arm, and an explicit `--refactor-clock` always wins
+//!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
 //!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
 //!   stats block stays numeric throughout).
 //! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
@@ -105,7 +105,7 @@
 //! stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, …)
 //! stats.iters=417
 //! stats.wall_secs=0.042
-//! stats.predict.refactor_clock=1
+//! stats.adaptive.refactor_clock=1
 //! stats.refactorizes=3
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
@@ -382,16 +382,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
     // (Sprint-ON ABBA B/A=0.899, #922); `--no-dse-recompute-batched` restores the per-row carry.
     let mut dse_recompute_batched = true;
-    // #1296 the global predictor switch: `--tuned` selects **tuned einheit** (every admitted
-    // `Predict<Knob>` unit armed at once), `--no-tuned` plain **einheit** (the hand-picked constant
-    // configuration, the default and the go-to benchmark lane).
-    let mut tuned = defaults.tuned;
-    // #1278 PredictDseBatch: predict the batched-vs-per-row route per instance. Tri-state (#1296):
-    // `None` follows `--tuned`; `Some(_)` is an explicit pin that wins in either direction. An
-    // explicit `--[no-]dse-recompute-batched` — a pin on the routed knob itself — outranks both,
-    // tracked by `dse_explicit`: a user who pinned the knob pinned the knob.
-    let mut predict_dse_batch = defaults.predict_dse_batch;
-    let mut predict_refactor_clock = defaults.predict_refactor_clock;
+    // #1278: route the batched-vs-per-row DSE recompute per instance. Tri-state: `None` takes the
+    // compiled default; `Some(_)` is an explicit pin that wins in either direction. An explicit
+    // `--[no-]dse-recompute-batched` — a pin on the routed knob itself — outranks both, tracked by
+    // `dse_explicit`: a user who pinned the knob pinned the knob.
+    let mut adaptive_dse_batch = defaults.adaptive_dse_batch;
+    let mut adaptive_refactor_clock = defaults.adaptive_refactor_clock;
     let mut dse_explicit = false;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
@@ -781,20 +777,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 dse_recompute_batched = false;
                 dse_explicit = true; // #1278: an explicit pin always wins over the predictor
             }
-            // #1296 the global predictor switch — `--tuned` runs **tuned einheit** (every admitted
-            // `Predict<Knob>` unit), `--no-tuned` plain **einheit** (the default). Last flag wins;
-            // any explicit per-unit flag below outranks it in both directions.
-            "--tuned" => tuned = true,
-            "--no-tuned" => tuned = false,
-            // #1278 PredictDseBatch: per-instance routing of the knob above by the fitted tree.
-            // Either form is an EXPLICIT pin (`Some(_)`) that outranks `--tuned`; with no flag the
-            // unit is unset and follows the switch. `--no-predict-dse-batch` is also the off-switch
-            // a future flip's A-arm needs (default-flip-drift-trap-16).
-            "--predict-dse-batch" => predict_dse_batch = Some(true),
-            "--no-predict-dse-batch" => predict_dse_batch = Some(false),
-            // #1336: the same tri-state shape for PredictRefactorClock.
-            "--predict-refactor-clock" => predict_refactor_clock = Some(true),
-            "--no-predict-refactor-clock" => predict_refactor_clock = Some(false),
+            // #1278: per-instance routing of the knob above by the fitted tree. Either form is an
+            // EXPLICIT pin (`Some(_)`) that outranks the compiled default; with no flag the unit is
+            // unset and takes that default. `--no-adaptive-dse-batch` is also the off-switch a
+            // future flip's A-arm needs (default-flip-drift-trap-16).
+            "--adaptive-dse-batch" => adaptive_dse_batch = Some(true),
+            "--no-adaptive-dse-batch" => adaptive_dse_batch = Some(false),
+            // #1336: the same tri-state shape for the refactorize-clock route.
+            "--adaptive-refactor-clock" => adaptive_refactor_clock = Some(true),
+            "--no-adaptive-refactor-clock" => adaptive_refactor_clock = Some(false),
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -1351,7 +1342,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--tuned] [--predict-dse-batch] [--predict-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1402,16 +1393,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     };
 
     println!("Running einheit-lp {VERSION}");
-    // #1278/#1296: an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which
-    // outranks BOTH the per-unit flag and `--tuned` — so the predictor stands down as an explicit
-    // `Some(false)`, not as "unset" (which would hand the decision straight back to `--tuned`).
+    // #1278: an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which outranks
+    // the per-unit flag — so the route stands down as an explicit `Some(false)`, not as "unset"
+    // (which would hand the decision straight back to the compiled default).
     if dse_explicit {
-        predict_dse_batch = Some(false);
+        adaptive_dse_batch = Some(false);
     }
     // #1336: likewise, an explicit `--refactor-clock A|off` pins the routed knob itself and
-    // outranks both the per-unit flag and `--tuned`.
+    // outranks the per-unit flag.
     if refactor_clock.is_some() {
-        predict_refactor_clock = Some(false);
+        adaptive_refactor_clock = Some(false);
     }
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
@@ -1459,9 +1450,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         node_shape_select,
         xb_resync_margin,
         xb_resync_period,
-        tuned,
-        predict_dse_batch,
-        predict_refactor_clock,
+        adaptive_dse_batch,
+        adaptive_refactor_clock,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1609,7 +1599,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // compresses their ratios toward 1 and would push real wins into the labeler's don't-care
     // band — the clock a training row is labeled on must measure the solve, not the reporting.
     let mut stats_scan_cost = std::time::Duration::ZERO;
-    let mut dims: Option<einheit_lp::predict::ModelDims> = None;
+    let mut dims: Option<einheit_lp::adaptive::instance::ModelDims> = None;
     let (mut sol, presolve_stats, solve_dims) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
@@ -1707,8 +1697,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 // Presolve-proven infeasible — the selector never ran (#1203 inc2).
                 node_shape_route: NodeShapeRoute::Off,
                 // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
-                predict_dse_batch: None,
-                predict_refactor_clock: None,
+                adaptive_dse_batch: None,
+                adaptive_refactor_clock: None,
             },
             PresolveStatus::Reduced => {
                 let mut s = solve_fn(&result.model);
@@ -1719,7 +1709,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     s.x = x;
                 }
                 let scan = std::time::Instant::now();
-                dims = stats.then(|| einheit_lp::predict::ModelDims::of(&result.model));
+                dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&result.model));
                 stats_scan_cost += scan.elapsed();
                 s
             }
@@ -1729,7 +1719,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // Presolve off — solve the original model directly, so IT is the solve-time model.
         let sol = simplex::solve_with_presolve(&lp, false, solve_fn);
         let scan = std::time::Instant::now();
-        dims = stats.then(|| einheit_lp::predict::ModelDims::of(&lp));
+        dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&lp));
         stats_scan_cost += scan.elapsed();
         (sol, None, dims)
     };
@@ -1824,24 +1814,18 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.net_2entry_share={net_share:.4}");
             println!("stats.net_max_row_degree={net_maxdeg}");
         }
-        // #1296: WHICH einheit ran — `1` = **tuned einheit** (`--tuned`, the per-instance
-        // `Predict<Knob>` units armed), `0` = plain **einheit** (the hand-picked constant
-        // configuration). Printed unconditionally, and separately from the per-unit route below,
-        // because the two facts differ: this is the LANE a benchmark row must be labeled with,
-        // and it stays auditable even on a run where every unit happened to be pinned off.
-        println!("stats.tuned={}", u8::from(tuned));
-        // #1278 PredictDseBatch: the routed decision, present only when the predictor ran
-        // (armed by `--tuned` or `--predict-dse-batch`, not pinned away by an explicit knob flag).
-        // `1` = the batched B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable.
-        if let Some(batched) = sol.predict_dse_batch {
-            println!("stats.predict.dse_batch={}", u8::from(batched));
+        // #1278: the routed DSE-recompute decision, present only when the route ran (armed by
+        // `--adaptive-dse-batch` or its compiled default, and not pinned away by an explicit knob
+        // flag). `1` = the batched B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable.
+        if let Some(batched) = sol.adaptive_dse_batch {
+            println!("stats.adaptive.dse_batch={}", u8::from(batched));
         }
-        // #1336 PredictRefactorClock: the routed α, present only when the predictor ran. `0` is
-        // the disarmed route — not a reachable α, so the encoding is unambiguous and the whole
-        // stats block stays parseable as numbers.
-        if let Some(route) = sol.predict_refactor_clock {
+        // #1336: the routed α, present only when the route ran. `0` is the disarmed route — not a
+        // reachable α, so the encoding is unambiguous and the whole stats block stays parseable as
+        // numbers.
+        if let Some(route) = sol.adaptive_refactor_clock {
             println!(
-                "stats.predict.refactor_clock={}",
+                "stats.adaptive.refactor_clock={}",
                 route.alpha().unwrap_or(0.0)
             );
         }

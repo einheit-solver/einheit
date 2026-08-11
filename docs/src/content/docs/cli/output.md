@@ -49,8 +49,7 @@ stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::
 stats.node_shape_route=off        # off | carry | crash
 stats.net_2entry_share=0.6562     # the detector's two raw-model signals
 stats.net_max_row_degree=9
-stats.tuned=0                     # 0 = einheit, 1 = tuned einheit (--tuned)
-stats.predict.dse_batch=0         # only when a predictor actually routed
+stats.adaptive.dse_batch=0        # only when an adaptive route actually ran
 ```
 
 `stats.composition` names the seven strategy positions that produced this answer — basis, primal
@@ -58,13 +57,11 @@ pricer, primal ratio test, orchestrator, dual pricer, dual ratio test, dual phas
 runs several compositions over its life, so a result that does not name the one that produced it is
 half a measurement. Printed first, because it heads the block it describes.
 
-`stats.tuned` names **which einheit** ran: `0` is plain einheit (the hand-picked constant
-configuration — the go-to lane), `1` is tuned einheit with the per-instance predictors armed. It is
-printed on every run, and separately from any unit's route, because the two facts differ: a
-benchmark row is labeled from the lane, and the lane stays readable even on a run where every
-predictor happened to be pinned off. `stats.predict.dse_batch` then reports what a unit actually
-decided (`1` = the batched kernel, `0` = the per-row carry) and appears only when one ran. See
-[Which einheit are you running?](/einheit/config/#which-einheit-are-you-running).
+`stats.adaptive.*` reports what each **adaptive route** decided for this model, and a line appears
+only when that route actually ran — `stats.adaptive.dse_batch` is `1` for the batched kernel and `0`
+for the per-row carry. That is how a solve's per-instance decisions stay readable off the artifact
+rather than reconstructed from the command line. See
+[Adaptive knobs](/einheit/config/#adaptive-knobs--decided-from-your-model).
 
 ### Core counters
 
