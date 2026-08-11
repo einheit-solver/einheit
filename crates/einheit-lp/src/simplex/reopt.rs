@@ -56,7 +56,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
     );
     // #964 narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the
     // per-row hyper-sparse carry kernel — on tiny warm solves the #922 batched pass's fixed setup
-    // never amortizes ([[batched-recompute-node-leg-regression]]). One compare per re-solve,
+    // never amortizes ([[2026-07-11-batched-recompute-node-leg-regression]]). One compare per re-solve,
     // before the solve begins; `None` (the default) leaves the basis untouched — byte-identical
     // carry. NOT per-instance prediction (the entry stays prediction-free — #1302 is rung 2):
     // the bar is a hand-picked constant, so this belongs to plain einheit.

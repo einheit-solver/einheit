@@ -9,7 +9,7 @@
 //! changed work: two α values can produce the identical refactorize schedule. The arm below
 //! therefore demands a probe where the router leaves the shipped constant **and** the refactorize
 //! count moves — the same rule the training labels are screened on
-//! ([[a-label-needs-non-vacuity]], #1319).
+//! ([[2026-07-31-a-label-needs-non-vacuity]], #1319).
 //!
 //! The probe pool must land INSIDE the fitted per-class evidence boxes, or every probe abstains to
 //! the constant and the gate is vacuous through no fault of the router. The two `clock-probe-*.mps`
@@ -124,7 +124,7 @@ fn a_deviating_route_actually_changes_the_refactorize_schedule() {
     // exist a probe where the router leaves the shipped constant AND the solver's own refactorize
     // count moves. Recording a route proves only that the predictor ran; two alpha values can
     // produce the identical schedule, so only the count proves the knob changed WORK — the same
-    // quantity the training labels are screened on ([[a-label-needs-non-vacuity]], #1319).
+    // quantity the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]], #1319).
     let mut deviating = 0usize;
     let mut count_moved = 0usize;
     for (name, lp) in probe_pool() {

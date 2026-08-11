@@ -14,7 +14,7 @@
 //! - **Fit on forge, promote on the committed public suites** (ADR 0025). A unit ships
 //!   default-off and joins the **tuned einheit** lane only by the lever-promotion protocol:
 //!   held-out falsification (every routing direction,
-//!   [[a-router-flip-needs-a-held-out-true-positive]]) plus the ship-gate at the unit's
+//!   [[2026-07-24-a-router-flip-needs-a-held-out-true-positive]]) plus the ship-gate at the unit's
 //!   pre-registered prize tier (ADR 0027).
 //!
 //! The units are [`dse_batch`] — **PredictDseBatch** (#1278), routing the DSE-weight recompute

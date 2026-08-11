@@ -698,7 +698,7 @@ pub struct Options {
     /// **#964 narrow-reopt DSE routing.** When `Some(t)`, the warm-start [`reoptimize`] entry
     /// routes the DSE weight recompute of that re-solve to the **per-row** BTRAN carry kernel
     /// whenever the model is narrow (`m < t` rows), leaving the #922 batched kernel armed at and
-    /// above the bar. The mechanism is the [[batched-recompute-node-leg-regression]] economics: a
+    /// above the bar. The mechanism is the [[2026-07-11-batched-recompute-node-leg-regression]] economics: a
     /// batched win is `recompute count × per-recompute prize`, the prize grows steeply with `m`,
     /// and on tiny warm re-solves (the branch-and-bound node stream) the batched pass's fixed
     /// setup never amortizes — the per-row hyper-sparse path is the right kernel there. This is a

@@ -4,7 +4,7 @@
 //! dump) and once at **our own** optimal basis (from a live solve) — to separate the *kernel*
 //! constant factor from *pricing basis-reachability* (does our pricing walk denser bases than
 //! HiGHS?). If fill matches AND our per-solve latency is basis-independent, the measured 3–5×
-//! per-pivot gap (learning/sparse-leg-attribution) is the kernel, and #852 is correctly scoped.
+//! per-pivot gap (learning/2026-07-01-sparse-leg-attribution) is the kernel, and #852 is correctly scoped.
 //!
 //! Usage: `cargo run --release --example basis_probe -- <instance.mps> <highs.bas> [name]`
 //!

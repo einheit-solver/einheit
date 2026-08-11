@@ -105,7 +105,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 ///
 /// **9 → 30 (ADR 0029).** The `3² = 9` derivation above matches HiGHS's *Devex* ratio bound squared,
 /// but HiGHS pairs that bound with a schedule that **never recomputes at all** — the trigger there
-/// selects a Devex fallback, not an `m`-BTRAN sweep ([[dse-storm-is-our-own-fallback]]). Ours fires
+/// selects a Devex fallback, not an `m`-BTRAN sweep ([[2026-07-04-dse-storm-is-our-own-fallback]]). Ours fires
 /// a full recompute, so the same threshold buys a far more expensive reaction, and 9 turned out to
 /// be twitchy: on `degen3` it drove **43 re-chooses and 8 recomputes** where 30 needs **10 and 6**.
 /// Ship-gate Sprint **0.9643**, Cruise **0.9716**, same-optimum every cell.

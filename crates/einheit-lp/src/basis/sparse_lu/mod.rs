@@ -209,7 +209,7 @@ struct FlatRows {
     ///
     /// HiGHS's `ur_space` does the latter (relocate with doubled space), and the FT update is
     /// where it shows: our `pivot_ftupd` measures 11–42× its `UPDATE_FACTOR` per call
-    /// ([[2026-08-02-ft-update-field-anchor]], [[highs-updateft-never-rotates]]).
+    /// ([[2026-08-02-ft-update-field-anchor]], [[2026-08-02-highs-updateft-never-rotates]]).
     ///
     /// **The default is `2` — geometric headroom, the shipped carry since ADR 0031.** Purely a
     /// layout choice: entry values and order are untouched, so every setting is bit-identical in
@@ -481,7 +481,7 @@ impl FlatRows {
 /// **narrower** than what it replaces on both axes: `u32` payload instead of `usize` (4 B/entry
 /// against 8), and a 12-byte `(off, len, cap)` descriptor instead of a 24-byte `Vec` header — with
 /// `m` separate heap allocations collapsed into one arena. That direction matters. The settled
-/// [[factorize-colstore-value-store-nogo]] rule is that in this kernel an auxiliary per-entry
+/// [[2026-07-11-factorize-colstore-value-store-nogo]] rule is that in this kernel an auxiliary per-entry
 /// structure only pays if the work it saves exceeds the bytes it streams, and both #912 passes lost
 /// by *widening* the scanned footprint to buy back an already-pruned probe. This carries no values
 /// and buys back nothing; it simply streams half the bytes over the same walk.
@@ -771,7 +771,7 @@ pub struct SparseLu {
     /// colscatter U back-solve scatters to distinct rows (order-independent), and the sparse U
     /// reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
     /// Default `false`; the incumbent sorted U-position store stays the shipped carry.
-    /// See [[highs-updateft-never-rotates]] (provenance: HiGHS's `u_pivot_lookup` indirection).
+    /// See [[2026-08-02-highs-updateft-never-rotates]] (provenance: HiGHS's `u_pivot_lookup` indirection).
     u_anchor: bool,
     /// Cumulative count of FT updates that committed under the anchored discipline — the lever's
     /// **public non-vacuity observable**, present in a default release build (`> 0` only when

@@ -643,7 +643,7 @@ pub struct DefaultPresolve {
     /// box (greenbea's measured 122-row admissibility gap,
     /// [[2026-08-04-presolve-depth-attribution]]), and the reduced model keeps the raw model's
     /// box geometry instead of manufacturing boxes for the BFRT to flip
-    /// ([[presolve-box-geometry-is-load-bearing]]). A bound a downstream reduction actually
+    /// ([[2026-08-04-presolve-box-geometry-is-load-bearing]]). A bound a downstream reduction actually
     /// **consumes** is seated into the model at that moment (`seat_implied`), so nothing leans
     /// on a box the solver cannot see. **Subsumes [`implied_width_bar`](Self::implied_width_bar)**
     /// (#1121): with the layer on no infinite side is ever materialized, so the width bar has
@@ -1484,7 +1484,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // Like the parallel-row (ADR 0022) and duplicate-column (ADR 0037) rules it deactivates
         // after a DRY pass, so an instance it cannot help pays exactly one O(nnz) sweep in total
         // rather than one per fixpoint pass — the admission-cost discipline #1409 cost us
-        // ([[admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
+        // ([[2026-08-04-admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
         if PIN && pin_live {
             #[cfg(feature = "presolve-profile")]
             let _t = std::time::Instant::now();
@@ -1900,7 +1900,7 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
 /// cuts a feasible point, so this is sound in both directions; it just costs box shape exactly
 /// where — and only where — something downstream depended on it.
 ///
-/// This is the provenance predicate [[presolve-box-geometry-is-load-bearing]] asks for, and the
+/// This is the provenance predicate [[2026-08-04-presolve-box-geometry-is-load-bearing]] asks for, and the
 /// reason this is not a fourth swing at #1121: #1121 deleted the bound outright, so no consumer
 /// could ever have it.
 fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper: bool) {
@@ -1976,7 +1976,7 @@ fn propagate_bounds<const LAYER: bool>(
             // row that implies it), and only a side whose model bound is already finite is also
             // materialized — a tightening cannot change a column's boxed-ness, while turning an
             // infinite side finite is exactly the materialization that manufactures the boxes
-            // [[presolve-box-geometry-is-load-bearing]] measured. The #1121 width bar is SUBSUMED:
+            // [[2026-08-04-presolve-box-geometry-is-load-bearing]] measured. The #1121 width bar is SUBSUMED:
             // no infinite side is ever seated at derivation time, so the bar has nothing to bar.
             if LAYER {
                 w.note_implied(j, imp_lo, imp_hi, i);
@@ -2330,7 +2330,7 @@ fn choose_substitution_pivot(
         // `O(rows × (row_len + deps))`, a factor of `deps` off the dominant term. This is the stage
         // #1409's looser admission buys candidates into (24212 admitted on greenbea, 59 surviving),
         // so its constant is what made that lever unaffordable
-        // ([[admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
+        // ([[2026-08-04-admission-is-what-buys-a-candidate-into-the-expensive-scan]]).
         //
         // `w.cols[col].is_some()` is dropped from the test deliberately, not by oversight: every
         // call site builds `entries` filtered to live columns, so each `dep_j` is live and the

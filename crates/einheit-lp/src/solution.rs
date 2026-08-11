@@ -468,6 +468,6 @@ pub struct Solution {
     /// Recording the route is a *firing canary*, not proof the knob changed work — two α values
     /// can produce the identical refactorize schedule. The gate's non-vacuity arm pairs this with
     /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
-    /// the same rule the training labels are screened on ([[a-label-needs-non-vacuity]]).
+    /// the same rule the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]]).
     pub predict_refactor_clock: Option<crate::predict::RefactorClockRoute>,
 }
