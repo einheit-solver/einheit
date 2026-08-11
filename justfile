@@ -339,12 +339,17 @@ bench-cruise LEVER_ARGS="" LABEL="lever": (bench-suite "cruise" LEVER_ARGS LABEL
 bench-tempo  LEVER_ARGS="" LABEL="lever": (bench-suite "tempo"  LEVER_ARGS LABEL)
 
 # Marathon standing — the cross-section field comparison (hours; goal-check windows only).
-bench-marathon REPEATS="3":
+#
+# Presolve defaults to ON: that is the end-to-end pipeline view every booked perf-log row uses, and
+# the only mode with no field asymmetry (CBC is irreducibly presolve-ON, #719/#659). Pass "off" for
+# the cold-engine view — a different question, and not comparable to the booked rows.
+bench-marathon REPEATS="3" PRESOLVE="on":
     cargo build --release -p einheit
     uv run --project benchmarks python benchmarks/suite_standing.py \
         --bin {{justfile_directory()}}/target/release/einheit \
         --highs "$(command -v highs)" \
         --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
+        --presolve-mode {{PRESOLVE}} \
         --repeats {{REPEATS}}
 
 # Regenerate the dense (Thicket) cache: strip integrality from the MIPLIB relaxations to pure LP.
