@@ -1067,6 +1067,28 @@ impl Presolver for DefaultPresolve {
 
 /// Column whose box is narrower than this is treated as fixed.
 const FIX_TOL: f64 = 1e-9;
+/// **Primal-feasibility tolerance for presolve's INFEASIBILITY conclusions (#1492).**
+///
+/// Presolve must never be **stricter than the simplex it feeds**. `Options::feasibility_tol` ships
+/// at `1e-7` (`simplex/options.rs`), so a point violating a bound by less than that is feasible as
+/// far as every downstream stage is concerned, and a box that crosses by less than that is *noise,
+/// not a proof*. Judging emptiness at [`FIX_TOL`] made presolve 100× stricter than the engine, so
+/// it could reject a model the engine solves to optimality.
+///
+/// The bug this fixes, from the first presolve-on Marathon ([[2026-08-10-marathon-first-standing]]):
+/// a depth-10 node LP of `neos-4387871-tavua` carries a **bound of `12.999999987`** on an equality
+/// row whose sides are exactly `13` — node bounds descend from a fractional LP solution, so the
+/// *data itself* carries ~1e-8 slop, far above anything float accumulation would produce. Bound
+/// propagation therefore derived a lower bound of `+1.3e-8` for a column branched to an upper bound
+/// of `0`, the box "crossed" by `1.3e-8`, and presolve reported `Infeasible` **with zero simplex
+/// iterations** — on a model HiGHS and our own presolve-OFF path both solve to `14.450816620835`.
+/// In branch and bound a false infeasible **prunes a subtree that may contain the optimum**: not a
+/// slow answer, a wrong one ([[soul]]'s "when Einheit claims optimal, it is optimal").
+///
+/// Only *conclusions* move to this tolerance. Reduction strength is untouched: what counts as a
+/// tightening, or as fixed, still uses [`FIX_TOL`], so every model that presolved successfully
+/// before presolves identically. Only models that previously exited `Infeasible` can change.
+const PRIMAL_FEAS_TOL: f64 = 1e-7;
 /// Row with |hi − lo| <= this is treated as an equality.
 const EQ_TOL: f64 = 1e-10;
 /// Minimum |coeff| to use as a substitution pivot.
@@ -1514,7 +1536,9 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             if !w.row_alive[i] || w.row_nnz[i] != 0 {
                 continue;
             }
-            if w.row_lower[i] > FIX_TOL || w.row_upper[i] < -FIX_TOL {
+            // #1492: an empty row excludes 0 only if it does so by more than the primal-feasibility
+            // tolerance — below it, the simplex would call the (empty) activity feasible.
+            if w.row_lower[i] > PRIMAL_FEAS_TOL || w.row_upper[i] < -PRIMAL_FEAS_TOL {
                 return infeasible_after(n, pinned_rows);
             }
             drop_row(&mut w, i);
@@ -1540,8 +1564,21 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             // pins is genuinely pinned in every feasible point, and fixing it materializes the
             // bound by construction (the column leaves the model with its value recorded).
             let (eff_lo, eff_hi) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
-            if eff_hi < eff_lo - FIX_TOL {
+            if eff_hi < eff_lo - PRIMAL_FEAS_TOL {
                 return infeasible_after(n, pinned_rows);
+            }
+            // #1492: the EFFECTIVE box (model ∩ implied layer) can cross by less than the
+            // primal-feasibility tolerance without that being a proof. Such a column is fixed, not
+            // infeasible — at the midpoint, so neither crossed side is favoured. The
+            // already-fixed case below is untouched and still fixes at `eff_lo`, so no column that
+            // presolved before changes value.
+            if eff_hi < eff_lo {
+                let value = 0.5 * (eff_lo + eff_hi);
+                w.obj_offset += w.col_obj[j] * value;
+                remove_fixed_column(&mut w, j, value);
+                steps.push(Reduction::Fixed { orig_col: j, value });
+                changed = true;
+                continue;
             }
             if (eff_hi - eff_lo).abs() <= FIX_TOL {
                 let value = eff_lo;
@@ -1833,8 +1870,18 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
         w.col_upper[j] = hi;
         changed = true;
     }
-    if w.col_upper[j] < w.col_lower[j] - FIX_TOL {
+    if w.col_upper[j] < w.col_lower[j] - PRIMAL_FEAS_TOL {
         return BoundChange::Infeasible;
+    }
+    // A crossing WITHIN the primal-feasibility tolerance is numerical slop in the data, not a
+    // proof (#1492) — the simplex would accept such a point. Snap the box shut instead of handing
+    // the solver an inverted one: collapsing to the midpoint leaves both original sides violated
+    // by at most half the tolerance, and favours neither the derived bound nor the model's.
+    if w.col_upper[j] < w.col_lower[j] {
+        let mid = 0.5 * (w.col_lower[j] + w.col_upper[j]);
+        w.col_lower[j] = mid;
+        w.col_upper[j] = mid;
+        changed = true;
     }
     if changed {
         BoundChange::Tightened
@@ -1948,8 +1995,11 @@ fn propagate_bounds<const LAYER: bool>(
                     _ => {
                         let (nl, nu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
                         // The effective box can close even while the model box stays wide —
-                        // that is a genuine infeasibility the model-only check cannot see.
-                        if nl > nu + FIX_TOL {
+                        // that is a genuine infeasibility the model-only check cannot see. Judged
+                        // at the primal-feasibility tolerance (#1492): closing by less than that is
+                        // slop the simplex would accept, and the fixed-column rule below collapses
+                        // it rather than calling it a proof.
+                        if nl > nu + PRIMAL_FEAS_TOL {
                             return BoundChange::Infeasible;
                         }
                         if nl != before.0 || nu != before.1 {
