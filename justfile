@@ -64,6 +64,19 @@ rust-formatting:
 rust-linting:
     RUSTC_WRAPPER=sccache cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings && cargo machete && RUSTC_WRAPPER=sccache RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
 
+# CI job "rust-gated-features" (#1516): compile every gated measurement feature on its own, then
+# prove the gates gate — each feature's output marker present in an all-features binary and ABSENT
+# from a default one. `stats` is the feature every new counter is supposed to live behind and it
+# silently stopped compiling, because nothing ever built it.
+#
+# NOT in prek (minutes, not seconds — `ci-workflows` §"Mirror the fast ones"), so run it here when
+# you touch gated code, through pueue: `pueue add -- just gated-features`. It recompiles the
+# workspace under eleven feature sets and would contaminate a teammate's timing run if run bare.
+# Deliberately unwrapped by sccache and DEBUG-only on its two link steps: it must never write
+# `target/release/`, the slot teammates copy timing binaries out of.
+gated-features:
+    scripts/gated-features.sh
+
 # CI job "rust-testing": tests and doctests. Run through pueue for serialization.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 # RUSTC_WRAPPER=sccache scoping — see rust-build comment above (#953).
