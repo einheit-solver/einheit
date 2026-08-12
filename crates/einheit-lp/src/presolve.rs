@@ -1162,6 +1162,23 @@ struct Working {
     row_nnz: Vec<usize>,
     /// Cached singleton `(col, coeff)` for rows where `row_nnz == 1`.
     row_singleton: Vec<Option<(usize, f64)>>,
+    /// **#1507.** Rows whose [`Working::row_singleton`] entry may be stale — every structural
+    /// mutation records the rows it touched here, and [`Working::refresh_singletons`] recomputes
+    /// exactly those instead of walking all `m` rows.
+    ///
+    /// The cache is read in **one** place (the singleton-row fold at the top of each fixpoint
+    /// pass), but it is refreshed once per accepted substitution and once per removed column, so
+    /// the carry paid `O(substitutions × m)` — **74.9 million row tests on traininstance6**, 66% of
+    /// timed presolve, to maintain information that changes in `O(1)` places per reduction.
+    ///
+    /// Duplicates are allowed and harmless (a recompute is idempotent); the list is drained, not
+    /// reallocated. The invariant this must uphold is *exactly* the carry's: after
+    /// `refresh_singletons`, `row_singleton` equals what a full recompute would produce at that
+    /// moment — deliberately including the staleness the carry itself carries out of a pass that
+    /// ends without a refresh, so no reduction decision moves. `Working::assert_singletons_exact`
+    /// checks it against a full recompute on every refresh in a debug build, which is what makes a
+    /// missed mutation site a test failure rather than a silent divergence.
+    singleton_dirty: Vec<usize>,
     /// CSR-style row adjacency: `row_entries[i]` = live `(col, coeff)` for row i.
     /// Maintained in sync with `cols` to avoid O(n*m) column scans.
     row_entries: Vec<Vec<(usize, f64)>>,
@@ -1238,12 +1255,76 @@ mod pprof {
     pub(super) fn reset() {
         ACC.with(|a| a.borrow_mut().clear());
         PASSES.with(|p| p.set(0));
+        COUNTS.with(|c| *c.borrow_mut() = Counts::default());
     }
+
+    /// #1507 work counters for the substitution pass. Timers alone cannot separate "the pass is
+    /// intrinsically expensive" from "the pass repeats work" — only a count of the units of work
+    /// actually executed can, and a count is also immune to the timer distortion a per-candidate
+    /// `Instant` read would introduce. Every field is a plain `u64` accumulated from a LOCAL in the
+    /// hot loop and folded in once per call, so the innermost loops carry no `RefCell` traffic.
+    #[derive(Debug, Default, Clone, Copy)]
+    pub(super) struct Counts {
+        /// Rows visited by the `start..m` scan in `reduce_one_substitution`.
+        pub rows_scanned: u64,
+        /// Rows that passed liveness / nnz / equality eligibility (a pivot choice was attempted).
+        pub eq_rows: u64,
+        /// Candidate columns entering the stability test.
+        pub cands: u64,
+        /// Candidates that reached the exact net-fill scan (stability + implied-free passed).
+        pub cands_scanned: u64,
+        /// Rows walked by the exact net-fill scan, summed over candidates.
+        pub fillscan_rows: u64,
+        /// Row nonzeros touched by the exact net-fill scan, summed — the scan's real size.
+        pub fillscan_nnz: u64,
+        /// Substitutions accepted.
+        pub accepted: u64,
+        /// `refresh_singletons` calls made from the substitution pass.
+        pub refresh_calls: u64,
+        /// Rows walked by those refreshes, summed.
+        pub refresh_rows: u64,
+        /// Candidates rejected by the threshold-Markowitz stability floor.
+        pub rej_stability: u64,
+        /// Candidates rejected by the implied-free admission test.
+        pub rej_implfree: u64,
+        /// Calls into the row-local implied-free re-derivation.
+        pub rowlocal_calls: u64,
+        /// Row entries walked by that re-derivation, summed — its real size.
+        pub rowlocal_nnz: u64,
+        /// Row-local rejections whose cause was a non-finite dep activity (an unbounded dep),
+        /// decidable without summing anything.
+        pub rowlocal_rej_inf: u64,
+    }
+
+    thread_local! {
+        static COUNTS: RefCell<Counts> = const { RefCell::new(Counts {
+            rows_scanned: 0, eq_rows: 0, cands: 0, cands_scanned: 0, fillscan_rows: 0,
+            fillscan_nnz: 0, accepted: 0, refresh_calls: 0, refresh_rows: 0,
+            rej_stability: 0, rej_implfree: 0, rowlocal_calls: 0, rowlocal_nnz: 0,
+            rowlocal_rej_inf: 0,
+        }) };
+    }
+
+    pub(super) fn counts(f: impl FnOnce(&mut Counts)) {
+        COUNTS.with(|c| f(&mut c.borrow_mut()));
+    }
+
     pub(super) fn report() {
         let passes = PASSES.with(|p| p.get());
         ACC.with(|a| {
             let mut v = a.borrow().clone();
-            let total: u128 = v.iter().map(|(_, ns)| *ns).sum();
+            // The `e*-` keys are sub-splits of `e-substitute`, not siblings of it: counting them in
+            // the denominator would double-count the substitution pass.
+            let total: u128 = v
+                .iter()
+                .filter(|(k, _)| {
+                    !k.starts_with("e1-")
+                        && !k.starts_with("e2-")
+                        && !k.starts_with("e3-")
+                        && !k.starts_with("e4-")
+                })
+                .map(|(_, ns)| *ns)
+                .sum();
             v.sort_by_key(|x| std::cmp::Reverse(x.1)); // biggest phase first
             eprintln!(
                 "presolve-profile: passes={passes} timed_total_ms={:.3}",
@@ -1260,6 +1341,29 @@ mod pprof {
                     }
                 );
             }
+        });
+        COUNTS.with(|c| {
+            let c = *c.borrow();
+            eprintln!(
+                "presolve-profile: subst rows_scanned={} eq_rows={} cands={} cands_scanned={} \
+                 fillscan_rows={} fillscan_nnz={} accepted={} refresh_calls={} refresh_rows={} \
+                 rej_stability={} rej_implfree={} rowlocal_calls={} rowlocal_nnz={} \
+                 rowlocal_rej_inf={}",
+                c.rows_scanned,
+                c.eq_rows,
+                c.cands,
+                c.cands_scanned,
+                c.fillscan_rows,
+                c.fillscan_nnz,
+                c.accepted,
+                c.refresh_calls,
+                c.refresh_rows,
+                c.rej_stability,
+                c.rej_implfree,
+                c.rowlocal_calls,
+                c.rowlocal_nnz,
+                c.rowlocal_rej_inf,
+            );
         });
     }
 }
@@ -1390,6 +1494,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         row_alive: vec![true; m],
         row_nnz,
         row_singleton: vec![None; m],
+        singleton_dirty: Vec::new(),
         row_entries,
         obj_offset: lp.obj_offset,
         impl_layer: implied_layer.is_on(),
@@ -1428,7 +1533,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             Vec::new()
         },
     };
-    w.refresh_singletons();
+    w.refresh_singletons_all();
 
     let mut steps: Vec<Reduction> = Vec::new();
     // #1137: reused live-entry scratch for the substitution scan — the per-candidate collect ran
@@ -1659,6 +1764,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 w.row_entries[i].retain(|&(col, _)| col != j);
                 w.row_lower[i] = new_lo;
                 w.row_upper[i] = new_hi;
+                // `j` is a singleton column, so row `i` is the only row its death touches.
+                w.dirty_row(i);
                 w.refresh_singletons();
                 changed = true;
             }
@@ -2109,12 +2216,37 @@ fn reduce_one_substitution(
 ) -> Result<Option<(Reduction, usize)>, ()> {
     // Doubletons always; longer equality rows only when the aggregator is opted in.
     let max_len = if aggregator { usize::MAX } else { 2 };
+    // #1507 sizing counters, folded into the thread-local once per call so the scan loop below
+    // carries no `RefCell` traffic. Compiled out entirely without `presolve-profile`.
+    #[cfg(feature = "presolve-profile")]
+    let (mut n_scanned, mut n_eq) = (0u64, 0u64);
+    #[cfg(feature = "presolve-profile")]
+    macro_rules! fold_counts {
+        () => {
+            pprof::counts(|c| {
+                c.rows_scanned += n_scanned;
+                c.eq_rows += n_eq;
+            })
+        };
+    }
+    #[cfg(not(feature = "presolve-profile"))]
+    macro_rules! fold_counts {
+        () => {};
+    }
     for i in start..m {
+        #[cfg(feature = "presolve-profile")]
+        {
+            n_scanned += 1;
+        }
         if !w.row_alive[i] || w.row_nnz[i] < 2 || w.row_nnz[i] > max_len {
             continue;
         }
         if (w.row_upper[i] - w.row_lower[i]).abs() > EQ_TOL {
             continue;
+        }
+        #[cfg(feature = "presolve-profile")]
+        {
+            n_eq += 1;
         }
         let rhs = w.row_lower[i];
 
@@ -2138,11 +2270,16 @@ fn reduce_one_substitution(
 
         // Pick the pivot column: the stability-admissible candidate whose
         // substitution adds the fewest net nonzeros (and clears the cap).
-        let Some((elim_j, elim_a, net_fill)) =
-            choose_substitution_pivot(w, i, entries, stability_floor, fill)
-        else {
+        #[cfg(feature = "presolve-profile")]
+        let _t2 = std::time::Instant::now();
+        let chosen = choose_substitution_pivot(w, i, entries, stability_floor, fill);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("e2-choose", _t2.elapsed());
+        let Some((elim_j, elim_a, net_fill)) = chosen else {
             continue; // no admissible pivot for this row — try the next
         };
+        #[cfg(feature = "presolve-profile")]
+        let _t3 = std::time::Instant::now();
         // #1120: an exempt doubleton may legitimately exceed the matrix-wide cap.
         debug_assert!(
             net_fill <= fill.cap || (fill.doubleton_uncapped && entries.len() == 2),
@@ -2177,6 +2314,7 @@ fn reduce_one_substitution(
                     )
                 };
                 if tighten_col(w, dep_j, imp_lo, imp_hi) == BoundChange::Infeasible {
+                    fold_counts!();
                     return Err(());
                 }
             }
@@ -2207,9 +2345,12 @@ fn reduce_one_substitution(
                 w.row_upper[row_i] -= constant;
             }
 
-            // Remove elim_j from row_i's CSR entry and decrement nnz.
+            // Remove elim_j from row_i's CSR entry and decrement nnz. This is also where the
+            // pivot column's death (`cols[elim_j] = None`, below) is accounted for: the live rows
+            // holding it are exactly the ones this loop walks.
             w.row_entries[row_i].retain(|&(col, _)| col != elim_j);
             w.row_nnz[row_i] -= 1;
+            w.dirty_row(row_i);
 
             // Fold every dep into row_i with delta_k = −c·sub_coeff_k.
             for &(dep_j, sub_coeff) in &deps {
@@ -2232,7 +2373,23 @@ fn reduce_one_substitution(
         drop_row(w, i);
         w.cols[elim_j] = None;
 
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("e3-apply", _t3.elapsed());
+        #[cfg(feature = "presolve-profile")]
+        let _t4 = std::time::Instant::now();
+        #[cfg(feature = "presolve-profile")]
+        let rows = w.singleton_dirty.len() as u64;
         w.refresh_singletons();
+        #[cfg(feature = "presolve-profile")]
+        {
+            pprof::add("e4-refresh", _t4.elapsed());
+            pprof::counts(|c| {
+                c.accepted += 1;
+                c.refresh_calls += 1;
+                c.refresh_rows += rows;
+            });
+        }
+        fold_counts!();
 
         return Ok(Some((
             Reduction::Substituted {
@@ -2243,6 +2400,7 @@ fn reduce_one_substitution(
             i,
         )));
     }
+    fold_counts!();
     Ok(None)
 }
 
@@ -2254,6 +2412,9 @@ fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64) {
     let pos = w.row_entries[row_i]
         .iter()
         .position(|&(col, _)| col == dep_j);
+    // Every branch below rewrites `row_entries[row_i]` — a removal, a coefficient (which the
+    // singleton cache stores), or an appended fill.
+    w.dirty_row(row_i);
     if let Some(p) = pos {
         let new_coeff = w.row_entries[row_i][p].1 + delta;
         if new_coeff.abs() < FILL_TOL {
@@ -2308,13 +2469,30 @@ fn choose_substitution_pivot(
     let reclaimed = entries.len() as isize; // the dropped equality row's nonzeros
 
     let mut best: Option<(usize, f64, isize)> = None;
+    // #1507 sizing: accumulated in locals and folded once at return, so the scan below is unchanged.
+    #[cfg(feature = "presolve-profile")]
+    let (mut n_cands, mut n_scanned, mut n_rows, mut n_nnz) = (0u64, 0u64, 0u64, 0u64);
+    #[cfg(feature = "presolve-profile")]
+    let (mut n_rej_stab, mut n_rej_free) = (0u64, 0u64);
     for &(cand_j, cand_a) in entries {
+        #[cfg(feature = "presolve-profile")]
+        {
+            n_cands += 1;
+        }
         if cand_a.abs() < stability_floor {
+            #[cfg(feature = "presolve-profile")]
+            {
+                n_rej_stab += 1;
+            }
             continue;
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
         // coupling bound constraint. Doubleton pivots are always admissible.
         if !is_doubleton && !pivot_is_implied_free(w, i, cand_j, cand_a, entries) {
+            #[cfg(feature = "presolve-profile")]
+            {
+                n_rej_free += 1;
+            }
             continue;
         }
 
@@ -2335,6 +2513,10 @@ fn choose_substitution_pivot(
         // `w.cols[col].is_some()` is dropped from the test deliberately, not by oversight: every
         // call site builds `entries` filtered to live columns, so each `dep_j` is live and the
         // conjunct was constant-true. Asserted below in debug rather than argued.
+        #[cfg(feature = "presolve-profile")]
+        {
+            n_scanned += 1;
+        }
         let elim_rows = w.cols[cand_j].as_ref().expect("candidate is live");
         let mut scan = w.fill_scan.borrow_mut();
         scan.dep_gen = scan.dep_gen.wrapping_add(1);
@@ -2362,6 +2544,11 @@ fn choose_substitution_pivot(
             // a repeated column in `row_entries` count once, matching `.any()`'s semantics.
             scan.row_gen = scan.row_gen.wrapping_add(1);
             let row_gen = scan.row_gen;
+            #[cfg(feature = "presolve-profile")]
+            {
+                n_rows += 1;
+                n_nnz += w.row_entries[row_i].len() as u64;
+            }
             let mut hits = 0usize;
             for &(col, _) in &w.row_entries[row_i] {
                 if scan.dep_stamp[col] == dep_gen && scan.seen_stamp[col] != row_gen {
@@ -2398,6 +2585,15 @@ fn choose_substitution_pivot(
             best = Some((cand_j, cand_a, net_fill));
         }
     }
+    #[cfg(feature = "presolve-profile")]
+    pprof::counts(|c| {
+        c.cands += n_cands;
+        c.cands_scanned += n_scanned;
+        c.fillscan_rows += n_rows;
+        c.fillscan_nnz += n_nnz;
+        c.rej_stability += n_rej_stab;
+        c.rej_implfree += n_rej_free;
+    });
     best
 }
 
@@ -2486,6 +2682,17 @@ fn pivot_is_implied_free_rowlocal(
         return true; // genuinely free
     }
 
+    // #1507 sizing: this is the `O(row_len)` re-derivation run once per candidate — the whole cost
+    // of `e-substitute` on a short-and-wide cell like eil33-2.
+    #[cfg(feature = "presolve-profile")]
+    {
+        let len = entries.len() as u64;
+        pprof::counts(|c| {
+            c.rowlocal_calls += 1;
+            c.rowlocal_nnz += len;
+        });
+    }
+
     // Deps' activity interval [act_min, act_max] from their current boxes.
     let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
     for &(dep_j, b) in entries {
@@ -2502,6 +2709,8 @@ fn pivot_is_implied_free_rowlocal(
         }
     }
     if !act_min.is_finite() || !act_max.is_finite() {
+        #[cfg(feature = "presolve-profile")]
+        pprof::counts(|c| c.rowlocal_rej_inf += 1);
         return false; // unbounded deps can't imply a finite box
     }
 
@@ -3396,6 +3605,8 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                     }
                     w.row_entries[r].retain(|&(c, _)| c != k);
                     w.row_nnz[r] -= 1;
+                    // The twin's death touches exactly the rows this loop walks.
+                    w.dirty_row(r);
                 }
                 w.cols[k] = None;
                 // #1409: `x_j` now stands for the combined direction `z = x_j + λ·x_k`, so every
@@ -3511,6 +3722,7 @@ fn drop_row(w: &mut Working, i: usize) {
     w.row_alive[i] = false;
     w.row_nnz[i] = 0;
     w.row_singleton[i] = None;
+    w.dirty_row(i);
     // #1409: an implied bound is a consequence of its source row; the row leaving the model
     // retires it. Every row removal in the fixpoint funnels through here, so this is the one
     // place the layer's live-source invariant needs to hold.
@@ -3531,6 +3743,8 @@ fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
         }
         w.row_nnz[i] -= 1;
         w.row_entries[i].retain(|&(col, _)| col != j);
+        // `j` dies here, and these are exactly the live rows that held it.
+        w.dirty_row(i);
     }
     w.refresh_singletons();
 }
@@ -3614,28 +3828,94 @@ impl Working {
         self.impl_src_upper[j] = usize::MAX;
     }
 
+    /// Recompute one row's cached singleton entry from the live state.
+    ///
+    /// A singleton row (`row_nnz == 1`) has exactly one live entry. Read it straight from the
+    /// maintained `row_entries` CSR (co-maintained with `cols` at every mutation site) instead of
+    /// scanning every column's entries. A substituted column is set to `None` without eagerly
+    /// purging its stale entries from `row_entries`, so filter by live column; for a singleton row
+    /// exactly one entry survives and its recorded `(col, coeff)` is unique — bit-identical to the
+    /// old full column scan. #683 battle-map.
+    #[inline]
+    fn recompute_singleton(&mut self, i: usize) {
+        self.row_singleton[i] = if self.row_alive[i] && self.row_nnz[i] == 1 {
+            self.row_entries[i]
+                .iter()
+                .copied()
+                .find(|&(j, _)| self.cols[j].is_some())
+        } else {
+            None
+        };
+    }
+
+    /// Mark row `i`'s cached singleton entry stale. Called by **every** structural mutation —
+    /// a change to `row_alive`, `row_nnz`, or `row_entries` (including a coefficient rewrite,
+    /// because the cache stores the coefficient), and by a column death for every row that held
+    /// the column.
+    ///
+    /// Collapses a run of marks for the same row, which is the shape the substitution fold makes:
+    /// it folds every dep into one row before moving to the next, so without this the list would
+    /// grow as `touched_rows × deps` and could exceed `m` on a short, wide model — turning the
+    /// incremental refresh back into something the full walk could beat. Only consecutive
+    /// duplicates are dropped; the rest are harmless, since a recompute is idempotent.
+    #[inline]
+    fn dirty_row(&mut self, i: usize) {
+        if self.singleton_dirty.last() != Some(&i) {
+            self.singleton_dirty.push(i);
+        }
+    }
+
+    /// Bring `row_singleton` up to date — #1507: only the rows a mutation touched since the last
+    /// refresh, not all `m`.
     fn refresh_singletons(&mut self) {
-        // A singleton row (row_nnz == 1) has exactly one live entry. Read it straight from the
-        // maintained row_entries CSR (co-maintained with `cols` at every mutation site) instead
-        // of scanning every column's entries — turning this per-substitution refresh from
-        // O(live nnz) into O(rows) + O(entries of singleton rows only). A substituted column is
-        // set to None without eagerly purging its stale entries from row_entries, so filter by
-        // live column; for a singleton row exactly one entry survives and its recorded
-        // (col, coeff) is unique — bit-identical to the old full column scan. #683 battle-map.
+        // Drained into a local so `recompute_singleton` can take `&mut self`; the allocation is
+        // handed back so the fixpoint never reallocates it.
+        let mut dirty = std::mem::take(&mut self.singleton_dirty);
+        for &i in &dirty {
+            self.recompute_singleton(i);
+        }
+        dirty.clear();
+        self.singleton_dirty = dirty;
+        #[cfg(debug_assertions)]
+        self.assert_singletons_exact();
+    }
+
+    /// Recompute every row — the one-time build at fixpoint entry, where there is no prior state
+    /// to be incremental against.
+    fn refresh_singletons_all(&mut self) {
         for i in 0..self.row_singleton.len() {
-            self.row_singleton[i] = if self.row_alive[i] && self.row_nnz[i] == 1 {
-                let live = self.row_entries[i]
+            self.recompute_singleton(i);
+        }
+        self.singleton_dirty.clear();
+    }
+
+    /// **The #1507 identity gate.** After a refresh the cache must equal what the carry's full
+    /// recompute would have produced at that moment; a mutation site that forgets to
+    /// [`Working::dirty_row`] is exactly what would break that, so it is checked against a full
+    /// recompute on every refresh in a debug build. Debug-only: this is `O(m)` per call, i.e. the
+    /// very cost the lever removes.
+    #[cfg(debug_assertions)]
+    fn assert_singletons_exact(&self) {
+        for i in 0..self.row_singleton.len() {
+            let expect = if self.row_alive[i] && self.row_nnz[i] == 1 {
+                self.row_entries[i]
                     .iter()
                     .copied()
-                    .find(|&(j, _)| self.cols[j].is_some());
-                debug_assert!(
-                    live.is_some(),
-                    "singleton row {i} has no live entry in row_entries",
-                );
-                live
+                    .find(|&(j, _)| self.cols[j].is_some())
             } else {
                 None
             };
+            // The carry's own invariant, kept at the carry's coverage (every row, every refresh):
+            // a live singleton row must have exactly one surviving entry to cache.
+            assert!(
+                self.row_nnz[i] != 1 || !self.row_alive[i] || expect.is_some(),
+                "singleton row {i} has no live entry in row_entries",
+            );
+            assert_eq!(
+                self.row_singleton[i], expect,
+                "#1507: row {i}'s singleton cache diverged from a full recompute — a structural \
+                 mutation reached it without calling `dirty_row`",
+            );
         }
     }
 }
