@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -86,8 +86,36 @@
 //!   same-optimum path change), so math-gated. `--no-drift-check-alpha` reaches the residual-sweep
 //!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
-//!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. Defaults to the
-//!   math-signed cap-8 (`--markowitz-limit 8`), matching the HiGHS default.
+//!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. **The default is
+//!   `exact`** — `SparseLu::new` sets `search_limit: None`, so no-flag and `--markowitz-limit exact`
+//!   are the same run. (`DEFAULT_SEARCH_LIMIT = 8` exists but is referenced only from doc comments;
+//!   no code path reads it, so it is a "default-to-be", not the default. This bullet previously
+//!   claimed cap-8 was the default and it never was — #1531.) The cap **does** reach the shipped
+//!   `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
+//!   `choose_pivot_flat`, and tightening it measurably moves the pivot sequence, `lu_fill_*` and the
+//!   iteration count. Its **wall** effect is small, which is not the same as inert — the
+//!   arithmetic-free triangular peel takes 95%+ of the elimination steps and performs no pivot search
+//!   at all, so the cap only reaches the few percent of steps that reach the bump. Pinned by
+//!   `factorize_documented_defaults_pin`.
+//! - `--factorize-backend bump|markowitz|flat_csc`: which from-scratch INVERT kernel factorizes the
+//!   basis (ADR 0002's pluggable seam). **The shipped default is `bump`** — the #1124 peel+bump
+//!   kernel, promoted by ADR 0016 after winning the Sprint ship-gate. `markowitz` (the pre-#1133
+//!   bucketed-Markowitz lineage) and `flat_csc` (#1027, byte-identical to `markowitz`) are
+//!   **superseded lineages retained as measurement seams**, and they are slow: on a large forge
+//!   instance the same binary reads 0.72 s with no flag against 5.43 s (`markowitz`) and 4.51 s
+//!   (`flat_csc`) — **6–8× slower**. So passing this flag "to select the default" silently selects a
+//!   much slower kernel, and **neither superseded lineage is a valid A-arm for a carry comparison**:
+//!   the A arm of a carry ABBA is the no-flag path. To check which kernel ran, read
+//!   `SparseLu::invert_backend_name` — **`stats.composition` does NOT name the INVERT kernel** (it
+//!   reports the basis *type* plus the pricer / ratio-test / phase-1 tuple, so it reads identically
+//!   under all three backends). Pinned by `factorize_documented_defaults_pin`.
+//! - `--eta-budget K`: the eta-count backstop at which a rebuild is forced regardless of the
+//!   residual trigger (#1115); compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
+//!   the direction #512 never measured.
+//! - `--refactor-clock A|off`: the #1131 synthetic-clock refactorize trigger — additionally rebuild
+//!   once the accumulated eta-file nnz exceeds `A × base_fill`. Compiled default **α = 2.0**
+//!   (`DEFAULT_REFACTOR_CLOCK_ALPHA`, ADR 0017); `off` disarms it to the pre-#1131 count-budget-only
+//!   carry. Work units, not wall clocks, so the trigger stays deterministic.
 //! - `--max-iters N` / `--time-limit SECS`: the #342 benchmark guard rails. Cap the solve at `N`
 //!   simplex iterations (default 1,000,000) and/or `SECS` wall seconds (default unlimited);
 //!   exceeding either exits with `Model status: Iteration limit` — a resource-cap exit, never a
@@ -1164,14 +1192,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--factorize-backend" => {
                 let Some(value) = args.next() else {
                     eprintln!(
-                        "einheit lp: --factorize-backend needs a value (markowitz|flat_csc|bump)"
+                        "einheit lp: --factorize-backend needs a value (bump|markowitz|flat_csc)"
                     );
                     return ExitCode::FAILURE;
                 };
                 if SparseLu::new(1).invert_backend(value).is_none() {
                     eprintln!(
                         "einheit lp: --factorize-backend '{value}' is not a known backend \
-                         (markowitz|flat_csc|bump)"
+                         (bump|markowitz|flat_csc)"
                     );
                     return ExitCode::FAILURE;
                 }
@@ -1342,7 +1370,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend markowitz|flat_csc|bump] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
