@@ -1746,6 +1746,10 @@ impl Drop for SparseLu {
         // non-vacuity read (it must match `stats.refactorizes`; zero means the instrumented kernel
         // never ran); `alloc` is a strict subset of `setup + peel + bumpinit`, so the phase totals
         // sum to `invert` on their own and `alloc / invert` is the hoist's exact prize.
+        // #1536 adds the pivot-search anatomy: `search_nanos` is a strict subset of `elim` (the
+        // search-vs-arithmetic split), and `search_levels / search_calls` is the count-bucket levels
+        // walked per bump step — the statistic that says whether the search is O(m)-shaped. Its own
+        // non-vacuity read is `search_calls == steps − peeled`.
         #[cfg(feature = "iter-profile")]
         {
             let snap = factorize::invert_profile::snapshot();

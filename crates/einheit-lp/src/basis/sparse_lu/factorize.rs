@@ -25,6 +25,12 @@ const NO_LINK: usize = usize::MAX;
 /// the ~1 MB of O(m) zero-initialized vectors the constructors mint on *every* rebuild — because
 /// that is exactly the slice a hoisted reuse buffer could remove and nothing else.
 ///
+/// **#1536 extends it one level down.** The phase split showed the bump's elimination loop runs on
+/// ~4.7% of the steps at ~1825 ns each, and `ELIM_NANOS` covers [`markowitz_eliminate_flat`] whole —
+/// so it cannot say whether that per-step constant is the bucketed pivot search or the elimination
+/// arithmetic. The `SEARCH_*` accumulators split it: a nanos subset for the search, plus counters for
+/// the count-bucket levels, candidates and entries it walks per step.
+///
 /// Process-wide atomics rather than fields on `SparseLu`: the kernel is a zero-sized marker behind a
 /// `dyn` seam with no handle on the basis, and a rebuild is cold (once per refactorize, never per
 /// pivot), so the contention that would rule this out on a hot path does not exist. Counters are
@@ -66,14 +72,59 @@ pub(super) mod invert_profile {
     pub(super) static STEPS: AtomicU64 = AtomicU64::new(0);
     pub(super) static PEELED: AtomicU64 = AtomicU64::new(0);
 
+    /// **#1536 pivot-search anatomy** — the six counters that split [`ELIM_NANOS`]'s per-step cost
+    /// into the bucketed search and the elimination arithmetic. Counters, not clocks: the decisive
+    /// statistic is *how much structure the search walks*, and a per-level timer would cost more than
+    /// the level it timed.
+    ///
+    /// Completed [`choose_pivot_flat`] calls. The second non-vacuity read: the elimination loop calls
+    /// the search exactly once per bump step, so this must equal `STEPS − PEELED`. That ties the
+    /// counters to the **shipped kernel's bump** rather than to `flat_csc_invert`'s copy of the shared
+    /// loop — the check two withdrawn probes on this function lacked.
+    pub(super) static SEARCH_CALLS: AtomicU64 = AtomicU64::new(0);
+    /// Σ trips of `choose_pivot_flat`'s `'levels: for k in 1..=m` loop — count-bucket levels visited
+    /// before the `score < (k−1)²` early exit. `for k in 1..=m` reads as an O(m) sweep over the
+    /// `m + 1`-long bucket heads; **it is not**, and this counter is what settled that: the early exit
+    /// bounds the trip count by `1 + ⌈√(best score)⌉`, i.e. by the Markowitz score of the pivot picked
+    /// and never by the dimension. Measured on the staircase ladder it is ~3 levels per search, flat
+    /// in `m` ([[2026-08-12-markowitz-pivot-search-scan/verdict]]).
+    pub(super) static SEARCH_LEVELS: AtomicU64 = AtomicU64::new(0);
+    /// The largest single-search level count — the tail check, since a mean of 3 could hide occasional
+    /// searches that walk `m`. Measured max is 5 at every rung of the ladder.
+    pub(super) static SEARCH_LEVELS_MAX: AtomicU64 = AtomicU64::new(0);
+    /// Σ bucket candidates inspected — the search's own `examined`: one per live column of count `k`
+    /// walked, one per live row of count `k`. **This is where the search's cost actually is:** exact
+    /// mode caps nothing, so it walks a constant fraction of the live bump per step (~44 → ~222
+    /// candidates across the ladder) at a flat ~5 ns each.
+    pub(super) static SEARCH_CANDS: AtomicU64 = AtomicU64::new(0);
+    /// Σ entries those candidate walks touched: adjacency slots for a column candidate, payload
+    /// entries for a row candidate.
+    pub(super) static SEARCH_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    /// Searches that returned `None` — they swept **all `m`** levels and then paid the O(nnz)
+    /// largest-magnitude fallback scan. Diagnostic: it changes which fix is right, not whether the
+    /// sweep is `m`-shaped.
+    pub(super) static SEARCH_NOPIVOT: AtomicU64 = AtomicU64::new(0);
+    /// Nanos inside `choose_pivot_flat` — a strict subset of [`ELIM_NANOS`], and the search-vs-
+    /// arithmetic split itself. Two clock reads per **bump** step (~17k per solve at m=6988 against a
+    /// ~31 ms `elim` total), so unlike a per-peel-step timer this one is ~2% of the phase it splits
+    /// rather than comparable to it. Secondary to the counters, and its distortion is checked by
+    /// re-reading `elim` ns per bump step against the un-timed #1537 figure.
+    pub(super) static SEARCH_NANOS: AtomicU64 = AtomicU64::new(0);
+
     /// Add `by` to one accumulator.
     #[inline]
     pub(super) fn add(acc: &AtomicU64, by: u64) {
         acc.fetch_add(by, Ordering::Relaxed);
     }
 
+    /// Raise one accumulator to `by` if `by` is larger — the running maximum.
+    #[inline]
+    pub(super) fn raise(acc: &AtomicU64, by: u64) {
+        acc.fetch_max(by, Ordering::Relaxed);
+    }
+
     /// Every accumulator, in print order: `(label, nanos)`.
-    pub(in super::super) fn snapshot() -> [(&'static str, u64); 9] {
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 16] {
         [
             ("calls", CALLS.load(Ordering::Relaxed)),
             ("steps", STEPS.load(Ordering::Relaxed)),
@@ -84,6 +135,16 @@ pub(super) mod invert_profile {
             ("bumpinit", BUMPINIT_NANOS.load(Ordering::Relaxed)),
             ("elim", ELIM_NANOS.load(Ordering::Relaxed)),
             ("remap", REMAP_NANOS.load(Ordering::Relaxed)),
+            ("search_nanos", SEARCH_NANOS.load(Ordering::Relaxed)),
+            ("search_calls", SEARCH_CALLS.load(Ordering::Relaxed)),
+            ("search_levels", SEARCH_LEVELS.load(Ordering::Relaxed)),
+            (
+                "search_levels_max",
+                SEARCH_LEVELS_MAX.load(Ordering::Relaxed),
+            ),
+            ("search_cands", SEARCH_CANDS.load(Ordering::Relaxed)),
+            ("search_entries", SEARCH_ENTRIES.load(Ordering::Relaxed)),
+            ("search_nopivot", SEARCH_NOPIVOT.load(Ordering::Relaxed)),
         ]
     }
 }
@@ -1260,8 +1321,17 @@ fn choose_pivot_flat(
     // (score, row, col, value); the tuple order is the pinned tie-break.
     let mut best: Option<(usize, usize, usize, f64)> = None;
     let mut examined = 0usize;
+    // #1536 search anatomy, `iter-profile` only: locals folded into the atomics once per call. The
+    // declarations are gated together with the increments, so a default release build carries no
+    // accumulator to maintain and no branch to skip.
+    #[cfg(feature = "iter-profile")]
+    let (mut levels, mut entries) = (0u64, 0u64);
 
     'levels: for k in 1..=m {
+        #[cfg(feature = "iter-profile")]
+        {
+            levels += 1;
+        }
         // Early exit: every unexamined entry has row and column count ≥ k, hence score ≥ (k−1)².
         if let Some((score, ..)) = best
             && score < (k - 1) * (k - 1)
@@ -1276,6 +1346,10 @@ fn choose_pivot_flat(
         while j != NO_LINK {
             let epoch = marks.begin();
             let list = col_rows.list_mut(j);
+            #[cfg(feature = "iter-profile")]
+            {
+                entries += list.len() as u64;
+            }
             let mut w = 0;
             let mut pruned_any = false;
             for r in 0..list.len() {
@@ -1324,6 +1398,10 @@ fn choose_pivot_flat(
         let mut i = row_links.head.iget(k);
         while i != NO_LINK {
             let (ix, vx) = rows.row(i);
+            #[cfg(feature = "iter-profile")]
+            {
+                entries += ix.len() as u64;
+            }
             for (&j2u, &v) in ix.iter().zip(vx) {
                 let j2 = j2u as usize;
                 let score = (k - 1) * stats.cnt.iget(j2).saturating_sub(1);
@@ -1347,6 +1425,17 @@ fn choose_pivot_flat(
         }
     }
 
+    #[cfg(feature = "iter-profile")]
+    {
+        invert_profile::add(&invert_profile::SEARCH_CALLS, 1);
+        invert_profile::add(&invert_profile::SEARCH_LEVELS, levels);
+        invert_profile::raise(&invert_profile::SEARCH_LEVELS_MAX, levels);
+        invert_profile::add(&invert_profile::SEARCH_CANDS, examined as u64);
+        invert_profile::add(&invert_profile::SEARCH_ENTRIES, entries);
+        if best.is_none() {
+            invert_profile::add(&invert_profile::SEARCH_NOPIVOT, 1);
+        }
+    }
     best.map(|(_, i, j, v)| (i, j, v))
 }
 
@@ -1563,16 +1652,22 @@ fn markowitz_eliminate_flat(
         if row_links.head[0] != NO_LINK {
             return false; // empty live row → singular basis
         }
-        let picked = choose_pivot_flat(
-            rows,
-            m,
-            row_live,
-            stats,
-            row_links,
-            col_rows,
-            marks,
-            search_limit,
-        );
+        // #1536: `SEARCH_NANOS` is a strict subset of the caller's `ELIM_NANOS`, so the pair gives
+        // the search-vs-arithmetic split of the bump's per-step cost. Two clock reads per bump step
+        // — the bump is a few hundred of `m` steps, so this is ~2% of the phase it splits, unlike a
+        // per-peel-step timer.
+        let picked = invert_phase!(SEARCH_NANOS, {
+            choose_pivot_flat(
+                rows,
+                m,
+                row_live,
+                stats,
+                row_links,
+                col_rows,
+                marks,
+                search_limit,
+            )
+        });
         #[cfg(debug_assertions)]
         if search_limit.is_none() {
             assert_exact_pick_flat(picked, rows, row_live, stats);
