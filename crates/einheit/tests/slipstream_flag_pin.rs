@@ -50,13 +50,19 @@ fn stat_line(stdout: &str, key: &str) -> String {
         .to_owned()
 }
 
-/// **The arm routes and says so.** Under `--slipstream` the run must echo `stats.slipstream=1` AND
-/// the increment-1 member must demonstrably run (`stats.chuzr_set_scans > 0`) — the counter, not the
-/// flag echo, is the non-vacuity evidence (prove-a-knob-fires-before-believing-its-ab).
+/// **The arm routes and says so.** Under `--slipstream-force` the run must echo
+/// `stats.slipstream=1` AND the increment-1 member must demonstrably run (`stats.chuzr_set_scans >
+/// 0`) — the counter, not the flag echo, is the non-vacuity evidence
+/// (prove-a-knob-fires-before-believing-its-ab).
+///
+/// The *forced* flag is what pins the member set: since increment 6 plain `--slipstream` also
+/// consults the size route, and this fixture (afiro, 21 rows post-presolve) sits far below any
+/// plausible break-even, so the routed flag would correctly decline to engage. The route's own
+/// behaviour is pinned in `slipstream_route_gate`.
 #[test]
 fn slipstream_routes_its_member_set() {
-    let (stdout, stderr, ok) = run_lp(&["--slipstream"]);
-    assert!(ok, "--slipstream must solve; stderr:\n{stderr}");
+    let (stdout, stderr, ok) = run_lp(&["--slipstream-force"]);
+    assert!(ok, "--slipstream-force must solve; stderr:\n{stderr}");
     assert!(
         stdout.contains("Model status: Optimal"),
         "stdout:\n{stdout}"

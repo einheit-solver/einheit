@@ -619,25 +619,47 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     // unarmed this branch costs one bool test and the carry is byte-identical. The warm-start
     // `reoptimize` path does NOT route (the MILP tiny-reopt question is #964's follow-up, measured
     // separately).
-    let predicted = if opts.adaptive_dse_batch_enabled() {
-        let choice =
-            crate::adaptive::instance::dse_batch(&crate::adaptive::instance::ModelDims::of(lp));
+    //
+    // Every armed unit reads the same solve-time dimensions, so the `O(nnz + n log n)` derivation
+    // happens once; with no unit armed it does not happen at all.
+    let dims = (opts.adaptive_dse_batch_enabled()
+        || opts.adaptive_refactor_clock_enabled()
+        || opts.slipstream_route)
+        .then(|| crate::adaptive::instance::ModelDims::of(lp));
+    let predicted = if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_dse_batch_enabled())
+    {
+        let choice = crate::adaptive::instance::dse_batch(dims);
         basis.set_dse_recompute_batched_hint(choice);
         Some(choice)
     } else {
         None
     };
-    // #1336: the same seam for the synthetic refactorize clock's α. Both units read the same
-    // solve-time model dimensions, so the features are derived once.
-    let predicted_clock = if opts.adaptive_refactor_clock_enabled() {
-        let route = crate::adaptive::instance::refactor_clock(
-            &crate::adaptive::instance::ModelDims::of(lp),
-        );
+    // #1336: the same seam for the synthetic refactorize clock's α.
+    let predicted_clock = if let Some(dims) = dims
+        .as_ref()
+        .filter(|_| opts.adaptive_refactor_clock_enabled())
+    {
+        let route = crate::adaptive::instance::refactor_clock(dims);
         basis.set_refactor_clock_hint(route.alpha());
         Some(route)
     } else {
         None
     };
+    // #1545 increment 6: the same seam for the slipstream configuration's size route. Unlike the
+    // two units above, this one is not a basis hint — it decides two `Options` members, so the
+    // decision has to reach the composition through `opts`. A routed solve therefore runs against
+    // an amended *copy*; the carry path never clones, and a routed-OUT copy is field-identical to
+    // the carry because both members' compiled defaults are `false`.
+    let slipstream_route = opts
+        .slipstream_route
+        .then(|| crate::adaptive::instance::slipstream(dims.as_ref().expect("armed ⇒ derived")));
+    let routed = slipstream_route.map(|engage| {
+        let mut routed = opts.clone();
+        routed.chuzr_set = engage;
+        routed.xfold_sparse = engage;
+        routed
+    });
+    let opts = routed.as_ref().unwrap_or(opts);
     // One construct-and-run per composition; only the matched arm executes, so the single move of
     // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
     // #1508 setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
@@ -724,6 +746,7 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     };
     sol.adaptive_dse_batch = predicted;
     sol.adaptive_refactor_clock = predicted_clock;
+    sol.slipstream_route = slipstream_route;
     sol
 }
 

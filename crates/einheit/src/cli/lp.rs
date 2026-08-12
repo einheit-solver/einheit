@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -45,14 +45,20 @@
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
 //! - `--slipstream`: **#1545 the slipstream configuration** — the cross-phase per-iteration-sparsity
 //!   race arm (build-gate charter `2026-08-12-racing-charter-slipstream-1545`), raced as ONE
-//!   configuration against the carry and never lever-swapped in piecewise. Sugar for its member
-//!   variants at its argv position (a later explicit member flag wins); the member set is the #1163
-//!   sparse CHUZR (`--chuzr-set`) and the sparse `x_B` fold (`--xfold-sparse`). `--no-slipstream`
-//!   restores every member to its compiled default. The resolved arm is echoed on
-//!   `stats.slipstream`; member non-vacuity rides the members' own counters
-//!   (`stats.chuzr_set_scans`, `stats.xfold_sparse_folds`). The #1545 DSE abandonment switch
-//!   (`--dse-abandon`) was built as a candidate member and is deliberately NOT in the set — see
-//!   its own bullet.
+//!   configuration against the carry and never lever-swapped in piecewise. The member set is the
+//!   #1163 sparse CHUZR (`--chuzr-set`) and the sparse `x_B` fold (`--xfold-sparse`), and since
+//!   increment 6 the flag means **arm + route**: the solve entry decides from the post-presolve
+//!   model's shape whether the members engage at all, because both replace a dense `0..m` pass with
+//!   a sparse one and only repay their per-pivot maintenance above a size crossover. Naming a
+//!   member knob directly pins it and disarms the route; `--slipstream-force` runs the unrouted
+//!   arm; `--no-slipstream` restores every member to its compiled default. The resolved arm is
+//!   echoed on `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry);
+//!   member non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
+//!   `stats.xfold_sparse_folds`). The #1545 DSE abandonment switch (`--dse-abandon`) was built as a
+//!   candidate member and is deliberately NOT in the set — see its own bullet.
+//! - `--slipstream-force`: **#1545 the unrouted slipstream arm** — every member engaged whatever the
+//!   model's size, i.e. `--slipstream` as increments 1-5 measured it. The A/B arm for re-racing the
+//!   route itself, and the arm the size route's training corpus is drawn against.
 //! - `--xfold-sparse`: **#1545 slipstream member 2** — the pivot commit's `x_B` fold rides the
 //!   entering column's armed support instead of the dense `0..m` scan (the #1394 pattern; falls
 //!   back to the dense fold on pivots with no armed support). Default-off; raced inside the
@@ -417,6 +423,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut slipstream = false; // #1545 the slipstream configuration arm (cross-phase sparsity race)
+    let mut slipstream_route = defaults.slipstream_route; // #1545 inc6: the arm's size route
+    // #1545 inc6: did the argv name a member knob directly? An explicit pin outranks the route.
+    let mut member_pinned = false;
     let mut xfold_sparse = defaults.xfold_sparse; // #1545 member 2: the sparse x_B fold
     let mut dse_abandon = defaults.dual.dse.abandon; // #1545 member 3: the DSE->Devex switch
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
@@ -693,8 +702,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
             // #1163 index-driven dual CHUZR (byte-identical opt-in, default off). The
             // off-switch keeps a clean A-arm if the compiled default ever flips.
-            "--chuzr-set" => chuzr_set = true,
-            "--no-chuzr-set" => chuzr_set = false,
+            "--chuzr-set" => {
+                chuzr_set = true;
+                member_pinned = true;
+            }
+            "--no-chuzr-set" => {
+                chuzr_set = false;
+                member_pinned = true;
+            }
             // #1545 slipstream — the cross-phase per-iteration-sparsity configuration, raced as
             // ONE arm against the carry (build-gate charter
             // 2026-08-12-racing-charter-slipstream-1545). Sugar for its member variants at this
@@ -706,16 +721,35 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 slipstream = true;
                 chuzr_set = true;
                 xfold_sparse = true;
+                slipstream_route = true;
+            }
+            // #1545 increment 6: the unrouted arm — every member engaged on every model, whatever
+            // its size. This is what the increment-1..5 gates measured as B, so it stays reachable
+            // by name for an A/B arm and for the training corpus's arm.
+            "--slipstream-force" => {
+                slipstream = true;
+                chuzr_set = true;
+                xfold_sparse = true;
+                slipstream_route = false;
             }
             "--no-slipstream" => {
                 slipstream = false;
                 chuzr_set = defaults.chuzr_set;
                 xfold_sparse = defaults.xfold_sparse;
+                slipstream_route = false;
             }
             // #1545 member 2 standalone switches, so the member can be raced/ablated on its own
-            // and the A arm stays reachable if the default ever flips.
-            "--xfold-sparse" => xfold_sparse = true,
-            "--no-xfold-sparse" => xfold_sparse = false,
+            // and the A arm stays reachable if the default ever flips. Naming a member explicitly
+            // pins it (`member_pinned` below disarms the route) — the same explicit-knob-wins rule
+            // `--refactor-clock` holds over its predictor.
+            "--xfold-sparse" => {
+                xfold_sparse = true;
+                member_pinned = true;
+            }
+            "--no-xfold-sparse" => {
+                xfold_sparse = false;
+                member_pinned = true;
+            }
             "--dse-abandon" => dse_abandon = true,
             "--no-dse-abandon" => dse_abandon = false,
             "--drift-check-alpha" => drift_check_alpha = true,
@@ -1428,7 +1462,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1499,6 +1533,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     if refactor_clock.is_some() {
         adaptive_refactor_clock = Some(false);
     }
+    // #1545 inc6: likewise, naming a slipstream member knob directly (`--chuzr-set`,
+    // `--xfold-sparse`, or either negation) pins what the route would decide, so the route stands
+    // down and the argv's members are what run. `--slipstream-force` is the same intent spelled as
+    // one flag, and disarms it in its own arm.
+    if member_pinned {
+        slipstream_route = false;
+    }
     let defaults = simplex::Options::default();
     let opts = simplex::Options {
         bfrt_flip_sparse,
@@ -1549,6 +1590,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         xb_resync_period,
         adaptive_dse_batch,
         adaptive_refactor_clock,
+        slipstream_route,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
@@ -1882,7 +1924,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1545: the slipstream arm says plainly which configuration ran (soul: every run says
         // what it chose) — the race harness reads this as the arm identity check. The member
         // counter below is member 2's non-vacuity observable.
-        println!("stats.slipstream={}", u8::from(slipstream));
+        //
+        // Three states since increment 6's size route: `0` the arm was not asked for, `1` the
+        // members engaged (routed in, or `--slipstream-force`), `2` the arm was asked for and the
+        // route sent this model to the carry because it sits below the members' break-even. `2` is
+        // therefore a carry solve that says so, which is what lets a gate tell "routed out" apart
+        // from "never armed" without re-reading the argv.
+        println!(
+            "stats.slipstream={}",
+            match (slipstream, sol.slipstream_route) {
+                (false, _) => 0,
+                (true, Some(false)) => 2,
+                (true, _) => 1,
+            }
+        );
         println!("stats.xfold_sparse_folds={}", sol.xfold_sparse_folds);
         // #1545 member 3: did the DSE->Devex switch fire, and on which pivot. `dse_abandon_iter`
         // is 0 when it never fired, which is also pivot 0 — `dse_abandoned` is the discriminator.

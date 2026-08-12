@@ -168,7 +168,9 @@ fn the_switch_is_off_by_default_and_out_of_the_slipstream_set() {
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "0");
 
-    let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--slipstream"]);
+    // `--slipstream-force`, not `--slipstream`: what is being pinned is the member SET, and the
+    // routed flag would let a size decision — not the set's composition — decide the assertion.
+    let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--slipstream-force"]);
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.slipstream"), "1");
     assert_eq!(

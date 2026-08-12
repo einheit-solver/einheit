@@ -524,6 +524,15 @@ pub struct Solution {
     /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
     /// the same rule the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]]).
     pub adaptive_refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
+    /// **#1545 increment 6 — how the slipstream size route decided this solve.** `None` unless the
+    /// route was armed ([`Options::slipstream_route`](crate::simplex::Options::slipstream_route),
+    /// i.e. `--slipstream`); `Some(true)` means the members engaged, `Some(false)` that the model
+    /// sat below the break-even and the solve ran the carry.
+    ///
+    /// The route's own non-vacuity observable — a gate proves the route fired, and decided *both*
+    /// ways across a probe pool, by reading this. That the members then did work is a separate
+    /// claim, carried by their own counters ([`xfold_sparse_folds`](Self::xfold_sparse_folds)).
+    pub slipstream_route: Option<bool>,
 }
 
 impl Solution {
@@ -640,6 +649,7 @@ impl Solution {
             // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
+            slipstream_route: None,
         }
     }
 }

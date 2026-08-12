@@ -340,6 +340,7 @@ impl<
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
+            slipstream_route: None,   // #1545 inc6: likewise
             composition: Self::composition(),
         }
     }
@@ -446,6 +447,7 @@ impl<
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
+            slipstream_route: None,   // #1545 inc6: likewise
             composition: Self::composition(),
         }
     }
@@ -1372,6 +1374,7 @@ impl<
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
+                    slipstream_route: None,   // #1545 inc6: likewise
                     composition: Self::composition(),
                 }
             }
@@ -1476,6 +1479,7 @@ impl<
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
+                    slipstream_route: None,   // #1545 inc6: likewise
                     composition: Self::composition(),
                 }
             }

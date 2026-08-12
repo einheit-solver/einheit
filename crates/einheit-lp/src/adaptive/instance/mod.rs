@@ -19,6 +19,7 @@
 
 mod dse_batch_tree;
 mod refactor_clock_tree;
+mod slipstream_tree;
 
 use crate::basis::DEFAULT_REFACTOR_CLOCK_ALPHA;
 
@@ -247,4 +248,21 @@ impl RefactorClockRoute {
 #[must_use]
 pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
     refactor_clock_tree::route(features)
+}
+
+/// Whether the **slipstream configuration's members engage** on this instance (#1545 increment 6) —
+/// `true` runs the sparse CHUZR and the sparse `x_B` fold, `false` runs the carry.
+///
+/// The mechanism the route keys on is a size crossover, not a family: both members replace a
+/// declared-dense `0..m` pass with work proportional to a sparse support, and both pay a fixed
+/// per-pivot maintenance cost for the privilege (the CHUZR infeasibility set's insert/erase, the
+/// fold's support walk). The saving grows with `m`; the cost does not. Below the crossing the arm
+/// is a tax — which is exactly what the 20-cycle gate measured as formal LOSSes on the small-model
+/// legs while the node leg won at both tiers.
+///
+/// Routing OUT restores the compiled member defaults, so a routed-out solve *is* the carry — see
+/// [`crate::simplex::Options::slipstream_route`].
+#[must_use]
+pub fn slipstream(features: &ModelDims) -> bool {
+    slipstream_tree::route(features)
 }
