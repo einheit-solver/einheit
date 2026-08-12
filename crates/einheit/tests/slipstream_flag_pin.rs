@@ -38,11 +38,15 @@ fn run_lp(args: &[&str]) -> (String, String, bool) {
 }
 
 fn stat(stdout: &str, key: &str) -> String {
-    let prefix = format!("stats.{key}=");
+    stat_line(stdout, &format!("stats.{key}"))
+}
+
+fn stat_line(stdout: &str, key: &str) -> String {
+    let prefix = format!("{key}=");
     stdout
         .lines()
         .find_map(|l| l.strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("stats.{key} missing from stdout:\n{stdout}"))
+        .unwrap_or_else(|| panic!("{key} missing from stdout:\n{stdout}"))
         .to_owned()
 }
 
@@ -62,6 +66,34 @@ fn slipstream_routes_its_member_set() {
     assert!(
         scans > 0,
         "the slipstream arm must actually run the sparse CHUZR (chuzr_set_scans > 0), got {scans}"
+    );
+}
+
+/// **Member 2 preserves the pivot path and the answer.** The sparse `x_B` fold must not change the
+/// objective bits or the iteration count against the carry — its whole claim is "same values,
+/// fewer rows visited". The fold only fires on pivots whose entering FTRAN armed a support, so its
+/// counter is asserted consistent (fires ⇒ flag was on), not necessarily positive on this small
+/// fixture — the ladder A/B carries the positive-fire evidence on real instances.
+#[test]
+fn xfold_sparse_preserves_the_answer() {
+    let (carry, _, ok_a) = run_lp(&["--fingerprint"]);
+    assert!(ok_a);
+    let (arm, _, ok_b) = run_lp(&["--fingerprint", "--xfold-sparse"]);
+    assert!(ok_b);
+    assert_eq!(
+        stat_line(&carry, "fp.obj_bits"),
+        stat_line(&arm, "fp.obj_bits"),
+        "the sparse fold changed the objective bits"
+    );
+    assert_eq!(
+        stat(&carry, "iters"),
+        stat(&arm, "iters"),
+        "the sparse fold changed the pivot path"
+    );
+    assert_eq!(
+        stat(&carry, "xfold_sparse_folds"),
+        "0",
+        "the carry must never take the sparse fold"
     );
 }
 

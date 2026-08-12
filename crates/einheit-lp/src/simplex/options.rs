@@ -534,6 +534,19 @@ pub struct Options {
     /// four legs winning, Cruise 0.9933; 94-98% of the scan removed. The scanning route stays
     /// reachable as an A arm via `--no-dse-sweep-sparse`.
     pub dse_sweep_sparse: bool,
+    /// **#1545 slipstream member 2 — the sparse `x_B` fold.** When `true`, the pivot-commit primal
+    /// update (`x_B -= dir·t·(B⁻¹a_q)`, the census's `pivot_xfold` leg — a declared-dense O(m) fold,
+    /// 2.6→6.8% of wall across the m-ladder) rides the entering column's armed support
+    /// (the core's `col_support`) instead of scanning all `m` rows, the same #1394 pattern the
+    /// DSE sweep ships. Each row's update is independent (no accumulator), so visiting fewer rows
+    /// cannot reassociate anything; rows off the support hold an exact `0.0` in the dense image, so
+    /// the skipped operation is `x -= ±0.0` — same value, with the one documented exception that
+    /// `-0.0 - (-0.0)` in the dense path rewrites a negative zero to `+0.0`, so `x`'s *bit* pattern
+    /// (never its value, comparisons, pivot path, or iteration count) can differ on zero entries.
+    /// Falls back to the dense fold on any pivot with no armed support (the dense FTRAN route).
+    /// **Default `false`** — raced inside the slipstream configuration (#1545), not lever-swapped
+    /// into the carry. Non-vacuity observable: [`Solution::xfold_sparse_folds`].
+    pub xfold_sparse: bool,
     pub ft_update_column_u: bool,
     /// **#1215 consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
     /// FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
@@ -864,6 +877,9 @@ impl Default for Options {
             // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
             // unchanged. Old carry: `--no-dse-sweep-sparse`.
             dse_sweep_sparse: true,
+            // #1545 slipstream member 2: the sparse x_B fold — off in the carry, raced inside
+            // the slipstream configuration only.
+            xfold_sparse: false,
             ft_update_column_u: true,
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -1015,6 +1031,7 @@ mod tests {
             ft_scheme_append,
             bfrt_flip_sparse,
             dse_sweep_sparse,
+            xfold_sparse,
             ft_update_column_u,
             adj_guard_consumption,
             u_anchor,
@@ -1094,6 +1111,8 @@ mod tests {
         assert!(ft_shift_rides_elim);
         // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
         assert!(!chuzr_set);
+        // #1545 slipstream member 2 — the sparse x_B fold, off in the carry (raced in the arm).
+        assert!(!xfold_sparse);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

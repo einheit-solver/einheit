@@ -162,6 +162,10 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for issue #42).
     pub xb_resyncs: u64,
+    /// How many pivot commits folded `x_B` over the entering column's armed support instead of the
+    /// dense 0..m scan (#1545 slipstream member 2, `Options::xfold_sparse`). The arm's non-vacuity
+    /// observable: an arm that claims the sparse fold must move this counter. Diagnostics only.
+    pub xfold_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
     /// (compiled 64) from-scratch basic-values recompute off the margin window above. The
     /// `--xb-resync-period` sweep seam's non-vacuity observable: an arm that claims to change the
@@ -523,6 +527,7 @@ impl Solution {
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            xfold_sparse_folds: 0,
             xb_periodic_resyncs: 0,
             singular_repairs: 0,
             other_refactorizes: 0,

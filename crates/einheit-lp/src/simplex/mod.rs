@@ -1232,6 +1232,7 @@ impl<
                 lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
+                xb_sparse_folds: 0,
                 xb_periodic_resyncs: 0,
                 singular_repairs: 0,
                 other_refactorizes: 0,

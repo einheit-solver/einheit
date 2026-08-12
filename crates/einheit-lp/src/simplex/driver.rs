@@ -244,6 +244,7 @@ impl<
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            xfold_sparse_folds: 0,
             xb_periodic_resyncs: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
@@ -342,6 +343,7 @@ impl<
             lu_fill_first: self.core.lu_fill_first,
             lu_fill_sum: self.core.lu_fill_sum,
             xb_resyncs: self.core.xb_resyncs,
+            xfold_sparse_folds: self.core.xb_sparse_folds,
             xb_periodic_resyncs: self.core.xb_periodic_resyncs,
             singular_repairs: self.core.singular_repairs,
             other_refactorizes: self.core.other_refactorizes,
@@ -738,8 +740,23 @@ impl<
             #[cfg(feature = "iter-profile")]
             let ip_t = std::time::Instant::now();
             self.core.x[q] += dir * t;
-            for (i, &ci) in col.iter().enumerate() {
-                self.core.x[self.core.basis[i]] -= dir * ci * t;
+            // #1545 slipstream member 2: ride the entering column's armed support instead of
+            // scanning all m rows (the #1394 pattern). Each row's update is independent, and a row
+            // off the support holds an exact 0.0 in the dense image, so skipping it changes no
+            // value — see `Options::xfold_sparse` for the one negative-zero bit caveat. Falls back
+            // to the dense fold whenever no support is armed (the dense FTRAN route).
+            if self.core.opts.xfold_sparse && self.core.col_support_valid {
+                let support = std::mem::take(&mut self.core.col_support);
+                for &iu in &support {
+                    let i = iu as usize;
+                    self.core.x[self.core.basis[i]] -= dir * col[i] * t;
+                }
+                self.core.col_support = support;
+                self.core.xb_sparse_folds += 1;
+            } else {
+                for (i, &ci) in col.iter().enumerate() {
+                    self.core.x[self.core.basis[i]] -= dir * ci * t;
+                }
             }
             #[cfg(feature = "iter-profile")]
             self.dual
@@ -1235,6 +1252,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xfold_sparse_folds: self.core.xb_sparse_folds,
                     xb_periodic_resyncs: self.core.xb_periodic_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
@@ -1334,6 +1352,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xfold_sparse_folds: self.core.xb_sparse_folds,
                     xb_periodic_resyncs: self.core.xb_periodic_resyncs,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,

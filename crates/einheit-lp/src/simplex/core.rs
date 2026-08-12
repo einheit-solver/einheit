@@ -208,6 +208,11 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
+    /// How many pivot commits folded `x_B` over the entering column's **armed support** instead of
+    /// the dense 0..m scan — the #1545 slipstream member-2 non-vacuity observable, surfaced on
+    /// [`Solution::xfold_sparse_folds`]. Zero whenever [`Options::xfold_sparse`] is off or no
+    /// support was armed (the dense FTRAN route). Diagnostics only.
+    pub(super) xb_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
     /// (compiled 64, seam-overridable) from-scratch basic-values recompute off the margin window.
     /// Surfaced on [`Solution::xb_periodic_resyncs`]; the sweep seam's non-vacuity observable —
