@@ -1445,6 +1445,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // Auto-detection already read this instance — reuse that parse rather than paying for a second
     // one. Anything else (an explicit subcommand, or a path this parser resolved differently) loads
     // here; `super::load` owns the by-extension format routing both modes share.
+    // #1508 setup attribution (feature `iter-profile`): the parse's own wall, printed once —
+    // beside the construct/first-factorize timers in einheit-lp. Compiles out of default release.
+    #[cfg(feature = "iter-profile")]
+    let sp_parse = std::time::Instant::now();
     let lp = match preloaded {
         Some((detected, model)) if detected == path => model,
         _ => match super::load(path) {
@@ -1455,6 +1459,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
         },
     };
+    #[cfg(feature = "iter-profile")]
+    eprintln!(
+        "setup-profile: parse_nanos={}",
+        sp_parse.elapsed().as_nanos()
+    );
 
     println!("Running einheit-lp {VERSION}");
     // #1278: an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which outranks

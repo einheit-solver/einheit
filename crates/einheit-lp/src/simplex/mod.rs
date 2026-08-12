@@ -636,10 +636,22 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     };
     // One construct-and-run per composition; only the matched arm executes, so the single move of
     // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
+    // #1508 setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
+    // construction separately from the run, so a cold-solve setup cost splits into form-build vs
+    // first-factorize vs rest (the driver prints the factorize half). Prints once per solve;
+    // compiles out of a default release build.
     macro_rules! run {
-        ($dp:expr, $dr:expr, $h:expr) => {
-            Solver::new(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h).run()
-        };
+        ($dp:expr, $dr:expr, $h:expr) => {{
+            #[cfg(feature = "iter-profile")]
+            let sp_construct = std::time::Instant::now();
+            let s = Solver::new(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h);
+            #[cfg(feature = "iter-profile")]
+            eprintln!(
+                "setup-profile: construct_nanos={}",
+                sp_construct.elapsed().as_nanos()
+            );
+            s.run()
+        }};
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
     use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};

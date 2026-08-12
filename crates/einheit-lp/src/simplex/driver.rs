@@ -50,7 +50,17 @@ impl<
         // `singular_basis` can only be set there by a code bug (e.g. a column that lacks its own
         // slack entry) — a hard failure. A crash basis, unlike `B = −I`, *can* be singular; under the
         // #1226 guard a singular crash basis is abandoned (below), never repaired.
+        // #1508 setup attribution (feature `iter-profile`): the first factorization's own wall,
+        // printed once — the other half of the form-build vs first-LU split (see the construct
+        // timer in `mod.rs`'s run! macro).
+        #[cfg(feature = "iter-profile")]
+        let sp_first_lu = std::time::Instant::now();
         self.refactorize_basis();
+        #[cfg(feature = "iter-profile")]
+        eprintln!(
+            "setup-profile: first_factorize_nanos={}",
+            sp_first_lu.elapsed().as_nanos()
+        );
         self.core.crash_no_repair = false; // the guard is crash-startup-only
         if crashed {
             if self.core.singular_basis {
