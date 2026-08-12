@@ -85,6 +85,12 @@ pub enum EdgeWeightMode {
     /// recompute. Fewer dual pivots; one extra FTRAN (`τ = B⁻¹ρ`) per iteration is its whole marginal
     /// cost over Dantzig (`dual-driver-design`).
     DualSteepestEdge,
+    /// **Dual Devex** (#1545): the same `Δ² / wᵢ` selection, but `wᵢ` is a reference-framework weight
+    /// maintained by a `max` recurrence over data the pivot already produced — no extra solve of any
+    /// kind, and no exact recompute. Accuracy is restored by restarting the framework rather than by
+    /// repairing the weights. Default-off; it is the fallback destination a DSE-affordability switch
+    /// needs (`highs-dse-abandonment-switch`).
+    DualDevex,
 }
 
 /// How the [`Driver::Dual`] reaches **dual feasibility** from a cold all-logical root (its phase 1).

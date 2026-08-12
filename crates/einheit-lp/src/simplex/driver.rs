@@ -269,6 +269,8 @@ impl<
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
+            devex_iters: 0,
+            devex_resets: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
@@ -368,6 +370,8 @@ impl<
             dse_recomputes: self.dual.dse_recomputes,
             dse_batched_recomputes: self.dual.dse_batched_recomputes,
             dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
+            devex_iters: self.dual.devex_iters,
+            devex_resets: self.dual.devex_resets,
             positive_edge_overrides: self.dual.positive_edge_overrides,
             #[cfg(feature = "stats")]
             validation_btran_count: self.dual.validation_btran_count,
@@ -544,7 +548,14 @@ impl<
         // #844 sustain: no exact recompute at refactorize — the sustained recurrence (with the
         // sweep never skipped, see the dual loop) is trusted across rebuilds; the divergence
         // trigger in the dual loop remains the only reset. `dse-sustain-844`.
-        if self.core.opts.dual.dse.smart_refresh
+        //
+        // #1545: const-gated, because `dse_weight` being non-empty no longer implies steepest-edge —
+        // Devex owns a weight vector too. Without the const the counters below would bump on every
+        // Devex refactorize while `recompute_dse_weights` did nothing, reporting `m`-BTRAN passes
+        // that never ran. That is the exact number a DSE-abandonment switch is measured on, so a
+        // diagnostics-only lie here would corrupt the decision it feeds.
+        if DP::USES_STEEPEST_EDGE
+            && self.core.opts.dual.dse.smart_refresh
             && !self.dual.dse_sustain_active
             && !self.dual.dse_weight.is_empty()
         {
@@ -690,6 +701,11 @@ impl<
         if !self.dual.dse_weight.is_empty() {
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
         }
+        // #1545: a Devex framework describes a basis too, and this is the one place the basis moves
+        // without a pivot. Clearing the reference set is the "rebuild me" request — the next Devex
+        // pivot sets the framework up against the repaired basis, which is not knowable here (the
+        // substitution above is still settling). `clear` keeps the capacity, so no reallocation.
+        self.dual.devex_reference.clear();
         true
     }
 
@@ -1277,6 +1293,8 @@ impl<
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
+                    devex_iters: self.dual.devex_iters,
+                    devex_resets: self.dual.devex_resets,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
@@ -1377,6 +1395,8 @@ impl<
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
+                    devex_iters: self.dual.devex_iters,
+                    devex_resets: self.dual.devex_resets,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,

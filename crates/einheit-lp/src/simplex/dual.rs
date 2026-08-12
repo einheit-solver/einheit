@@ -115,11 +115,16 @@ impl<
     /// DSE without perturbation cycles on degenerate instances (degen3: 58 s vs 1.7 s with it, the #329
     /// clamp-removal regression). Under the default Dantzig dual it stays **off** (perturbation is
     /// iter-neutral-to-negative there and does not help — degen3+Dantzig stalls regardless), unless
-    /// explicitly enabled via [`DualConfig::perturb`]. So: on iff `perturb || DSE`.
+    /// explicitly enabled via [`DualConfig::perturb`]. So: on iff `perturb || a weighted pricer`.
+    ///
+    /// #1545 puts Devex on the same side as DSE. The reason perturbation is needed is the *weighting*,
+    /// not the exactness: a `Δ²/wᵢ` rule keeps re-selecting the same degenerate row when the weights
+    /// cannot separate it, which is what stalled DSE on degen3, and Devex's weights are a coarser
+    /// approximation of the same quantity. Both pre-existing arms read exactly as before.
     fn effective_dual_perturb(&self) -> bool {
-        // #819 Phase 2: the steepest-edge identity is the monomorphized `DP::USES_STEEPEST_EDGE`
-        // const, not the runtime `edge_weight` enum — same value, byte-identical decision.
-        self.core.opts.dual.perturb || DP::USES_STEEPEST_EDGE
+        // #819 Phase 2: the pricer identity is a monomorphized const, not the runtime `edge_weight`
+        // enum — same value, byte-identical decision.
+        self.core.opts.dual.perturb || DP::USES_EDGE_WEIGHTS
     }
 
     /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.
@@ -927,6 +932,13 @@ impl<
             // refactorize count first: if the FTRAN guard (or the post-pivot eta-budget rebuild) rebuilds
             // the basis, `τ`/ρ become images under the *old* B and must not feed the cheap DSE update.
             let refac_before = self.core.refactorizes;
+            // #1545 Devex: take the exact reference-framework weight of the pivotal row from the row
+            // still in `alpha_buf`, while the basis — and therefore which of its entries are nonbasic —
+            // is still the pre-pivot one. Costs one walk of that row's support and no solve. Compiled
+            // out of every non-Devex arm.
+            if DP::USES_DEVEX {
+                self.devex_capture_pivotal_weight();
+            }
             // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
             // solve the greenbea ON decomposition put at ~13% of wall. Sized here to compare per-op vs
             // HiGHS's `kSimplexNlaFtran` clock.
@@ -1030,11 +1042,26 @@ impl<
             // the removed BTRAN also fed the #164 result-density EWMA, so the sparse/dense kernel
             // gate can flip at different pivots and hyper-sparse instances may take a slightly
             // different — equally valid — pivot path; dense-ρ instances are bit-identical.
-            // 5. DSE weight update (the rank-1 Forrest–Goldfarb sweep). The leaving weight `w[p]` was
-            // already CHUZR-validated against the exact `ρᵀρ` at selection, so the recurrence consumes
-            // it directly. If a refactorize fired between forming `τ` and here, the sweep is skipped
-            // (`τ` may be from a drifted factor) — only `w[p]` is set. No-op under Dantzig.
-            if !self.dual.dse_weight.is_empty() {
+            // 5. Edge-weight update. Under Devex (#1545) that is the reference-framework `max`
+            // recurrence plus the staleness test — no refactorize guard, because every input belongs
+            // to the pre-pivot basis and was produced by the factor this pivot itself used. The arm is
+            // selected by a monomorphized const, so the steepest-edge and Dantzig builds carry neither
+            // the call nor the test.
+            if DP::USES_DEVEX {
+                #[cfg(feature = "iter-profile")]
+                let ip_t = std::time::Instant::now();
+                self.devex_update(p, &col);
+                // The same profile leg as the DSE recurrence — they are the same phase of the
+                // iteration, and sharing the leg is what makes the two pricers comparable in the table.
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_dse_nanos
+                    .set(self.dual.ip_dse_nanos.get() + ip_t.elapsed().as_nanos() as u64);
+            } else if !self.dual.dse_weight.is_empty() {
+                // The DSE rank-1 Forrest–Goldfarb sweep. The leaving weight `w[p]` was already
+                // CHUZR-validated against the exact `ρᵀρ` at selection, so the recurrence consumes it
+                // directly. If a refactorize fired between forming `τ` and here, the sweep is skipped
+                // (`τ` may be from a drifted factor) — only `w[p]` is set. No-op under Dantzig.
                 let refactorized = self.core.refactorizes != refac_before;
                 // #844 sustain: don't skip the sweep on benign rebuilds. A pre-pivot drift
                 // rebuild re-formed `τ` above (case A); a post-pivot *eta-budget* rebuild (case B)
@@ -1620,7 +1647,14 @@ impl<
     /// Under [`EdgeWeightMode::DualDantzig`] (no DSE weights) there is nothing to validate, so it is a
     /// single `dual_choose_leaving` + the one BTRAN the pivot row needs — identical to before.
     pub(super) fn dual_choose_leaving_validated(&mut self) -> Option<(usize, NonbasicAt, f64)> {
-        let dse = !self.dual.dse_weight.is_empty();
+        // #1545: the write-back is a *steepest-edge* drift control — it compares the stored weight
+        // against the exact `ρᵀρ` and repairs it, which only means anything when the weight is
+        // supposed to be that norm. Devex weights are reference-framework bounds and are deliberately
+        // NOT `‖B⁻ᵀe_p‖²`, so validating them would reject every candidate and rewrite the vector into
+        // a different pricer. Devex therefore takes the same single-pass path Dantzig takes; its own
+        // accuracy control is the framework restart (the `devex` module). Const-first, so both
+        // pre-existing arms read exactly as they did (`true && …` for DSE, folded away for Dantzig).
+        let dse = DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty();
         // #682/#758 sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
         // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
         // per-candidate Option branch.

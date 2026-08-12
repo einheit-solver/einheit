@@ -369,12 +369,47 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// false status — `#241`/`#267` cleanup family).
     pub(super) perturb: Vec<f64>,
 
-    /// **Dual steepest-edge** reference weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, one per basis **row** `i` (length
-    /// `m`) — the #139 edge norms the [`EdgeWeightMode::DualSteepestEdge`] leaving rule divides by.
-    /// Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig pays nothing. Reset to
-    /// unit at every from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a
-    /// fresh factor has no eta chain for the cheap update to ride — `dual-driver-design`).
+    /// **Per-row edge weights**, one per basis **row** `i` (length `m`) — what the weighted leaving
+    /// rules divide `Δᵢ²` by. Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig
+    /// pays nothing.
+    ///
+    /// What the numbers *mean* is the pricer's business, and the two weighted rules disagree:
+    /// - [`EdgeWeightMode::DualSteepestEdge`] — the #139 exact edge norms `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by
+    ///   the Forrest–Goldfarb recurrence and validated against `ρᵀρ` at selection. Reset to unit at every
+    ///   from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a fresh factor has
+    ///   no eta chain for the cheap update to ride — `dual-driver-design`).
+    /// - [`EdgeWeightMode::DualDevex`] — the #1545 reference-framework weights, a lower bound on the edge
+    ///   norm restricted to [`devex_reference`](Self::devex_reference), maintained by a `max` recurrence
+    ///   and re-anchored by restarting the framework (the `devex` module).
+    ///
+    /// CHUZR reads them identically either way, which is why they share one vector and one scoring path.
     pub(super) dse_weight: Vec<f64>,
+    /// **Devex reference set** (#1545), length `ntot`: `true` for a variable that was **basic** when the
+    /// current framework was set up. Frozen for the framework's lifetime — the exact pivotal weight is
+    /// the pivotal row's squared norm restricted to these variables.
+    ///
+    /// **Empty means "no framework yet"**, which is also how a caller asks for one: clearing it (the
+    /// rank-repair path does) makes the next pivot rebuild against the basis it left behind. Never
+    /// allocated unless [`EdgeWeightMode::DualDevex`] is selected.
+    pub(super) devex_reference: Vec<bool>,
+    /// **Devex — the exact reference-framework weight of the pivotal row**, captured from the pivotal row
+    /// *before* the basis swap and consumed by the weight update after it. Meaningless outside that
+    /// window; stale between pivots by design.
+    pub(super) devex_pivotal_exact: f64,
+    /// **Devex — pivots taken under the current framework.** Algorithm-essential: the age half of the
+    /// framework-restart test. Reset to `0` by every framework setup.
+    pub(super) devex_framework_iters: u64,
+    /// **Devex — total weight updates across the solve** (surfaced on [`Solution::devex_iters`]). The
+    /// non-vacuity observable: `> 0` exactly when the Devex recurrence actually ran, so a same-optimum
+    /// gate cannot pass by the pricer being a silent no-op. Maintained **unconditionally** (not behind a
+    /// profiling feature) so the oracle test reads it in a plain `--release` build; `0` under every other
+    /// pricer, which is what makes it discriminating.
+    pub(super) devex_iters: u64,
+    /// **Devex — framework restarts after the initial setup** (surfaced on [`Solution::devex_resets`]).
+    /// The accuracy story in one number: how often the maintained weights drifted far enough from their
+    /// exact reference-framework value to be thrown away. Read against
+    /// [`devex_iters`](Self::devex_iters) for the churn rate.
+    pub(super) devex_resets: u64,
     /// **#513 positive-edge — per-row compatibility partition** (length `m`): `compatible[i] = true`
     /// when basic row `i`'s pivot is non-degenerate (`|wDual[i]| < `[`POSITIVE_EDGE_EPS_COMPAT`]) at the
     /// last refresh. Read O(1) per candidate by [`dual_choose_leaving`](Solver::dual_choose_leaving).

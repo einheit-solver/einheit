@@ -253,6 +253,17 @@ pub struct Solution {
     /// `0` under the carry (and below the sustain m-bar); ≈ the DSE-phase rebuild count when
     /// `--dse-sustain` is armed. Diagnostics only.
     pub dse_refactor_sweeps: u64,
+    /// **#1545 dual Devex — weight updates taken.** How many pivots ran the reference-framework
+    /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
+    /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
+    /// `devex > 0 && carry == 0` and cannot pass on a pricer that never fired. Diagnostics only.
+    pub devex_iters: u64,
+    /// **#1545 dual Devex — framework restarts.** How many times the maintained weights drifted past
+    /// the accuracy bound (or the framework aged out) and the whole framework was rebuilt: reference
+    /// set back to the current basics, weights back to `1`. Read against
+    /// [`devex_iters`](Self::devex_iters) for the churn rate — this is Devex's entire accuracy story,
+    /// since it has no repair path. `0` under every other edge-weight mode. Diagnostics only.
+    pub devex_resets: u64,
     /// **#513 dual positive-edge — override (non-vacuity) counter.** How many committed dual pivots the
     /// positive-edge compatibility filter actually **overrode** the base (DSE) leaving choice — preferred
     /// a *compatible* (non-degenerate-step) row over the plain `Δ²/wᵢ` max. `0` unless
@@ -542,6 +553,8 @@ impl Solution {
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
+            devex_iters: 0,
+            devex_resets: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,

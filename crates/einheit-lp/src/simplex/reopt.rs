@@ -89,7 +89,9 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         };
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
-    use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
+    use EdgeWeightMode::{
+        DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
+    };
     match (
         opts.edge_weight,
         opts.dual.ratio.bound_flip,
@@ -103,6 +105,12 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         (EwDantzig, true, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
         (EwDantzig, false, PhBoundFlip) => warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
         (EwDantzig, false, PhCostShift) => warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
+        // #1545: the warm path erases the Devex pricer too, so a node relaxation reopt inherits
+        // whichever edge-weight mode the solve was configured with rather than silently reverting.
+        (EwDevex, true, PhBoundFlip) => warm!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
+        (EwDevex, true, PhCostShift) => warm!(DualDevex, DualBfrtRatio, CostShiftPhase1),
+        (EwDevex, false, PhBoundFlip) => warm!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
+        (EwDevex, false, PhCostShift) => warm!(DualDevex, DualTextbookRatio, CostShiftPhase1),
     }
 }
 

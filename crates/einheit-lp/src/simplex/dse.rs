@@ -41,7 +41,10 @@ impl<
     /// `ρᵀρ` is **not** formed here — it was already returned by `btran_leaving_row` for the CHUZR
     /// validation. No-op under Dantzig (`dse_weight` empty). `dual-driver-design`, the DSE recurrence.
     pub(super) fn dse_form_tau(&mut self) {
-        if self.dual.dse_weight.is_empty() {
+        // #1545: the `τ` solve belongs to steepest-edge alone. The const is tested first so a
+        // non-DSE pricer — Dantzig, or the Devex arm that owns a non-empty `dse_weight` of its own —
+        // folds the whole body away at monomorphization rather than reaching the runtime test.
+        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() {
             return;
         }
         self.core.orchestrator.ftran_sparse(
@@ -256,7 +259,11 @@ impl<
     /// event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell
     /// the batched path apart (it is a vacuous non-vacuity signal for this lever).
     pub(super) fn recompute_dse_weights(&mut self) -> bool {
-        if self.dual.dse_weight.is_empty() {
+        // #1545: exact `‖B⁻ᵀeᵢ‖²` is only the right answer when the weights are meant to BE that norm.
+        // Devex weights are reference-framework bounds, so overwriting them with edge norms would not
+        // repair them — it would silently switch pricers mid-solve. Const-first, so the pass compiles
+        // out of every non-DSE arm.
+        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() {
             return false;
         }
         // #922: when the batched routing is armed, refresh every exact weight through one blocked

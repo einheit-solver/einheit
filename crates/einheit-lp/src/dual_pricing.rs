@@ -7,7 +7,7 @@
 //! a **statically-dispatched type**, not a runtime enum ([[0002-pluggable-strategies]],
 //! [[0004-hot-path-zero-overhead]]).
 //!
-//! Two rules ship, matching the two [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) the CLI
+//! Three rules ship, matching the three [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) the CLI
 //! selects between:
 //! - [`DualDantzig`] — score the raw bound violation `Δᵢ`. No per-row edge state; the baseline /
 //!   oracle. Cheap per step, many steps.
@@ -15,6 +15,20 @@
 //!   weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the Forrest–Goldfarb rank-1 recurrence with the HiGHS
 //!   write-back-on-select drift control. Far fewer iterations; the shipped carry. Its tuning is
 //!   [`DseConfig`] (nested off the flag bag in Phase 1, #909).
+//! - [`DualDevex`] — the #1545 reference-framework rule: the same `Δᵢ² / wᵢ` scoring against weights
+//!   that approximate the edge norm **restricted to a reference set of variables**, maintained from
+//!   the pivotal row and entering column the iteration already computes. No `τ = B⁻¹ρ` FTRAN and no
+//!   `m`-BTRAN recompute — the cheap middle between Dantzig's pivot count and DSE's per-pivot tax.
+//!   Default-off; it exists as the destination a DSE-affordability switch can fall back to.
+//!
+//! ## Two independent discriminants, not one ladder
+//!
+//! [`USES_EDGE_WEIGHTS`](DualPricer::USES_EDGE_WEIGHTS) says the driver allocates the per-row weight
+//! vector and CHUZR scores `Δᵢ²/wᵢ`; [`USES_STEEPEST_EDGE`](DualPricer::USES_STEEPEST_EDGE) says
+//! those weights are *exact edge norms*, which is what licenses the DSE-specific machinery — the `τ`
+//! FTRAN, the Forrest–Goldfarb sweep, the write-back-on-select validation against `ρᵀρ`, and the
+//! exact whole-vector recompute. Devex sets the first and clears the second: it wants the scoring
+//! but none of the exactness apparatus, because its weights are not norms of `B⁻ᵀeᵢ` at all.
 //!
 //! ## Phase 2 shape — identity as a type, state still on the driver
 //!
@@ -61,12 +75,25 @@ pub trait DualPricer {
     /// Dantzig, which has none).
     type Config: Default + Clone;
 
-    /// Whether this rule maintains dual steepest-edge reference weights. The driver allocates the
-    /// row-weight state and takes the `Δᵢ²/wᵢ` scoring / weight-update / recompute paths **iff** this
-    /// is `true` (and the dual driver is running); `false` selects the raw-violation Dantzig path with
-    /// no edge state. This replaces the runtime `edge_weight == DualSteepestEdge` construction gate
-    /// with a monomorphized constant, so the hot loop carries no branch.
+    /// Whether this rule scores by a **per-row edge weight** (`Δᵢ²/wᵢ`) rather than the raw violation.
+    /// The driver allocates the row-weight vector **iff** this is `true` (and the dual driver is
+    /// running); `false` selects the raw-violation Dantzig path with no edge state. Both
+    /// [`DualSteepestEdge`] and [`DualDevex`] set it — they differ in what the weights *mean* and how
+    /// they are maintained, not in how CHUZR reads them, so the scoring loop is shared and carries no
+    /// extra branch.
+    const USES_EDGE_WEIGHTS: bool;
+
+    /// Whether those weights are **exact steepest-edge norms** `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`. This is the gate on
+    /// every piece of machinery that is only meaningful for a norm: the `τ = B⁻¹ρ` FTRAN, the
+    /// Forrest–Goldfarb rank-1 sweep, the write-back-on-select validation against the exact `ρᵀρ`,
+    /// and the exact whole-vector recompute. A monomorphized constant, so the hot loop carries no
+    /// branch and a `false` arm compiles the machinery out entirely.
     const USES_STEEPEST_EDGE: bool;
+
+    /// Whether this rule maintains **Devex reference-framework** weights — the per-pivot `max` update
+    /// plus the framework reset. Mutually exclusive with [`USES_STEEPEST_EDGE`](Self::USES_STEEPEST_EDGE);
+    /// both false is Dantzig.
+    const USES_DEVEX: bool;
 }
 
 /// Dual Dantzig: enter the leaving row with the largest raw bound violation `Δᵢ`. No per-row edge
@@ -76,7 +103,9 @@ pub struct DualDantzig;
 
 impl DualPricer for DualDantzig {
     type Config = ();
+    const USES_EDGE_WEIGHTS: bool = false;
     const USES_STEEPEST_EDGE: bool = false;
+    const USES_DEVEX: bool = false;
 }
 
 /// Dual steepest-edge (#139): score each infeasible basic row by `Δᵢ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`
@@ -89,5 +118,32 @@ pub struct DualSteepestEdge;
 
 impl DualPricer for DualSteepestEdge {
     type Config = DseConfig;
+    const USES_EDGE_WEIGHTS: bool = true;
     const USES_STEEPEST_EDGE: bool = true;
+    const USES_DEVEX: bool = false;
+}
+
+/// Dual Devex (#1545): score each infeasible basic row by `Δᵢ² / wᵢ` exactly as steepest-edge does,
+/// but against **reference-framework** weights rather than exact edge norms. The framework fixes a
+/// reference set `R` (the basic variables at framework setup) and every weight starts at `1`; `wᵢ`
+/// then tracks a lower bound on `‖(B⁻ᵀeᵢ)|_R‖²` through a per-pivot `max` over the entering column's
+/// support. Both inputs — the pivotal row and the entering column image — are already computed by the
+/// iteration, so Devex costs **no extra solve at all**: no `τ = B⁻¹ρ` FTRAN, no `m`-BTRAN recompute.
+///
+/// The weights are an approximation the recurrence cannot repair, so accuracy is restored by
+/// *restarting*: when the maintained weight of a pivotal row diverges too far from its exact
+/// reference-framework value the whole framework is rebuilt (weights back to `1`, reference set back
+/// to the current basics). See the `devex` module for the recurrence, the reset bound, and their
+/// provenance.
+///
+/// Default-off. Its role in the slipstream configuration is the *destination* — the rule a
+/// DSE-affordability switch can fall back to on instances where the steepest-edge tax does not pay.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DualDevex;
+
+impl DualPricer for DualDevex {
+    type Config = ();
+    const USES_EDGE_WEIGHTS: bool = true;
+    const USES_STEEPEST_EDGE: bool = false;
+    const USES_DEVEX: bool = true;
 }

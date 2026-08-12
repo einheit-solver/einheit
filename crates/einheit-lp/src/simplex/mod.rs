@@ -29,7 +29,7 @@
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
-use crate::dual_pricing::{DualDantzig, DualPricer, DualSteepestEdge};
+use crate::dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge};
 use crate::dual_ratio_test::{
     DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio,
 };
@@ -367,6 +367,10 @@ mod dual_ratio;
 /// the `Solver` driver (issue #563). Additional `impl Solver` methods, byte-identical move.
 mod dse;
 
+/// Dual Devex reference-framework weights (#1545) — the free-to-maintain alternative to the
+/// steepest-edge norms, and the destination a DSE-affordability switch falls back to. Default-off.
+mod devex;
+
 /// The driver spine — the `run` dispatch plus the pivot/factorization plumbing both drivers share
 /// (FTRAN/BTRAN, `apply_step`, refactorize triggers, basis-state maintenance, result packaging) —
 /// carved out of the `Solver` loop (issue #563). The primal/dual drivers reach the shared plumbing
@@ -654,7 +658,9 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
         }};
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
-    use EdgeWeightMode::{DualDantzig as EwDantzig, DualSteepestEdge as EwDse};
+    use EdgeWeightMode::{
+        DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
+    };
     // #1432: the ratio axis is three-valued once the movability screen exists — textbook, BFRT, and
     // BFRT+screen. Widening THIS axis (8 -> 12 arms) rather than adding a fourth boolean one (which
     // would double the whole table to 16) keeps `DualBfrtRatio`'s monomorphization exactly as before,
@@ -702,6 +708,19 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
         (EwDantzig, RTextbook, PhCostShift) => {
             run!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
         }
+        // #1545: the Devex arms. A third value on the edge-weight axis costs six more
+        // monomorphizations and leaves the existing twelve — the carry's among them — generated
+        // exactly as before, which is the property a default-off pricer has to keep.
+        (EwDevex, RScreened, PhBoundFlip) => {
+            run!(DualDevex, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDevex, RScreened, PhCostShift) => {
+            run!(DualDevex, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDevex, RBfrt, PhBoundFlip) => run!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
+        (EwDevex, RBfrt, PhCostShift) => run!(DualDevex, DualBfrtRatio, CostShiftPhase1),
+        (EwDevex, RTextbook, PhBoundFlip) => run!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
+        (EwDevex, RTextbook, PhCostShift) => run!(DualDevex, DualTextbookRatio, CostShiftPhase1),
     };
     sol.adaptive_dse_batch = predicted;
     sol.adaptive_refactor_clock = predicted_clock;
@@ -1130,15 +1149,20 @@ impl<
         // the elimination runs unconditionally, so there is no arming flag to pin alongside it.
         basis_fact.set_ft_shift_rides_elim(opts.ft_shift_rides_elim);
 
-        // DSE is a dual-only leaving rule; the weights/scratch are allocated only when both the dual
-        // driver and steepest-edge are selected, so every other path (the primal default, dual+Dantzig)
-        // carries no DSE state and pays neither the storage nor the extra per-pivot FTRAN.
+        // The weighted leaving rules are dual-only; the row-weight vector is allocated only when both
+        // the dual driver and a weighted pricer are selected, so every other path (the primal default,
+        // dual+Dantzig) carries no edge state and pays neither the storage nor the per-pivot upkeep.
         //
-        // #819 Phase 2: the steepest-edge identity is now the type parameter `DP`, so the gate reads
-        // the monomorphized `DP::USES_STEEPEST_EDGE` const rather than the runtime `edge_weight` enum
-        // (the CLI/bindings selector erases to `DP` at the `Solver::new` construction boundary). Same
-        // value in the same context, so the allocation decision — and thus every downstream
-        // `!dse_weight.is_empty()` dispatch — is byte-identical to the enum path it replaces.
+        // #819 Phase 2: the pricer identity is the type parameter `DP`, so the gate reads a
+        // monomorphized const rather than the runtime `edge_weight` enum (the CLI/bindings selector
+        // erases to `DP` at the `Solver::new` construction boundary). Same value in the same context, so
+        // the allocation decision — and thus every downstream `!dse_weight.is_empty()` dispatch — is
+        // byte-identical to the enum path it replaces.
+        //
+        // #1545 splits the const in two: `USES_EDGE_WEIGHTS` decides the *vector*, `USES_STEEPEST_EDGE`
+        // the DSE-only `τ` scratch. Devex sets the first and clears the second, and for the two
+        // pre-existing pricers both consts read exactly as the single one did.
+        let weights_enabled = opts.driver == Driver::Dual && DP::USES_EDGE_WEIGHTS;
         let dse_enabled = opts.driver == Driver::Dual && DP::USES_STEEPEST_EDGE;
         // #513 positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
         // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
@@ -1417,14 +1441,22 @@ impl<
                 bound_flip_steps: 0,
                 farkas_seed: None,
                 perturb: Vec::new(),
-                // DSE weights are dual-only and row-indexed; allocate (to unit) only when the dual driver
-                // runs steepest-edge, so Dantzig — primal or dual — pays neither the storage nor the FTRAN.
-                dse_weight: if dse_enabled {
+                // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
+                // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
+                dse_weight: if weights_enabled {
                     vec![1.0; m]
                 } else {
                     Vec::new()
                 },
+                // The `τ` scratch is steepest-edge's alone: Devex has no second solve to hold.
                 dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
+                // The reference set is built lazily at the first Devex pivot — empty is the "no
+                // framework yet" state, so there is nothing to allocate here for any pricer.
+                devex_reference: Vec::new(),
+                devex_pivotal_exact: 1.0,
+                devex_framework_iters: 0,
+                devex_iters: 0,
+                devex_resets: 0,
                 ft_update_rejected: false,
                 positive_edge_compatible: if positive_edge_enabled {
                     vec![false; m]

@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -69,8 +69,10 @@
 //!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
 //!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
 //!   stats block stays numeric throughout).
-//! - `--edge-weight dantzig|steepest`: the **dual** leaving-row rule (#139), ignored by the primal
-//!   driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE oracle.
+//! - `--edge-weight dantzig|steepest|devex`: the **dual** leaving-row rule (#139), ignored by the
+//!   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE
+//!   oracle. `devex` is the #1545 reference-framework rule — the same `Δ²/w` selection with weights
+//!   maintained from data the pivot already computed, so no `τ` FTRAN and no exact recompute.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
 //!   (#267); **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the #141 spine, and
 //!   the fallback `boundflip` drops to on a degenerate root.
@@ -554,15 +556,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             "--edge-weight" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit lp: --edge-weight needs a value (dantzig|steepest)");
+                    eprintln!("einheit lp: --edge-weight needs a value (dantzig|steepest|devex)");
                     return ExitCode::FAILURE;
                 };
                 edge_weight = match value {
                     "dantzig" => simplex::EdgeWeightMode::DualDantzig,
                     "steepest" | "dse" => simplex::EdgeWeightMode::DualSteepestEdge,
+                    "devex" => simplex::EdgeWeightMode::DualDevex,
                     other => {
                         eprintln!(
-                            "einheit lp: unknown edge-weight '{other}' (want dantzig|steepest)"
+                            "einheit lp: unknown edge-weight '{other}' (want dantzig|steepest|devex)"
                         );
                         return ExitCode::FAILURE;
                     }
@@ -1406,7 +1409,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1854,6 +1857,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // #1163: set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
         // --chuzr-set genuinely routed.
         println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);
+        println!("stats.devex_iters={}", sol.devex_iters);
+        println!("stats.devex_resets={}", sol.devex_resets);
         // #1545: the slipstream arm says plainly which configuration ran (soul: every run says
         // what it chose) — the race harness reads this as the arm identity check. The member
         // counter below is member 2's non-vacuity observable.
