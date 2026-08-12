@@ -264,6 +264,17 @@ pub struct Solution {
     /// [`devex_iters`](Self::devex_iters) for the churn rate — this is Devex's entire accuracy story,
     /// since it has no repair path. `0` under every other edge-weight mode. Diagnostics only.
     pub devex_resets: u64,
+    /// **#1545 DSE abandonment — did the switch fire?** `true` when the affordability criterion was
+    /// sustained long enough that the solve gave up on steepest-edge and priced the rest of its
+    /// pivots with the Devex reference framework. A guard-only observable: `false` whenever
+    /// `--dse-abandon` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
+    /// a switch that never engaged. Diagnostics only.
+    pub dse_abandoned: bool,
+    /// **#1545** the iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
+    /// never did. Says *when* the configuration changed — a solve that switched on its second pivot
+    /// and one that switched at 90% are the same boolean and completely different measurements.
+    /// Diagnostics only.
+    pub dse_abandon_iter: u64,
     /// **#513 dual positive-edge — override (non-vacuity) counter.** How many committed dual pivots the
     /// positive-edge compatibility filter actually **overrode** the base (DSE) leaving choice — preferred
     /// a *compatible* (non-degenerate-step) row over the plain `Δ²/wᵢ` max. `0` unless
@@ -555,6 +566,8 @@ impl Solution {
             dse_refactor_sweeps: 0,
             devex_iters: 0,
             devex_resets: 0,
+            dse_abandoned: false,
+            dse_abandon_iter: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,

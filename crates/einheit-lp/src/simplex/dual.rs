@@ -935,8 +935,9 @@ impl<
             // #1545 Devex: take the exact reference-framework weight of the pivotal row from the row
             // still in `alpha_buf`, while the basis — and therefore which of its entries are nonbasic —
             // is still the pre-pivot one. Costs one walk of that row's support and no solve. Compiled
-            // out of every non-Devex arm.
-            if DP::USES_DEVEX {
+            // out of every non-Devex arm; reached in a steepest-edge build only after the #1545
+            // affordability switch has latched.
+            if self.devex_pricing_active() {
                 self.devex_capture_pivotal_weight();
             }
             // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
@@ -1045,9 +1046,10 @@ impl<
             // 5. Edge-weight update. Under Devex (#1545) that is the reference-framework `max`
             // recurrence plus the staleness test — no refactorize guard, because every input belongs
             // to the pre-pivot basis and was produced by the factor this pivot itself used. The arm is
-            // selected by a monomorphized const, so the steepest-edge and Dantzig builds carry neither
-            // the call nor the test.
-            if DP::USES_DEVEX {
+            // selected by a monomorphized const plus the #1545 abandonment latch, so the Dantzig
+            // build carries neither the call nor the test and an unarmed steepest-edge build carries
+            // only the never-taken flag read.
+            if self.devex_pricing_active() {
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 self.devex_update(p, &col);
@@ -1130,6 +1132,16 @@ impl<
                     self.dual.dse_recomputes += 1;
                     self.dual.dse_batched_recomputes += u64::from(batched);
                     self.dual.last_dse_recompute_iter = it;
+                }
+                // #1545 DSE abandonment. Asked once per pivot, and asked HERE — after the pivot's own
+                // steepest-edge update has completed, the way HiGHS asks it in `iterationAnalysis`.
+                // The pivot that detects an unaffordable DSE is still a DSE pivot; the framework is
+                // built at the end of it, so the *next* pivot is cleanly a Devex pivot with nothing
+                // half-applied across the boundary. `dse_abandon_armed` is only ever true under
+                // steepest-edge, and the const keeps the call out of the other monomorphizations.
+                if DP::USES_STEEPEST_EDGE && self.dual.dse_abandon_armed && !self.dual.dse_abandoned
+                {
+                    self.dse_abandon_check();
                 }
             }
             // A pivot changed the basis and added an eta: the factors are no longer fresh, and any
@@ -1654,7 +1666,13 @@ impl<
         // a different pricer. Devex therefore takes the same single-pass path Dantzig takes; its own
         // accuracy control is the framework restart (the `devex` module). Const-first, so both
         // pre-existing arms read exactly as they did (`true && …` for DSE, folded away for Dantzig).
-        let dse = DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty();
+        //
+        // An **abandoned** steepest-edge solve is in the same position as the Devex pricer proper:
+        // the vector holds reference-framework weights from the switch onward, so validating them
+        // against `ρᵀρ` would reject every candidate and rewrite them back into edge norms — undoing
+        // the switch one row at a time.
+        let dse =
+            DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty() && !self.dual.dse_abandoned;
         // #682/#758 sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
         // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
         // per-candidate Option branch.
@@ -1722,8 +1740,13 @@ impl<
                     if density < crate::basis::K_HYPER_BTRAN {
                         self.dual.validation_btran_sparse_routable += 1;
                     }
-                    // #1515: this same ρ = B⁻ᵀe_p is HiGHS's `row_ep` — a denominator term of the
-                    // DSE-affordability measure, because pivoting needs it regardless of pricing.
+                }
+                // #1515/#1545: this same ρ = B⁻ᵀe_p is HiGHS's `row_ep` — a denominator term of the
+                // DSE-affordability measure, because pivoting needs it regardless of pricing. Split
+                // out of the `stats` block above because the switch reads it: under the arm this is
+                // decision input, not a readout. `index.len()` is O(1).
+                if self.dse_cost_sensor_live() {
+                    let support = self.core.rho_buf.index.len();
                     self.dual.dse_cost_ep_density =
                         Self::dse_cost_ewma(self.dual.dse_cost_ep_density, support, self.core.m);
                 }

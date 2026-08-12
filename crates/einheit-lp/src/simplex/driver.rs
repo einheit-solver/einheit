@@ -271,6 +271,8 @@ impl<
             dse_refactor_sweeps: 0,
             devex_iters: 0,
             devex_resets: 0,
+            dse_abandoned: false,
+            dse_abandon_iter: 0,
             positive_edge_overrides: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
@@ -372,6 +374,8 @@ impl<
             dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
             devex_iters: self.dual.devex_iters,
             devex_resets: self.dual.devex_resets,
+            dse_abandoned: self.dual.dse_abandoned,
+            dse_abandon_iter: self.dual.dse_abandon_iter,
             positive_edge_overrides: self.dual.positive_edge_overrides,
             #[cfg(feature = "stats")]
             validation_btran_count: self.dual.validation_btran_count,
@@ -554,7 +558,12 @@ impl<
         // Devex refactorize while `recompute_dse_weights` did nothing, reporting `m`-BTRAN passes
         // that never ran. That is the exact number a DSE-abandonment switch is measured on, so a
         // diagnostics-only lie here would corrupt the decision it feeds.
+        //
+        // #1545: `dse_abandoned` exits for the same reason the const does — after the switch the
+        // vector holds Devex reference weights, and an exact `‖B⁻ᵀeᵢ‖²` pass over them would both
+        // waste `m` BTRANs and quietly restore the pricer the switch just left.
         if DP::USES_STEEPEST_EDGE
+            && !self.dual.dse_abandoned
             && self.core.opts.dual.dse.smart_refresh
             && !self.dual.dse_sustain_active
             && !self.dual.dse_weight.is_empty()
@@ -1295,6 +1304,8 @@ impl<
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
+                    dse_abandoned: self.dual.dse_abandoned,
+                    dse_abandon_iter: self.dual.dse_abandon_iter,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
@@ -1397,6 +1408,8 @@ impl<
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
+                    dse_abandoned: self.dual.dse_abandoned,
+                    dse_abandon_iter: self.dual.dse_abandon_iter,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,

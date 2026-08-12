@@ -1359,18 +1359,19 @@ impl<
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
-                #[cfg(feature = "stats")]
                 dse_cost_tau_density: 0.0,
-                #[cfg(feature = "stats")]
                 dse_cost_ep_density: 0.0,
-                #[cfg(feature = "stats")]
                 dse_cost_aq_density: 0.0,
-                #[cfg(feature = "stats")]
                 dse_cost_costly_iters: 0,
-                #[cfg(feature = "stats")]
                 dse_cost_eval_iters: 0,
-                #[cfg(feature = "stats")]
                 dse_cost_measure_max: 0.0,
+                // #1545: the switch is armed only where it could ever act — the dual driver running
+                // steepest-edge. Under any other pricer the flag stays down, so the sensor is never
+                // maintained and the latch can never close.
+                dse_abandon_armed: dse_enabled && opts.dual.dse.abandon,
+                dse_abandoned: false,
+                dse_abandon_iter: 0,
+                dse_abandon_costly_iters: 0,
                 #[cfg(feature = "stats")]
                 chuzr_sweep_calls: 0,
                 #[cfg(feature = "stats")]

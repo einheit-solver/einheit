@@ -96,6 +96,21 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
+    /// **#1545** whether *this* pivot is priced by the Devex reference framework.
+    ///
+    /// Two ways in, and the second is why this is a method rather than a bare const. The
+    /// [`DualDevex`](crate::dual_pricing::DualDevex) pricer is Devex for the whole solve. A
+    /// [`DualSteepestEdge`](crate::dual_pricing::DualSteepestEdge) solve becomes Devex the moment the
+    /// affordability switch latches (`dse_abandon_check`), because the destination of that switch is
+    /// this recurrence — so the steepest-edge monomorphization carries the Devex arm too, reached
+    /// through a runtime flag that is `false` for every solve where the switch is not armed.
+    ///
+    /// The Dantzig arm folds both terms to `false` and compiles all of it out.
+    #[inline]
+    pub(super) fn devex_pricing_active(&self) -> bool {
+        DP::USES_DEVEX || (DP::USES_STEEPEST_EDGE && self.dual.dse_abandoned)
+    }
+
     /// Set up a fresh Devex framework: the reference set becomes the **current** basic variables and
     /// every row weight returns to `1`. `O(ntot + m)`, and rare by construction — see the module docs
     /// for when it fires.

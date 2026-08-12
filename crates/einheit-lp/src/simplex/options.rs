@@ -271,6 +271,25 @@ pub struct DseConfig {
     /// frequent weight refreshes, so the sub-bar economics are live again. **Default `None`** (use
     /// the const → byte-identical carry). Opt-in, not bit-identical when set below an instance's m.
     pub sustain_min_rows: Option<usize>,
+    /// **#1545 slipstream member 3 — abandon steepest-edge when it stops paying for itself.** When
+    /// `true`, the dual loop maintains a **per-role solve-density sensor** (the `τ` FTRAN's own
+    /// result density kept apart from the pivotal-row BTRAN's and the entering column's) and asks
+    /// once per pivot whether steepest-edge is still affordable *on this instance*. Once the cost
+    /// criterion has been sustained, the solve switches to the Devex reference framework for good:
+    /// no more `τ = B⁻¹ρ` FTRAN, no Forrest–Goldfarb sweep, no write-back-on-select, no `m`-BTRAN
+    /// recompute.
+    ///
+    /// The criterion carries **both** a ratio term (HiGHS's `costly_DSE_measure`) and an **absolute**
+    /// term, because a ratio alone cannot see a uniformly dense instance
+    /// ([[2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance]]). **Its constants
+    /// are provisional** — order-of-magnitude starting points read off the measured cells, awaiting a
+    /// forge fitting (ADR 0025: never fitted on the suites).
+    ///
+    /// **Default `false`** — raced inside the slipstream configuration (#1545), not lever-swapped
+    /// into the carry, and a no-op under any pricer but steepest-edge. Not bit-identical when it
+    /// fires (it changes the pricer mid-solve); firing observables:
+    /// [`Solution::dse_abandoned`] and [`Solution::dse_abandon_iter`].
+    pub abandon: bool,
 }
 
 impl Default for DseConfig {
@@ -285,6 +304,9 @@ impl Default for DseConfig {
             divergence_max: None,
             max_rechoose_per_m: None,
             sustain_min_rows: None,
+            // #1545 slipstream member 3: the DSE→Devex abandonment switch — off in the carry,
+            // raced inside the slipstream configuration only.
+            abandon: false,
         }
     }
 }
@@ -1019,6 +1041,7 @@ mod tests {
                             divergence_max,
                             max_rechoose_per_m,
                             sustain_min_rows,
+                            abandon,
                         },
                     ratio:
                         DualRatioConfig {
@@ -1081,6 +1104,8 @@ mod tests {
         assert_eq!(divergence_max, None);
         assert_eq!(max_rechoose_per_m, None);
         assert_eq!(sustain_min_rows, None);
+        // #1545 slipstream member 3 — the DSE abandonment switch, off in the carry (raced in the arm).
+        assert!(!abandon);
         // Dual ratio test — BFRT armed (#582), largeAlpha band off.
         assert!(bound_flip); // #140/#582 BFRT armed
         assert_eq!(pivot_growth, None);

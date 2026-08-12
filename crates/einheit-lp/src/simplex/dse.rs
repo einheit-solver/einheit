@@ -24,6 +24,45 @@
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
+/// **#1545 cost criterion, ratio term — the bar** (HiGHS `kCostlyDseMeasureLimit`,
+/// `HEkkControl.cpp`). `(τ density / densest unavoidable solve density)²` above this declares DSE
+/// disproportionate: its extra solve is ~31× denser than the solves pivoting forces anyway.
+/// **Provisional** — HiGHS's constant, adopted unfitted (their fallback and ours differ, so their
+/// bar carries their assumptions). Fitting is a forge step, not a suite step.
+const DSE_ABANDON_MEASURE_LIMIT: f64 = 1000.0;
+
+/// **#1545 cost criterion, ratio term — the density floor** (HiGHS `kCostlyDseMinimumDensity`). Stops
+/// a hyper-sparse `τ` from tripping the bar purely because the denominator is smaller still: a ratio
+/// between two tiny numbers says nothing about cost. **Provisional**, HiGHS's value.
+const DSE_ABANDON_MIN_TAU_DENSITY: f64 = 0.01;
+
+/// **#1545 cost criterion, absolute term — the density floor.** Ours, not HiGHS's, and the reason
+/// the criterion is not a pure ratio: a ratio answers *"is this disproportionate?"* and is blind to
+/// an instance where everything is dense, which is exactly where the absolute time is
+/// ([[2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance]] — fastxgemm scored
+/// 3.5 against a bar of 1000 while dropping DSE there won 2.02×). **Provisional**: an
+/// order-of-magnitude starting point read off the measured cells, never a fit.
+const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
+
+/// **#1545 cost criterion, absolute term — the support floor.** `τ` must touch this many entries per
+/// pivot, in absolute units (`density · m`), before its cost counts as large rather than merely
+/// disproportionate. **Provisional**: the measured cells put fastxgemm at ≈5900 and CMS750_4 at
+/// ≈2367 on the firing side against greenbea ≈1608 and degen3 ≈1350 on the other, so a bar here
+/// separates them — but neos-3024952-loue sits at ≈1990, half a percent under, and a margin that
+/// thin is not a calibration. It is the first constant the forge fitting must replace.
+const DSE_ABANDON_ABS_MIN_TAU_SUPPORT: f64 = 2000.0;
+
+/// **#1545 sustained guard — the costly fraction** (HiGHS's `0.05`). The criterion must hold on more
+/// than this share of the evaluated iterations before the switch fires, so a momentary dense patch
+/// cannot abandon a pricer for the whole solve. **Provisional**, HiGHS's value.
+const DSE_ABANDON_COSTLY_FRACTION: f64 = 0.05;
+
+/// **#1545 sustained guard — the iteration precondition** (HiGHS's `0.1`). No switch before
+/// `0.1·(n+m)` pivots have run: the EWMAs need to have seen a representative stretch of the solve,
+/// and an instance that finishes inside the warm-up never had a pricing problem worth solving.
+/// **Provisional**, HiGHS's value.
+const DSE_ABANDON_MIN_ITER_FRACTION: f64 = 0.1;
+
 impl<
     'a,
     B: Basis,
@@ -44,7 +83,9 @@ impl<
         // #1545: the `τ` solve belongs to steepest-edge alone. The const is tested first so a
         // non-DSE pricer — Dantzig, or the Devex arm that owns a non-empty `dse_weight` of its own —
         // folds the whole body away at monomorphization rather than reaching the runtime test.
-        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() {
+        // `dse_abandoned` is the third exit and the point of the whole switch: after it latches this
+        // FTRAN — DSE's entire marginal cost over Dantzig — is simply not performed again.
+        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
             return;
         }
         self.core.orchestrator.ftran_sparse(
@@ -52,15 +93,30 @@ impl<
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
         );
-        // #1515 DSE-affordability sensor: τ's OWN result density (HiGHS `row_DSE_density`). Pure
-        // measurement — the `len` read and the EWMA both compile out of a default release build, so
-        // this is not a "cheap branch" on the hot path but zero cycles when off.
-        #[cfg(feature = "stats")]
-        {
+        // #1515/#1545 affordability sensor: τ's OWN result density (HiGHS `row_DSE_density`).
+        // `index.len()` is an O(1) read, not a scan.
+        if self.dse_cost_sensor_live() {
             let support = self.dual.dse_tau.index.len();
             self.dual.dse_cost_tau_density =
                 Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
         }
+    }
+
+    /// **#1545** whether the per-role density sensor is being maintained on this solve.
+    ///
+    /// Two independent reasons, and the distinction is the whole instrumentation question. Under
+    /// `stats` the densities are a **readout** and the build is a measurement build. Under
+    /// [`dse_abandon_armed`](DualSimplex::dse_abandon_armed) they are the **input to a decision** —
+    /// algorithm-essential state, which the instrumentation rule explicitly exempts, maintained in a
+    /// plain release build exactly like `chuzr_set_enabled`'s candidate set. With neither, `cfg!`
+    /// folds to `false` and what remains is a single never-taken branch on a flag that is `false`
+    /// for the entire solve.
+    ///
+    /// Maintenance stops the moment the switch latches: there is no further decision to feed, and
+    /// `τ` is no longer being formed for its numerator to describe.
+    #[inline]
+    pub(super) fn dse_cost_sensor_live(&self) -> bool {
+        cfg!(feature = "stats") || (self.dual.dse_abandon_armed && !self.dual.dse_abandoned)
     }
 
     /// **#1515** HiGHS's `updateOperationResultDensity` — a symmetric EWMA at
@@ -70,7 +126,6 @@ impl<
     /// rising) because it drives a *routing* decision that must react within a pivot or two. This
     /// sensor exists to evaluate HiGHS's own affordability criterion on our solves, and a different
     /// smoothing would not be the same test.
-    #[cfg(feature = "stats")]
     pub(super) fn dse_cost_ewma(prev: f64, support: usize, m: usize) -> f64 {
         if m == 0 {
             return prev;
@@ -80,22 +135,27 @@ impl<
         (1.0 - K_RUNNING_AVERAGE_MULTIPLIER) * prev + K_RUNNING_AVERAGE_MULTIPLIER * obs
     }
 
-    /// **#1515** evaluate HiGHS's `costly_DSE_measure` for this iteration and accumulate the
-    /// "would `switchToDevex` have fired?" counters. Observation only — nothing here changes a
-    /// decision; the point is to learn whether the criterion even *fires* on our gap cells before
-    /// a dual Devex is built for it to switch to.
+    /// **#1515/#1545** evaluate the affordability criterion for this iteration and accumulate the
+    /// two costly counts. Accounting only — the decision itself is
+    /// [`dse_abandon_check`](Self::dse_abandon_check), once the counts have had time to mean
+    /// something.
+    ///
+    /// **Two criteria are counted, deliberately.**
+    /// [`dse_cost_costly_iters`](DualSimplex::dse_cost_costly_iters) stays HiGHS's ratio-only test so
+    /// its readings remain comparable with the 2026-08-11 sensor table;
+    /// [`dse_abandon_costly_iters`](DualSimplex::dse_abandon_costly_iters) is the one the switch
+    /// reads, and it fires on **either** the ratio term or an **absolute** term. The absolute term is
+    /// not a refinement — it is a correction:
+    /// [[2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance]] measured HiGHS's
+    /// ratio scoring fastxgemm at 3.5 against a bar of 1000 while dropping DSE there wins 2.02×,
+    /// because a ratio asks "is this disproportionate?" and can never ask "is this expensive?".
     ///
     /// **Our denominator is a SUBSET of HiGHS's.** Theirs is
     /// `max(row_ep_density, col_aq_density, row_ap_density)`; we omit `row_ap` (the PRICE row),
     /// whose result is indexed over columns rather than rows and so is not comparable to the other
-    /// two without a separate convention. A smaller denominator makes the ratio LARGER, so our
-    /// measure is an **upper bound** on HiGHS's — it can over-report "costly", never under-report
-    /// it. That direction is the safe one for a sensor whose job is to decide whether to invest:
-    /// a negative reading is trustworthy, a positive one warrants checking `row_ap` before building.
-    #[cfg(feature = "stats")]
+    /// two without a separate convention. A smaller denominator makes the ratio LARGER, so the ratio
+    /// term is an **upper bound** on HiGHS's — it can over-report "costly", never under-report it.
     pub(super) fn dse_cost_observe_iteration(&mut self) {
-        const COSTLY_DSE_MEASURE_LIMIT: f64 = 1000.0;
-        const COSTLY_DSE_MINIMUM_DENSITY: f64 = 0.01;
         let denom = self
             .dual
             .dse_cost_ep_density
@@ -103,17 +163,70 @@ impl<
         if denom <= 0.0 {
             return; // not yet seeded — HiGHS also skips the test when its denominator is 0
         }
-        let ratio = self.dual.dse_cost_tau_density / denom;
+        let tau = self.dual.dse_cost_tau_density;
+        let ratio = tau / denom;
         let measure = ratio * ratio;
         self.dual.dse_cost_eval_iters += 1;
         if measure > self.dual.dse_cost_measure_max {
             self.dual.dse_cost_measure_max = measure;
         }
-        if measure > COSTLY_DSE_MEASURE_LIMIT
-            && self.dual.dse_cost_tau_density > COSTLY_DSE_MINIMUM_DENSITY
-        {
+        // HiGHS's criterion, kept intact as the comparability baseline.
+        let ratio_costly = measure > DSE_ABANDON_MEASURE_LIMIT && tau > DSE_ABANDON_MIN_TAU_DENSITY;
+        if ratio_costly {
             self.dual.dse_cost_costly_iters += 1;
         }
+        // Ours: the ratio term OR the absolute term. `tau · m` is the τ solve's own support in
+        // absolute units — how many entries the optional solve touches per pivot, independent of
+        // how dense the unavoidable solves happen to be.
+        #[allow(clippy::cast_precision_loss)]
+        let absolute_costly = tau > DSE_ABANDON_ABS_MIN_TAU_DENSITY
+            && tau * self.core.m as f64 > DSE_ABANDON_ABS_MIN_TAU_SUPPORT;
+        if ratio_costly || absolute_costly {
+            self.dual.dse_abandon_costly_iters += 1;
+        }
+    }
+
+    /// **#1545 the DSE→Devex abandonment switch** — HiGHS's `HEkk::switchToDevex`, asked once per
+    /// pivot while the arm is up and the latch is still open.
+    ///
+    /// Fires when the cost criterion has been **sustained**, not merely met: more than
+    /// [`DSE_ABANDON_COSTLY_FRACTION`] of the evaluated iterations costly, after at least
+    /// [`DSE_ABANDON_MIN_ITER_FRACTION`]`·(n+m)` pivots. Both guards are HiGHS's and both matter —
+    /// the fraction stops a momentary dense patch from abandoning a pricer for a whole solve, the
+    /// iteration precondition stops a switch being taken off two EWMA samples.
+    ///
+    /// **Entering Devex cleanly is part of the mechanism, not tidiness.** A fresh reference framework
+    /// is initialised here — reference set from the *current* basics, every weight back to `1` — so
+    /// the new pricer starts from its own well-defined state rather than inheriting a vector of
+    /// steepest-edge norms that mean nothing to it.
+    /// [[2026-08-12-switching-a-policy-mid-solve-can-beat-neither-constant]] measured what the other
+    /// choice costs: suppressing the DSE recompute *mid-solve* turned a 0.847 win into a 7.50× loss
+    /// precisely because the switch left the weights in a regime neither policy was adapted to. That
+    /// refused lever had **no** clean entry available — it dropped a maintenance policy and kept
+    /// riding the same rotted vector. This one hands the next pivot a framework built from scratch,
+    /// which is the condition that learning names as the way the class might still be viable.
+    ///
+    /// One-way by construction: see [`dse_abandoned`](DualSimplex::dse_abandoned).
+    pub(super) fn dse_abandon_check(&mut self) {
+        #[allow(clippy::cast_precision_loss)]
+        let iters = self.core.iters as f64;
+        #[allow(clippy::cast_precision_loss)]
+        let ntot = self.core.ntot as f64;
+        if iters <= DSE_ABANDON_MIN_ITER_FRACTION * ntot {
+            return;
+        }
+        let eval = self.dual.dse_cost_eval_iters;
+        if eval == 0 {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let costly_fraction = self.dual.dse_abandon_costly_iters as f64 / eval as f64;
+        if costly_fraction <= DSE_ABANDON_COSTLY_FRACTION {
+            return;
+        }
+        self.dual.dse_abandoned = true;
+        self.dual.dse_abandon_iter = self.core.iters;
+        self.devex_initialise_framework();
     }
 
     /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
@@ -143,12 +256,17 @@ impl<
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
-        // #1515: `col` is â_q = B⁻¹a_q — HiGHS's `col_aq`, the other denominator term (work pivoting
-        // performs anyway). The support count is an O(m) scan, so the SCAN itself is inside the cfg —
-        // not merely the accumulate — per the instrumentation-gating rule. With the feature off this
-        // whole block, including the loop, is absent from the binary.
-        #[cfg(feature = "stats")]
-        {
+        // #1515/#1545: `col` is â_q = B⁻¹a_q — HiGHS's `col_aq`, the other denominator term (work
+        // pivoting performs anyway). The support count is an O(m) scan, so the SCAN sits inside the
+        // predicate — not merely the accumulate. With `stats` off and the arm down, `cfg!` folds to
+        // `false` and what is left is one never-taken branch on a flag that is `false` for the whole
+        // solve; with the arm up the scan is the price of the decision, paid only until the switch
+        // latches (and, on an instance that never fires, the honest cost of having asked).
+        //
+        // The exact `!= 0.0` count is kept rather than `col_support.len()` even where a support is
+        // armed: the support is a superset, and swapping it in would silently change what the
+        // 2026-08-11 sensor readings mean.
+        if self.dse_cost_sensor_live() {
             let support = col.iter().filter(|&&v| v != 0.0).count();
             self.dual.dse_cost_aq_density =
                 Self::dse_cost_ewma(self.dual.dse_cost_aq_density, support, self.core.m);
@@ -261,9 +379,11 @@ impl<
     pub(super) fn recompute_dse_weights(&mut self) -> bool {
         // #1545: exact `‖B⁻ᵀeᵢ‖²` is only the right answer when the weights are meant to BE that norm.
         // Devex weights are reference-framework bounds, so overwriting them with edge norms would not
-        // repair them — it would silently switch pricers mid-solve. Const-first, so the pass compiles
-        // out of every non-DSE arm.
-        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() {
+        // repair them — it would silently switch pricers mid-solve. That applies to an ABANDONED
+        // steepest-edge arm exactly as it does to the Devex pricer proper: after the latch the vector
+        // holds Devex weights whatever the type parameter says. Const-first, so the pass compiles out
+        // of every non-DSE arm.
+        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
             return false;
         }
         // #922: when the batched routing is armed, refresh every exact weight through one blocked

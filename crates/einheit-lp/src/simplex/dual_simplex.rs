@@ -181,31 +181,58 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// (`dse_form_tau`) and the BFRT flip-fold solve, and blending them destroys the ratio the
     /// criterion is made of — if τ is dense and the other sparse, the shared average reports
     /// something in between and the signal is gone. This is the sensor
-    /// [[highs-dse-abandonment-switch]] says we lack. Observation only.
-    #[cfg(feature = "stats")]
+    /// [[highs-dse-abandonment-switch]] says we lack.
+    ///
+    /// **#1545 — not instrumentation when the arm is up.** These six fields were pure measurement
+    /// while nothing read them. The abandonment switch reads them, so under
+    /// [`dse_abandon_armed`](Self::dse_abandon_armed) they are **algorithm-essential state** and are
+    /// maintained in a default release build. With the arm down and `stats` off they are never
+    /// written, and the maintenance sites cost one predictable, never-taken branch — the
+    /// `chuzr_set_enabled` runtime-flag pattern, not an always-on counter.
     pub(super) dse_cost_tau_density: f64,
     /// **#1515** the pivotal-row BTRAN's result density (HiGHS `row_ep_density`) — one of the
     /// denominator terms: work the iteration performs *anyway*. Same EWMA rule as
-    /// [`dse_cost_tau_density`](Self::dse_cost_tau_density). Observation only.
-    #[cfg(feature = "stats")]
+    /// [`dse_cost_tau_density`](Self::dse_cost_tau_density).
     pub(super) dse_cost_ep_density: f64,
     /// **#1515** the entering-column FTRAN's result density (HiGHS `col_aq_density`) — the other
-    /// denominator term, also work the iteration performs anyway. Observation only.
-    #[cfg(feature = "stats")]
+    /// denominator term, also work the iteration performs anyway.
     pub(super) dse_cost_aq_density: f64,
-    /// **#1515** iterations whose `costly_DSE_measure` cleared HiGHS's bar — the numerator of the
-    /// "would `switchToDevex` have fired?" test. Observation only.
-    #[cfg(feature = "stats")]
+    /// **#1515** iterations whose `costly_DSE_measure` cleared **HiGHS's** bar — the numerator of the
+    /// "would `switchToDevex` have fired?" test. Deliberately kept to HiGHS's ratio-only criterion so
+    /// it stays comparable with the 2026-08-11 sensor readings; our own criterion, which carries an
+    /// absolute term besides, counts on
+    /// [`dse_abandon_costly_iters`](Self::dse_abandon_costly_iters).
     pub(super) dse_cost_costly_iters: u64,
     /// **#1515** iterations on which the measure was evaluated at all (all three densities seeded),
-    /// i.e. the denominator of that test. Observation only.
-    #[cfg(feature = "stats")]
+    /// i.e. the denominator of both costly counts.
     pub(super) dse_cost_eval_iters: u64,
     /// **#1515** the largest `costly_DSE_measure` seen, so a cell that never clears the bar still
     /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
-    /// near" from "just under". Observation only.
-    #[cfg(feature = "stats")]
+    /// near" from "just under".
     pub(super) dse_cost_measure_max: f64,
+    /// **#1545 DSE abandonment — the arm.** `true` when `--dse-abandon` is set *and* the running
+    /// pricer is steepest-edge under the dual driver. It is the runtime flag that turns the per-role
+    /// density sensor above from instrumentation into load-bearing input, and the only thing that
+    /// lets [`dse_abandoned`](Self::dse_abandoned) ever become `true`. Never mutated after
+    /// construction.
+    pub(super) dse_abandon_armed: bool,
+    /// **#1545 DSE abandonment — the one-way latch.** Once the cost criterion has been satisfied for
+    /// long enough, steepest-edge is abandoned for the rest of the solve: no `τ = B⁻¹ρ` FTRAN, no
+    /// Forrest–Goldfarb sweep, no write-back-on-select, no `m`-BTRAN recompute — the Devex
+    /// reference-framework recurrence prices every remaining pivot instead. **Never returns to
+    /// `false`**: a policy that oscillates would pay both transition costs repeatedly, and
+    /// [[2026-08-12-switching-a-policy-mid-solve-can-beat-neither-constant]] is the measured warning
+    /// against exactly that.
+    pub(super) dse_abandoned: bool,
+    /// **#1545** the iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
+    /// never did. Surfaced on [`Solution::dse_abandon_iter`] — the observable that says *when* the
+    /// configuration changed, so a wall difference can be attributed to the switch rather than
+    /// assumed from it.
+    pub(super) dse_abandon_iter: u64,
+    /// **#1545** iterations whose **einheit** cost criterion fired — HiGHS's ratio term OR our
+    /// absolute term (see the `dse` module's constants). The numerator of the sustained-fraction
+    /// guard, against [`dse_cost_eval_iters`](Self::dse_cost_eval_iters).
+    pub(super) dse_abandon_costly_iters: u64,
     /// **#574 CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
     /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
     /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`

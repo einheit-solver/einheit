@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -50,12 +50,28 @@
 //!   sparse CHUZR (`--chuzr-set`) and the sparse `x_B` fold (`--xfold-sparse`). `--no-slipstream`
 //!   restores every member to its compiled default. The resolved arm is echoed on
 //!   `stats.slipstream`; member non-vacuity rides the members' own counters
-//!   (`stats.chuzr_set_scans`, `stats.xfold_sparse_folds`).
+//!   (`stats.chuzr_set_scans`, `stats.xfold_sparse_folds`). The #1545 DSE abandonment switch
+//!   (`--dse-abandon`) was built as a candidate member and is deliberately NOT in the set — see
+//!   its own bullet.
 //! - `--xfold-sparse`: **#1545 slipstream member 2** — the pivot commit's `x_B` fold rides the
 //!   entering column's armed support instead of the dense `0..m` scan (the #1394 pattern; falls
 //!   back to the dense fold on pivots with no armed support). Default-off; raced inside the
 //!   slipstream configuration. `--no-xfold-sparse` is the OFF arm; fired-count on
 //!   `stats.xfold_sparse_folds`.
+//! - `--dse-abandon`: **#1545 the DSE→Devex abandonment switch** — maintain a per-role
+//!   solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is measurably not paying
+//!   for itself on this instance, abandon it for the Devex reference framework for the rest of the
+//!   solve (one-way; a fresh framework is initialised at the switch). The criterion carries a ratio
+//!   term and an absolute term, and **its constants are provisional pending a forge fitting**.
+//!   No-op under any pricer but steepest-edge. `--no-dse-abandon` is the OFF arm; firing
+//!   observables `stats.dse_abandoned` (0/1) and `stats.dse_abandon_iter` (the pivot it fired on,
+//!   0 if never).
+//!
+//!   **Default-off and NOT a `--slipstream` member.** The criterion picks the right instances, but
+//!   the mid-solve delivery does not: measured on fastxgemm-n2r6s0t2, entering Devex at pivot 525
+//!   costs 11.2x the carry's wall while entering it at pivot 0 (`--edge-weight devex`) *wins* at
+//!   0.80x. It is kept in-tree as a parallel investment; the run page
+//!   `2026-08-12-dse-abandonment-switch-increment-5` holds the numbers.
 //! - `--adaptive-dse-batch`: **#1278 instance-adaptive DSE recompute** — decide, per instance, whether the #922
 //!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
 //!   (a decision tree fitted on a forge tuning corpus, #1275; the #964 crossover). Default-off
@@ -402,6 +418,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut slipstream = false; // #1545 the slipstream configuration arm (cross-phase sparsity race)
     let mut xfold_sparse = defaults.xfold_sparse; // #1545 member 2: the sparse x_B fold
+    let mut dse_abandon = defaults.dual.dse.abandon; // #1545 member 3: the DSE->Devex switch
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
@@ -699,6 +716,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // and the A arm stays reachable if the default ever flips.
             "--xfold-sparse" => xfold_sparse = true,
             "--no-xfold-sparse" => xfold_sparse = false,
+            "--dse-abandon" => dse_abandon = true,
+            "--no-dse-abandon" => dse_abandon = false,
             "--drift-check-alpha" => drift_check_alpha = true,
             "--no-drift-check-alpha" => drift_check_alpha = false,
             "--dual-pivot-growth" => {
@@ -1409,7 +1428,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1500,6 +1519,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 divergence_max: dual_dse_divergence_max,
                 max_rechoose_per_m: dual_dse_max_rechoose_per_m,
                 sustain_min_rows: dual_dse_sustain_min_rows,
+                abandon: dse_abandon,
             },
             ratio: simplex::DualRatioConfig {
                 bound_flip: bound_flip_ratio,
@@ -1864,6 +1884,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // counter below is member 2's non-vacuity observable.
         println!("stats.slipstream={}", u8::from(slipstream));
         println!("stats.xfold_sparse_folds={}", sol.xfold_sparse_folds);
+        // #1545 member 3: did the DSE->Devex switch fire, and on which pivot. `dse_abandon_iter`
+        // is 0 when it never fired, which is also pivot 0 — `dse_abandoned` is the discriminator.
+        println!("stats.dse_abandoned={}", u8::from(sol.dse_abandoned));
+        println!("stats.dse_abandon_iter={}", sol.dse_abandon_iter);
         // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
         println!("stats.lu_fill_first={}", sol.lu_fill_first);
