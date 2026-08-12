@@ -1,33 +1,47 @@
-//! **#1545 increment 6 — the slipstream size route's correctness gate.** `--slipstream` no longer
-//! means "engage the members"; it means "arm the members and let the size route decide". That
-//! introduces exactly the failure modes a routed knob always has, and each is pinned here on the
-//! real binary rather than on the source:
+//! **#1545 — the slipstream size route's correctness gate, and since ADR 0043 the DEFAULT's gate.**
+//! A no-flag solve does not mean "engage the members"; it means "arm the members and let the size
+//! route decide". That introduces exactly the failure modes a routed knob always has, and each is
+//! pinned here on the real binary rather than on the source:
 //!
 //! - **the route is a null route** — it exists, it is consulted, and it says the same thing on every
 //!   model. A probe pool that collapses onto one decision must FAIL the gate, because a route that
 //!   never engages is the carry with extra steps and a route that always engages is the blanket arm
 //!   the [[2026-08-12-two-member-arm-20-cycle-gate|20-cycle gate]] already blocked;
 //! - **routed OUT is not actually the carry** — the whole promise of routing out is that the solve
-//!   is byte-for-byte what the no-flag binary does, so the objective bits, the iteration count and
-//!   both member counters are compared against a carry run of the same instance;
+//!   is byte-for-byte what `--no-slipstream` does, so the objective bits, the iteration count and
+//!   both member counters are compared against an off-switch run of the same instance;
 //! - **the escape hatch is gone** — every A/B arm of increments 1-5 was the unrouted arm, so
 //!   `--slipstream-force` must still reach it, on a model the route would have declined;
 //! - **the route overrides an explicit knob** — naming a member disarms the route instead of being
 //!   silently overwritten by it.
 //!
-//! The pool spans both axes the route is fitted on — two decades of `rows`, and row degrees from
-//! 3.5 to 16.5 — so it cannot be satisfied by a tree that reads one leaf.
+//! The pool spans both axes the route is fitted on — two decades of `rows` (21 to 3249), and row
+//! degrees from 2.99 to 16.5 — so it cannot be satisfied by a tree that reads one leaf.
+//!
+//! **The A arm is `--no-slipstream`, not "no flags".** Post-flip the no-flag invocation IS the
+//! routed configuration, so comparing against it would compare the route with itself. The
+//! off-switch is the only spelling of the pre-flip carry (`default-flip-drift-trap-16`).
 
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The probe pool, ascending in post-presolve `rows` — 21, 53, 729, 1411, 1487, 2012, 3249.
+/// The probe pool, in post-presolve `rows` — 21, 53, 729, 1411, 1487, 2012, 3249, and the engage
+/// probe at 1814.
 ///
 /// Deliberately not a size ladder alone. The fitted route keys on sparsity TIMES size, so the
-/// largest model in the pool is not the engaged one: the kakapo B&B root carries 3249 rows at 2.99
-/// nonzeros per row and is fenced out, while greenbea at 1411 rows and 15.3 per row is engaged.
-/// A pool that only climbed `rows` could pass while testing one axis of a two-axis decision.
-const POOL: [&str; 7] = [
+/// largest model in the pool is *not* the engaged one: the kakapo B&B root carries 3249 rows at 2.99
+/// nonzeros per row and is fenced out — its density falls below the tree's lower cut — while the
+/// engage probe is admitted at 1814 rows, 3.48 per row, density 0.0018. A pool that only climbed
+/// `rows` could pass while testing one axis of a two-axis decision.
+///
+/// `slipstream-engage-probe` is the engaged half, and it is a *forge mint* rather than a public
+/// instance because the route's engage region is large-and-very-sparse (roughly 1400-5400 rows below
+/// 0.002 density) and **no committed public fixture lives there**. Before it, every fixture in this
+/// pool routed out and the non-vacuity assertion below had nothing to find: the gate passed while
+/// testing nothing. Its `.forge.json` sidecar carries the exact family, substrate, seed and knobs,
+/// so it is re-mintable; the `clock-probe-alpha1` fixture is the same pattern for the refactor-clock
+/// unit. A routing probe is not a timing, so this is outside the ADR-0025 fit-on-forge firewall.
+const POOL: [&str; 8] = [
     "afiro.mps",
     "adlittle.mps",
     "25fv47.mps",
@@ -35,6 +49,7 @@ const POOL: [&str; 7] = [
     "degen3.mps",
     "80bau3b.mps",
     "node-lp-root-neos-5107597-kakapo.mps",
+    "slipstream-engage-probe.mps",
 ];
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -95,13 +110,25 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
     let mut routed_out = Vec::new();
 
     for instance in POOL {
-        let carry = run(instance, &[]);
-        let routed = run(instance, &["--slipstream"]);
+        // A = the off-switch, which post-flip is the only spelling of the pre-flip carry.
+        // B = the shipped default, spelled with no flags so this reads the configuration users get.
+        let carry = run(instance, &["--no-slipstream"]);
+        let routed = run(instance, &[]);
 
         assert_eq!(
             get(&carry, "stats.slipstream"),
             "0",
-            "{instance}: the carry must not report the arm"
+            "{instance}: --no-slipstream must disarm the arm entirely"
+        );
+        assert_eq!(
+            get(&carry, "stats.chuzr_set_scans"),
+            "0",
+            "{instance}: the off-switch left a member running — it is no longer the carry"
+        );
+        assert_eq!(
+            get(&carry, "stats.xfold_sparse_folds"),
+            "0",
+            "{instance}: the off-switch left a member running — it is no longer the carry"
         );
         assert_eq!(
             get(&carry, "fp.obj_bits"),
@@ -145,7 +172,9 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
     assert!(
         !engaged.is_empty(),
         "the route declined EVERY probe — a route that never engages cannot win anything the \
-         carry does not already win. Routed out: {routed_out:?}"
+         carry does not already win, and post-flip it makes the shipped default a rename of the \
+         carry. If a re-fit moved the engage region off `slipstream-engage-probe`, the pool needs \
+         a new mint inside the new region, not a relaxed assertion. Routed out: {routed_out:?}"
     );
 }
 
@@ -168,18 +197,28 @@ fn force_engages_below_the_break_even() {
     assert!(scans > 0, "--slipstream-force must engage the members");
     assert_eq!(
         get(&forced, "fp.obj_bits"),
-        get(&run("afiro.mps", &[]), "fp.obj_bits"),
+        get(&run("afiro.mps", &["--no-slipstream"]), "fp.obj_bits"),
         "the forced arm changed the optimum"
     );
 }
 
-/// **An explicit member knob outranks the route.** `--slipstream --chuzr-set` names the knob, so
-/// the route stands down and the argv is what runs — the same precedence `--refactor-clock` has
-/// over its predictor. Asserted on a model the route would otherwise decline, so a pass cannot be
-/// the route agreeing by coincidence.
+/// **An explicit member knob outranks the route.** `--chuzr-set` names the knob, so the route stands
+/// down and the argv is what runs — the same precedence `--refactor-clock` has over its predictor.
+/// Asserted on a model the route would otherwise decline, so a pass cannot be the route agreeing by
+/// coincidence.
+///
+/// **The pin is all-or-nothing, and post-flip that is visible.** The route decides both members
+/// together, so a pin on either one disarms it for both: `--no-chuzr-set` on a model the route would
+/// engage leaves member 2 at its compiled `false` as well. Pre-flip that was invisible (both were
+/// already off); now it means naming one member opts the solve out of the *configuration*, not just
+/// out of that member. Pinned here rather than left to be rediscovered — see ADR 0043's off-switch
+/// table for the spelling that keeps the other member.
 #[test]
 fn naming_a_member_disarms_the_route() {
-    let pinned = run("afiro.mps", &["--slipstream", "--chuzr-set"]);
+    // Spelled without `--slipstream` because post-flip the route is already armed — this is the
+    // invocation a user actually types. The `--slipstream --chuzr-set` ordering is covered by
+    // `explicit_member_flag_wins_by_position` in `slipstream_flag_pin`.
+    let pinned = run("afiro.mps", &["--chuzr-set"]);
     assert_eq!(
         get(&pinned, "stats.slipstream"),
         "1",
@@ -188,10 +227,18 @@ fn naming_a_member_disarms_the_route() {
     let scans: u64 = get(&pinned, "stats.chuzr_set_scans").parse().unwrap();
     assert!(scans > 0, "the pinned member must run");
 
-    // The negative pin is the same rule in the other direction: `--no-chuzr-set` after
-    // `--slipstream` keeps the member off whatever the route would have said. Asserted on greenbea,
-    // which this router DOES engage, so it tests the pin rather than agreement.
-    let pinned_off = run("greenbea.mps", &["--slipstream", "--no-chuzr-set"]);
+    // The negative pin is the same rule in the other direction: `--no-chuzr-set` keeps the member
+    // off whatever the route would have said. Asserted on the engage probe — the one pool model
+    // this router DOES engage — so a pass tests the pin rather than the route happening to agree.
+    // (Before the #1567 re-fit this assertion lived on greenbea, which the re-fitted route now
+    // sends to the carry; the pin needs an engaged model or it proves nothing.)
+    let pinned_off = run("slipstream-engage-probe.mps", &["--no-chuzr-set"]);
     assert_eq!(get(&pinned_off, "stats.slipstream"), "1");
     assert_eq!(get(&pinned_off, "stats.chuzr_set_scans"), "0");
+    assert_eq!(
+        get(&pinned_off, "stats.xfold_sparse_folds"),
+        "0",
+        "the pin disarms the route, so member 2 falls back to its compiled default too — the \
+         all-or-nothing contract, asserted rather than assumed"
+    );
 }

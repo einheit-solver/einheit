@@ -834,30 +834,33 @@ pub struct Options {
     /// **overwrites** [`chuzr_set`](Self::chuzr_set) and [`xfold_sparse`](Self::xfold_sparse) with
     /// that one decision — both on, or both back to the carry.
     ///
-    /// The prize is the 20-cycle gate's split verdict: the arm wins the Cruise cross-section
-    /// (0.9840) with its node leg a formal WIN at both tiers, and loses formally on the small-model
-    /// legs, because the sparse CHUZR's set maintenance is a fixed per-pivot cost while the dense
-    /// `0..m` scan it replaces grows with `m`. Below the break-even the maintenance is not repaid;
-    /// above it, it is. A route on size collects the wins without the losses.
+    /// The prize is the 20-cycle gate's split verdict: the unrouted arm wins the Cruise
+    /// cross-section (0.9840) with its node leg a formal WIN at both tiers, and loses formally on
+    /// the small-model legs, because the sparse CHUZR's set maintenance is a fixed per-pivot cost
+    /// while the dense `0..m` scan it replaces grows with `m`. Below the break-even the maintenance
+    /// is not repaid; above it, it is. A route on size collects the wins without the losses, and
+    /// the re-gate confirmed it does: **Cruise 0.9841 with no formal leg LOSS at either tier**.
     ///
     /// **Routed OUT is the carry, byte-for-byte** — the members return to their compiled defaults
-    /// (both `false`, pinned by `shipped_default_matches_measured_b_arm`), so a routed-out solve
+    /// (both `false`, pinned by `carry_identity_is_pinned`), so a routed-out solve
     /// runs the same code the no-flag binary runs. The decision is surfaced on
     /// [`Solution::slipstream_route`](crate::solution::Solution::slipstream_route) and echoed by the
     /// CLI as `stats.slipstream` (`0` off · `1` engaged · `2` armed-but-routed-out).
     ///
-    /// **Default `false`.** The CLI arms it with `--slipstream`; `--slipstream-force` runs the
-    /// unrouted arm (the A/B arm of the increment-1..5 gates), and an explicit member flag
-    /// (`--chuzr-set`, `--xfold-sparse`, or either negation) pins the knob and disarms the route,
-    /// the same explicit-knob-wins rule the other instance-adaptive units hold.
+    /// **Default `true` (ADR 0043).** A default solve is route-armed: the route decides per solve
+    /// and `--slipstream` is now a no-op restatement of it. `--no-slipstream` disarms the route and
+    /// returns both members to their compiled defaults — the pre-flip carry, wholesale.
+    /// `--slipstream-force` runs the unrouted arm (the A/B arm of the increment-1..5 gates), and an
+    /// explicit member flag (`--chuzr-set`, `--xfold-sparse`, or either negation) pins the knob and
+    /// disarms the route, the same explicit-knob-wins rule the other instance-adaptive units hold.
     ///
     /// **Not tri-state**, unlike the two `adaptive_*` units above, and deliberately so: those route
     /// a knob that has a shipped value either way, so they need a default of their own to be
-    /// unset against. This one routes *whether a default-off arm engages at all* — with the members
-    /// at their compiled defaults there is nothing for it to decide, so a separate "unset" state
-    /// would name a configuration that cannot differ from `false`. Promotion is therefore a single
-    /// flip of THIS field, leaving both member defaults at `false`: the shipped configuration
-    /// becomes "let the route decide", and the members stay reachable as explicit pins.
+    /// unset against. This one routes *whether an otherwise-off arm engages at all* — with the
+    /// members at their compiled defaults there is nothing for it to decide, so a separate "unset"
+    /// state would name a configuration that cannot differ from `false`. That is why promotion was
+    /// a single flip of THIS field with both member defaults left at `false`: the shipped
+    /// configuration is "let the route decide", and the members stay reachable as explicit pins.
     pub slipstream_route: bool,
 }
 
@@ -936,12 +939,16 @@ impl Default for Options {
             // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
             // unchanged. Old carry: `--no-dse-sweep-sparse`.
             dse_sweep_sparse: true,
-            // #1545 slipstream member 2: the sparse x_B fold — off in the carry, raced inside
-            // the slipstream configuration only.
+            // #1545 slipstream member 2: the sparse x_B fold — its own default stays `false`, which
+            // is what "routed out" restores. The route below is what turns it on, per solve.
             xfold_sparse: false,
-            // #1545 increment 6: the size route — armed only by `--slipstream`, and a no-op
-            // (one bool test at the solve entry) in the carry.
-            slipstream_route: false,
+            // #1545 / ADR 0043: the slipstream size route is PROMOTED to the default. The solve
+            // entry reads the post-presolve model's shape and decides per solve whether the two
+            // members engage; the members' own defaults stay `false`, so a routed-out solve IS the
+            // pre-flip carry. Cruise 0.9841 formal cross-section WIN (node leg 0.9643 WIN, no formal
+            // leg LOSS at either tier, Sprint 1.0002 neutral) at 20 cycles presolve-ON.
+            // `--no-slipstream` reaches the pre-flip carry wholesale (default-flip-drift-trap-16).
+            slipstream_route: true,
             ft_update_column_u: true,
             // #1215: the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -1175,14 +1182,14 @@ mod tests {
         // #1403 / ADR 0038 — the shifted-row append rides elim's walk by default.
         // Old carry: `--no-ft-shift-rides-elim`.
         assert!(ft_shift_rides_elim);
-        // #1163 index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
-        assert!(!chuzr_set);
-        // #1545 slipstream member 2 — the sparse x_B fold, off in the carry (raced in the arm).
-        assert!(!xfold_sparse);
-        // #1545 increment 6 — the size route is armed only by `--slipstream`. Both member pins
-        // above are also what "routed OUT" restores, so this trio is one assertion in three parts:
-        // a routed-out solve is the carry exactly while `chuzr_set` and `xfold_sparse` are false.
-        assert!(!slipstream_route);
+        // #1545 / ADR 0043 — the slipstream size route is the shipped default, and the two members
+        // it routes keep their own defaults `false`. That trio is ONE assertion in three parts, and
+        // the two `false`s are the load-bearing half: they are what "routed OUT" restores, so a
+        // routed-out solve is the pre-flip carry exactly while both stay off. Flipping either
+        // member's default would silently turn the route's carry branch into a second lever.
+        assert!(!chuzr_set); // #1163 index-driven CHUZR — engaged only by the route or an explicit pin
+        assert!(!xfold_sparse); // #1545 member 2 — the sparse x_B fold, same
+        assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

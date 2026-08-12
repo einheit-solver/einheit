@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -43,17 +43,20 @@
 //!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
 //!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
-//! - `--slipstream`: **#1545 the slipstream configuration** — the cross-phase per-iteration-sparsity
-//!   race arm (build-gate charter `2026-08-12-racing-charter-slipstream-1545`), raced as ONE
-//!   configuration against the carry and never lever-swapped in piecewise. The member set is the
-//!   #1163 sparse CHUZR (`--chuzr-set`) and the sparse `x_B` fold (`--xfold-sparse`), and since
-//!   increment 6 the flag means **arm + route**: the solve entry decides from the post-presolve
-//!   model's shape whether the members engage at all, because both replace a dense `0..m` pass with
-//!   a sparse one and only repay their per-pivot maintenance above a size crossover. Naming a
-//!   member knob directly pins it and disarms the route; `--slipstream-force` runs the unrouted
-//!   arm; `--no-slipstream` restores every member to its compiled default. The resolved arm is
-//!   echoed on `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry);
-//!   member non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
+//! - `--slipstream`: **#1545 the slipstream configuration — the DEFAULT since ADR 0043.** The
+//!   cross-phase per-iteration-sparsity configuration (build-gate charter
+//!   `2026-08-12-racing-charter-slipstream-1545`), raced as ONE configuration against the carry and
+//!   never lever-swapped in piecewise. The member set is the #1163 sparse CHUZR (`--chuzr-set`) and
+//!   the sparse `x_B` fold (`--xfold-sparse`), and the shipped configuration is **arm + route**: the
+//!   solve entry decides from the post-presolve model's shape whether the members engage, because
+//!   both replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance
+//!   above a size crossover. A default solve is therefore already route-armed and this flag merely
+//!   restates it (it still re-arms the route after an earlier `--no-slipstream`). Naming a member
+//!   knob directly pins it and disarms the route; `--slipstream-force` runs the unrouted arm;
+//!   **`--no-slipstream` is the off-switch — it disarms the route and returns both members to their
+//!   compiled defaults, which is the pre-flip carry wholesale.** The resolved arm is echoed on
+//!   `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry); member
+//!   non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
 //!   `stats.xfold_sparse_folds`). The #1545 DSE abandonment switch (`--dse-abandon`) was built as a
 //!   candidate member and is deliberately NOT in the set — see its own bullet.
 //! - `--slipstream-force`: **#1545 the unrouted slipstream arm** — every member engaged whatever the
@@ -61,8 +64,9 @@
 //!   route itself, and the arm the size route's training corpus is drawn against.
 //! - `--xfold-sparse`: **#1545 slipstream member 2** — the pivot commit's `x_B` fold rides the
 //!   entering column's armed support instead of the dense `0..m` scan (the #1394 pattern; falls
-//!   back to the dense fold on pivots with no armed support). Default-off; raced inside the
-//!   slipstream configuration. `--no-xfold-sparse` is the OFF arm; fired-count on
+//!   back to the dense fold on pivots with no armed support). Its compiled default is `false`; on
+//!   the shipped configuration the slipstream route turns it on per solve, and naming this flag
+//!   pins it and disarms that route. `--no-xfold-sparse` is the OFF arm; fired-count on
 //!   `stats.xfold_sparse_folds`.
 //! - `--dse-abandon`: **#1545 the DSE→Devex abandonment switch** — maintain a per-role
 //!   solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is measurably not paying
@@ -422,7 +426,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
     let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
-    let mut slipstream = false; // #1545 the slipstream configuration arm (cross-phase sparsity race)
+    // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
+    // the route rather than starting at `false` — a no-flag run is armed and reports what the route
+    // decided. `--no-slipstream` clears both back to the pre-flip carry.
+    let mut slipstream = defaults.slipstream_route;
     let mut slipstream_route = defaults.slipstream_route; // #1545 inc6: the arm's size route
     // #1545 inc6: did the argv name a member knob directly? An explicit pin outranks the route.
     let mut member_pinned = false;
@@ -710,13 +717,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 chuzr_set = false;
                 member_pinned = true;
             }
-            // #1545 slipstream — the cross-phase per-iteration-sparsity configuration, raced as
-            // ONE arm against the carry (build-gate charter
-            // 2026-08-12-racing-charter-slipstream-1545). Sugar for its member variants at this
-            // argv position, so a later explicit member flag still wins; `--no-slipstream`
-            // restores every member to its compiled default (a clean A arm even if a member's
-            // default ever flips). Member set: the #1163 sparse CHUZR (increment 1) and the
-            // sparse x_B fold (increment 2).
+            // #1545 slipstream — the cross-phase per-iteration-sparsity configuration. PROMOTED to
+            // the default by ADR 0043, so this flag now RESTATES the shipped configuration rather
+            // than opting into it; it stays spelled out because it is how a run re-arms the route
+            // after an earlier `--no-slipstream` on the same argv, and because every increment-1..6
+            // gate script names it. Sugar for its member variants at this argv position, so a later
+            // explicit member flag still wins. Member set: the #1163 sparse CHUZR (increment 1) and
+            // the sparse x_B fold (increment 2).
             "--slipstream" => {
                 slipstream = true;
                 chuzr_set = true;
@@ -732,6 +739,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 xfold_sparse = true;
                 slipstream_route = false;
             }
+            // #1545 / ADR 0043: the promotion's off-switch, and the reason the two member defaults
+            // must stay `false` (pinned in `carry_identity_is_pinned`). Disarming the route
+            // and returning both members to their compiled defaults is the WHOLE pre-flip carry, so
+            // this is the A arm any re-race of the promotion runs against.
             "--no-slipstream" => {
                 slipstream = false;
                 chuzr_set = defaults.chuzr_set;
@@ -1462,7 +1473,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1925,11 +1936,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // what it chose) — the race harness reads this as the arm identity check. The member
         // counter below is member 2's non-vacuity observable.
         //
-        // Three states since increment 6's size route: `0` the arm was not asked for, `1` the
-        // members engaged (routed in, or `--slipstream-force`), `2` the arm was asked for and the
-        // route sent this model to the carry because it sits below the members' break-even. `2` is
-        // therefore a carry solve that says so, which is what lets a gate tell "routed out" apart
-        // from "never armed" without re-reading the argv.
+        // Three states: `0` the arm is not armed — since ADR 0043 that means `--no-slipstream` was
+        // given, because the shipped configuration is armed; `1` the members engaged (routed in, or
+        // `--slipstream-force`); `2` the arm was armed and the route sent this model to the carry
+        // because it sits below the members' break-even. `2` is therefore a carry solve that says
+        // so, which is what lets a gate tell "routed out" apart from "off" without re-reading the
+        // argv — and on the shipped default a mix of `1` and `2` across a suite is the route
+        // working, not a configuration drift.
         println!(
             "stats.slipstream={}",
             match (slipstream, sol.slipstream_route) {

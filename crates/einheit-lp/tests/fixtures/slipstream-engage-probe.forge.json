@@ -1,0 +1,24 @@
+{
+  "calibration_version": null,
+  "data_snapshot": "osm-roads-hamburg-hafen@3cec9d9a4e7d9456",
+  "family": "roadworks-scheduling",
+  "forge_version": "0.1.0",
+  "hardness": "sprint",
+  "knobs": {
+    "cohorts": 8,
+    "due_spread": 2,
+    "fleet_slack": 1.1,
+    "junctions": 50,
+    "sections": 2,
+    "specialist_share": 0.25,
+    "windows": 9
+  },
+  "master_seed": null,
+  "ordinal": null,
+  "role": "fitting-corpus",
+  "seed": 7,
+  "status_contract": null,
+  "stream": "tuning",
+  "substrate": "osm-roads-hamburg-hafen",
+  "transform": null
+}

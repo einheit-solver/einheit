@@ -1,11 +1,17 @@
-//! **#1545 flag-pinning — the slipstream arm must demonstrably route.** `--slipstream` is the
-//! cross-phase-sparsity race's single opt-in, sugar for its member variants (increment 1: the #1163
-//! sparse CHUZR). The flag-pinning trap for a configuration selector is double: the selector can be
-//! parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
-//! carry-vs-carry), or a member's compiled default can flip and silently drag the "off" arm along.
-//! So this test pins, on the real binary: the arm echoes its identity, its member counter proves the
-//! member ran, argv order lets an explicit member flag win, and `--no-slipstream` restores the
-//! compiled carry.
+//! **#1545 flag-pinning — the slipstream arm must demonstrably route.** Since ADR 0043 the
+//! slipstream configuration is the **shipped default**: a no-flag solve arms the size route, which
+//! decides per model whether the members (increment 1's #1163 sparse CHUZR and increment 2's sparse
+//! `x_B` fold) engage. The flag-pinning trap for a configuration selector is double: the selector
+//! can be parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
+//! carry-vs-carry), or a member's compiled default can flip and silently drag the off-switch along.
+//! So this test pins, on the real binary: the default solve is armed and reports the route's
+//! decision, `--slipstream-force` engages the members outright, argv order lets an explicit member
+//! flag win, and `--no-slipstream` reaches the pre-flip carry.
+//!
+//! The post-flip discipline (`default-flip-drift-trap-16`) is what
+//! [`the_off_switch_reaches_the_pre_flip_carry`] exists for: once a default ships ON, the off-switch
+//! is the ONLY route back to the A arm, so it is pinned to be a real carry solve — arm off, both
+//! member counters at zero — rather than merely a different spelling of the default.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -80,9 +86,13 @@ fn slipstream_routes_its_member_set() {
 /// fewer rows visited". The fold only fires on pivots whose entering FTRAN armed a support, so its
 /// counter is asserted consistent (fires ⇒ flag was on), not necessarily positive on this small
 /// fixture — the ladder A/B carries the positive-fire evidence on real instances.
+///
+/// The A arm is `--no-slipstream`: post-flip a no-flag run is the routed configuration, and while
+/// afiro routes out (so the two would agree here), naming the off-switch is what keeps this a
+/// carry-vs-member comparison on any fixture rather than on this one.
 #[test]
 fn xfold_sparse_preserves_the_answer() {
-    let (carry, _, ok_a) = run_lp(&["--fingerprint"]);
+    let (carry, _, ok_a) = run_lp(&["--fingerprint", "--no-slipstream"]);
     assert!(ok_a);
     let (arm, _, ok_b) = run_lp(&["--fingerprint", "--xfold-sparse"]);
     assert!(ok_b);
@@ -103,16 +113,43 @@ fn xfold_sparse_preserves_the_answer() {
     );
 }
 
-/// **The carry is untouched.** Without the flag: `stats.slipstream=0` and the member counter reads 0
-/// (chuzr-set is default-off today). If a member's default ever flips, this pin forces the
-/// `--no-slipstream` semantics to be revisited rather than silently drifting
-/// (default-flip-drift-trap-16 discipline).
+/// **The default solve is route-armed and reports what the route decided (ADR 0043).** Without any
+/// flag the arm is armed, so `stats.slipstream` is the routed decision — never `0`, which post-flip
+/// means "the off-switch was given". afiro is 21 rows post-presolve, far below any plausible
+/// break-even, so the decision must be `2` (armed, routed to the carry) and both member counters
+/// must read 0: a routed-out solve runs the carry's code, not something near it.
+///
+/// This replaces the pre-flip `carry_runs_without_the_arm`, which pinned the opposite contract
+/// (no flag ⇒ `slipstream=0`). That pin was the promotion's tripwire and it fired as designed.
 #[test]
-fn carry_runs_without_the_arm() {
+fn the_default_solve_is_route_armed() {
     let (stdout, stderr, ok) = run_lp(&[]);
-    assert!(ok, "carry must solve; stderr:\n{stderr}");
+    assert!(
+        ok,
+        "the default configuration must solve; stderr:\n{stderr}"
+    );
+    assert_eq!(
+        stat(&stdout, "slipstream"),
+        "2",
+        "afiro must be routed OUT by the default configuration — `0` would mean the route is not \
+         armed at all, i.e. the flip was reverted"
+    );
+    assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
+    assert_eq!(stat(&stdout, "xfold_sparse_folds"), "0");
+}
+
+/// **The off-switch reaches the pre-flip carry.** Once a default ships ON the off-switch is the only
+/// route back to the A arm (`default-flip-drift-trap-16`), so it is pinned to be a real carry solve
+/// — arm off, BOTH member counters zero — rather than another spelling of the default. Cross-binary
+/// byte-identity against the pre-flip build is a separate check (the promotion's sanity A/B);
+/// what belongs here is that the switch reaches a distinct, member-free configuration at all.
+#[test]
+fn the_off_switch_reaches_the_pre_flip_carry() {
+    let (stdout, stderr, ok) = run_lp(&["--no-slipstream"]);
+    assert!(ok, "the off-switch must solve; stderr:\n{stderr}");
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
+    assert_eq!(stat(&stdout, "xfold_sparse_folds"), "0");
 }
 
 /// **Argv order: an explicit member flag wins over the selector.** `--slipstream --no-chuzr-set`
@@ -131,12 +168,23 @@ fn explicit_member_flag_wins_by_position() {
     assert!(scans > 0, "later --slipstream must re-enable the member");
 }
 
-/// **`--no-slipstream` restores the compiled defaults.** `--slipstream --no-slipstream` must be
-/// byte-identical in configuration to no flags at all.
+/// **The off-switch wins at argv position, and `--slipstream` re-arms after it.** Post-flip these
+/// are the two orderings that matter: `--slipstream --no-slipstream` must land on the carry (the
+/// later flag wins, so a script that appends the off-switch gets it), and `--no-slipstream
+/// --slipstream` must land back on the shipped routed configuration — which on afiro is the
+/// routed-out `2`, not `0`.
 #[test]
-fn no_slipstream_restores_the_carry() {
+fn the_last_slipstream_flag_on_the_argv_wins() {
     let (stdout, _, ok) = run_lp(&["--slipstream", "--no-slipstream"]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
+
+    let (stdout, _, ok) = run_lp(&["--no-slipstream", "--slipstream"]);
+    assert!(ok);
+    assert_eq!(
+        stat(&stdout, "slipstream"),
+        "2",
+        "a later --slipstream must re-arm the route, not leave the arm off"
+    );
 }

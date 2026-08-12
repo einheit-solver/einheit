@@ -21,10 +21,18 @@ use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
 
 /// Solve with the CHUZR set on/off (presolve off so the roster models are solved as-is).
+///
+/// **`slipstream_route: false` is load-bearing, not tidying.** Since ADR 0043 the route ships armed,
+/// and at the solve entry it *overwrites* both members with its own decision — so an arm that sets
+/// `chuzr_set: true` while leaving the route armed gets silently routed back to `false` on any model
+/// below the crossing, and this whole gate would compare two carries. The CLI spells the same rule
+/// as "naming a member disarms the route" (`member_pinned`); a library caller has to spell it
+/// itself, which is what this does.
 fn solve_arm(lp: &Lp, set: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         chuzr_set: set,
+        slipstream_route: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -74,13 +82,24 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
     );
 }
 
-/// **Default pin.** The no-flag default is the sweep carry — bit-identical to an explicit
-/// `chuzr_set: false` — so a silent re-default cannot make an ABBA's two arms the same lever.
+/// **Member-default pin.** `Options::chuzr_set` itself stays `false`; what ships since ADR 0043 is
+/// the *route* that decides it per solve. The distinction is the promotion's whole safety property —
+/// the member's `false` is what "routed out" restores, so if this default ever flipped, the route's
+/// carry branch would quietly become a second lever and `--no-slipstream` would stop reaching the
+/// pre-flip carry.
+///
+/// On adlittle (small, dense) the shipped route declines, so the default solve must still be
+/// bit-identical to an explicit `chuzr_set: false` and leave the counter at zero.
 #[test]
-fn no_flag_default_is_the_sweep_carry() {
+fn the_member_default_is_off_and_the_route_owns_it() {
     assert!(
         !Options::default().chuzr_set,
-        "#1163: the CHUZR set must stay a default-off opt-in until the ABBA verifies"
+        "#1163/ADR 0043: the member default must stay false — the route turns it on per solve, \
+         and this false is what a routed-out solve restores"
+    );
+    assert!(
+        Options::default().slipstream_route,
+        "ADR 0043: the route ships armed; if this is false the promotion was reverted"
     );
     let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
     let default_arm = solve(
@@ -90,7 +109,11 @@ fn no_flag_default_is_the_sweep_carry() {
             ..Options::default()
         },
     );
-    assert_eq!(default_arm.chuzr_set_scans, 0);
+    assert_eq!(
+        default_arm.chuzr_set_scans, 0,
+        "the shipped route must decline adlittle — it is small and dense, the losing side of the \
+         crossing the route exists to respect"
+    );
     let explicit_off = solve_arm(&lp, false);
     assert_bit_identical("adlittle-default", &default_arm, &explicit_off);
 }
