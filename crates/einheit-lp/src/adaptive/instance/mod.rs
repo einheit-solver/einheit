@@ -64,7 +64,28 @@ pub struct ModelDims {
     /// (and the struct stays `Eq`). Read it as a share through
     /// [`dup_obj_share`](Self::dup_obj_share).
     pub dup_obj_cols: usize,
+    /// Rows whose lower and upper bound coincide — equality constraints. Their logical is fixed,
+    /// so every one is a permanently degenerate basic slot. Read as
+    /// [`eq_row_share`](Self::eq_row_share).
+    pub eq_rows: usize,
+    /// Rows carrying a finite bound of exactly zero. Over non-negative columns such a row pins its
+    /// logical at zero. Read as [`zero_rhs_row_share`](Self::zero_rhs_row_share).
+    pub zero_rhs_rows: usize,
+    /// Rows already sitting on one of their bounds at the **initial nonbasic point** — the
+    /// all-logical basis with each structural at the bound the solve starts it from. The direct
+    /// count of degenerate basic slots the dual simplex begins with. Read as
+    /// [`degen_start_row_share`](Self::degen_start_row_share).
+    pub degen_start_rows: usize,
+    /// Structural columns with a zero objective coefficient. Reduced costs start at `c`, so this
+    /// is the initial *dual*-degenerate share. Read as
+    /// [`zero_obj_col_share`](Self::zero_obj_col_share).
+    pub zero_obj_cols: usize,
 }
+
+/// Relative slack within which an initial basic logical counts as sitting *on* its bound for
+/// [`ModelDims::degen_start_rows`]. Wide enough that accumulated round-off in the activity sum does
+/// not hide a structurally degenerate row, far tighter than any modelled slack.
+const DEGEN_START_TOL: f64 = 1e-9;
 
 /// The nearest-rank `q`-quantile of an ascending slice; `0` for an empty one.
 fn quantile(sorted: &[usize], q: f64) -> usize {
@@ -111,6 +132,41 @@ impl ModelDims {
             }
         }
 
+        // Degeneracy proxies (#1511). The activity pass mirrors `init_nonbasic_at_bounds`: each
+        // structural starts at its lower bound when finite, else its upper, else zero — so the
+        // initial basic logical of row `i` is exactly that point's row activity, and comparing it
+        // against the row's own box counts the degenerate basic slots the solve begins with.
+        let mut activity = vec![0.0; rows];
+        for j in 0..cols {
+            let x = if lp.col_lower[j].is_finite() {
+                lp.col_lower[j]
+            } else if lp.col_upper[j].is_finite() {
+                lp.col_upper[j]
+            } else {
+                0.0
+            };
+            if x == 0.0 {
+                continue; // the overwhelmingly common case — no scatter to pay for
+            }
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                activity[lp.row_idx[k]] += lp.val[k] * x;
+            }
+        }
+        let (mut eq_rows, mut zero_rhs_rows, mut degen_start_rows) = (0usize, 0usize, 0usize);
+        for ((&s, &low), &high) in activity.iter().zip(&lp.row_lower).zip(&lp.row_upper) {
+            if low == high {
+                eq_rows += 1;
+            }
+            if (low.is_finite() && low == 0.0) || (high.is_finite() && high == 0.0) {
+                zero_rhs_rows += 1;
+            }
+            let tol = DEGEN_START_TOL * (1.0 + s.abs());
+            let on_bound = |bound: f64| bound.is_finite() && (s - bound).abs() <= tol;
+            if on_bound(low) || on_bound(high) {
+                degen_start_rows += 1;
+            }
+        }
+
         Self {
             rows,
             cols,
@@ -120,6 +176,10 @@ impl ModelDims {
             col_nnz_max: col_deg.last().copied().unwrap_or(0),
             col_nnz_p95: quantile(&col_deg, 0.95),
             dup_obj_cols,
+            eq_rows,
+            zero_rhs_rows,
+            degen_start_rows,
+            zero_obj_cols: lp.obj.iter().filter(|c| **c == 0.0).count(),
         }
     }
 
@@ -133,6 +193,45 @@ impl ModelDims {
             0.0
         } else {
             self.dup_obj_cols as f64 / self.cols as f64
+        }
+    }
+
+    /// The share of rows that are equalities; `0.0` for a rowless model.
+    #[must_use]
+    pub fn eq_row_share(&self) -> f64 {
+        self.row_share(self.eq_rows)
+    }
+
+    /// The share of rows carrying a finite bound of exactly zero; `0.0` for a rowless model.
+    #[must_use]
+    pub fn zero_rhs_row_share(&self) -> f64 {
+        self.row_share(self.zero_rhs_rows)
+    }
+
+    /// The share of rows whose initial basic logical already sits on a bound — the primal
+    /// degeneracy the solve starts from; `0.0` for a rowless model.
+    #[must_use]
+    pub fn degen_start_row_share(&self) -> f64 {
+        self.row_share(self.degen_start_rows)
+    }
+
+    /// The share of structural columns with a zero objective coefficient — the initial dual
+    /// degeneracy; `0.0` for a columnless model.
+    #[must_use]
+    pub fn zero_obj_col_share(&self) -> f64 {
+        if self.cols == 0 {
+            0.0
+        } else {
+            self.zero_obj_cols as f64 / self.cols as f64
+        }
+    }
+
+    /// A row count as a share of `rows`, guarding the rowless model.
+    fn row_share(&self, count: usize) -> f64 {
+        if self.rows == 0 {
+            0.0
+        } else {
+            count as f64 / self.rows as f64
         }
     }
 
@@ -265,4 +364,54 @@ pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
 #[must_use]
 pub fn slipstream(features: &ModelDims) -> bool {
     slipstream_tree::route(features)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelDims;
+    use crate::{LpBuilder, Sense};
+
+    /// The #1511 degeneracy proxies on a model built to make each one answer differently: one
+    /// equality row, one row at a zero right-hand side, one row a shifted start point puts *on*
+    /// its bound although its bound is not zero, and one row the start point leaves interior.
+    #[test]
+    fn degeneracy_proxies_count_the_starting_degeneracy() {
+        let mut b = LpBuilder::new().named("degen-proxies");
+        b.sense(Sense::Minimize);
+        // x starts at its lower bound 2 (finite lower wins); y and z start at 0.
+        let x = b.add_var("x", 1.0, 2.0, 10.0);
+        let y = b.add_var("y", 0.0, 0.0, f64::INFINITY);
+        let z = b.add_var("z", 0.0, 0.0, f64::INFINITY);
+        // activity 2 against an equality at 2 — equality, non-zero rhs, and degenerate at start.
+        b.add_constraint("eq", &[(x, 1.0)], 2.0, 2.0);
+        // activity 0 against [0, inf) — zero rhs and degenerate at start, not an equality.
+        b.add_constraint("zero", &[(y, 1.0), (z, 1.0)], 0.0, f64::INFINITY);
+        // activity 2 against [-inf, 5] — nothing: interior, non-zero bound, inequality.
+        b.add_constraint("interior", &[(x, 1.0)], f64::NEG_INFINITY, 5.0);
+        let lp = b.build().expect("model builds");
+
+        let d = ModelDims::of(&lp);
+        assert_eq!(d.eq_rows, 1, "only the equality row");
+        assert_eq!(d.zero_rhs_rows, 1, "only the row with a bound at zero");
+        assert_eq!(
+            d.degen_start_rows, 2,
+            "the equality and the zero row start on a bound; the interior row does not"
+        );
+        assert_eq!(d.zero_obj_cols, 2, "y and z carry no objective coefficient");
+
+        assert!((d.eq_row_share() - 1.0 / 3.0).abs() < 1e-12);
+        assert!((d.degen_start_row_share() - 2.0 / 3.0).abs() < 1e-12);
+        assert!((d.zero_obj_col_share() - 2.0 / 3.0).abs() < 1e-12);
+    }
+
+    /// An empty model reports zero shares rather than dividing by zero.
+    #[test]
+    fn empty_model_shares_are_zero() {
+        let lp = LpBuilder::new().build().expect("empty model builds");
+        let d = ModelDims::of(&lp);
+        assert_eq!(d.eq_row_share(), 0.0);
+        assert_eq!(d.zero_rhs_row_share(), 0.0);
+        assert_eq!(d.degen_start_row_share(), 0.0);
+        assert_eq!(d.zero_obj_col_share(), 0.0);
+    }
 }

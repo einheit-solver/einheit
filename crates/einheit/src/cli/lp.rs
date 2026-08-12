@@ -206,6 +206,10 @@
 //! stats.presolve.col_nnz_max=11
 //! stats.presolve.col_nnz_p95=7
 //! stats.presolve.dup_obj_cols=812
+//! stats.presolve.eq_rows=311
+//! stats.presolve.zero_rhs_rows=402
+//! stats.presolve.degen_start_rows=402
+//! stats.presolve.zero_obj_cols=609
 //! ```
 //!
 //! - `--fingerprint`: after the solve, append the full **#563 behavior fingerprint** — the objective
@@ -2108,6 +2112,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.col_nnz_max={}", d.col_nnz_max);
             println!("stats.presolve.col_nnz_p95={}", d.col_nnz_p95);
             println!("stats.presolve.dup_obj_cols={}", d.dup_obj_cols);
+            println!("stats.presolve.eq_rows={}", d.eq_rows);
+            println!("stats.presolve.zero_rhs_rows={}", d.zero_rhs_rows);
+            println!("stats.presolve.degen_start_rows={}", d.degen_start_rows);
+            println!("stats.presolve.zero_obj_cols={}", d.zero_obj_cols);
         }
     }
 
