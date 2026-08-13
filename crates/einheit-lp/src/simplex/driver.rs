@@ -122,6 +122,13 @@ impl<
                 // instead of surfacing a false IterationLimit. Reset the cold all-logical basis
                 // (refactorize + re-seat) so the cost-shift path starts clean, then fall through to it.
                 if self.dual.bound_flip_phase1_fell_back {
+                    // #1553: capture the abandoned attempt BEFORE the reset below erases it. This is
+                    // the only instant at which both halves are still live — `phases.phase1` was set
+                    // three lines up and spans exactly this attempt, and `core.iters` is its pivot
+                    // count; the retry is about to overwrite the first and zero the second, which is
+                    // how mushroom-best's 1.13 s once got booked as form-build cost.
+                    self.dual.phase1_abandoned_wall_secs = self.core.phases.phase1.wall_secs;
+                    self.dual.phase1_abandoned_iters = self.core.iters;
                     // The abandoned bound-flip attempt was a strategy choice, not progress toward the
                     // answer — the cost-shift retry is a *fresh* solve of the same LP. Reset the
                     // iteration count so the resource cap (and the Bland trigger) measure the chosen
@@ -329,6 +336,8 @@ impl<
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
+            phase1_abandoned_wall_secs: 0.0,
+            phase1_abandoned_iters: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
@@ -434,6 +443,8 @@ impl<
             bound_flip_steps: self.dual.bound_flip_steps,
             bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
             bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
+            phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,
+            phase1_abandoned_iters: self.dual.phase1_abandoned_iters,
             farkas_ray: None,
             phases: self.core.phases,
             // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
@@ -1383,6 +1394,8 @@ impl<
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
                     bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
+                    phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,
+                    phase1_abandoned_iters: self.dual.phase1_abandoned_iters,
                     farkas_ray: None,
                     phases: self.core.phases,
                     dse_weights,
@@ -1489,6 +1502,8 @@ impl<
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
                     bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
+                    phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,
+                    phase1_abandoned_iters: self.dual.phase1_abandoned_iters,
                     farkas_ray,
                     phases: self.core.phases,
                     dse_weights,

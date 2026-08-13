@@ -528,6 +528,33 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
     /// gate observable only — it never changes the solve.
     pub(super) bound_flip_handoff_iters: u64,
+    /// **#1553 abandoned-attempt observables — the pair that survives the #721 reset.** When the
+    /// bound-flip phase 1 abandons, the retry sets `core.iters = 0` and re-takes every phase
+    /// snapshot, so the discarded attempt's cost vanishes from every other observable: the census
+    /// then books it as "setup" and names the wrong mechanism
+    /// ([[2026-08-12-a-fallback-that-resets-counters-hides-the-abandoned-attempts-wall]]). These two
+    /// are captured in [`run`](Solver::run) immediately *before* that reset.
+    ///
+    /// `_wall_secs` is the whole `dual_phase1_bound_flip` span (the `phases.phase1` delta the retry
+    /// is about to overwrite); `_iters` is the attempt's own pivot count. Both `0` when phase 1 did
+    /// not abandon, which is also the only reading a non-fell-back solve can have — pair them with
+    /// [`bound_flip_phase1_fell_back`](Self::bound_flip_phase1_fell_back) to tell "did not abandon"
+    /// from "abandoned instantly".
+    ///
+    /// **Measured: `_iters` reads `0` on both cells that abandon.** #1577's probe counted ~8576
+    /// extra *projections* on `mushroom-best`; the *committed* count is zero, so those two
+    /// observables disagree by three orders of magnitude and what consumes the 1.12 s is not
+    /// settled. The zero is itself the diagnostic — the grind is not made of committed pivots — and
+    /// it is why a work-priced abandon budget cannot be triggered by counting them. The count stays
+    /// first-class because a budget must read the attempt's own count at run time rather than
+    /// difference two other counters, and a pivot-driven abandon would show up here.
+    ///
+    /// Ungated, like the #781 siblings above: both values are already computed by the solver for
+    /// its own use, so recording them adds **no scan and no hot-path work** — two moves on a cold
+    /// branch taken at most once per solve (`instrumentation-gating` §3). A gated version could not
+    /// serve the purpose, since every future census would need a special build to see it.
+    pub(super) phase1_abandoned_wall_secs: f64,
+    pub(super) phase1_abandoned_iters: u64,
     /// **#721 bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
     /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
     /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`

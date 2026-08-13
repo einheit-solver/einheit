@@ -2109,6 +2109,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.bound_flip_handoff_iters={}",
             sol.bound_flip_handoff_iters
         );
+        // #1553: the abandoned bound-flip attempt's own wall and pivot count, captured before the
+        // #721 fallback resets `iters` and re-takes the phase snapshots. Without these, a census
+        // differencing `wall_secs` against the phase buckets books the grind as setup — which is
+        // exactly how mushroom-best's 1.13 s was once attributed to form build. Both read `0` when
+        // phase 1 did not abandon, so pair them with `bound_flip_phase1_fell_back`.
+        println!(
+            "stats.phase1_abandoned_wall_secs={:.6}",
+            sol.phase1_abandoned_wall_secs
+        );
+        println!(
+            "stats.phase1_abandoned_iters={}",
+            sol.phase1_abandoned_iters
+        );
         // Per-phase breakdown (#274). The counter→loop mapping depends on the driver + dual phase-1
         // mode — read it carefully, it is NOT "primal" under the dual driver (#721 diagnostic trap):
         //   * Primal driver: phase1 = primal phase 1; dual_loop = 0; primal2 = primal phase 2.

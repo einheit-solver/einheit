@@ -1536,6 +1536,8 @@ impl<
                 positive_edge_overrides: 0,
                 bound_flip_phase1_fell_back: false,
                 bound_flip_handoff_iters: 0,
+                phase1_abandoned_wall_secs: 0.0,
+                phase1_abandoned_iters: 0,
                 bound_flip_handoff_cap: None,
                 dual_fresh_factors: false,
                 dual_taboo_rows: vec![false; m],

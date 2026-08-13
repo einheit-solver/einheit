@@ -434,6 +434,27 @@ pub struct Solution {
     /// bound-flip never reached the post-handoff loop (synthetic-only conclusion, the primal driver, a
     /// warm dual root). Diagnostics / gate observable only.
     pub bound_flip_handoff_iters: u64,
+    /// **#1553 abandoned-attempt observables.** When bound-flip phase 1 abandons, the cost-shift
+    /// retry resets the iteration count and re-takes every phase snapshot, so the discarded
+    /// attempt's cost is invisible to every other field here — which is how `mushroom-best`'s
+    /// 1.13 s grind was once booked as form-build cost. These two are captured immediately before
+    /// that reset: `phase1_abandoned_wall_secs` is the whole abandoned `dual_phase1_bound_flip`
+    /// span, `phase1_abandoned_iters` its pivot count.
+    ///
+    /// Both `0` when phase 1 did not abandon — read them beside
+    /// [`bound_flip_phase1_fell_back`](Self::bound_flip_phase1_fell_back), which is what separates
+    /// "never abandoned" from "abandoned immediately".
+    ///
+    /// **Measured caveat — `phase1_abandoned_iters` reads `0` on every cell that abandons so far.**
+    /// On `mushroom-best` and `fastxgemm-n2r6s0t2` the attempt burns 1.12 s and 0.08 s while
+    /// committing **no counted iterations**, and `bound_flip_handoff_iters` is `0` too, so the
+    /// abandon comes from the #16 synthetic-stall path rather than the #721 post-handoff budget.
+    /// The zero is the diagnostic, not a bug: it says the grind is not made of committed pivots, so
+    /// a work-priced abandon budget cannot be triggered by counting them. Kept first-class anyway —
+    /// a budget must be able to read the attempt's own count at run time rather than difference two
+    /// other counters, and a cell whose abandon *is* pivot-driven would show it here.
+    pub phase1_abandoned_wall_secs: f64,
+    pub phase1_abandoned_iters: u64,
     /// **Farkas / dual infeasibility certificate** (#141) — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
     /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, [[lp-duality]]). It is the
@@ -649,6 +670,8 @@ impl Solution {
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
+            phase1_abandoned_wall_secs: 0.0,
+            phase1_abandoned_iters: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
             // Presolve-proven infeasible — no solve ran (#196 HOOK 2).
