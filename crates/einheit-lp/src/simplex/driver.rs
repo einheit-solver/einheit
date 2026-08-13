@@ -1119,6 +1119,23 @@ impl<
             // `scanned` is rows actually touched vs rows the carry's `0..m` scan would touch, so
             // `1 - visited/scanned` is the dead fraction this seam removes. Zero hits under the
             // carry, by construction.
+            // #1577 block decomposition: which arm each of the two routed kernels took, and the
+            // dense projection's dead-load fraction. `proj_dense_visited` is the sweep's trip
+            // count and `proj_dense_multiplied` the products that survived the `ρ != 0` guard, so
+            // `1 - multiplied/visited` is the share a supp(ρ)-driven form would never touch.
+            eprintln!(
+                "iter-profile: proj_sparse_arm={} proj_dense_arm={} proj_rho_supp_sum={} \
+                 proj_dense_visited={} proj_dense_multiplied={} collect_sparse_arm={} \
+                 collect_dense_arm={} collect_visited={}",
+                self.core.proj_sparse_arm,
+                self.core.proj_dense_arm,
+                self.core.proj_rho_supp_sum,
+                self.core.proj_dense_visited,
+                self.core.proj_dense_multiplied,
+                self.dual.collect_sparse_arm.get(),
+                self.dual.collect_dense_arm.get(),
+                self.dual.collect_visited.get(),
+            );
             eprintln!(
                 "iter-profile: dse_sweep_sparse_hits={} dse_sweep_visited={} \
                  dse_sweep_scanned={}",

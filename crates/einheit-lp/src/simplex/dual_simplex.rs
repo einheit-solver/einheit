@@ -302,6 +302,17 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_project_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_collect_nanos: std::cell::Cell<u64>,
+    /// **#1577 decomposition probe (measurement-only).** Which arm the BFRT's breakpoint collect
+    /// took, and how many candidate slots it VISITED — `alpha_touched.len()` on the support walk,
+    /// `ntot` on the dense sweep. `bfrt_scanned_total` cannot serve as this denominator: it counts
+    /// only candidates surviving the `Nonbasic` and `|α| > feas` guards, i.e. the usable support,
+    /// so "usable ÷ visited" needs the trip count measured here.
+    #[cfg(feature = "iter-profile")]
+    pub(super) collect_sparse_arm: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) collect_dense_arm: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) collect_visited: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_walk_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]

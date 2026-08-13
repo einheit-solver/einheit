@@ -163,6 +163,33 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
     pub(super) alpha_dense: bool,
 
+    /// **#1577 decomposition probe (measurement-only, `iter-profile`).** Which arm
+    /// [`Self::project_pivot_row`] took, and — in the dense arm — how many `(row, value)` pairs it
+    /// STEPPED OVER against how many it actually multiplied.
+    ///
+    /// The dense arm's `rr != 0.0` guard removes the *multiply*, never the load or the loop step,
+    /// so `1 − multiplied / visited` is the share a `supp(ρ)`-driven form would never touch at all
+    /// — the removable half of the block's cost. Counting only the surviving multiply would make
+    /// that fraction unmeasurable by construction (the denominator trap of
+    /// `a-per-step-cost-in-the-lu-kernel-must-divide-by-the-bump-not-by-m`), which is why
+    /// `visited` counts the trip and not the product.
+    ///
+    /// The field itself is gated, so a default release build has neither the counter nor its
+    /// arithmetic — `alpha_dense` above is the routing state the solver genuinely needs and stays
+    /// ungated.
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_sparse_arm: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_dense_arm: u64,
+    /// Σ `|supp ρ|` over projections — against the `m / DENSITY_DEN` bar, so a *near-miss* route is
+    /// visible rather than just the binary outcome.
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_rho_supp_sum: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_dense_visited: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_dense_multiplied: u64,
+
     pub(super) iters: u64,
     /// Wall-clock deadline derived from [`Options::time_limit`] at construction; `None` when no
     /// limit is set, so the common (unlimited) path never reads the clock. Checked by
@@ -371,10 +398,20 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// Project the pivotal row `α_j = ρᵀ a_j` for the `ρ` currently in `rho_buf` (from a prior
     /// [`btran_leaving_row`](Self::btran_leaving_row)) into `alpha`. The expensive half of the pivot row.
     pub(super) fn project_pivot_row(&mut self, alpha: &mut [f64]) {
+        // #1577 probe: accumulated into locals and folded back after the `match`, because `rho`
+        // holds an immutable borrow of `self` for the whole body. Set inside the arms rather than
+        // re-evaluating the route predicate here — a duplicated predicate is one refactor away
+        // from reporting an arm the solver did not take.
+        #[cfg(feature = "iter-profile")]
+        let (mut took_sparse, mut dense_visited, mut dense_multiplied) = (false, 0u64, 0u64);
         let rho = &self.rho_buf.values;
         let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
         match &self.row_view {
             Some(view) if sparse_rho => {
+                #[cfg(feature = "iter-profile")]
+                {
+                    took_sparse = true;
+                }
                 // Restore alpha's all-zero-off-support invariant: clear only what the previous
                 // scatter wrote — or everything, once, if a dense sweep last filled it.
                 if self.alpha_dense {
@@ -493,10 +530,18 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 // flag the full write for the next scatter's clear instead.
                 for (j, aj) in alpha.iter_mut().enumerate() {
                     let mut s = 0.0;
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        dense_visited += self.cols[j].len() as u64;
+                    }
                     for &(r, v) in &self.cols[j] {
                         let rr = rho[r];
                         if rr != 0.0 {
                             s += rr * v;
+                            #[cfg(feature = "iter-profile")]
+                            {
+                                dense_multiplied += 1;
+                            }
                         }
                     }
                     *aj = s;
@@ -504,6 +549,19 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 self.alpha_touched.clear();
                 self.alpha_dense = true;
             }
+        }
+
+        // #1577 probe: fold the arm's locals back now that `rho`'s borrow has ended.
+        #[cfg(feature = "iter-profile")]
+        {
+            self.proj_rho_supp_sum += self.rho_buf.index.len() as u64;
+            if took_sparse {
+                self.proj_sparse_arm += 1;
+            } else {
+                self.proj_dense_arm += 1;
+            }
+            self.proj_dense_visited += dense_visited;
+            self.proj_dense_multiplied += dense_multiplied;
         }
 
         // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep

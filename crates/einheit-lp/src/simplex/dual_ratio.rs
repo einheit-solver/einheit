@@ -387,6 +387,20 @@ impl<
         };
         let sparse_alpha =
             !self.core.alpha_dense && self.core.alpha_touched.len() * 4 <= self.core.ntot;
+        // #1577 probe: the arm and its trip count, recorded before the walk so an early exit
+        // inside `collect` cannot under-report what the loop was asked to visit.
+        #[cfg(feature = "iter-profile")]
+        {
+            let (arm, visited) = if sparse_alpha {
+                (&self.dual.collect_sparse_arm, self.core.alpha_touched.len())
+            } else {
+                (&self.dual.collect_dense_arm, self.core.ntot)
+            };
+            arm.set(arm.get() + 1);
+            self.dual
+                .collect_visited
+                .set(self.dual.collect_visited.get() + visited as u64);
+        }
         if sparse_alpha {
             for &j in &self.core.alpha_touched {
                 let j = j as usize;

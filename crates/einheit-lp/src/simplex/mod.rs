@@ -1280,6 +1280,16 @@ impl<
                 col_cursor: vec![0; ntot],
                 alpha_touched: Vec::new(),
                 alpha_dense: false,
+                #[cfg(feature = "iter-profile")]
+                proj_sparse_arm: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_dense_arm: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_rho_supp_sum: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_dense_visited: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_dense_multiplied: 0,
                 iters: 0,
                 deadline: opts.time_limit.map(|secs| {
                     std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)
@@ -1413,6 +1423,12 @@ impl<
                 ip_project_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_collect_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                collect_sparse_arm: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                collect_dense_arm: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                collect_visited: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_walk_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
