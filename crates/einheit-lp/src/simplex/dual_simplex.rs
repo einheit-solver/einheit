@@ -555,6 +555,45 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// serve the purpose, since every future census would need a special build to see it.
     pub(super) phase1_abandoned_wall_secs: f64,
     pub(super) phase1_abandoned_iters: u64,
+    /// **#1553 grind attribution (measurement-only, `iter-profile`).** Where
+    /// [`dual_phase1_bound_flip`](Self::dual_phase1_bound_flip) spends its wall — the question
+    /// #1586 opened by measuring 1.12 s of abandoned attempt against **zero** committed
+    /// iterations.
+    ///
+    /// One accumulator per term, and `_correct_nanos` / `_count_nanos` are deliberately **not**
+    /// shared: the two passes are the same shape run at different points in each round, and
+    /// merging them would hide whether the loop pays to *correct* the dual infeasibilities or to
+    /// *verify* they are gone — which imply different fixes. Phase 1 runs once per solve and is
+    /// off the pivot hot path, so these timers cannot distort what they measure.
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_setup_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_correct_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_recompute_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_phase2_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_count_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_restore_nanos: std::cell::Cell<u64>,
+    /// Correct-and-resolve rounds actually run, and bound flips made across them. `0` on a solve
+    /// whose phase 1 never entered the loop — the non-vacuity discriminator against a timer that
+    /// fires where no abandon happened.
+    /// **#1553 spurious-work probe.** The synthetic subproblem's primal state AS THE LOOP FINDS IT:
+    /// how many basic variables sit outside their *synthetic* box at entry to `dual_phase2`, and the
+    /// largest violation. The entry comment predicts zero of both — `x_B = 0` inside every synthetic
+    /// box — so a large count is the stale-`x_B` mechanism (H1) and a count at the tolerance
+    /// boundary is the degenerate-`[0,0]`-box knife edge (H2a). Violation SCALE is what separates
+    /// them, which is why the max is carried and not just the count.
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1sw_entry_infeas: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1sw_entry_infeas_max: std::cell::Cell<f64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_rounds: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) p1bf_flips: std::cell::Cell<u64>,
     /// **#721 bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
     /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
     /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`

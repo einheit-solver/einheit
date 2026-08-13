@@ -286,6 +286,9 @@ impl<
     /// shift to remove, no handoff distance** — the ~44% greenbea primal cleanup is gone structurally.
     /// Returns the **true-problem** status.
     pub(super) fn dual_phase1_bound_flip(&mut self) -> Status {
+        // #1553 attribution: term A, the entry setup (two O(ntot) clones + the synthetic seat loop).
+        #[cfg(feature = "iter-profile")]
+        let p1bf_t_setup = std::time::Instant::now();
         // Save the true boxes for every variable (structurals + logicals) for the phase-1→2 restore.
         let true_lo = self.core.lo.clone();
         let true_hi = self.core.hi.clone();
@@ -327,6 +330,10 @@ impl<
         // count down (progress) or, pathologically, oscillates — bound it so a degenerate instance can
         // never spin. `ntot` rounds is far more than the count can require (each round removes ≥1 and
         // re-introduces fewer); past it, fall through to the terminal handling.
+        #[cfg(feature = "iter-profile")]
+        self.dual
+            .p1bf_setup_nanos
+            .set(self.dual.p1bf_setup_nanos.get() + p1bf_t_setup.elapsed().as_nanos() as u64);
         let max_rounds = self.core.ntot.max(1);
         let mut synth_status = Status::Optimal;
 
@@ -375,10 +382,30 @@ impl<
         #[cfg(feature = "phase1-probe")]
         let mut probe_round = 0usize;
         for _ in 0..max_rounds {
+            // #1553 attribution: term B, the correction pass (a btran(cost) + an O(ntot) sweep).
+            #[cfg(feature = "iter-profile")]
+            let p1bf_t = std::time::Instant::now();
             let flipped = self.bound_flip_correct_dual_infeasibilities();
+            #[cfg(feature = "iter-profile")]
+            {
+                self.dual
+                    .p1bf_correct_nanos
+                    .set(self.dual.p1bf_correct_nanos.get() + p1bf_t.elapsed().as_nanos() as u64);
+                self.dual.p1bf_rounds.set(self.dual.p1bf_rounds.get() + 1);
+                self.dual
+                    .p1bf_flips
+                    .set(self.dual.p1bf_flips.get() + flipped as u64);
+            }
             if flipped > 0 {
+                // #1553 attribution: term C, the per-flipping-round primal resync.
+                #[cfg(feature = "iter-profile")]
+                let p1bf_t = std::time::Instant::now();
                 // The flips moved nonbasic values; recompute `x_B` so CHUZR sees the new infeasibility.
                 self.core.recompute_basic_values();
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .p1bf_recompute_nanos
+                    .set(self.dual.p1bf_recompute_nanos.get() + p1bf_t.elapsed().as_nanos() as u64);
             }
             #[cfg(feature = "phase1-probe")]
             let (iters_before, degen_before, bflips_before, bfsteps_before) = (
@@ -388,7 +415,38 @@ impl<
                 self.dual.bound_flip_steps,
             );
             let snap = self.phase_snap();
+            // #1553 spurious-work census: the synthetic problem's primal state as the loop finds
+            // it. Read-only — it inspects `x`/`lo`/`hi` and mutates nothing, so the probe binary
+            // stays the shipped solver (calling `recompute_basic_values` here to "check" would make
+            // it a different one, and that is the LEVER question, not this measurement).
+            #[cfg(feature = "iter-profile")]
+            {
+                let feas = self.core.opts.feasibility_tol;
+                let (mut n, mut worst) = (0u64, 0.0f64);
+                for i in 0..self.core.m {
+                    let k = self.core.basis[i];
+                    let (v, lo, hi) = (self.core.x[k], self.core.lo[k], self.core.hi[k]);
+                    let viol = (lo - v).max(v - hi);
+                    if viol > feas {
+                        n += 1;
+                        worst = worst.max(viol);
+                    }
+                }
+                self.dual
+                    .p1sw_entry_infeas
+                    .set(self.dual.p1sw_entry_infeas.get() + n);
+                self.dual
+                    .p1sw_entry_infeas_max
+                    .set(self.dual.p1sw_entry_infeas_max.get().max(worst));
+            }
+            // #1553 attribution: term D, the synthetic pivot loop.
+            #[cfg(feature = "iter-profile")]
+            let p1bf_t = std::time::Instant::now();
             synth_status = self.dual_phase2();
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .p1bf_phase2_nanos
+                .set(self.dual.p1bf_phase2_nanos.get() + p1bf_t.elapsed().as_nanos() as u64);
             self.core.phases.dual_loop = self.phase_delta(snap);
             #[cfg(feature = "phase1-probe")]
             {
@@ -407,16 +465,31 @@ impl<
             // Synthetic-optimal: if no nonbasic is still dual-infeasible at the true costs, the basis is
             // dual-feasible at the true costs — phase 1 is done. Otherwise correct the residuals and
             // re-solve on the next round.
+            // #1553 attribution: term E, the verification pass — a SECOND btran(cost) + O(ntot)
+            // sweep each round, timed separately from B on purpose.
+            #[cfg(feature = "iter-profile")]
+            let p1bf_t = std::time::Instant::now();
             let residual = self.bound_flip_count_dual_infeasibilities();
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .p1bf_count_nanos
+                .set(self.dual.p1bf_count_nanos.get() + p1bf_t.elapsed().as_nanos() as u64);
             #[cfg(feature = "phase1-probe")]
             eprintln!("phase1-probe round {probe_round}: residual dual infeasibilities {residual}");
             if residual == 0 {
                 break;
             }
         }
+        // #1553 attribution: term F, the exit restore.
+        #[cfg(feature = "iter-profile")]
+        let p1bf_t = std::time::Instant::now();
         // Restore the true bounds before interpreting the synthetic outcome.
         self.core.lo = true_lo;
         self.core.hi = true_hi;
+        #[cfg(feature = "iter-profile")]
+        self.dual
+            .p1bf_restore_nanos
+            .set(self.dual.p1bf_restore_nanos.get() + p1bf_t.elapsed().as_nanos() as u64);
         // #16 robustness fallback. Bound-flip phase 1 can FAIL TO ESTABLISH A CLEAN DUAL-FEASIBLE
         // HANDOFF on degenerate small/boxed instances: the synthetic-box table collapses a *boxed*
         // variable (both true bounds finite) to a degenerate `[0,0]` point box (`(true,true) =>

@@ -1149,6 +1149,27 @@ impl<
                 self.dual.collect_dense_arm.get(),
                 self.dual.collect_visited.get(),
             );
+            // #1553 grind attribution: where the bound-flip phase 1 spends its wall. On a solve that
+            // ABANDONS these sum to `phase1_abandoned_wall_secs`; the residual against it is the
+            // unattributed remainder, and a residual over 10% voids the share reading.
+            eprintln!(
+                "iter-profile: p1bf_setup_nanos={} p1bf_correct_nanos={} \
+                 p1bf_recompute_nanos={} p1bf_phase2_nanos={} p1bf_count_nanos={} \
+                 p1bf_restore_nanos={} p1bf_rounds={} p1bf_flips={}",
+                self.dual.p1bf_setup_nanos.get(),
+                self.dual.p1bf_correct_nanos.get(),
+                self.dual.p1bf_recompute_nanos.get(),
+                self.dual.p1bf_phase2_nanos.get(),
+                self.dual.p1bf_count_nanos.get(),
+                self.dual.p1bf_restore_nanos.get(),
+                self.dual.p1bf_rounds.get(),
+                self.dual.p1bf_flips.get(),
+            );
+            eprintln!(
+                "iter-profile: p1sw_entry_infeas={} p1sw_entry_infeas_max={:.6e}",
+                self.dual.p1sw_entry_infeas.get(),
+                self.dual.p1sw_entry_infeas_max.get(),
+            );
             eprintln!(
                 "iter-profile: dse_sweep_sparse_hits={} dse_sweep_visited={} \
                  dse_sweep_scanned={}",

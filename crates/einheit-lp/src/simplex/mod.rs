@@ -1437,6 +1437,26 @@ impl<
                 #[cfg(feature = "ftran-profile")]
                 dse_recompute_samples: Vec::new(),
                 #[cfg(feature = "iter-profile")]
+                p1bf_setup_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_correct_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_recompute_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_phase2_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_count_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_restore_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1sw_entry_infeas: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1sw_entry_infeas_max: std::cell::Cell::new(0.0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_rounds: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                p1bf_flips: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
                 ip_chuzr_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_project_nanos: std::cell::Cell::new(0),
