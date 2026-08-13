@@ -624,8 +624,9 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     // happens once; with no unit armed it does not happen at all.
     let dims = (opts.adaptive_dse_batch_enabled()
         || opts.adaptive_refactor_clock_enabled()
-        || opts.slipstream_route)
-        .then(|| crate::adaptive::instance::ModelDims::of(lp));
+        || opts.slipstream_route
+        || opts.adaptive_compound_enabled())
+    .then(|| crate::adaptive::instance::ModelDims::of(lp));
     let predicted = if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_dse_batch_enabled())
     {
         let choice = crate::adaptive::instance::dse_batch(dims);
@@ -653,12 +654,29 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     let slipstream_route = opts
         .slipstream_route
         .then(|| crate::adaptive::instance::slipstream(dims.as_ref().expect("armed ⇒ derived")));
-    let routed = slipstream_route.map(|engage| {
+    let mut routed = slipstream_route.map(|engage| {
         let mut routed = opts.clone();
         routed.chuzr_set = engage;
         routed.xfold_sparse = engage;
         routed
     });
+    // #1559 `compound`: the dual pricer, chosen on the grid and held for the race. Like the
+    // slipstream route this decides an `Options` member rather than a basis hint, so it amends the
+    // **same** copy: whichever route fires first creates it and the other adds to it. Two
+    // independent clones of `opts` would each carry only their own amendment, and the second to be
+    // handed to `Solver::new` would silently discard the first — so there is exactly one amended
+    // copy, created lazily. With neither route armed nothing is cloned at all and the carry path is
+    // byte-identical. The choice is deliberately taken once and never revisited — a
+    // reference-framework pricer cannot be entered mid-solve, which is the whole reason this route
+    // sits here at the entry and not beside the pricing loop.
+    let predicted_compound =
+        if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_compound_enabled()) {
+            let route = crate::adaptive::instance::compound(dims);
+            routed.get_or_insert_with(|| opts.clone()).edge_weight = route.edge_weight();
+            Some(route)
+        } else {
+            None
+        };
     let opts = routed.as_ref().unwrap_or(opts);
     // One construct-and-run per composition; only the matched arm executes, so the single move of
     // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
@@ -747,6 +765,7 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     sol.adaptive_dse_batch = predicted;
     sol.adaptive_refactor_clock = predicted_clock;
     sol.slipstream_route = slipstream_route;
+    sol.adaptive_compound = predicted_compound;
     sol
 }
 

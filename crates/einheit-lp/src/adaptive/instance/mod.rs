@@ -14,9 +14,12 @@
 //!   ship-gate at the unit's pre-registered prize tier (ADR 0027).
 //!
 //! The units are [`dse_batch`] (#1278), routing the DSE-weight recompute through the batched B⁻ᵀ
-//! row-norms kernel or the per-row BTRAN carry (#964's crossover), and [`refactor_clock`] (#1336),
-//! choosing the synthetic refactorize clock's α per instance.
+//! row-norms kernel or the per-row BTRAN carry (#964's crossover); [`refactor_clock`] (#1336),
+//! choosing the synthetic refactorize clock's α per instance; [`slipstream`] (#1545), deciding
+//! whether the slipstream configuration's members clear their size crossover; and [`compound`]
+//! (#1559), choosing the dual pricer — steepest-edge or Devex — before the first pivot.
 
+mod compound_tree;
 mod dse_batch_tree;
 mod refactor_clock_tree;
 mod slipstream_tree;
@@ -34,6 +37,11 @@ pub const DSE_BATCH_DEFAULT: bool = false;
 /// [`DSE_BATCH_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's pre-registered
 /// prize tier (Cruise, ADR 0027) **and** Sprint no-regression.
 pub const REFACTOR_CLOCK_DEFAULT: bool = false;
+
+/// **Whether [`compound`] is on by default** (#1559) — the same contract as
+/// [`REFACTOR_CLOCK_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's
+/// pre-registered prize tier (Cruise, ADR 0027) **and** Sprint no-regression.
+pub const COMPOUND_DEFAULT: bool = false;
 
 /// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
 /// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis
@@ -76,6 +84,20 @@ pub struct ModelDims {
     /// count of degenerate basic slots the dual simplex begins with. Read as
     /// [`degen_start_row_share`](Self::degen_start_row_share).
     pub degen_start_rows: usize,
+    /// Rows whose initial activity lies strictly **outside** their box — primal-infeasible at the
+    /// starting point rather than degenerate on a bound. Read as
+    /// [`infeas_start_row_share`](Self::infeas_start_row_share).
+    ///
+    /// The counterpart [`degen_start_rows`](Self::degen_start_rows) needs to be a usable axis at
+    /// all (#1559). That count is `0` for two structurally *opposite* models — a set covering
+    /// whose `>= 1` rows all start at activity `0` (maximally infeasible) and a `<=` model with
+    /// positive right-hand sides (strictly feasible, nothing on a bound) — so a split on
+    /// "degenerate start ≈ 0" cannot tell the hard regime from the trivial one. This separates
+    /// them, and it names the quantity the dual pricer's own comparison ranges over: CHUZR scores
+    /// `Δᵢ²/wᵢ` across exactly the primal-infeasible basic rows, so this is the size of the
+    /// candidate set an approximate edge weight has to rank — the mechanism by which Devex's
+    /// approximation costs iterations.
+    pub infeas_start_rows: usize,
     /// Structural columns with a zero objective coefficient. Reduced costs start at `c`, so this
     /// is the initial *dual*-degenerate share. Read as
     /// [`zero_obj_col_share`](Self::zero_obj_col_share).
@@ -153,6 +175,7 @@ impl ModelDims {
             }
         }
         let (mut eq_rows, mut zero_rhs_rows, mut degen_start_rows) = (0usize, 0usize, 0usize);
+        let mut infeas_start_rows = 0usize;
         for ((&s, &low), &high) in activity.iter().zip(&lp.row_lower).zip(&lp.row_upper) {
             if low == high {
                 eq_rows += 1;
@@ -164,6 +187,11 @@ impl ModelDims {
             let on_bound = |bound: f64| bound.is_finite() && (s - bound).abs() <= tol;
             if on_bound(low) || on_bound(high) {
                 degen_start_rows += 1;
+            } else if s < low - tol || s > high + tol {
+                // Strictly outside the box, and the `else` matters: the on-bound test wins ties, so
+                // a row within `tol` of a bound is degenerate rather than infeasible and the two
+                // counts can never both claim the same row.
+                infeas_start_rows += 1;
             }
         }
 
@@ -179,6 +207,7 @@ impl ModelDims {
             eq_rows,
             zero_rhs_rows,
             degen_start_rows,
+            infeas_start_rows,
             zero_obj_cols: lp.obj.iter().filter(|c| **c == 0.0).count(),
         }
     }
@@ -213,6 +242,31 @@ impl ModelDims {
     #[must_use]
     pub fn degen_start_row_share(&self) -> f64 {
         self.row_share(self.degen_start_rows)
+    }
+
+    /// Columns per row — the model's aspect. `< 1` is tall (few columns competing to enter against
+    /// many rows), `> 1` is wide; `0.0` for a rowless model.
+    ///
+    /// Present because an axis-aligned tree **cannot form it** from `rows` and `cols`, the same
+    /// argument [`row_nnz_mean`](Self::row_nnz_mean) carries, so it is new information rather than
+    /// a restatement of two axes already in the vector. Offered to the fit as a candidate, not as a
+    /// mechanism claim: the suggestion behind it is that a tall model gives every leaving-row choice
+    /// more consequence, because few columns are available to enter, while a wide column-redundant
+    /// model has many near-equivalent moves and cheap choice quality.
+    #[must_use]
+    pub fn aspect(&self) -> f64 {
+        if self.rows == 0 {
+            return 0.0;
+        }
+        self.cols as f64 / self.rows as f64
+    }
+
+    /// The share of rows starting strictly outside their box — the primal *infeasibility* the
+    /// solve starts from, disjoint from
+    /// [`degen_start_row_share`](Self::degen_start_row_share); `0.0` for a rowless model.
+    #[must_use]
+    pub fn infeas_start_row_share(&self) -> f64 {
+        self.row_share(self.infeas_start_rows)
     }
 
     /// The share of structural columns with a zero objective coefficient — the initial dual
@@ -366,10 +420,80 @@ pub fn slipstream(features: &ModelDims) -> bool {
     slipstream_tree::route(features)
 }
 
+/// Which **compound** — which dual pricer — an instance is routed to by [`compound`] (#1559). The
+/// name is the tyre: chosen on the grid, held for the race. [`Hard`](Self::Hard) is dual
+/// steepest-edge, costly every lap (a second FTRAN, `τ = B⁻¹ρ`) and accurate to the end;
+/// [`Soft`](Self::Soft) is dual Devex, cheap every lap with weights that degrade.
+///
+/// **The mechanism.** Devex wins on an instance exactly when
+///
+/// ```text
+/// (τ-FTRAN tax removed per pivot)  >  (extra pivots Devex takes) × (per-pivot cost)
+/// ```
+///
+/// and the two sides are separately observable. The #1545 mid-solve affordability criterion scores
+/// **only the first term** — its inputs are result-density EWMAs, all of them measures of how
+/// expensive the `τ` solve is relative to the other two solves. That is why it fires correctly on
+/// fastxgemm-n2r6s0t2 and CMS750_4, where Devex from pivot 0 wins 0.83× and 0.648×, and **also**
+/// fires on seymour, where Devex loses 1.98×: seymour has the big tax *and* the big penalty, and a
+/// tax-only criterion cannot tell it from the other two. This pre-solve route exists to score the
+/// second term as well — the penalty is a property of `A`, `c` and the bounds (objective ties and
+/// starting degeneracy), all readable before the first pivot.
+///
+/// **Decided once and held.** Not a preference for a coarse cadence:
+/// [[2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve]] establishes that a
+/// reference-framework pricer *cannot* be entered mid-solve — entering Devex at pivot 525 on
+/// fastxgemm-n2r6s0t2 costs 11.2× the carry's wall while entering it at pivot 0 wins at 0.80×. The
+/// grid is the only place this choice can be made, so it is made there and never revisited.
+///
+/// Hypothesis and pre-registration: [[2026-08-13-compound-pricer-route-1559]].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompoundRoute {
+    /// The **hard** compound — [`EdgeWeightMode::DualSteepestEdge`], einheit's shipped pricer and
+    /// this unit's carry class. Costly per pivot, holds its accuracy.
+    ///
+    /// [`EdgeWeightMode::DualSteepestEdge`]: crate::simplex::EdgeWeightMode::DualSteepestEdge
+    Hard,
+    /// The **soft** compound — [`EdgeWeightMode::DualDevex`]. Cheap per pivot (no `τ` solve, no
+    /// exact recompute), weights degrade and the framework restarts instead of repairing them.
+    ///
+    /// [`EdgeWeightMode::DualDevex`]: crate::simplex::EdgeWeightMode::DualDevex
+    Soft,
+}
+
+impl CompoundRoute {
+    /// The [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) to run the solve under.
+    #[must_use]
+    pub fn edge_weight(self) -> crate::simplex::EdgeWeightMode {
+        match self {
+            Self::Hard => crate::simplex::EdgeWeightMode::DualSteepestEdge,
+            Self::Soft => crate::simplex::EdgeWeightMode::DualDevex,
+        }
+    }
+}
+
+/// Which dual pricer this instance should run under, decided before the first pivot (#1559).
+///
+/// The trade the route decides is the two-term one in [`CompoundRoute`]: the `τ`-FTRAN tax
+/// steepest-edge pays every pivot against the extra pivots Devex's approximate weights cost on
+/// *this* model. The tax side scales with the model's size and fill; the penalty side is what the
+/// #1545 density-only criterion is blind to.
+///
+/// **No mechanism is claimed for which axis carries the penalty side.** The pre-registered candidate
+/// — start-infeasibility, on the argument that CHUZR ranks exactly the primal-infeasible rows — was
+/// *measured and refuted*: `seymour` and forge's `crew-pairing` both sit at
+/// `infeas_start_row_share = 1.000` with opposite verdicts, and the corpus's worst Devex loser sits
+/// at `0.000` ([[2026-08-13-catalog-sweep-and-regime-probe]]). The axes below are candidates the fit
+/// may split on, and the decision is the fitted tree in `compound_tree` — see its provenance header.
+#[must_use]
+pub fn compound(features: &ModelDims) -> CompoundRoute {
+    compound_tree::route(features)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ModelDims;
-    use crate::{LpBuilder, Sense};
+    use super::{CompoundRoute, ModelDims};
+    use crate::{LpBuilder, Options, Sense};
 
     /// The #1511 degeneracy proxies on a model built to make each one answer differently: one
     /// equality row, one row at a zero right-hand side, one row a shifted start point puts *on*
@@ -404,6 +528,76 @@ mod tests {
         assert!((d.zero_obj_col_share() - 2.0 / 3.0).abs() < 1e-12);
     }
 
+    /// The distinction `infeas_start_rows` exists to draw (#1559): two models that
+    /// `degen_start_rows` cannot tell apart, because neither has a single row *on* a bound.
+    ///
+    /// A set covering starts maximally primal-infeasible — the regime where an exact edge weight
+    /// governs which row leaves and Devex mis-prices. A `<=` model with positive right-hand sides
+    /// starts strictly feasible — the trivial case. Both read `degen_start_row_share == 0`, and
+    /// six of forge's eleven families emit the second shape, so a route splitting on that axis
+    /// alone would put the hard regime and the trivial one on the same side.
+    #[test]
+    fn infeasible_and_degenerate_starts_are_told_apart() {
+        // A set covering: `y + z >= 1` with both columns at 0 — activity 0, strictly below.
+        let mut b = LpBuilder::new().named("covering");
+        b.sense(Sense::Minimize);
+        let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
+        let z = b.add_var("z", 1.0, 0.0, f64::INFINITY);
+        b.add_constraint("cover1", &[(y, 1.0), (z, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("cover2", &[(y, 1.0)], 1.0, f64::INFINITY);
+        let covering = ModelDims::of(&b.build().expect("covering model builds"));
+
+        // The trivial shape: `<=` with a positive right-hand side — activity 0, strictly inside.
+        let mut b = LpBuilder::new().named("slack");
+        b.sense(Sense::Minimize);
+        let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
+        let z = b.add_var("z", 1.0, 0.0, f64::INFINITY);
+        b.add_constraint("cap1", &[(y, 1.0), (z, 1.0)], f64::NEG_INFINITY, 5.0);
+        b.add_constraint("cap2", &[(y, 1.0)], f64::NEG_INFINITY, 5.0);
+        let slack = ModelDims::of(&b.build().expect("slack model builds"));
+
+        assert_eq!(
+            covering.degen_start_rows, 0,
+            "no covering row sits ON a bound"
+        );
+        assert_eq!(
+            slack.degen_start_rows, 0,
+            "no slack row sits ON a bound either"
+        );
+        assert!(
+            (covering.degen_start_row_share() - slack.degen_start_row_share()).abs() < 1e-12,
+            "the old axis cannot separate them — which is why the new one exists"
+        );
+
+        assert_eq!(
+            covering.infeas_start_rows, 2,
+            "both covering rows start violated"
+        );
+        assert_eq!(slack.infeas_start_rows, 0, "no slack row starts violated");
+        assert!((covering.infeas_start_row_share() - 1.0).abs() < 1e-12);
+        assert!(slack.infeas_start_row_share().abs() < 1e-12);
+    }
+
+    /// The two start counts partition the rows they claim — a row is on a bound or outside its
+    /// box, never booked as both.
+    #[test]
+    fn start_counts_are_disjoint() {
+        let mut b = LpBuilder::new().named("disjoint");
+        b.sense(Sense::Minimize);
+        let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
+        b.add_constraint("on_bound", &[(y, 1.0)], 0.0, f64::INFINITY);
+        b.add_constraint("outside", &[(y, 1.0)], 3.0, f64::INFINITY);
+        b.add_constraint("interior", &[(y, 1.0)], f64::NEG_INFINITY, 7.0);
+        let d = ModelDims::of(&b.build().expect("model builds"));
+
+        assert_eq!(d.degen_start_rows, 1);
+        assert_eq!(d.infeas_start_rows, 1);
+        assert!(
+            d.degen_start_rows + d.infeas_start_rows <= d.rows,
+            "the counts must not double-book a row"
+        );
+    }
+
     /// An empty model reports zero shares rather than dividing by zero.
     #[test]
     fn empty_model_shares_are_zero() {
@@ -413,5 +607,20 @@ mod tests {
         assert_eq!(d.zero_rhs_row_share(), 0.0);
         assert_eq!(d.degen_start_row_share(), 0.0);
         assert_eq!(d.zero_obj_col_share(), 0.0);
+    }
+
+    /// **#1559 anti-drift pin — the hard compound IS the shipped pricer.** [`CompoundRoute::Hard`]
+    /// is the unit's carry class, so a model routed to it must run exactly what a no-flag binary
+    /// runs. Should the shipped `edge_weight` ever be promoted to something else without this arm
+    /// moving with it, the unit's carry branch silently becomes a second lever and a "routed to the
+    /// carry" solve stops being the carry — the same trap the #1545 members' `false` defaults are
+    /// pinned against in `carry_identity_is_pinned`.
+    #[test]
+    fn the_hard_compound_is_the_shipped_edge_weight() {
+        assert_eq!(
+            CompoundRoute::Hard.edge_weight(),
+            Options::default().edge_weight,
+            "the hard compound must BE the carry pricer, not merely resemble it"
+        );
     }
 }

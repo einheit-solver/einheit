@@ -533,6 +533,22 @@ pub struct Solution {
     /// ways across a probe pool, by reading this. That the members then did work is a separate
     /// claim, carried by their own counters ([`xfold_sparse_folds`](Self::xfold_sparse_folds)).
     pub slipstream_route: Option<bool>,
+    /// **#1559 — which compound (dual pricer) the route chose for this solve.** `None` means the
+    /// unit was **not armed** — the resolver
+    /// ([`adaptive_compound_enabled`](crate::simplex::Options::adaptive_compound_enabled)) said no,
+    /// so no decision was taken; it is not a third class. `Some(route)` records what
+    /// [`crate::adaptive::instance::compound`] chose.
+    ///
+    /// **Recording a route is a firing canary only** — it proves the unit ran, never that the
+    /// pricer changed, and the two come apart in exactly the case that matters:
+    /// [`CompoundRoute::Hard`](crate::adaptive::instance::CompoundRoute::Hard) *is* the shipped
+    /// `edge_weight`, so a route that answers `Hard` everywhere (which the #1559 placeholder tree
+    /// does by construction) reports a fired unit and a byte-identical carry solve. A gate must
+    /// pair this with [`devex_iters`](Self::devex_iters) — nonzero on a `Soft` solve, zero on a
+    /// `Hard` one (the only other way that counter moves is the default-off `--dse-abandon` switch)
+    /// — to claim the pricer actually moved, the same non-vacuity rule the training labels are
+    /// screened on ([[2026-07-31-a-label-needs-non-vacuity]]).
+    pub adaptive_compound: Option<crate::adaptive::instance::CompoundRoute>,
 }
 
 impl Solution {
@@ -650,6 +666,7 @@ impl Solution {
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
             slipstream_route: None,
+            adaptive_compound: None,
         }
     }
 }

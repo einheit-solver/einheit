@@ -828,6 +828,31 @@ pub struct Options {
     /// The CLI exposes `--adaptive-refactor-clock` / `--no-adaptive-refactor-clock`, and an
     /// explicit `--refactor-clock` (a pin on the routed knob itself) always wins over the route.
     pub adaptive_refactor_clock: Option<bool>,
+    /// **#1559 — the instance-adaptive dual-pricer route (`compound`).** When armed, the solve entry
+    /// decides, per instance, which pricer this model runs under: the hard compound
+    /// ([`EdgeWeightMode::DualSteepestEdge`], the shipped carry) or the soft one
+    /// ([`EdgeWeightMode::DualDevex`]) — [`crate::adaptive::instance::CompoundRoute`]. The prize is
+    /// the cross-section spread #1545 increment 5 measured: Devex from pivot 0 wins 0.83× on
+    /// fastxgemm-n2r6s0t2 and 0.648× on CMS750_4, and loses 1.98× on seymour. No single pricer
+    /// collects that, and the choice cannot be taken mid-solve
+    /// ([[2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve]]) — so it is taken on
+    /// the grid and held.
+    ///
+    /// Features are the **solve-time model dimensions**
+    /// ([`crate::adaptive::instance::ModelDims`]) — the model this entry receives, post-presolve in
+    /// the presolved pipelines — computed in-process at the point the knob is set, identical to how
+    /// the training rows were measured. Unlike the two units above this one is not a basis hint: it
+    /// decides an `Options` member, so a routed solve runs against an amended *copy* and the carry
+    /// path never clones. The decision is surfaced on
+    /// [`Solution::adaptive_compound`](crate::solution::Solution::adaptive_compound).
+    ///
+    /// **Tri-state.** `None` (the default) is *unset* — the unit takes einheit's compiled default,
+    /// [`crate::adaptive::instance::COMPOUND_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
+    /// setting that outranks it. Read it through
+    /// [`adaptive_compound_enabled`](Self::adaptive_compound_enabled), never directly. The CLI
+    /// exposes `--adaptive-compound` / `--no-adaptive-compound`, and an explicit `--edge-weight` (a
+    /// pin on the routed knob itself) always wins over the route.
+    pub adaptive_compound: Option<bool>,
     /// **#1545 slipstream increment 6 — the size route.** When `true`, the solve entry decides from
     /// the solve-time model's shape ([`crate::adaptive::instance::ModelDims`], post-presolve in the
     /// presolved pipelines) whether the slipstream configuration's two members engage, and
@@ -886,6 +911,15 @@ impl Options {
     pub fn adaptive_refactor_clock_enabled(&self) -> bool {
         self.adaptive_refactor_clock
             .unwrap_or(crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT)
+    }
+
+    /// Whether the instance-adaptive dual-pricer route runs — the same shape as
+    /// [`adaptive_dse_batch_enabled`](Self::adaptive_dse_batch_enabled), over
+    /// [`crate::adaptive::instance::COMPOUND_DEFAULT`].
+    #[must_use]
+    pub fn adaptive_compound_enabled(&self) -> bool {
+        self.adaptive_compound
+            .unwrap_or(crate::adaptive::instance::COMPOUND_DEFAULT)
     }
 }
 
@@ -1002,11 +1036,12 @@ impl Default for Options {
             // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
             xb_resync_period: None,
-            // #1278/#1336: both instance-adaptive units are UNSET — each takes its compiled
-            // default constant, today `false` for both, so the shipped build runs no per-instance
-            // routing. `Some(_)` pins a unit explicitly either way.
+            // #1278/#1336/#1559: the tri-state instance-adaptive units are UNSET — each takes its
+            // compiled default constant, today `false` for all three, so the shipped build runs no
+            // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
+            adaptive_compound: None,
         }
     }
 }
@@ -1124,6 +1159,7 @@ mod tests {
             xb_resync_period,
             adaptive_dse_batch,
             adaptive_refactor_clock,
+            adaptive_compound,
             slipstream_route,
         } = Options::default();
 
@@ -1217,6 +1253,10 @@ mod tests {
         assert_eq!(adaptive_dse_batch, None);
         // #1336: the instance-adaptive refactorize-clock route is UNSET too.
         assert_eq!(adaptive_refactor_clock, None);
+        // #1559: so is the instance-adaptive dual-pricer route — and this one has a second reason
+        // to stay unset, on top of `COMPOUND_DEFAULT` being `false`: its tree is still the #1559
+        // placeholder (`COMPOUND_FITTED == false`), so there is nothing fitted to arm.
+        assert_eq!(adaptive_compound, None);
         // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,
         // `XB_RESYNC_PERIOD` 64), so the shipped cadence stays compile-time and byte-identical
         // to the pre-seam carry.
@@ -1225,6 +1265,7 @@ mod tests {
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());
+        assert!(!Options::default().adaptive_compound_enabled());
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);

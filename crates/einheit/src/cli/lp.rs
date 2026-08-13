@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -95,6 +95,19 @@
 //!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
 //!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
 //!   stats block stays numeric throughout).
+//! - `--adaptive-compound`: **#1559 instance-adaptive dual pricer** — the `compound` unit: decide,
+//!   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
+//!   the carry) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen on
+//!   the grid and held for the race, because a reference-framework pricer cannot be entered
+//!   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve`): the prize is
+//!   the spread #1545 increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
+//!   and 0.648× on CMS750_4 while losing 1.98× on seymour. Default-off race arm;
+//!   `--no-adaptive-compound` is the OFF arm, and an explicit `--edge-weight` — a pin on the routed
+//!   knob itself — always wins over the route. The routed compound is on `stats.adaptive.compound`
+//!   (`hard`|`soft`; absent when the route did not run), and it is a **firing canary only**: `hard`
+//!   IS the carry pricer, so pair it with `stats.devex_iters` to prove the pricer actually changed.
+//!   **The routing tree is still the #1559 placeholder** — it answers `hard` for every model, so an
+//!   armed unit is a no-op against the carry until the forge fit lands.
 //! - `--edge-weight dantzig|steepest|devex`: the **dual** leaving-row rule (#139), ignored by the
 //!   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE
 //!   oracle. `devex` is the #1545 reference-framework rule — the same `Δ²/w` selection with weights
@@ -165,9 +178,10 @@
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines. Every key is
-//!   numeric **except `stats.composition`** (#1034), which names the strategy composition that ran;
-//!   the harness's `stats.<key>=<number>` regex simply skips it, which is deliberate — it is there to
-//!   be read, not aggregated.
+//!   numeric **except the identity/route keys** — `stats.composition` (#1034), which names the
+//!   strategy composition that ran, `stats.node_shape_route`, and `stats.adaptive.compound`, which
+//!   name a chosen route; the harness's `stats.<key>=<number>` regex simply skips them, which is
+//!   deliberate — they are there to be read, not aggregated.
 //!   Keys emitted:
 //!
 //! ```text
@@ -175,6 +189,7 @@
 //! stats.iters=417
 //! stats.wall_secs=0.042
 //! stats.adaptive.refactor_clock=1
+//! stats.adaptive.compound=hard
 //! stats.refactorizes=3
 //! stats.residual_refactorizes=1
 //! stats.eta_budget_refactorizes=2
@@ -209,6 +224,7 @@
 //! stats.presolve.eq_rows=311
 //! stats.presolve.zero_rhs_rows=402
 //! stats.presolve.degen_start_rows=402
+//! stats.presolve.infeas_start_rows=0
 //! stats.presolve.zero_obj_cols=609
 //! ```
 //!
@@ -230,6 +246,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use einheit_lp::adaptive::instance::CompoundRoute;
 use einheit_lp::model::Lp;
 use einheit_lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveStats, PresolveStatus, Presolver,
@@ -471,6 +488,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut adaptive_dse_batch = defaults.adaptive_dse_batch;
     let mut adaptive_refactor_clock = defaults.adaptive_refactor_clock;
     let mut dse_explicit = false;
+    // #1559: route the dual pricer per instance (`compound`). Same tri-state shape; an explicit
+    // `--edge-weight` — a pin on the routed knob itself — outranks it, tracked by
+    // `edge_weight_explicit` exactly as `dse_explicit` tracks the #1278 knob's pin.
+    let mut adaptive_compound = defaults.adaptive_compound;
+    let mut edge_weight_explicit = false;
     // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
     let mut dse_batch_tile: Option<usize> = None;
@@ -607,6 +629,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
+                // #1559: naming the pricer IS the decision the `compound` route would take, so the
+                // route stands down below. Set even for `steepest` — a user who pinned the carry
+                // pinned the carry, and an ABBA arm that spells its pricer out must not be silently
+                // re-routed away from it.
+                edge_weight_explicit = true;
             }
             "--dual-phase1" => {
                 let Some(value) = args.next() else {
@@ -921,6 +948,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // #1336: the same tri-state shape for the refactorize-clock route.
             "--adaptive-refactor-clock" => adaptive_refactor_clock = Some(true),
             "--no-adaptive-refactor-clock" => adaptive_refactor_clock = Some(false),
+            // #1559: and for the dual-pricer route (`compound`). While the tree is the placeholder,
+            // arming it is a no-op — it answers the hard compound (the carry pricer) for every model.
+            "--adaptive-compound" => adaptive_compound = Some(true),
+            "--no-adaptive-compound" => adaptive_compound = Some(false),
             "--dse-batch-tile" => {
                 // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -1477,7 +1508,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1548,6 +1579,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     if refactor_clock.is_some() {
         adaptive_refactor_clock = Some(false);
     }
+    // #1559: likewise, an explicit `--edge-weight` pins the pricer the `compound` route would
+    // choose, so the route stands down. `Some(false)` — an EXPLICIT stand-down — not `None`, which
+    // would hand the decision straight back to `COMPOUND_DEFAULT` and let a future default flip
+    // silently override the flag the user typed.
+    if edge_weight_explicit {
+        adaptive_compound = Some(false);
+    }
     // #1545 inc6: likewise, naming a slipstream member knob directly (`--chuzr-set`,
     // `--xfold-sparse`, or either negation) pins what the route would decide, so the route stands
     // down and the argv's members are what run. `--slipstream-force` is the same intent spelled as
@@ -1605,6 +1643,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         xb_resync_period,
         adaptive_dse_batch,
         adaptive_refactor_clock,
+        adaptive_compound,
         slipstream_route,
         // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
@@ -1897,6 +1936,22 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 route.alpha().unwrap_or(0.0)
             );
         }
+        // #1559: the routed compound, present only when the route ran. A NAMED route rather than a
+        // number (`stats.node_shape_route`'s precedent, not the clock's): the two classes are pricer
+        // identities, not a magnitude, and the harness's `stats.<key>=<number>` regex skips it so it
+        // never enters an aggregate. A FIRING canary only — `hard` IS the carry pricer, so this key
+        // alone cannot say the pricer changed; a gate pairs it with `stats.devex_iters` (nonzero on
+        // a `soft` solve, zero on a `hard` one unless the default-off `--dse-abandon` switch ran)
+        // to claim non-vacuity.
+        if let Some(route) = sol.adaptive_compound {
+            println!(
+                "stats.adaptive.compound={}",
+                match route {
+                    CompoundRoute::Hard => "hard",
+                    CompoundRoute::Soft => "soft",
+                }
+            );
+        }
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
@@ -2115,6 +2170,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.eq_rows={}", d.eq_rows);
             println!("stats.presolve.zero_rhs_rows={}", d.zero_rhs_rows);
             println!("stats.presolve.degen_start_rows={}", d.degen_start_rows);
+            println!("stats.presolve.infeas_start_rows={}", d.infeas_start_rows);
             println!("stats.presolve.zero_obj_cols={}", d.zero_obj_cols);
         }
     }

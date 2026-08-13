@@ -341,6 +341,7 @@ impl<
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
             slipstream_route: None,   // #1545 inc6: likewise
+            adaptive_compound: None,  // #1559: likewise
             composition: Self::composition(),
         }
     }
@@ -448,6 +449,7 @@ impl<
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
             slipstream_route: None,   // #1545 inc6: likewise
+            adaptive_compound: None,  // #1559: likewise
             composition: Self::composition(),
         }
     }
@@ -1392,6 +1394,7 @@ impl<
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
                     slipstream_route: None,   // #1545 inc6: likewise
+                    adaptive_compound: None,  // #1559: likewise
                     composition: Self::composition(),
                 }
             }
@@ -1497,6 +1500,7 @@ impl<
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
                     slipstream_route: None,   // #1545 inc6: likewise
+                    adaptive_compound: None,  // #1559: likewise
                     composition: Self::composition(),
                 }
             }
