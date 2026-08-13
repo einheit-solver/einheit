@@ -311,6 +311,21 @@ impl<
                 self.core.x[k] = 0.0; // every synthetic seat is at value 0
             }
         }
+        // #1590: resync `x_B` to the seating we just imposed. Every nonbasic moved to synthetic value
+        // 0 above, so `x_B` is stale against the true-bound seating it was last computed under — and
+        // the loop below tests it against SYNTHETIC boxes. Without this the only resync is the
+        // in-loop one, gated on `flipped > 0`, so a round that finds nothing to flip enters
+        // `dual_phase2` on stale values: measured 8576 of 8580 basic variables outside their
+        // synthetic box on `mushroom-best`, violations up to 19.375 against a ~1e-7 tolerance, and
+        // one attempted-never-committed pivot per infeasible row
+        // ([[2026-08-13-synthetic-phase1-spurious-work/verdict]]).
+        //
+        // With all nonbasics at 0 the RHS is 0, so this establishes `x_B = 0` — exactly the premise
+        // the comment below states and the loop was always written against. It costs one O(m + nnz)
+        // build plus a solve, once per phase-1 entry (NOT per round).
+        if self.core.opts.phase1_seat_resync {
+            self.core.recompute_basic_values();
+        }
 
         // Phase 1 driven by the **`correctDualInfeasibilities` flip** (#13 trace — the load-bearing
         // step), wrapped in a **correct-and-resolve loop** that mirrors HiGHS running

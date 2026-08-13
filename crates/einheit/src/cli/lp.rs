@@ -447,6 +447,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
     let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
+    let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
     // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
     // decided. `--no-slipstream` clears both back to the pre-flip carry.
@@ -740,6 +741,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
             // #1163 index-driven dual CHUZR (byte-identical opt-in, default off). The
             // off-switch keeps a clean A-arm if the compiled default ever flips.
+            // #1590 synthetic-seat resync (default OFF — the carry is sacrosanct until the ABBA).
+            // BOTH directions exist so the A arm stays reachable if the compiled default ever flips.
+            "--phase1-seat-resync" => phase1_seat_resync = true,
+            "--no-phase1-seat-resync" => phase1_seat_resync = false,
             "--chuzr-set" => {
                 chuzr_set = true;
                 member_pinned = true;
@@ -1633,6 +1638,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         u_anchor,
         ft_shift_rides_elim,
         chuzr_set,
+        phase1_seat_resync,
         xfold_sparse,
         ftran_col_routing,
         drift_check_alpha,

@@ -643,6 +643,23 @@ pub struct Options {
     /// O(m − |set|) scan savings on wall. **Default `false`** (opt-in, measure-first) until the
     /// Sprint ABBA verifies. Dual-only; the primal driver never reads it.
     pub chuzr_set: bool,
+    /// **#1590 synthetic-seat resync.** Distinct from the pivot-loop `xb_resync_*` guard below: this fires once at phase-1 entry, not periodically during the solve. When `true`, `dual_phase1_bound_flip` recomputes
+    /// `x_B` immediately after re-seating every nonbasic to synthetic value 0, instead of relying on
+    /// the in-loop resync that only runs when a round flips something.
+    ///
+    /// Without it a zero-flip round enters the synthetic `dual_phase2` on `x_B` values computed
+    /// under the **true**-bound seating while they are tested against synthetic boxes — measured at
+    /// 8576 of 8580 basic variables infeasible on `mushroom-best`, violations to 19.375 against a
+    /// ~1e-7 tolerance, and one attempted-never-committed pivot per infeasible row
+    /// ([[2026-08-13-synthetic-phase1-spurious-work/verdict]]).
+    ///
+    /// **Default `false`** — carry sacrosanct until the Sprint ABBA verifies. It changes the answer
+    /// PATH (different `x_B` ⇒ different CHUZR choices ⇒ a different pivot sequence), so it carries
+    /// a same-optimum gate rather than a byte-identity one. Two risks the ABBA must clear: the
+    /// recompute is O(m + nnz) on **every** solve reaching bound-flip phase 1, and a correct `x_B`
+    /// may be legitimately synthetic-infeasible where the stale one was accidentally benign
+    /// (`air05` is the watch cell).
+    pub phase1_seat_resync: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -999,6 +1016,7 @@ impl Default for Options {
             ft_shift_rides_elim: true,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
+            phase1_seat_resync: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1142,6 +1160,7 @@ mod tests {
             u_anchor,
             ft_shift_rides_elim,
             chuzr_set,
+            phase1_seat_resync,
             ftran_col_routing,
             drift_check_alpha,
             debug:
@@ -1225,6 +1244,9 @@ mod tests {
         // member's default would silently turn the route's carry branch into a second lever.
         assert!(!chuzr_set); // #1163 index-driven CHUZR — engaged only by the route or an explicit pin
         assert!(!xfold_sparse); // #1545 member 2 — the sparse x_B fold, same
+        // #1590 seat resync — REFUSED by the Sprint ABBA (node leg 1.0631), kept in-tree as a
+        // parallel investment. Pinned OFF here so a silent re-default cannot ship a refused lever.
+        assert!(!phase1_seat_resync);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
