@@ -314,7 +314,9 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
 /// move [[2026-08-13-fit-and-the-red-gate]] forbids. Full evidence in that page and the
 /// experiment's `verdict.md`.
 #[test]
-#[ignore = "fails on corpus adjacency, not on the route — re-enable when #1583 lands (#1559)"]
+#[ignore = "the two prize cells route carry because the fitted BOUNDARY says so, not \
+           because the fence refuses — re-enable when the corpus carries soft evidence \
+           in the leaf they land in (#1594)"]
 fn the_five_increment_5_cells_route_as_measured() {
     const CELLS: &[(&str, &str)] = &[
         ("node-lp/fastxgemm-n2r6s0t2/s0_d0.mps", "soft"),
