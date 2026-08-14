@@ -336,24 +336,42 @@ impl PresolveFlags {
     /// unconditional setter call re-applies the CLI's local default over whatever the library
     /// ships (#1196), so every override below chains on `Some`/`true`.
     fn build(&self) -> DefaultPresolve {
-        // #24 / ADR 0011: with NO presolve-config flags the base is the shipped aggressive config
-        // (`DefaultPresolve::shipped()` — fill 5/20 + multi-sub + gate 0.20, the #24 ABBA's B arm,
-        // identical to `solve_with_presolve`'s library default). `--presolve-strict` forces the
-        // pre-#24 doubleton-only carry; any explicit aggressor flag builds from the given values.
-        let no_config_flags =
-            self.fill.is_none() && !self.aggregator && !self.multi_sub && self.agg_gate.is_none();
+        // #24 / ADR 0011: the base is the shipped aggressive config (`DefaultPresolve::shipped()` —
+        // fill 5/20 + multi-sub + gate 0.20 + parallel-rows + dup-cols, identical to
+        // `solve_with_presolve`'s library default). `--presolve-strict` forces the pre-#24
+        // doubleton-only carry as the base instead.
+        //
+        // #1120: the aggregator family AMENDS that base like every other flag here. It used to
+        // rebuild from `with_aggregator*`, which are presets predating `shipped()` and switch
+        // `parallel_rows` / `dup_cols` / `multi_substitution` OFF — so `--presolve-fill-cap 10`
+        // silently measured a weaker presolve than the carry, and `CMS750_4`'s post-presolve rows
+        // went UP (14875 -> 16377, exactly HiGHS's parallel-rows-off count). A rows-only rule
+        // cannot raise a row count; that impossibility is what exposed it.
         let presolver = if self.strict {
             DefaultPresolve::default()
-        } else if no_config_flags {
-            DefaultPresolve::shipped()
         } else {
-            match (self.fill, self.aggregator) {
-                (Some((cap, row_fill)), _) => DefaultPresolve::with_aggregator_fill(cap, row_fill),
-                (None, true) => DefaultPresolve::with_aggregator(),
-                (None, false) => DefaultPresolve::default(),
-            }
-            .multi_substitution(self.multi_sub)
-            .aggregator_row_gate(self.agg_gate)
+            DefaultPresolve::shipped()
+        };
+        // Each override chains only when its flag was passed — the #1196 discipline the rest of
+        // this function already follows.
+        let presolver = match self.fill {
+            Some((cap, row_fill)) => presolver.aggregator_fill(cap, row_fill),
+            None => presolver,
+        };
+        let presolver = if self.aggregator {
+            presolver.aggregator(true)
+        } else {
+            presolver
+        };
+        let presolver = if self.multi_sub {
+            presolver.multi_substitution(true)
+        } else {
+            presolver
+        };
+        let presolver = if self.agg_gate.is_some() {
+            presolver.aggregator_row_gate(self.agg_gate)
+        } else {
+            presolver
         };
         // #1120: chained only when the switch was passed — `doubleton_uncapped(false)` over a
         // future flipped shipped default would be the same clobber.
@@ -2236,5 +2254,93 @@ mod tests {
         .build();
         assert_eq!(off, DefaultPresolve::shipped().parallel_rows(false));
         assert_ne!(off, DefaultPresolve::shipped());
+    }
+
+    /// **#1120 — the aggregator family AMENDS the carry, it does not replace it.**
+    ///
+    /// `--presolve-fill-cap` used to route through `with_aggregator_fill`, a preset that predates
+    /// `shipped()` and switches `parallel_rows` / `dup_cols` / `multi_substitution` OFF. So the
+    /// arm meant to loosen one cap silently measured a weaker presolve, and `CMS750_4`'s
+    /// post-presolve row count went **up** — 14875 → 16377, exactly HiGHS's parallel-rows-off
+    /// figure. A rule that only removes rows cannot raise a row count, and that impossibility is
+    /// what caught it; the 7% wall difference alone read as a plausible fill penalty.
+    #[test]
+    fn a_fill_cap_override_keeps_the_rest_of_the_carry() {
+        let capped = PresolveFlags {
+            fill: Some((10, 10)),
+            ..Default::default()
+        }
+        .build();
+
+        // The one thing asked for changed...
+        assert_ne!(
+            capped,
+            DefaultPresolve::shipped(),
+            "the cap must actually apply"
+        );
+        assert_eq!(capped, DefaultPresolve::shipped().aggregator_fill(10, 10));
+
+        // ...and nothing else did. These are the rules the old preset silently dropped.
+        assert_eq!(
+            capped,
+            DefaultPresolve::shipped()
+                .aggregator_fill(10, 10)
+                .parallel_rows(true)
+                .dup_cols(true)
+                .multi_substitution(true),
+            "a fill-cap override must not switch off parallel-rows, dup-cols or multi-substitution",
+        );
+    }
+
+    /// The same contract for the other three members of the family, so none of them can regress
+    /// back into preset behaviour independently.
+    #[test]
+    fn every_aggregator_flag_amends_rather_than_replaces() {
+        for (label, flags) in [
+            (
+                "--presolve-aggregator",
+                PresolveFlags {
+                    aggregator: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "--presolve-multi-sub",
+                PresolveFlags {
+                    multi_sub: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "--presolve-agg-gate",
+                PresolveFlags {
+                    agg_gate: Some(0.5),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let built = flags.build();
+            let shipped = DefaultPresolve::shipped();
+            assert_eq!(
+                built.parallel_rows(true).dup_cols(true),
+                built,
+                "{label}: must leave parallel-rows and dup-cols as the carry has them",
+            );
+            assert_eq!(
+                built.multi_substitution(true),
+                built,
+                "{label}: must leave multi-substitution as the carry has it",
+            );
+            // `--presolve-aggregator` and `--presolve-multi-sub` restate what `shipped()` already
+            // does, so they are no-ops on it; only the gate override changes anything here.
+            if label == "--presolve-agg-gate" {
+                assert_ne!(built, shipped, "{label}: the override must apply");
+            } else {
+                assert_eq!(
+                    built, shipped,
+                    "{label}: restating a shipped value is a no-op"
+                );
+            }
+        }
     }
 }

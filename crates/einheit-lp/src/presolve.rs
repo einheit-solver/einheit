@@ -826,6 +826,38 @@ impl DefaultPresolve {
         }
     }
 
+    /// Enable or disable the longer aggregator / free-column substitution **without rebuilding the
+    /// rest of the configuration** — the builder-style counterpart to
+    /// [`with_aggregator`](Self::with_aggregator).
+    ///
+    /// The constructor form is a *preset*: it also switches `parallel_rows`, `dup_cols` and
+    /// `multi_substitution` off, because it predates [`shipped`](Self::shipped). Reaching for it to
+    /// answer "what does the aggregator do to the carry?" silently measures a different presolve —
+    /// on `CMS750_4` that showed up as post-presolve rows going *up*, 14875 → 16377
+    /// ([[2026-08-14-a-config-flag-that-rebuilds-instead-of-amending]]). This setter is the one to
+    /// use when amending a configuration you already have.
+    #[must_use]
+    pub fn aggregator(mut self, on: bool) -> Self {
+        self.aggregator = on;
+        self
+    }
+
+    /// Set the equality-substitution fill discipline **on an existing configuration**, leaving every
+    /// other rule alone — the builder-style counterpart to
+    /// [`with_aggregator_fill`](Self::with_aggregator_fill), and the only way to ask "the shipped
+    /// carry, but with a looser cap". Preserves
+    /// [`doubleton_uncapped`](FillRules::doubleton_uncapped), which is its own lever.
+    #[must_use]
+    pub fn aggregator_fill(mut self, cap: isize, max_row_fill: usize) -> Self {
+        self.aggregator = true;
+        self.fill = FillRules {
+            cap,
+            max_row_fill,
+            doubleton_uncapped: self.fill.doubleton_uncapped,
+        };
+        self
+    }
+
     /// **#31**: select the multi-substitution-per-pass fixpoint (see the field docs). Builder-style
     /// so it composes with any constructor: `DefaultPresolve::with_aggregator_fill(5, 20)
     /// .multi_substitution(true)`.
