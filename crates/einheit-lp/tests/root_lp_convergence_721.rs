@@ -15,7 +15,7 @@
 //! | `sct2`                | `-231.116_963_819_466_6`         | all Optimal        |
 //!
 //! (Field optima agree to ~1e-12 relative across all three solvers, presolve-off;
-//! captured 2026-06-24 with the suite's own verbatim adapters — `benchmarks/
+//! captured 2026-06-24 with the suite's own verbatim adapters — `labs/
 //! cross_solver_suite.py` `_highs_run` / `_ortools_run`. CBC reports `iters=0`, the
 //! known Clp-via-pywraplp reporting quirk, not a no-op solve.)
 //!
@@ -49,7 +49,7 @@ use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
-/// The node-LP gate's solvability budget (`benchmarks/cross_solver_suite.py`
+/// The node-LP gate's solvability budget (`labs/src/benchmark/cross_solver_suite.py`
 /// `MAX_ITERS`): the very cap that produced the #721 drops. A finite cap (not the
 /// 1M `Options::default()` value) keeps the RED solve bounded, and it is generous
 /// enough — the field solves all three in ≤ ~32k iterations — that a genuine

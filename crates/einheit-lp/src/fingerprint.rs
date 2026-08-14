@@ -4,7 +4,7 @@
 //! This is the shared home of the FNV-1a hashing the **#563 refactor behavior-identity gate**
 //! (`tests/refactor_behavior_identity.rs`) pins the final `x` vertex and `basic_vars` with, lifted
 //! out of that test so the CLI can emit the *same* hashes under `--fingerprint`. That lets a
-//! **cross-binary** correctness gate (`benchmarks/campaign_gate.py`, #818) compare a carry binary
+//! **cross-binary** correctness gate (`labs/src/benchmark/campaign_gate.py`, #818) compare a carry binary
 //! against a lever binary field-for-field — the byte-identity arm a perf brick (#683, semantics
 //! unchanged) must pass, distinct from the tolerance-equal same-optimum arm a path-changing lever
 //! (#682 scaling) passes.

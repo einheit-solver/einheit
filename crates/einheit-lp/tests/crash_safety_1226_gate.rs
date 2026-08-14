@@ -198,7 +198,7 @@ fn resource_cap_is_honored_before_the_simplex_loops() {
 // nothing left to describe. Re-pointed at what is unconditionally true instead.
 
 /// The node-LP cache dir, resolving the main checkout when we run inside a linked worktree (which
-/// does not carry the gitignored `benchmarks/cache/`). Resolution lives in `common` (#1291).
+/// does not carry the gitignored `labs/cache/`). Resolution lives in `common` (#1291).
 fn node_lp_cache() -> Option<std::path::PathBuf> {
     common::cache_dirs("node-lp-work")
         .into_iter()
@@ -210,8 +210,8 @@ fn node_lp_cache() -> Option<std::path::PathBuf> {
 fn crash_path_holds_the_optimum_on_the_large_node_lps() {
     let Some(cache) = node_lp_cache() else {
         panic!(
-            "#1226 wedge gate: node-LP cache (benchmarks/cache/node-lp-work) not found — \
-             generate it with benchmarks/node_lp_gen.py before running this ignored gate"
+            "#1226 wedge gate: node-LP cache (labs/cache/node-lp-work) not found — \
+             generate it with labs/src/benchmark/node_lp_gen.py before running this ignored gate"
         );
     };
     let crash_opts = |secs: f64| Options {

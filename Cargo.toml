@@ -40,7 +40,7 @@ codegen-units = 1
 # — Cargo silently ignores unknown profile keys with just a build warning, so this line never actually
 # forced anything (#943). The unwinder needs frame pointers kept so it can walk inlined frames; set
 # them the correct way at build time: `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile
-# profiling ...` (see benchmarks/samply_profile_710.sh's documented invocation).
+# profiling ...` (see labs/src/benchmark/samply_profile_710.sh's documented invocation).
 [profile.profiling]
 inherits = "release"
 debug = true

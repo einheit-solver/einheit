@@ -266,7 +266,7 @@ fn the_pool_exercises_both_compounds() {
     );
 }
 
-/// Locate a benchmark-cache model. Worktrees do not carry the gitignored `benchmarks/cache/`, so
+/// Locate a benchmark-cache model. Worktrees do not carry the gitignored `labs/cache/`, so
 /// the main checkout is probed too — `<main>/.claude/worktrees/<branch>` puts it three levels up.
 fn cache_model(rel: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("EINHEIT_BENCH_CACHE") {
@@ -279,8 +279,8 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
     repo.pop();
     repo.pop();
     let candidates = [
-        repo.join("benchmarks/cache").join(rel),
-        repo.join("../../..").join("benchmarks/cache").join(rel),
+        repo.join("labs/cache").join(rel),
+        repo.join("../../..").join("labs/cache").join(rel),
     ];
     candidates.into_iter().find(|p| p.exists())
 }

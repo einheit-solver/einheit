@@ -31,7 +31,7 @@ manifest-path = "Cargo.toml"
 features = ["extension-module"]
 
 [tool.uv]
-# Dev-only tooling, identical set to benchmarks/: ruff (lint+format), basedpyright
+# Dev-only tooling, identical set to labs/: ruff (lint+format), basedpyright
 # (types), pytest (tests), maturin (local builds for `just python-build` / pytest).
 # pyomo and pulp are here too so both modeling-layer backends + their tests run in the
 # dev env.

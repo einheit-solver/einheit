@@ -60,7 +60,7 @@ use einheit_lp::solution::Solution;
 // Caps — generous, correctness-only (mirrors `root_lp_convergence_721`).
 // =================================================================================================
 
-/// The node-LP gate's solvability budget (`benchmarks/cross_solver_suite.py` `MAX_ITERS`) — generous
+/// The node-LP gate's solvability budget (`labs/src/benchmark/cross_solver_suite.py` `MAX_ITERS`) — generous
 /// enough that the field solves all three roots in ≤ ~32k iters, so a genuine same-optimum is what the
 /// gate sees, not an iteration-headroom artefact. Both arms here fall back to cost-shift, which solves
 /// each root in ≤ ~22k iters.
@@ -88,7 +88,7 @@ const SYNTH_TIGHT_FLOOR: u64 = 10;
 
 // =================================================================================================
 // Cross-checked LP-relaxation optima (the #721 captures — field-agreeing to ~1e-12 relative,
-// presolve-off, `benchmarks/cross_solver_suite.py` adapters; see `root_lp_convergence_721`).
+// presolve-off, `labs/src/benchmark/cross_solver_suite.py` adapters; see `root_lp_convergence_721`).
 // =================================================================================================
 
 /// `neos-5107597-kakapo` root-LP optimum — exactly zero ⇒ absolute band.
@@ -465,7 +465,7 @@ fn parse_lp_fixture(name: &str) -> Lp {
         .unwrap_or_else(|e| panic!("{name} must parse as a pure LP: {e:?}"))
 }
 
-/// Parse a cache-only (gitignored) instance under `benchmarks/cache/`, or `None` if absent — so a
+/// Parse a cache-only (gitignored) instance under `labs/cache/`, or `None` if absent — so a
 /// cache-dependent arm skips gracefully in PR CI rather than failing.
 fn optional_cache_lp(rel: &str) -> Option<Lp> {
     // Was crate-relative only, so in a worktree (no gitignored cache) this ALWAYS returned None

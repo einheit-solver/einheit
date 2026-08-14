@@ -1383,7 +1383,7 @@ fn gate267_greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
 // =================================================================================================
 
 /// degen3's published optimum (Netlib): −987.294. Confirmed by HiGHS 1.14, SCIP 10, and our own
-/// primal driver (`benchmarks/results/medium-20260610-215330.jsonl`). Used both as the dual+DSE gate's
+/// primal driver (`labs/results/medium-20260610-215330.jsonl`). Used both as the dual+DSE gate's
 /// target and, via the primal solve, as the live oracle that the fixture is sound and solvable.
 const DEGEN3_OPTIMUM: f64 = -987.294;
 

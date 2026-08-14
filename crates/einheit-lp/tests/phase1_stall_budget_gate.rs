@@ -193,7 +193,7 @@ fn the_shipped_cap_fires_once_on_a_real_grinder() {
     let Some(path) = common::find_in_cache("miplib", "mushroom-best.mps") else {
         assert!(
             allow_missing,
-            "mushroom-best.mps not found in any probed benchmarks/cache/miplib — this gate covers \
+            "mushroom-best.mps not found in any probed labs/cache/miplib — this gate covers \
              the shipped cap on the default path and cannot do so without it. Set \
              EINHEIT_GATE_ALLOW_MISSING_INSTANCES=1 only if this checkout has no cache.",
         );

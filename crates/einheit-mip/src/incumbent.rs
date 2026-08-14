@@ -5,7 +5,7 @@
 //! point may prune anything, we (1) **snap** its integer columns exactly, (2) re-check the snapped
 //! point against the un-reduced instance — column bounds, every row activity, integrality by
 //! construction — with our own arithmetic, and (3) recompute its objective from the original
-//! `obj`/`obj_offset`. QA's outside verifier (`benchmarks/mip_verify.py`) re-derives the same
+//! `obj`/`obj_offset`. QA's outside verifier (`labs/src/benchmark/mip_verify.py`) re-derives the same
 //! check from the MPS itself, so this module is the *inner* of two independent gates.
 
 use einheit_lp::Lp;

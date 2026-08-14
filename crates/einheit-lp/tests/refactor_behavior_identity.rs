@@ -407,7 +407,7 @@ fn bv_hash(bv: &[usize]) -> u64 {
 enum Source {
     /// Committed under `tests/fixtures/` — always present.
     Fixture(PathBuf),
-    /// Only in the gitignored `benchmarks/cache/instances/` — may be absent in a clean checkout.
+    /// Only in the gitignored `labs/cache/instances/` — may be absent in a clean checkout.
     Cache(PathBuf),
     /// Neither path exists (a cache-only instance in a checkout without the cache).
     Missing,
@@ -513,14 +513,13 @@ fn coverage_is_demanded_unless_explicitly_waived() {
 }
 
 /// The probe order is load-bearing: an explicit `EINHEIT_BENCH_CACHE` must win, and the repo's
-/// own `benchmarks/cache/instances` must always be a candidate.
+/// own `labs/cache/instances` must always be a candidate.
 #[test]
 fn cache_dirs_always_offers_the_repo_cache() {
     let dirs = cache_dirs("instances");
     assert!(
-        dirs.iter()
-            .any(|d| d.ends_with("benchmarks/cache/instances")),
-        "cache_dirs must probe the repo's benchmarks/cache/instances; got {dirs:?}",
+        dirs.iter().any(|d| d.ends_with("labs/cache/instances")),
+        "cache_dirs must probe the repo's labs/cache/instances; got {dirs:?}",
     );
 }
 
@@ -622,7 +621,7 @@ fn check_with(name: &str, require_instances: bool) {
             // The known fingerprint still exists; we just can't reproduce it without the cache.
             let note = format!(
                 "{name} — not a fixture and benchmark cache absent (looked in: {}). Point \
-                 {CACHE_DIR_ENV} at a benchmarks/cache/instances dir, run from the main \
+                 {CACHE_DIR_ENV} at a labs/cache/instances dir, run from the main \
                  checkout, or vendor it as a fixture, to cover this instance",
                 cache_dirs("instances")
                     .iter()

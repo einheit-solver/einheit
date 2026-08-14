@@ -4,12 +4,12 @@
 # Run `just` (or `just --list`) to see every recipe.
 # `just code-hygiene` reproduces the CI "Code hygiene" pipeline locally; each of its
 # jobs (rust-formatting, rust-linting, rust-testing, spelling, rust-dependencies,
-# python-linting, python-typing) is also its own recipe, named to match the CI job.
-# Language-specific recipes are prefixed `rust-*` / `python-*`; `spelling` spans both.
+# labs-linting, labs-typing) is also its own recipe, named to match the CI job.
+# Language-specific recipes are prefixed `rust-*` / `labs-*` / `einheit-py-*`; `spelling` spans all.
 #
 # Toolchain note: the hygiene recipes assume the dev tools CI uses are installed
 # locally (taplo, typos, actionlint, cargo-nextest, cargo-deny, cargo-machete, and uv
-# for the Python harness). Run `just setup` once to install the git hooks and check for them.
+# for labs/). Run `just setup` once to install the git hooks and check for them.
 # `sccache` (prebuilt binary, e.g. `brew install sccache`) is also required — rust-build/
 # rust-linting/rust-testing wrap their workspace compiles in it (#953) to share dependency-crate
 # object code across the team's parallel `.claude/worktrees/*`; not required for CI (untouched)
@@ -137,19 +137,39 @@ spelling:
 workflow-lint:
     actionlint
 
-# CI job "python-linting": ruff lint + format check on the benchmark harness (uv).
-python-linting:
-    cd benchmarks && uv run ruff check .
-    cd benchmarks && uv run ruff format --check .
+# CI job "labs-linting": ruff lint + format check on labs/ — the benchmark harness, the
+# per-experiment probes, forge and adaptive are ONE uv project, so this is one run.
+labs-linting:
+    cd labs && uv run ruff check .
+    cd labs && uv run ruff format --check .
 
-# CI job "python-typing": basedpyright type-check on the benchmark harness (uv).
-python-typing:
-    cd benchmarks && uv run basedpyright
+# CI job "labs-typing": basedpyright over labs/ — `standard` for the harness, STRICT for
+# src/forge + src/adaptive (labs/pyproject.toml pins both).
+#
+# The extras are NOT optional here: several harness runners import highspy / ortools at module
+# scope, and without them installed basedpyright reports reportMissingImports and the job fails on
+# code that is fine. A local venv synced with `--all-extras` hides that — hence the explicit flags,
+# so the local run and CI check the same thing.
+labs-typing:
+    cd labs && uv run --extra cross-solver --extra roundtrip basedpyright
 
-# Format + autofix the Python harness in place. Convenience, not a CI job.
-python-fmt:
-    cd benchmarks && uv run ruff check --fix .
-    cd benchmarks && uv run ruff format .
+# CI job "labs-testing": the whole labs pytest suite, minus the solver-marked tests (those need a
+# built einheit and run in CI's forge-roundtrip). The four solver-lib test files run in their own
+# processes — highspy and OR-Tools segfault when co-loaded into one interpreter (#972).
+labs-testing:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd labs
+    isolated=(tests/benchmark/test_mip_gate.py tests/benchmark/test_mip_verify.py \
+              tests/benchmark/test_node_lp.py tests/benchmark/test_milp_suite.py)
+    for f in "${isolated[@]}"; do uv run --extra cross-solver pytest "$f" -ra -m "not solver"; done
+    ignore=(); for f in "${isolated[@]}"; do ignore+=("--ignore=$f"); done
+    uv run --extra cross-solver pytest tests/ "${ignore[@]}" -ra -m "not solver"
+
+# Format + autofix labs/ in place. Convenience, not a CI job.
+labs-fmt:
+    cd labs && uv run ruff check --fix .
+    cd labs && uv run ruff format .
 
 # CI job "einheit-py-linting": ruff lint + format check on the PyO3 bindings (uv).
 einheit-py-linting:
@@ -181,7 +201,7 @@ python-wheel:
     cd crates/einheit-py && uv run maturin build --release --features extension-module
 
 # Run the whole Code hygiene pipeline locally, in CI order.
-code-hygiene: rust-formatting rust-linting rust-testing spelling workflow-lint rust-dependencies python-linting python-typing einheit-py-linting einheit-py-typing
+code-hygiene: rust-formatting rust-linting rust-testing spelling workflow-lint rust-dependencies labs-linting labs-typing einheit-py-linting einheit-py-typing
 
 # --- Docs (outward-facing user docs: Astro Starlight site + rustdoc API) -----
 #
@@ -241,31 +261,31 @@ docs-check:
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 
 # Dispatches to the per-OS installer — Homebrew on macOS, pacman on Arch-family Linux — both of
-# which end by writing benchmarks/solvers.lock through the shared write-solvers-lock.sh. On any
-# other platform, install HiGHS and SCIP yourself and run `benchmarks/write-solvers-lock.sh
+# which end by writing labs/solvers.lock through the shared write-solvers-lock.sh. On any
+# other platform, install HiGHS and SCIP yourself and run `labs/write-solvers-lock.sh
 # manual`; the instance fetch is platform-agnostic either way.
 # Install + pin the reference solvers and fetch the quick + medium instances.
 bench-setup:
     #!/usr/bin/env bash
     set -euo pipefail
     case "$(uname -s)" in
-        Darwin) ./benchmarks/setup-macos.sh ;;
-        Linux)  ./benchmarks/setup-arch.sh ;;
+        Darwin) ./labs/setup-macos.sh ;;
+        Linux)  ./labs/setup-arch.sh ;;
         *)      echo "unsupported platform $(uname -s) — install HiGHS + SCIP by hand, then" \
-                     "run benchmarks/write-solvers-lock.sh manual" >&2; exit 1 ;;
+                     "run labs/write-solvers-lock.sh manual" >&2; exit 1 ;;
     esac
-    uv run --project benchmarks bench --root benchmarks setup-instances --suite quick
-    uv run --project benchmarks bench --root benchmarks setup-instances --suite medium
+    uv run --project labs bench --root labs setup-instances --suite quick
+    uv run --project labs bench --root labs setup-instances --suite medium
 
 # Quick benchmark suite: HiGHS vs SCIP on small instances (seconds).
 bench-quick:
-    uv run --project benchmarks bench --root benchmarks run --suite quick
+    uv run --project labs bench --root labs run --suite quick
 
 # Quick suite including lp einheit: build it release, then run HiGHS vs SCIP vs `einheit lp`.
 bench-lp-quick:
     cargo build --release -p einheit
     EINHEIT_BIN="{{justfile_directory()}}/target/release/einheit" \
-        uv run --project benchmarks bench --root benchmarks run --suite quick
+        uv run --project labs bench --root labs run --suite quick
 
 # Medium tier: mid-size Netlib LPs (1-15 s each, ~2-5 min total) — selected by
 # size/difficulty only, never by where einheit-lp wins (benchmark-integrity rule).
@@ -273,7 +293,7 @@ bench-lp-quick:
 bench-lp-medium:
     cargo build --release -p einheit
     EINHEIT_BIN="{{justfile_directory()}}/target/release/einheit" \
-        uv run --project benchmarks bench --root benchmarks run \
+        uv run --project labs bench --root labs run \
         --suite medium --repeats 3 --time-limit 30
 
 # Hard tier: large Netlib LPs (solve time >> startup) — HiGHS vs SCIP vs `einheit lp`.
@@ -282,7 +302,7 @@ bench-lp-medium:
 bench-lp-hard:
     cargo build --release -p einheit
     EINHEIT_BIN="{{justfile_directory()}}/target/release/einheit" \
-        uv run --project benchmarks bench --root benchmarks run \
+        uv run --project labs bench --root labs run \
         --suite hard --repeats 3 --time-limit 120
 
 # ABBA-interleaved (A/B/B/A) primal / dual / dual+DSE / carry / HiGHS over the FULL broad-9, printing
@@ -300,11 +320,11 @@ bench-lp-hard:
 # Decisive-tier lever ABBA (#727) — THE routine "is this lever a win?" gate, ≤5-10 min.
 bench-decisive TIER="decisive" REPEATS="":
     cargo build --release -p einheit
-    uv run --project benchmarks python \
-        benchmarks/broad_dual_dse_sgm.py \
+    uv run --project labs python \
+        labs/src/benchmark/broad_dual_dse_sgm.py \
         --bin {{justfile_directory()}}/target/release/einheit \
         --highs "$(command -v highs)" \
-        --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache/instances" \
+        --instances-dir "$(dirname "$(git rev-parse --git-common-dir)")/labs/cache/instances" \
         --tier {{TIER}} \
         {{ if REPEATS != "" { "--repeats " + REPEATS } else { "" } }}
 
@@ -313,18 +333,18 @@ bench-broad-dual-dse REPEATS="3": (bench-decisive "full" REPEATS)
 
 # Full benchmark suite.
 bench-full:
-    uv run --project benchmarks bench --root benchmarks setup-instances --suite full
-    uv run --project benchmarks bench --root benchmarks run --suite full
+    uv run --project labs bench --root labs setup-instances --suite full
+    uv run --project labs bench --root labs run --suite full
 
-# Re-print a saved results file, e.g. `just bench-report benchmarks/results/quick-….jsonl`.
+# Re-print a saved results file, e.g. `just bench-report labs/results/quick-….jsonl`.
 bench-report FILE:
-    uv run --project benchmarks bench report {{FILE}}
+    uv run --project labs bench report {{FILE}}
 
 
 # --- Cross-section duration-tier suites (one-axis redesign) --------------
 # One axis = duration: the racing ladder Dash ⊂ Stride ⊂ Sprint ⊂ Cruise ⊂ Tempo ⊂ Marathon. Every
 # tier runs the same four coverage legs (sparse / dense / node / degenerate); the committed membership
-# lives in benchmarks/data/suites.toml. Sprint is THE per-lever gate (within-run B/A wall SGM vs the
+# lives in labs/data/suites.toml. Sprint is THE per-lever gate (within-run B/A wall SGM vs the
 # carry); Marathon is the field standing. The decision tree is in wiki/benchmarking/suites.md.
 # These build release first and resolve the (main-checkout-only) cache off the shared git dir, so they
 # work from a worktree. Run under pueue (single slot) so the timing box is clean.
@@ -337,10 +357,10 @@ bench-report FILE:
 #   just bench-suite sprint "--phase1-strategy adaptive" p1adap  # a flag+value lever
 bench-suite TIER="sprint" LEVER_ARGS="" LABEL="lever":
     cargo build --release -p einheit
-    uv run --project benchmarks python benchmarks/suite_abba.py \
+    uv run --project labs python labs/src/benchmark/suite_abba.py \
         --carry-bin {{justfile_directory()}}/target/release/einheit \
         --lever-bin {{justfile_directory()}}/target/release/einheit \
-        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
+        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/labs/cache" \
         --tier {{TIER}} --label {{LABEL}} \
         {{ if LEVER_ARGS != "" { "-- " + LEVER_ARGS } else { "" } }}
 
@@ -358,10 +378,10 @@ bench-tempo  LEVER_ARGS="" LABEL="lever": (bench-suite "tempo"  LEVER_ARGS LABEL
 # the cold-engine view — a different question, and not comparable to the booked rows.
 bench-marathon REPEATS="3" PRESOLVE="on":
     cargo build --release -p einheit
-    uv run --project benchmarks python benchmarks/suite_standing.py \
+    uv run --project labs python labs/src/benchmark/suite_standing.py \
         --bin {{justfile_directory()}}/target/release/einheit \
         --highs "$(command -v highs)" \
-        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache" \
+        --cache-dir "$(dirname "$(git rev-parse --git-common-dir)")/labs/cache" \
         --presolve-mode {{PRESOLVE}} \
         --repeats {{REPEATS}}
 
@@ -369,25 +389,25 @@ bench-marathon REPEATS="3" PRESOLVE="on":
 bench-prep-dense:
     #!/usr/bin/env bash
     set -euo pipefail
-    cache="$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache"
-    names=$(uv run --project benchmarks python -c \
+    cache="$(dirname "$(git rev-parse --git-common-dir)")/labs/cache"
+    names=$(uv run --project labs python -c \
         "import sys; sys.path.insert(0, 'benchmarks'); import suites_manifest as m; \
          print(','.join(m.leg_pool(m.load(), 'dense')))")
-    uv run --project benchmarks python benchmarks/strip_integrality.py \
+    uv run --project labs python labs/src/benchmark/strip_integrality.py \
         "$cache/miplib" "$cache/thicket-stripped" "$names"
 
 # Regenerate the node-LP cache: gate the 240-pool to the frozen subset, then bake per-node LPs.
 bench-prep-node:
     #!/usr/bin/env bash
     set -euo pipefail
-    cache="$(dirname "$(git rev-parse --git-common-dir)")/benchmarks/cache"
+    cache="$(dirname "$(git rev-parse --git-common-dir)")/labs/cache"
     cargo build --release -p einheit
     bin="{{justfile_directory()}}/target/release/einheit"
-    uv run --project benchmarks python benchmarks/node_lp_gate.py \
-        --pool-file benchmarks/data/miplib2017-benchmark-set.txt --mip-dir "$cache/miplib" \
+    uv run --project labs python labs/src/benchmark/node_lp_gate.py \
+        --pool-file labs/data/miplib2017-benchmark-set.txt --mip-dir "$cache/miplib" \
         --bin "$bin" --highs "$(command -v highs)" \
         --work-dir "$cache/node-lp-work" --out "$cache/node-lp/subset.json"
-    uv run --project benchmarks python benchmarks/node_lp_gen.py \
+    uv run --project labs python labs/src/benchmark/node_lp_gen.py \
         --mip-dir "$cache/miplib" --out-dir "$cache/node-lp" \
         --subset-file "$cache/node-lp/subset.json"
 

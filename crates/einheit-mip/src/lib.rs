@@ -34,7 +34,7 @@ pub use reporter::{Familiar, Fancy, Reporter, SearchEvent, Silent};
 use einheit_lp::{Driver, Options, PresolveMode};
 
 /// How a MIP solve ended. The CLI prints the lowercase token (`status=optimal`, ...), which is
-/// exactly what QA's independent gate (`benchmarks/mip_gate.py`) parses.
+/// exactly what QA's independent gate (`labs/src/benchmark/mip_gate.py`) parses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MipStatus {
     /// Solved to a **proven** optimum within tolerances — the incumbent is verified feasible on

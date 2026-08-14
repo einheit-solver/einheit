@@ -1,6 +1,6 @@
 //! `einheit mip` — parse an MPS or CPLEX LP file, solve it as a MIP, print the pinned contract.
 //!
-//! The output contract is **binding** — QA's independent gate (`benchmarks/mip_gate.py`) parses
+//! The output contract is **binding** — QA's independent gate (`labs/src/benchmark/mip_gate.py`) parses
 //! exactly this (do not change it without updating the gate in the same PR):
 //!
 //! ```text

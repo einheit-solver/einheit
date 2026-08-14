@@ -374,8 +374,8 @@ pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str)
 // ================================================================================================
 // Checkout / cache resolution
 //
-// Worktrees live under the main checkout but do NOT carry its gitignored `benchmarks/cache/`, and
-// all our work happens in worktrees. So the naive `<crate>/../../benchmarks/cache` probe misses
+// Worktrees live under the main checkout but do NOT carry its gitignored `labs/cache/`, and
+// all our work happens in worktrees. So the naive `<crate>/../../labs/cache` probe misses
 // every time, and a test that treats "instance absent" as "skip" then passes having asserted
 // nothing — the vacuous-coverage failure that reported `12 tests run: 12 passed` while silently
 // skipping 5 of 12 instances (#1093/#1094).
@@ -421,7 +421,7 @@ pub fn main_checkout_root(repo_root: &std::path::Path) -> Option<PathBuf> {
     Some(common.parent()?.to_path_buf())
 }
 
-/// Every directory that may hold `benchmarks/cache/<sub>`, most explicit first:
+/// Every directory that may hold `labs/cache/<sub>`, most explicit first:
 /// the `EINHEIT_BENCH_CACHE` override, this checkout, then the main checkout.
 #[must_use]
 pub fn cache_dirs(sub: &str) -> Vec<PathBuf> {
@@ -430,14 +430,14 @@ pub fn cache_dirs(sub: &str) -> Vec<PathBuf> {
         dirs.push(PathBuf::from(explicit));
     }
     let repo = repo_root();
-    dirs.push(repo.join("benchmarks/cache").join(sub));
+    dirs.push(repo.join("labs/cache").join(sub));
     if let Some(main_root) = main_checkout_root(&repo) {
-        dirs.push(main_root.join("benchmarks/cache").join(sub));
+        dirs.push(main_root.join("labs/cache").join(sub));
     }
     dirs
 }
 
-/// Locate `benchmarks/cache/<sub>/<name>`, or `None` when no probed location has it.
+/// Locate `labs/cache/<sub>/<name>`, or `None` when no probed location has it.
 ///
 /// Callers decide what absence means. A gate carrying a coverage claim must treat it as a
 /// FAILURE, never a skip — see `EINHEIT_GATE_REQUIRE_INSTANCES` and `just refactor-gate-cert`.
