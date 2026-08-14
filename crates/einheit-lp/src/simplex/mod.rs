@@ -1310,6 +1310,8 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 proj_dense_multiplied: 0,
                 iters: 0,
+                stall_since_commit: 0,
+                max_stall_since_commit: 0,
                 deadline: opts.time_limit.map(|secs| {
                     std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)
                 }),
@@ -1556,6 +1558,8 @@ impl<
                 positive_edge_overrides: 0,
                 bound_flip_phase1_fell_back: false,
                 bound_flip_handoff_iters: 0,
+                phase1_stall_cap: None,
+                phase1_stall_abandons: 0,
                 phase1_abandoned_wall_secs: 0.0,
                 phase1_abandoned_iters: 0,
                 bound_flip_handoff_cap: None,

@@ -165,6 +165,14 @@ pub enum Phase1Strategy {
     Adaptive,
 }
 
+/// **#1553** consecutive commitless dual pivot attempts after which the SYNTHETIC bound-flip phase 1
+/// abandons. Measured, not guessed: every healthy Sprint cell's high-water stall is **1** — including
+/// `degen3` — while the grinders read 101 / 2961 / 3093 / 8577
+/// ([[2026-08-14-healthy-stall-tail]]). 64 sits 64x above the healthy tail and 1.6x below the lowest
+/// grinder. A plain constant rather than a fitted bar because the separation is total; a fit is only
+/// owed if the ABBA shows cells left on the table.
+pub(crate) const PHASE1_STALL_CAP: u64 = 64;
+
 impl Phase1Strategy {
     /// The bound-flip post-handoff early-abandon window for a model with `ntot` total variables — the
     /// number of post-handoff dual iterations the true-bounds loop may grind before abandoning to the
@@ -453,6 +461,15 @@ pub struct DebugSeams {
     /// round-off lottery on a tiny fixture) — proving the cross-check is wired without waiting
     /// for genuine drift. Test-only (no CLI flag); production leaves it `None`.
     pub drift_alpha_tol: Option<f64>,
+    /// **#1553 synthetic phase-1 stall-budget cap override** (test seam, same shape as
+    /// [`bound_flip_abandon_floor`](Self::bound_flip_abandon_floor)). `None` (the default) uses the
+    /// shipped `PHASE1_STALL_CAP`. `Some(n)` caps the budget at exactly `n` while
+    /// [`Options::phase1_stall_budget`] is armed, which is what makes the abandon reachable in a
+    /// gate: the shipped 64 never fires on a healthy solve *by construction* (every measured
+    /// healthy cell's high-water stall is 1), so a gate that waits for the production cap asserts
+    /// nothing. `Some(1)` abandons on the synthetic loop's first attempt on any instance. Test-only
+    /// (no CLI flag); production leaves it `None`, so the carry is unchanged.
+    pub phase1_stall_cap: Option<u64>,
 }
 
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
@@ -643,6 +660,19 @@ pub struct Options {
     /// O(m − |set|) scan savings on wall. **Default `false`** (opt-in, measure-first) until the
     /// Sprint ABBA verifies. Dual-only; the primal driver never reads it.
     pub chuzr_set: bool,
+    /// **#1553 synthetic phase-1 stall budget.** When `true`, the SYNTHETIC bound-flip phase-1 loop
+    /// abandons once it has made `PHASE1_STALL_CAP` consecutive pivot attempts that committed
+    /// nothing, handing off to the cost-shift fallback instead of grinding.
+    ///
+    /// The existing `Phase1Strategy` window cannot do this for two independent reasons: it is armed
+    /// AFTER the handoff so it guards a different loop, and it fires on `core.iters`, which is flat
+    /// through a grind that commits zero ([[2026-08-13-phase1-grind-attribution/verdict]]).
+    ///
+    /// **Default `true`** (#1553 / ADR 0044 — Sprint 0.8208, Cruise 0.8765, no leg a formal LOSS).
+    /// It changes the answer path on cells that abandon, so it carries a same-optimum gate, not a
+    /// byte-identity one; on cells that commit it must be byte-identical, which is the sharper arm.
+    /// `--no-phase1-stall-budget` reaches the pre-flip carry.
+    pub phase1_stall_budget: bool,
     /// **#1590 synthetic-seat resync.** Distinct from the pivot-loop `xb_resync_*` guard below: this fires once at phase-1 entry, not periodically during the solve. When `true`, `dual_phase1_bound_flip` recomputes
     /// `x_B` immediately after re-seating every nonbasic to synthetic value 0, instead of relying on
     /// the in-loop resync that only runs when a round flips something.
@@ -1016,6 +1046,11 @@ impl Default for Options {
             ft_shift_rides_elim: true,
             // #1163: index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
+            // #1553 / ADR 0044: the synthetic phase-1 stall budget is PROMOTED to the default.
+            // Sprint 0.8208 and Cruise 0.8765 within-run against the shipped carry, no leg a formal
+            // LOSS at either tier, every cell Optimal, and the non-grinding cells byte-identical.
+            // Old carry: `--no-phase1-stall-budget`.
+            phase1_stall_budget: true,
             phase1_seat_resync: false,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
@@ -1160,6 +1195,7 @@ mod tests {
             u_anchor,
             ft_shift_rides_elim,
             chuzr_set,
+            phase1_stall_budget,
             phase1_seat_resync,
             ftran_col_routing,
             drift_check_alpha,
@@ -1168,6 +1204,7 @@ mod tests {
                     dual_bland_iters,
                     bound_flip_abandon_floor,
                     drift_alpha_tol,
+                    phase1_stall_cap: phase1_stall_cap_seam,
                 },
             presolve,
             scale,
@@ -1244,6 +1281,10 @@ mod tests {
         // member's default would silently turn the route's carry branch into a second lever.
         assert!(!chuzr_set); // #1163 index-driven CHUZR — engaged only by the route or an explicit pin
         assert!(!xfold_sparse); // #1545 member 2 — the sparse x_B fold, same
+        // #1553 / ADR 0044 — the synthetic phase-1 stall budget is the default. The same pin that
+        // held it off through its ABBA now holds the promotion: `--no-phase1-stall-budget` is the A
+        // arm of any re-race, and it only reaches the pre-flip carry while this default is `true`.
+        assert!(phase1_stall_budget);
         // #1590 seat resync — REFUSED by the Sprint ABBA (node leg 1.0631), kept in-tree as a
         // parallel investment. Pinned OFF here so a silent re-default cannot ship a refused lever.
         assert!(!phase1_seat_resync);
@@ -1258,6 +1299,8 @@ mod tests {
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);
         assert_eq!(drift_alpha_tol, None);
+        // #1553 — production runs the shipped `PHASE1_STALL_CAP`; only a gate overrides it.
+        assert_eq!(phase1_stall_cap_seam, None);
         // Preprocessing — #24 / ADR 0011: the compiled default flipped `Auto@2000` → `On`, so the
         // pinned carry is presolve-ON (the presolver is `DefaultPresolve::shipped()`, asserted
         // field-by-field in `shipped_default_matches_measured_b_arm`).

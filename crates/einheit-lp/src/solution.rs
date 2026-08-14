@@ -434,6 +434,16 @@ pub struct Solution {
     /// bound-flip never reached the post-handoff loop (synthetic-only conclusion, the primal driver, a
     /// warm dual root). Diagnostics / gate observable only.
     pub bound_flip_handoff_iters: u64,
+    /// **#1553 stall high-water mark.** The longest run of consecutive dual pivot attempts that
+    /// committed nothing, over the whole solve. Diagnostic today; it is the measurement that sets
+    /// the stall budget's constant, because the bar must clear the *healthy* tail — a legitimate
+    /// degenerate stretch can reject many candidates between commits, and no census has measured
+    /// how long. `0` on a solve with no dual pivots.
+    pub max_stall_since_commit: u64,
+    /// **#1553** how many times the synthetic phase-1 stall budget fired. The two-sided non-vacuity
+    /// observable: `> 0` in the lever arm on a grinding cell, `== 0` in the carry arm on the same
+    /// cell. `0` whenever the budget is off, which is the compiled default.
+    pub phase1_stall_abandons: u64,
     /// **#1553 abandoned-attempt observables.** When bound-flip phase 1 abandons, the cost-shift
     /// retry resets the iteration count and re-takes every phase snapshot, so the discarded
     /// attempt's cost is invisible to every other field here — which is how `mushroom-best`'s
@@ -670,6 +680,8 @@ impl Solution {
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
+            max_stall_since_commit: 0,
+            phase1_stall_abandons: 0,
             phase1_abandoned_wall_secs: 0.0,
             phase1_abandoned_iters: 0,
             farkas_ray: None,

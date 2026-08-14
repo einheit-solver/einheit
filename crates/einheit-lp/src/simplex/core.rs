@@ -191,6 +191,20 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) proj_dense_multiplied: u64,
 
     pub(super) iters: u64,
+    /// **#1553 stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
+    /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
+    /// one grows it monotonically, which is the discriminator every commit-keyed sensor is blind to
+    /// ([[2026-08-13-a-commit-counter-cannot-see-a-loop-that-never-commits]]).
+    ///
+    /// Ungated: a budget reads it at run time, so it is state the solver needs rather than
+    /// instrumentation (`instrumentation-gating` §3). One `+= 1` on a path that already runs a
+    /// projection.
+    pub(super) stall_since_commit: u64,
+    /// The high-water mark of [`Self::stall_since_commit`] over the solve — the measurement that
+    /// picks the budget's constant, since a bar must clear the *healthy* tail and no census has
+    /// measured that (the grinders' totals say nothing about how long a legitimate degenerate
+    /// stretch runs between commits).
+    pub(super) max_stall_since_commit: u64,
     /// Wall-clock deadline derived from [`Options::time_limit`] at construction; `None` when no
     /// limit is set, so the common (unlimited) path never reads the clock. Checked by
     /// `hit_resource_limit` at the top of every simplex loop — one

@@ -447,6 +447,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
     let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
+    let mut phase1_stall_budget = defaults.phase1_stall_budget; // #1553 synthetic-loop stall budget
     let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
     // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
@@ -745,6 +746,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // BOTH directions exist so the A arm stays reachable if the compiled default ever flips.
             "--phase1-seat-resync" => phase1_seat_resync = true,
             "--no-phase1-seat-resync" => phase1_seat_resync = false,
+            // #1553 / ADR 0044 stall budget — the default. `--no-phase1-stall-budget` is the
+            // carry-escape and reaches the pre-flip carry.
+            "--phase1-stall-budget" => phase1_stall_budget = true,
+            "--no-phase1-stall-budget" => phase1_stall_budget = false,
             "--chuzr-set" => {
                 chuzr_set = true;
                 member_pinned = true;
@@ -1638,6 +1643,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         u_anchor,
         ft_shift_rides_elim,
         chuzr_set,
+        phase1_stall_budget,
         phase1_seat_resync,
         xfold_sparse,
         ftran_col_routing,
@@ -2115,6 +2121,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.bound_flip_handoff_iters={}",
             sol.bound_flip_handoff_iters
         );
+        // #1553: the longest commitless run of dual pivot attempts. The measurement that sets the
+        // stall budget's constant — the bar has to clear the healthy tail, not just the grinders.
+        println!(
+            "stats.max_stall_since_commit={}",
+            sol.max_stall_since_commit
+        );
+        println!("stats.phase1_stall_abandons={}", sol.phase1_stall_abandons);
         // #1553: the abandoned bound-flip attempt's own wall and pivot count, captured before the
         // #721 fallback resets `iters` and re-takes the phase snapshots. Without these, a census
         // differencing `wall_secs` against the phase buckets books the grind as setup — which is

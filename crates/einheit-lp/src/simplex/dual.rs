@@ -457,7 +457,18 @@ impl<
             // #1553 attribution: term D, the synthetic pivot loop.
             #[cfg(feature = "iter-profile")]
             let p1bf_t = std::time::Instant::now();
+            // #1553: arm the stall budget for the SYNTHETIC solve only, so a real phase-2 can
+            // never be abandoned by it. Same arm/disarm shape as `bound_flip_handoff_cap`.
+            self.dual.phase1_stall_cap = self.core.opts.phase1_stall_budget.then(|| {
+                self.core
+                    .opts
+                    .debug
+                    .phase1_stall_cap
+                    .unwrap_or(crate::simplex::options::PHASE1_STALL_CAP)
+            });
+            self.core.stall_since_commit = 0;
             synth_status = self.dual_phase2();
+            self.dual.phase1_stall_cap = None;
             #[cfg(feature = "iter-profile")]
             self.dual
                 .p1bf_phase2_nanos
@@ -888,6 +899,24 @@ impl<
 
             // 2. Pivotal row α_pj = (B⁻¹ a_j)_p over all nonbasic j — projected from the `ρ` the
             //    accepting BTRAN already left in `rho_buf` (no repeat BTRAN).
+            // #1553: one attempt — counted at the top of the iteration, BEFORE `alpha_buf` is
+            // taken. Placement is load-bearing: `alpha_buf` is moved out below and restored only on
+            // the normal path, so an early `return` from *inside* that window leaves it empty and
+            // the next solve indexes a zero-length buffer. Counting and deciding before the take
+            // means the abandon needs no restoration site of its own.
+            self.core.stall_since_commit += 1;
+            if self.core.stall_since_commit > self.core.max_stall_since_commit {
+                self.core.max_stall_since_commit = self.core.stall_since_commit;
+            }
+            // #1553: the budget. Armed only inside the synthetic phase-1 loop. `IterationLimit` is
+            // the #16 sentinel the dispatch already understands — the abandon PATH is unchanged,
+            // only its trigger is new.
+            if let Some(cap) = self.dual.phase1_stall_cap
+                && self.core.stall_since_commit >= cap
+            {
+                self.dual.phase1_stall_abandons += 1;
+                return Status::IterationLimit;
+            }
             let mut alpha = std::mem::take(&mut self.core.alpha_buf);
             #[cfg(feature = "iter-profile")]
             let ip_t = std::time::Instant::now();
@@ -1261,6 +1290,7 @@ impl<
             }
             self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
+            self.core.stall_since_commit = 0; // #1553: progress resets the stall
         }
     }
 

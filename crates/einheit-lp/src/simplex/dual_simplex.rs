@@ -528,6 +528,13 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
     /// gate observable only — it never changes the solve.
     pub(super) bound_flip_handoff_iters: u64,
+    /// **#1553** armed only while the SYNTHETIC phase-1 loop runs, so the budget cannot abandon a
+    /// real phase-2 solve. `Some(cap)` inside `dual_phase1_bound_flip`'s round, `None` everywhere
+    /// else — the same arm/disarm shape as `bound_flip_handoff_cap`.
+    pub(super) phase1_stall_cap: Option<u64>,
+    /// How many times the stall budget fired. The two-sided non-vacuity observable: `> 0` in the
+    /// lever arm on a grinding cell, `== 0` in the carry arm on the same cell.
+    pub(super) phase1_stall_abandons: u64,
     /// **#1553 abandoned-attempt observables — the pair that survives the #721 reset.** When the
     /// bound-flip phase 1 abandons, the retry sets `core.iters = 0` and re-takes every phase
     /// snapshot, so the discarded attempt's cost vanishes from every other observable: the census
