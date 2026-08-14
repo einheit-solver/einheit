@@ -435,14 +435,23 @@ pub struct Solution {
     /// warm dual root). Diagnostics / gate observable only.
     pub bound_flip_handoff_iters: u64,
     /// **#1553 stall high-water mark.** The longest run of consecutive dual pivot attempts that
-    /// committed nothing, over the whole solve. Diagnostic today; it is the measurement that sets
-    /// the stall budget's constant, because the bar must clear the *healthy* tail — a legitimate
-    /// degenerate stretch can reject many candidates between commits, and no census has measured
-    /// how long. `0` on a solve with no dual pivots.
+    /// committed nothing, over the whole solve. It is the measurement that set the stall budget's
+    /// constant — the bar had to clear the *healthy* tail, since a legitimate degenerate stretch
+    /// can reject many candidates between commits, and the census put that tail at exactly **1**
+    /// on every measured cell. `0` on a solve with no dual pivots.
+    ///
+    /// **Reading it when the budget fires: it lands on the cap PLUS ONE, not the cap.** The mark is
+    /// solve-wide and the abandon does not reset it, so the cost-shift retry's first attempt bumps
+    /// it once more before that attempt commits. At the shipped `PHASE1_STALL_CAP = 64` a grinding
+    /// cell therefore reads **65**, which looks like an off-by-one and is not — it is two loops
+    /// sharing one high-water mark. Pinned by `the_shipped_cap_fires_once_on_a_real_grinder`.
     pub max_stall_since_commit: u64,
-    /// **#1553** how many times the synthetic phase-1 stall budget fired. The two-sided non-vacuity
-    /// observable: `> 0` in the lever arm on a grinding cell, `== 0` in the carry arm on the same
-    /// cell. `0` whenever the budget is off, which is the compiled default.
+    /// **#1553 / ADR 0044** how many times the synthetic phase-1 stall budget fired. The two-sided
+    /// non-vacuity observable: `> 0` on a grinding cell, `== 0` on the same cell under
+    /// `--no-phase1-stall-budget`. Since the promotion the budget is the **compiled default**, so a
+    /// non-zero reading here is the shipped behaviour rather than a lever arm; `0` means either a
+    /// healthy solve (the overwhelming majority — the healthy high-water stall is 1) or the
+    /// carry-escape.
     pub phase1_stall_abandons: u64,
     /// **#1553 abandoned-attempt observables.** When bound-flip phase 1 abandons, the cost-shift
     /// retry resets the iteration count and re-takes every phase snapshot, so the discarded
