@@ -949,3 +949,168 @@ ENDATA
         assert!(!lp.has_integer_vars());
     }
 }
+
+/// Write an [`Lp`] as free-format MPS — the inverse of [`parse_mps`] for the fields the solver
+/// reads (name, sense, objective + offset, matrix, row and column bounds; integrality as `MARKER`
+/// lines). Names come from the model when present and are generated (`c<j>` / `r<i>`) otherwise.
+///
+/// A diagnostic seam (#1634): the CLI's `--presolve-dump <path>` writes the **presolved** model so
+/// another solver can be handed the exact reduced LP einheit walked. Not a hot path.
+#[must_use]
+pub fn write_mps(lp: &Lp) -> String {
+    use std::fmt::Write as _;
+    let n = lp.num_cols();
+    let m = lp.num_rows();
+    let col_name = |j: usize| -> String {
+        lp.col_names
+            .get(j)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("c{j}"))
+    };
+    let row_name = |i: usize| -> String {
+        lp.row_names
+            .get(i)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("r{i}"))
+    };
+    let mut out = String::new();
+    let name = if lp.name.is_empty() {
+        "einheit"
+    } else {
+        lp.name.as_str()
+    };
+    let _ = writeln!(out, "NAME          {name}");
+    if lp.sense == Sense::Maximize {
+        out.push_str("OBJSENSE\n    MAX\n");
+    }
+    out.push_str("ROWS\n N  OBJ\n");
+    for i in 0..m {
+        let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
+        let sense = if lo == hi {
+            'E'
+        } else if lo.is_finite() && !hi.is_finite() {
+            'G'
+        } else if !lo.is_finite() && hi.is_finite() {
+            'L'
+        } else if lo.is_finite() && hi.is_finite() {
+            'G' // ranged: G on the lower bound, RANGES carries hi - lo
+        } else {
+            'N' // free row
+        };
+        let _ = writeln!(out, " {sense}  {}", row_name(i));
+    }
+    out.push_str("COLUMNS\n");
+    let has_int = (0..n).any(|j| lp.is_integer(j));
+    let mut in_marker = false;
+    for j in 0..n {
+        let cn = col_name(j);
+        if has_int {
+            let is_int = lp.is_integer(j);
+            if is_int && !in_marker {
+                out.push_str("    MARKER                 'MARKER'                 'INTORG'\n");
+                in_marker = true;
+            } else if !is_int && in_marker {
+                out.push_str("    MARKER                 'MARKER'                 'INTEND'\n");
+                in_marker = false;
+            }
+        }
+        if lp.obj[j] != 0.0 {
+            let _ = writeln!(out, "    {cn}  OBJ  {:.17e}", lp.obj[j]);
+        }
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let _ = writeln!(
+                out,
+                "    {cn}  {}  {:.17e}",
+                row_name(lp.row_idx[k]),
+                lp.val[k]
+            );
+        }
+    }
+    if in_marker {
+        out.push_str("    MARKER                 'MARKER'                 'INTEND'\n");
+    }
+    out.push_str("RHS\n");
+    if lp.obj_offset != 0.0 {
+        // MPS convention: the objective row's RHS is the NEGATED constant term.
+        let _ = writeln!(out, "    RHS  OBJ  {:.17e}", -lp.obj_offset);
+    }
+    for i in 0..m {
+        let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
+        // Equality or lower-bounded (incl. ranged, whose RHS is the lower side): the lower bound;
+        // pure upper-bounded: the upper; free rows carry no RHS.
+        let rhs = if lo.is_finite() {
+            lo
+        } else if hi.is_finite() {
+            hi
+        } else {
+            continue;
+        };
+        if rhs != 0.0 {
+            let _ = writeln!(out, "    RHS  {}  {:.17e}", row_name(i), rhs);
+        }
+    }
+    let ranged: Vec<usize> = (0..m)
+        .filter(|&i| {
+            let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
+            lo != hi && lo.is_finite() && hi.is_finite()
+        })
+        .collect();
+    if !ranged.is_empty() {
+        out.push_str("RANGES\n");
+        for i in ranged {
+            let _ = writeln!(
+                out,
+                "    RNG  {}  {:.17e}",
+                row_name(i),
+                lp.row_upper[i] - lp.row_lower[i]
+            );
+        }
+    }
+    out.push_str("BOUNDS\n");
+    for j in 0..n {
+        let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+        let cn = col_name(j);
+        if lo == hi {
+            let _ = writeln!(out, " FX BND  {cn}  {lo:.17e}");
+        } else if !lo.is_finite() && !hi.is_finite() {
+            let _ = writeln!(out, " FR BND  {cn}");
+        } else {
+            if !lo.is_finite() {
+                let _ = writeln!(out, " MI BND  {cn}");
+            } else if lo != 0.0 {
+                let _ = writeln!(out, " LO BND  {cn}  {lo:.17e}");
+            }
+            if hi.is_finite() {
+                let _ = writeln!(out, " UP BND  {cn}  {hi:.17e}");
+            }
+        }
+    }
+    out.push_str("ENDATA\n");
+    out
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn write_then_parse_round_trips_a_small_lp() {
+        let text = "NAME          T\nROWS\n N  COST\n L  R1\n G  R2\n E  R3\n L  R4\nCOLUMNS\n    X  COST  1.0  R1  1.0\n    X  R2  1.0\n    Y  COST  2.0  R1  1.0\n    Y  R3  1.0  R4  1.0\n    Z  R4  1.0\nRHS\n    RHS  R1  10.0  R2  1.0\n    RHS  R3  3.0  R4  8.0\nRANGES\n    RNG  R4  3.0\nBOUNDS\n UP BND  X  4.0\n MI BND  Z\n FR BND  Y\nENDATA\n";
+        let lp = parse_mps(text).expect("parse");
+        let again = parse_mps(&write_mps(&lp)).expect("re-parse");
+        assert_eq!(again.num_rows(), lp.num_rows());
+        assert_eq!(again.num_cols(), lp.num_cols());
+        assert_eq!(again.obj, lp.obj);
+        assert_eq!(again.row_lower, lp.row_lower);
+        assert_eq!(again.row_upper, lp.row_upper);
+        assert_eq!(again.col_lower, lp.col_lower);
+        assert_eq!(again.col_upper, lp.col_upper);
+        assert_eq!(again.col_ptr, lp.col_ptr);
+        assert_eq!(again.row_idx, lp.row_idx);
+        assert_eq!(again.val, lp.val);
+        assert_eq!(again.col_names, lp.col_names);
+        assert_eq!(again.row_names, lp.row_names);
+    }
+}

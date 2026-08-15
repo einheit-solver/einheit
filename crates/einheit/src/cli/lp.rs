@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -120,6 +120,8 @@
 //!   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
 //!   pre-#807 behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
 //!   roots. Ignored unless `--dual-phase1 boundflip`.
+//! - `--presolve-dump PATH`: #1634 diagnostic — write the PRESOLVED model (the exact reduced LP the
+//!   simplex walks) as free-format MPS to PATH before solving, so another solver can be handed it.
 //! - `--dual-perturb-bound-flip`: #1634 probe — apply the #223 perturbation on the bound-flip phase-1
 //!   path too (the default path never perturbs; only the cost-shift fallback does). Off by default.
 //! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
@@ -541,6 +543,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // carry-strict result. Only consulted when the aggregator is on (--presolve-fill-cap /
     // --presolve-aggregator). Default `None` = ungated (fire the aggregator everywhere it is enabled).
     let mut presolve_agg_gate: Option<f64> = None;
+    let mut presolve_dump: Option<String> = None;
     // #1120 doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
     // (HiGHS rule-9 parity). Applies on every path incl. the #30-gate REVERT (degen3's path).
     // Default off = the byte-identical carry.
@@ -1022,6 +1025,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--presolve-multi-sub" => presolve_multi_sub = true,
             // #1120: exempt doubleton substitutions from the matrix-wide net-fill cap.
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
+            // #1634 diagnostic: dump the presolved model as MPS before solving.
+            "--presolve-dump" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --presolve-dump needs a path");
+                    return ExitCode::FAILURE;
+                };
+                presolve_dump = Some(value.to_string());
+            }
             // #1193: the generalized parallel-row merge; `off` reaches the equality-only A arm.
             "--presolve-parallel-rows" => {
                 let Some(value) = args.next() else {
@@ -1541,7 +1552,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
+            "usage: einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint]"
         );
         return ExitCode::FAILURE;
     };
@@ -1834,6 +1845,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // captured under --stats and so --presolve-aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
         let result = presolver.presolve(&lp);
+        if let Some(path) = presolve_dump.as_deref() {
+            // #1634: the reduced model, exactly as the simplex will see it (names carried through).
+            if let Err(e) = std::fs::write(path, einheit_lp::mps::write_mps(&result.model)) {
+                eprintln!("einheit lp: --presolve-dump {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
         let ps = stats.then(|| result.stats(&lp));
         // #1336: the SOLVE-TIME model's cheap structure, computed by the very function the
         // predictors call, so a training row and an inference call cannot derive it two ways.
