@@ -1270,6 +1270,9 @@ mod pprof {
     thread_local! {
         static ACC: RefCell<Vec<(&'static str, u128)>> = const { RefCell::new(Vec::new()) };
         static PASSES: Cell<u64> = const { Cell::new(0) };
+        /// #1628 trace: which `run_default` call a substitution belongs to (the #30 gate runs
+        /// presolve twice on a REVERT — aggressive, then strict). Never reset.
+        static RUNS: Cell<u64> = const { Cell::new(0) };
     }
     pub(super) fn add(key: &'static str, d: Duration) {
         let ns = d.as_nanos();
@@ -1284,9 +1287,35 @@ mod pprof {
     pub(super) fn bump_pass() {
         PASSES.with(|p| p.set(p.get() + 1));
     }
+
+    /// #1628: one line per accepted substitution on stderr when `EINHEIT_PRESOLVE_TRACE` is set —
+    /// `presolve.subst row=<i> elim=<j> a=<pivot> deps=<j:coeff,...> len=<L> net_fill=<n>
+    /// pass=<p> run=<r>`. Indices are the working copy's, i.e. the input model's row/column order.
+    pub(super) fn trace_substitution(
+        row: usize,
+        elim_j: usize,
+        elim_a: f64,
+        deps: &[(usize, f64)],
+        len: usize,
+        net_fill: isize,
+    ) {
+        use std::sync::OnceLock;
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("EINHEIT_PRESOLVE_TRACE").is_some()) {
+            return;
+        }
+        let deps_s: Vec<String> = deps.iter().map(|(j, c)| format!("{j}:{c:.6e}")).collect();
+        eprintln!(
+            "presolve.subst row={row} elim={elim_j} a={elim_a:.6e} deps={} len={len} net_fill={net_fill} pass={} run={}",
+            deps_s.join(","),
+            PASSES.with(|p| p.get()),
+            RUNS.with(|r| r.get())
+        );
+    }
     pub(super) fn reset() {
         ACC.with(|a| a.borrow_mut().clear());
         PASSES.with(|p| p.set(0));
+        RUNS.with(|r| r.set(r.get() + 1));
         COUNTS.with(|c| *c.borrow_mut() = Counts::default());
     }
 
@@ -2325,6 +2354,11 @@ fn reduce_one_substitution(
             .filter(|&&(j, _)| j != elim_j)
             .map(|&(j, b)| (j, b / elim_a))
             .collect();
+        // #1628 substitution trace — the name-level diff against the field's substitution set
+        // needs each accepted substitution by index. Compiled out without `presolve-profile`;
+        // with it, printed only when `EINHEIT_PRESOLVE_TRACE` is set (read once).
+        #[cfg(feature = "presolve-profile")]
+        pprof::trace_substitution(i, elim_j, elim_a, &deps, entries.len(), net_fill);
 
         // Doubleton: the pivot's box `[lo_p, hi_p]` folds into a bound on the lone
         // dep (`x_p = intercept − sub_coeff·x_dep`). Aggregator pivots are
