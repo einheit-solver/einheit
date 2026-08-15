@@ -432,6 +432,16 @@ pub struct DualConfig {
     /// RNG seed for reproducibility (ADR 0003). Note: DSE turns perturbation on regardless (see
     /// `effective_dual_perturb`), so under the carry it is effectively armed via the DSE path.
     pub perturb: bool,
+    /// **#1634 — perturb on the bound-flip path too.** The #223 perturbation is applied only on the
+    /// cost-shift phase-1 path (`driver.rs`); the bound-flip phase 1 — the default, and the path every
+    /// cell where it succeeds takes end to end (degen3, 25fv47, greenbea, CMS750_4 all run
+    /// `phase1.iters == iters` on it) — never perturbs, so those solves run at exact costs while HiGHS
+    /// perturbs every dual solve at start. When `true`, the same #223 perturbation is applied at the
+    /// bound-flip handoff (before the true-bounds phase 2; the basis is dual-feasible there, so the
+    /// placement-keyed sign is right) and stripped before the primal cleanup, mirroring the cost-shift
+    /// path. Default `false` — the byte-identical carry. A probe flag for the substitution path-swing
+    /// question, not a fitted constant.
+    pub perturb_bound_flip: bool,
 }
 
 /// Test-only / debug seams — internal budgets a correctness gate overrides on a *tiny* instance to
@@ -1184,6 +1194,7 @@ mod tests {
                             psi: positive_edge_psi,
                         },
                     perturb,
+                    perturb_bound_flip,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1254,6 +1265,8 @@ mod tests {
         assert_eq!(positive_edge_psi, Some(0.5));
         // #223 dual phase-2 cost perturbation — opt-in, off (DSE turns it on via the driver path).
         assert!(!perturb);
+        // #1634 perturbation on the bound-flip path — a probe flag, off.
+        assert!(!perturb_bound_flip);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // #1156 append updateFT scheme — a default-off race arm; the carry ships.

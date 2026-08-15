@@ -690,6 +690,14 @@ impl<
             self.dual.bound_flip_steps,
             self.core.iters,
         );
+        // #1634: perturb the true-bounds phase 2 on this path too, when asked. The handoff basis is
+        // dual-feasible, so the #223 placement-keyed sign pushes every reduced cost further into its
+        // feasible sign; the strip happens on every exit below, before any status is declared and
+        // before the primal cleanup (mirroring the cost-shift path in `driver.rs`).
+        let perturbed = self.core.opts.dual.perturb_bound_flip && self.dual_apply_perturbation();
+        if perturbed {
+            self.dual.dual_d_valid = false;
+        }
         let snap = self.phase_snap();
         let status = self.dual_phase2();
         self.core.phases.primal2 = self.phase_delta(snap);
@@ -715,12 +723,17 @@ impl<
         if status == Status::IterationLimit
             && internal_budget.is_some_and(|c| self.core.iters >= c && c < self.core.opts.max_iters)
         {
+            self.dual_strip_perturbation(); // #1634: never hand a perturbed cost vector to the retry
             self.dual.bound_flip_phase1_fell_back = true;
             return Status::IterationLimit; // sentinel; the dispatch checks the flag, not this status
         }
         if status != Status::Optimal {
+            self.dual_strip_perturbation(); // #1634: strip before declaring (#241/#267)
             return status;
         }
+        // #1634: strip the perturbation before the cleanup; the exposed directed dual infeasibilities
+        // are exactly what the primal cleanup below removes (the same shape as the cost-shift path).
+        self.dual_strip_perturbation();
         // The true-bounds dual phase 2 hands back a **primal-feasible** basis. In exact arithmetic that
         // is optimal (dual feasibility was maintained); but on the hard tier the bound restore can leave
         // a large primal infeasibility that the dual drives out over a long eta chain, and the
