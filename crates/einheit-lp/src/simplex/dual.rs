@@ -32,6 +32,16 @@ const PACE_CHECK_WINDOW: u64 = 1000;
 /// ≥ 2× the remaining budget from pivot 2000 to the cap); a transient rise heals within a sample
 /// or two.
 const PACE_CHECK_STREAK: u32 = 3;
+/// **#1659 peak-armed window** (`Options::phase1_pace_peak_arming`, default off): instead of the
+/// fixed `PACE_CHECK_WARMUP`, the judged region opens once the census peak has not risen for
+/// `PACE_CHECK_WINDOW_PEAK` pivots — the bound-restore injection's END is an observable event, so
+/// the probing tax before a trip shrinks to what the cell actually needs. Traced (#1659): the new
+/// trip cells peak immediately (neos-662469 at pivot 63, loue at 0, mcsched at 2; atrato's ~800 is
+/// the outlier), while v1's fixed warmup made them pay 2200-3300 probing pivots. A mid-loop rise
+/// moves the peak forward and judgment self-postpones — the forge mcf class's rising phases gate
+/// themselves. The shorter window sharpens the trip at the cost of a noisier trailing rate; the
+/// streak is unchanged.
+const PACE_CHECK_WINDOW_PEAK: u64 = 500;
 
 // #14 LANE-1 probe: boxed re-seat census (boxed, upper, sum|x|, max|x|, thin-margin-upper).
 #[cfg(feature = "phase1-probe")]
@@ -666,6 +676,8 @@ impl<
         self.dual.pace_armed_at = self.core.iters;
         self.dual.pace_samples.clear();
         self.dual.pace_bad_streak = 0;
+        self.dual.pace_peak = 0;
+        self.dual.pace_peak_at = 0;
         // #14 LANE-1 probe: the handoff-basis quality — the objective `c·x` at true-bounds phase-2
         // entry (HiGHS's `DuPh2` start objective is the comparable), plus phase-2 dynamics.
         #[cfg(feature = "phase1-probe")]
@@ -1354,9 +1366,24 @@ impl<
                         }
                     }
                     self.dual.pace_samples.push(pinf_n);
+                    // #1659 peak tracking: the injection is over once the census stops rising.
+                    if pinf_n > self.dual.pace_peak {
+                        self.dual.pace_peak = pinf_n;
+                        self.dual.pace_peak_at = elapsed;
+                    }
+                    let (window, judged) = if self.core.opts.phase1_pace_peak_arming {
+                        let w = if self.core.opts.debug.pace_check_consts.is_some() {
+                            window
+                        } else {
+                            PACE_CHECK_WINDOW_PEAK
+                        };
+                        (w, elapsed >= self.dual.pace_peak_at + w)
+                    } else {
+                        (window, elapsed >= warmup + window)
+                    };
                     let window_samples = (window / period) as usize;
                     let n = self.dual.pace_samples.len();
-                    if elapsed >= warmup + window && n > window_samples {
+                    if judged && n > window_samples {
                         let prev = self.dual.pace_samples[n - 1 - window_samples];
                         let rate = (f64::from(prev) - f64::from(pinf_n)) / window as f64;
                         let remaining = (cap - self.core.iters.min(cap)) as f64;

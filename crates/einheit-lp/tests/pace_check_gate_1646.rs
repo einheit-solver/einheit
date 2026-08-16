@@ -75,6 +75,15 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
 /// Solve under the dual driver with bound-flip phase 1, the pace check armed or not, and the consts
 /// seam. Presolve off (presolve would reshape the degeneracy the fixture relies on).
 fn dual_solve(lp: &Lp, pace_check: bool, consts: Option<(u64, u64, u64)>) -> Solution {
+    dual_solve_arming(lp, pace_check, consts, false)
+}
+
+fn dual_solve_arming(
+    lp: &Lp,
+    pace_check: bool,
+    consts: Option<(u64, u64, u64)>,
+    peak_arming: bool,
+) -> Solution {
     solve(
         lp,
         &Options {
@@ -82,6 +91,7 @@ fn dual_solve(lp: &Lp, pace_check: bool, consts: Option<(u64, u64, u64)>) -> Sol
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_phase1: DualPhase1Mode::BoundFlip,
             phase1_pace_check: pace_check,
+            phase1_pace_peak_arming: peak_arming,
             debug: DebugSeams {
                 pace_check_consts: consts,
                 ..DebugSeams::default()
@@ -155,4 +165,40 @@ fn pace_check_never_trips_at_production_constants() {
         OPT_TOL,
         "lever-armed-but-untripped optimum vs the carry",
     );
+}
+
+/// **#1659 peak-armed window gate.** Same fixture, same seam constants, the peak-armed variant: the
+/// flat census sets its peak at the first sample and never raises it, so the judged region opens
+/// `window` pivots later and the rate-≤-0 projection trips through the streak — earlier than the
+/// fixed-warmup path, and landing the same optimum via the same #721 fallback.
+#[test]
+fn peak_arming_trips_and_lands_the_same_optimum() {
+    let lp = boxed_degenerate_transportation(10);
+    let carry = dual_solve(&lp, false, None);
+    let v2 = dual_solve_arming(&lp, true, Some(GATE_CONSTS), true);
+    assert_eq!(
+        v2.status,
+        Status::Optimal,
+        "the peak-armed trip must reach Optimal via the #721 fallback (got {:?})",
+        v2.status,
+    );
+    assert!(
+        v2.pace_check_trip_iter > 0,
+        "non-vacuity: the peak-armed check never tripped — peak tracking or the judged-region \
+         predicate is broken",
+    );
+    let v1 = dual_solve_arming(&lp, true, Some(GATE_CONSTS), false);
+    assert!(
+        v2.pace_check_trip_iter <= v1.pace_check_trip_iter,
+        "peak arming must never trip LATER than the fixed warmup on a flat census (v2 {} > v1 {})",
+        v2.pace_check_trip_iter,
+        v1.pace_check_trip_iter,
+    );
+    assert_close(
+        v2.objective,
+        carry.objective,
+        OPT_TOL,
+        "peak-armed pace check (via #721 fallback) optimum vs the carry",
+    );
+    assert_feasible_and_consistent(&lp, &v2);
 }

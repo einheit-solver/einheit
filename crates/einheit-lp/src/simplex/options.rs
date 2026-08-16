@@ -739,6 +739,24 @@ pub struct Options {
     /// destination — and the mcf class's mid-loop pinf_n RISE means no signal could separate it
     /// anyway. `--no-phase1-pace-check` is the pre-flip carry, the A arm of any re-race.
     pub phase1_pace_check: bool,
+    /// **#1659 peak-armed pace window.** When `true`, the pace check's judged region opens
+    /// `PACE_CHECK_WINDOW_PEAK` (500) pivots after the primal-infeasibility census peak stops
+    /// rising, instead of the fixed `WARMUP + WINDOW` (2000): the bound-restore injection's end is
+    /// an observable event, so a cell that peaks immediately (neos-662469 at pivot 63, loue at 0,
+    /// mcsched at 2 — the #1659 traces) stops paying 2200–3300 probing pivots before its trip. A
+    /// mid-loop census rise moves the peak forward and judgment self-postpones. Only meaningful
+    /// while [`phase1_pace_check`](Self::phase1_pace_check) is on.
+    ///
+    /// **Default `true` since ADR 0050** (2026-08-16, the fourth promotion under ADR 0046): Cruise
+    /// **0.9172** against the run's own null [0.9988, 1.0012], Sprint 0.9721, 22/22 `obj_ok`. The
+    /// peak-armed window turns the pace check into a lightweight phase-1 router: it now trips
+    /// beneficially on cells the fixed warmup never reached — neos-662469 0.6201 wall, seymour
+    /// 0.8315, csched007 0.9586 (1913 → 252 pivots), 25fv47 0.9477 (3075 → 998), degen3 0.9754 —
+    /// while the forge streams stay clean (tuning 0.9839 / held-out 1.0531, zero disqualifications).
+    /// mcsched (1.1278 on its suite node) and loue (1.0251) pay where the earlier trip hands
+    /// cost-shift a worse basis; filed as debt. `--no-phase1-pace-peak-arming` is the pre-flip
+    /// carry, the A arm of any re-race.
+    pub phase1_pace_peak_arming: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -1104,6 +1122,9 @@ impl Default for Options {
             // #1646 / ADR 0049: the post-handoff pace check is the default (Cruise 0.9199,
             // Sprint 0.9493, 22/22 obj_ok). Old carry: `--no-phase1-pace-check`.
             phase1_pace_check: true,
+            // #1659 / ADR 0050: the peak-armed window is the default (Cruise 0.9172, Sprint
+            // 0.9721, 22/22 obj_ok). Old carry: `--no-phase1-pace-peak-arming`.
+            phase1_pace_peak_arming: true,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1251,6 +1272,7 @@ mod tests {
             phase1_stall_budget,
             phase1_seat_resync,
             phase1_pace_check,
+            phase1_pace_peak_arming,
             ftran_col_routing,
             drift_check_alpha,
             debug:
@@ -1350,6 +1372,9 @@ mod tests {
         // [0.9986, 1.0014], Sprint 0.9493). `--no-phase1-pace-check` is the pre-flip carry, the A
         // arm of any re-race.
         assert!(phase1_pace_check);
+        // #1659 / ADR 0050 — the peak-armed window is the default (Cruise 0.9172 vs null
+        // [0.9988, 1.0012], Sprint 0.9721). `--no-phase1-pace-peak-arming` is the pre-flip carry.
+        assert!(phase1_pace_peak_arming);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).

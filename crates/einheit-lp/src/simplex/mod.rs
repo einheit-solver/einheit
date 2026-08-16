@@ -1566,6 +1566,8 @@ impl<
                 pace_armed_at: 0,
                 pace_samples: Vec::new(),
                 pace_bad_streak: 0,
+                pace_peak: 0,
+                pace_peak_at: 0,
                 pace_check_trip_iter: 0,
                 dual_fresh_factors: false,
                 dual_taboo_rows: vec![false; m],

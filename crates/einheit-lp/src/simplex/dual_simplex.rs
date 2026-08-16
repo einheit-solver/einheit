@@ -624,6 +624,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// them in a row (transient census rises heal; a grinder's deficit persists). Reset on arm and
     /// on any good sample.
     pub(super) pace_bad_streak: u32,
+    /// **#1659 peak-armed window state**: the running census peak and the post-handoff pivot at
+    /// which it last rose. Under `Options::phase1_pace_peak_arming` the judged region opens
+    /// `PACE_CHECK_WINDOW_PEAK` pivots after the peak stops rising (the injection's observable
+    /// end); a mid-loop rise moves the peak forward and judgment self-postpones. Reset on arm.
+    pub(super) pace_peak: u32,
+    pub(super) pace_peak_at: u64,
     /// **#1646 non-vacuity observable.** The post-handoff pivot count at which the pace check
     /// tripped the abandon cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`:
     /// `> 0` in the lever arm on a grinding cell, `0` in the carry arm on the same cell.

@@ -478,6 +478,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut phase1_stall_budget = defaults.phase1_stall_budget; // #1553 synthetic-loop stall budget
     let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
     let mut phase1_pace_check = defaults.phase1_pace_check; // #1646 post-handoff pace check
+    let mut phase1_pace_peak_arming = defaults.phase1_pace_peak_arming; // #1659 peak-armed window
     // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
     // decided. `--no-slipstream` clears both back to the pre-flip carry.
@@ -781,6 +782,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-phase1-seat-resync" => phase1_seat_resync = false,
             "--phase1-pace-check" => phase1_pace_check = true,
             "--no-phase1-pace-check" => phase1_pace_check = false,
+            "--phase1-pace-peak-arming" => phase1_pace_peak_arming = true,
+            "--no-phase1-pace-peak-arming" => phase1_pace_peak_arming = false,
             // #1553 / ADR 0044 stall budget — the default. `--no-phase1-stall-budget` is the
             // carry-escape and reaches the pre-flip carry.
             "--phase1-stall-budget" => phase1_stall_budget = true,
@@ -1692,6 +1695,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         phase1_stall_budget,
         phase1_seat_resync,
         phase1_pace_check,
+        phase1_pace_peak_arming,
         xfold_sparse,
         ftran_col_routing,
         drift_check_alpha,
