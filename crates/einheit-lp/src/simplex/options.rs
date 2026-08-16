@@ -693,12 +693,16 @@ pub struct Options {
     /// ~1e-7 tolerance, and one attempted-never-committed pivot per infeasible row
     /// ([[2026-08-13-synthetic-phase1-spurious-work/verdict]]).
     ///
-    /// **Default `false`** — carry sacrosanct until the Sprint ABBA verifies. It changes the answer
-    /// PATH (different `x_B` ⇒ different CHUZR choices ⇒ a different pivot sequence), so it carries
-    /// a same-optimum gate rather than a byte-identity one. Two risks the ABBA must clear: the
-    /// recompute is O(m + nnz) on **every** solve reaching bound-flip phase 1, and a correct `x_B`
-    /// may be legitimately synthetic-infeasible where the stale one was accidentally benign
-    /// (`air05` is the watch cell).
+    /// **Default `true` since ADR 0048** (2026-08-16, the second promotion under ADR 0046): the
+    /// re-race on today's carry read Cruise 0.9901 (5 cycles) and 0.9934 (12 cycles), both formal wins
+    /// against the run's own null, Sprint 0.9080 — fastxgemm 0.65 s → 0.23 s and csched007 0.89 carry
+    /// it; atrato (0.35 s → 0.69 s: the correct `x_B` lets bound-flip phase 1 hand off, and the
+    /// post-handoff true-bounds loop walks 8158 pivots into the #721 abandon cap before the
+    /// cost-shift retry) and traininstance6 (117 → 1616 pivots) pay, filed as the loss class. It
+    /// changes the answer PATH (different `x_B` ⇒ different CHUZR choices), so it carries a
+    /// same-optimum gate rather than a byte-identity one. `--no-phase1-seat-resync` is the pre-flip
+    /// carry, the A arm of any re-race. Its August refusal
+    /// ([[2026-08-13-phase1-seat-resync/verdict]]) was on the node leg alone.
     pub phase1_seat_resync: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
@@ -1061,7 +1065,7 @@ impl Default for Options {
             // LOSS at either tier, every cell Optimal, and the non-grinding cells byte-identical.
             // Old carry: `--no-phase1-stall-budget`.
             phase1_stall_budget: true,
-            phase1_seat_resync: false,
+            phase1_seat_resync: true, // ADR 0048
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1298,9 +1302,10 @@ mod tests {
         // held it off through its ABBA now holds the promotion: `--no-phase1-stall-budget` is the A
         // arm of any re-race, and it only reaches the pre-flip carry while this default is `true`.
         assert!(phase1_stall_budget);
-        // #1590 seat resync — REFUSED by the Sprint ABBA (node leg 1.0631), kept in-tree as a
-        // parallel investment. Pinned OFF here so a silent re-default cannot ship a refused lever.
-        assert!(!phase1_seat_resync);
+        // #1590 seat resync — refused in August on the node leg alone, re-raced under ADR 0046 and
+        // promoted (ADR 0048: Cruise 0.9901 / 0.9934, Sprint 0.9080). `--no-phase1-seat-resync` is
+        // the pre-flip carry.
+        assert!(phase1_seat_resync);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
