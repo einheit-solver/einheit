@@ -1304,6 +1304,24 @@ impl<
             self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
             self.core.stall_since_commit = 0; // #1553: progress resets the stall
+            // #1634 path trace: one line per committed dual pivot — iteration and the objective at
+            // the working costs (shifted / perturbed as the phase has them). Compiled out without
+            // `iter-profile`; with it, printed only when `EINHEIT_ITER_TRACE` is set (read once).
+            #[cfg(feature = "iter-profile")]
+            {
+                use std::sync::OnceLock;
+                static ON: OnceLock<bool> = OnceLock::new();
+                if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                    let obj: f64 = self
+                        .core
+                        .cost
+                        .iter()
+                        .zip(self.core.x.iter())
+                        .map(|(c, x)| c * x)
+                        .sum();
+                    eprintln!("iter.trace iter={} obj={obj:.10e}", self.core.iters);
+                }
+            }
         }
     }
 
