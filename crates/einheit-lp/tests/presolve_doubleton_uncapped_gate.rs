@@ -14,8 +14,9 @@
 //!   add net fill `+1 > cap 0`), the exemption is shown to actually admit it: `rows_after` strictly
 //!   drops. A vacuous fixture (doubleton admitted by the carry anyway) fails loudly the other way —
 //!   the carry arm asserts the doubleton *survives*.
-//! * **Default pinning** — flag-off is the carry: `default()` and `default().doubleton_uncapped(false)`
-//!   produce the same reduced shape, so the ABBA's A arm cannot silently become the lever.
+//! * **Default pinning (ADR 0047)** — `default()` stays strict; `shipped()` carries the exemption and
+//!   `shipped().doubleton_uncapped(false)` (`--presolve-doubleton-capped`) is the pre-flip carry;
+//!   the fixture distinguishes the two, so the ABBA's A arm cannot silently become the lever.
 
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -161,9 +162,10 @@ fn exemption_admits_a_strict_rejected_doubleton_and_stays_same_optimum() {
     );
 }
 
-/// **Default pinning.** Flag-off IS the carry: `default()` and an explicit `doubleton_uncapped(false)`
-/// produce the identical reduced shape, so the lever's A arm cannot silently become the lever
-/// (the default-flip drift trap).
+/// **Default pinning (ADR 0047).** `default()` stays the strict carry (explicit `false` is
+/// byte-identical to it); `shipped()` now carries the exemption — explicit `true` is byte-identical
+/// to `shipped()`, and `shipped().doubleton_uncapped(false)` (the CLI's `--presolve-doubleton-capped`)
+/// is the pre-flip carry, which the fixture distinguishes (the flip's non-vacuity pin).
 #[test]
 fn flag_off_is_the_carry() {
     let lp = strict_rejected_doubleton_lp();
@@ -174,19 +176,26 @@ fn flag_off_is_the_carry() {
     );
     assert_eq!(
         shape(&DefaultPresolve::shipped(), &lp),
-        shape(&DefaultPresolve::shipped().doubleton_uncapped(false), &lp),
-        "shipped() with explicit false must be byte-identical to shipped()"
+        shape(&DefaultPresolve::shipped().doubleton_uncapped(true), &lp),
+        "ADR 0047: shipped() with explicit true must be byte-identical to shipped()"
+    );
+    let (shipped_rows, _, _) = shape(&DefaultPresolve::shipped(), &lp);
+    let (capped_rows, _, _) = shape(&DefaultPresolve::shipped().doubleton_uncapped(false), &lp);
+    assert!(
+        shipped_rows < capped_rows,
+        "ADR 0047 non-vacuity: the shipped default must reach fewer rows than the capped carry \
+         on the fixture: {shipped_rows} !< {capped_rows}"
     );
 }
 
 /// **The exemption rides the #30-gate REVERT path.** Under `shipped()` this fixture's aggressive
 /// reduction is far below the 0.20 threshold, so the gate REVERTS to carry-strict — exactly
-/// degen3's path — and the exemption must still fire there.
+/// degen3's path — and the exemption (the shipped default since ADR 0047) must fire there.
 #[test]
 fn exemption_survives_the_gate_revert_path() {
     let lp = strict_rejected_doubleton_lp();
-    let (off_rows, _, _) = shape(&DefaultPresolve::shipped(), &lp);
-    let (on_rows, _, _) = shape(&DefaultPresolve::shipped().doubleton_uncapped(true), &lp);
+    let (off_rows, _, _) = shape(&DefaultPresolve::shipped().doubleton_uncapped(false), &lp);
+    let (on_rows, _, _) = shape(&DefaultPresolve::shipped(), &lp);
     assert!(
         on_rows < off_rows,
         "exemption must fire on the gate's REVERT path: rows {on_rows} !< {off_rows}"
@@ -201,8 +210,8 @@ fn exemption_survives_the_gate_revert_path() {
 fn degen3_exemption_reduces_rows_and_holds_the_published_optimum() {
     let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 fixture parses");
 
-    let carry = DefaultPresolve::shipped();
-    let exempt = DefaultPresolve::shipped().doubleton_uncapped(true);
+    let carry = DefaultPresolve::shipped().doubleton_uncapped(false); // the pre-ADR-0047 carry
+    let exempt = DefaultPresolve::shipped();
 
     let (carry_rows, _, _) = shape(&carry, &lp);
     let (exempt_rows, _, _) = shape(&exempt, &lp);

@@ -15,6 +15,10 @@
 //! reviewed rather than silent. A purely mechanical change (a cheaper scan, a cache, a layout
 //! move) must leave every row untouched. The panic prints the whole actual table so the new
 //! expectations can be read off in one run.
+//!
+//! Re-pinned 2026-08-16 for ADR 0047 (the doubleton exemption ships): 25fv47 729 → 720 rows
+//! (subst 44 → 53), greenbea 1411 → 1408 (558 → 561), degen3 1487 → 1412 (16 → 91) — the
+//! net-fill-positive doubletons the strict revert arm used to refuse.
 
 mod common;
 
@@ -56,7 +60,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=729 cols=1498 nnz=10034 fixed=25 subst=44 merged=0 absorbed=4 passes=3",
+        "rows=720 cols=1489 nnz=10013 fixed=25 subst=53 merged=0 absorbed=4 passes=3",
     ),
     (
         "80bau3b.mps",
@@ -64,11 +68,11 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "greenbea.mps",
-        "rows=1411 cols=3448 nnz=21545 fixed=1235 subst=558 merged=141 absorbed=23 passes=8",
+        "rows=1408 cols=3445 nnz=21539 fixed=1235 subst=561 merged=141 absorbed=23 passes=8",
     ),
     (
         "degen3.mps",
-        "rows=1487 cols=1802 nnz=24614 fixed=0 subst=16 merged=0 absorbed=0 passes=2",
+        "rows=1412 cols=1727 nnz=24464 fixed=0 subst=91 merged=0 absorbed=0 passes=2",
     ),
     (
         "ran14x18-disj-8.mps",

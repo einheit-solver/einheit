@@ -744,7 +744,9 @@ pub struct FillRules {
     /// touched row by construction, so the dense-row pathology cannot occur; only the matrix-wide
     /// cap ever rejected them). The #1120 ablation measured the cost of the cap: degen3 holds 91
     /// static doubleton equalities, HiGHS's doubleton removes 88, ours (capped at `cap = 0` on the
-    /// #30-gate REVERT path) removes almost none. Default `false` — the byte-identical carry.
+    /// #30-gate REVERT path) removes almost none. `false` in `default()` / `strict()`; **`true` in
+    /// [`shipped()`](DefaultPresolve::shipped) since ADR 0047** (Cruise 0.8641;
+    /// `--presolve-doubleton-capped` restores the pre-flip carry).
     pub doubleton_uncapped: bool,
 }
 
@@ -981,6 +983,15 @@ impl DefaultPresolve {
         Self::with_aggregator_fill(5, 20)
             .multi_substitution(true)
             .aggregator_row_gate(Some(0.20))
+            // ADR 0047 (2026-08-16): HiGHS rule-9 parity — a doubleton equation is substituted
+            // whatever its net fill (row fill is 1 by construction). It is the #30 gate's REVERT arm
+            // that this reaches: strict `cap = 0` had refused every doubleton whose pivot column sits
+            // in ≥ 4 rows, which was CMS750_4's whole 10× (14875 → 13377 rows, 9691 → 4007 pivots)
+            // and traininstance6's 624 → 117. Cruise 0.8641 within-run; the three regressing cells
+            // (25fv47 / greenbea / degen3, +6–15% pivots) are our dual's response to a smaller model,
+            // filed as #1634 (ADR 0046: reported and filed, not a veto). `--presolve-doubleton-capped`
+            // is the pre-flip carry.
+            .doubleton_uncapped(true)
             // #1188: the revert arm inherits the multi-substitution drain — the node-leg
             // fixpoint-drip fix (binkar10_1 root 201 passes/120 ms → 2 passes/20 ms; node
             // ladders B/A 0.9556, Sprint control 0.9902 — verified both suites).
@@ -4121,6 +4132,11 @@ mod tests {
             !s.dual_pin,
             "#1410 the dual pin ships OFF — the lever is default-off until a wall verdict \
              says otherwise, and the ABBA's A arm is this config"
+        );
+        assert!(
+            s.fill.doubleton_uncapped,
+            "ADR 0047: the doubleton exemption (HiGHS rule 9) ships ON; \
+             --presolve-doubleton-capped is the pre-flip carry"
         );
     }
 }
