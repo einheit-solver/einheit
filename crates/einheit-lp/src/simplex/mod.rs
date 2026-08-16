@@ -1563,6 +1563,10 @@ impl<
                 phase1_abandoned_wall_secs: 0.0,
                 phase1_abandoned_iters: 0,
                 bound_flip_handoff_cap: None,
+                pace_armed_at: 0,
+                pace_samples: Vec::new(),
+                pace_bad_streak: 0,
+                pace_check_trip_iter: 0,
                 dual_fresh_factors: false,
                 dual_taboo_rows: vec![false; m],
                 // #1163: the CHUZR candidate set — allocated only when armed (dual + opt-in);

@@ -612,6 +612,22 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// back to cost-shift with a fair budget. `None` everywhere else (the entire broad-9, where
     /// bound-flip converges far below the budget), so the carry path is unchanged.
     pub(super) bound_flip_handoff_cap: Option<u64>,
+    /// **#1646 post-handoff pace check** ([`Options::phase1_pace_check`](super::Options::phase1_pace_check)).
+    /// Armed alongside [`bound_flip_handoff_cap`](Self::bound_flip_handoff_cap): `pace_armed_at` is
+    /// the `core.iters` reading when the window was armed, `pace_samples` the basic-value
+    /// primal-infeasibility counts sampled every `PACE_CHECK_PERIOD` committed pivots since (cleared
+    /// at every arm). Both idle (`0` / empty) when the option is off or outside the post-handoff
+    /// loop — the census scan never runs there, so the carry path pays one bool test per commit.
+    pub(super) pace_armed_at: u64,
+    pub(super) pace_samples: Vec<u32>,
+    /// Consecutive judged samples reading "cannot finish" — the trip needs `PACE_CHECK_STREAK` of
+    /// them in a row (transient census rises heal; a grinder's deficit persists). Reset on arm and
+    /// on any good sample.
+    pub(super) pace_bad_streak: u32,
+    /// **#1646 non-vacuity observable.** The post-handoff pivot count at which the pace check
+    /// tripped the abandon cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`:
+    /// `> 0` in the lever arm on a grinding cell, `0` in the carry arm on the same cell.
+    pub(super) pace_check_trip_iter: u64,
     /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed

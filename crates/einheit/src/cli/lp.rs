@@ -477,6 +477,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
     let mut phase1_stall_budget = defaults.phase1_stall_budget; // #1553 synthetic-loop stall budget
     let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
+    let mut phase1_pace_check = defaults.phase1_pace_check; // #1646 post-handoff pace check
     // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
     // decided. `--no-slipstream` clears both back to the pre-flip carry.
@@ -778,6 +779,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // BOTH directions exist so the A arm stays reachable if the compiled default ever flips.
             "--phase1-seat-resync" => phase1_seat_resync = true,
             "--no-phase1-seat-resync" => phase1_seat_resync = false,
+            "--phase1-pace-check" => phase1_pace_check = true,
+            "--no-phase1-pace-check" => phase1_pace_check = false,
             // #1553 / ADR 0044 stall budget — the default. `--no-phase1-stall-budget` is the
             // carry-escape and reaches the pre-flip carry.
             "--phase1-stall-budget" => phase1_stall_budget = true,
@@ -1688,6 +1691,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         chuzr_set,
         phase1_stall_budget,
         phase1_seat_resync,
+        phase1_pace_check,
         xfold_sparse,
         ftran_col_routing,
         drift_check_alpha,
@@ -2172,6 +2176,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.bound_flip_handoff_iters={}",
             sol.bound_flip_handoff_iters
         );
+        // #1646: the post-handoff pivot at which the pace check tripped the abandon cap (0 = never).
+        println!("stats.pace_check_trip_iter={}", sol.pace_check_trip_iter);
         // #1553: the longest commitless run of dual pivot attempts. The measurement that sets the
         // stall budget's constant — the bar has to clear the healthy tail, not just the grinders.
         println!(

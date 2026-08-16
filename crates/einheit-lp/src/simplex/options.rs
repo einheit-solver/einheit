@@ -480,6 +480,16 @@ pub struct DebugSeams {
     /// nothing. `Some(1)` abandons on the synthetic loop's first attempt on any instance. Test-only
     /// (no CLI flag); production leaves it `None`, so the carry is unchanged.
     pub phase1_stall_cap: Option<u64>,
+    /// **#1646 pace-check constants override** (test seam, same shape as
+    /// [`phase1_stall_cap`](Self::phase1_stall_cap)). `None` (the default) uses the shipped
+    /// `(PACE_CHECK_PERIOD, PACE_CHECK_WARMUP, PACE_CHECK_WINDOW)` = `(100, 1000, 1000)`
+    /// constants, which a tiny CI fixture (post-handoff grind ~55 pivots) can never reach.
+    /// `Some((period, warmup, window))` substitutes all three while
+    /// [`Options::phase1_pace_check`](super::Options::phase1_pace_check) is armed, making the trip
+    /// reachable on a small degenerate LP whose flat primal-infeasibility count (rate ≤ 0) fires
+    /// the projection rule at the first judged sample. Test-only (no CLI flag); production leaves
+    /// it `None`, so the carry is unchanged.
+    pub pace_check_consts: Option<(u64, u64, u64)>,
 }
 
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
@@ -704,6 +714,31 @@ pub struct Options {
     /// carry, the A arm of any re-race. Its August refusal
     /// ([[2026-08-13-phase1-seat-resync/verdict]]) was on the node leg alone.
     pub phase1_seat_resync: bool,
+    /// **#1646 post-handoff pace check.** When `true`, the true-bounds post-handoff loop (the #721
+    /// abandon window armed by `dual_phase1_bound_flip`) samples its basic-value primal-infeasibility
+    /// count every `PACE_CHECK_PERIOD` committed pivots and trips the existing cost-shift fallback
+    /// EARLY when the loop cannot finish inside the window at its current pace: after a
+    /// `PACE_CHECK_WARMUP`-pivot warmup (the bound-restore injection makes the count RISE first —
+    /// greenbea 5 → 699 in its first ~260 post-handoff pivots), the trailing
+    /// `PACE_CHECK_WINDOW`-pivot removal rate projects the pivots still needed
+    /// (`pinf_n / rate`); a projection past the window's remaining budget — or a non-positive rate —
+    /// trips the cap to the current iteration, and the #721 machinery falls back exactly as if the
+    /// budget were spent. Traced on atrato (#1646): the loop removes ~0.07 infeasibilities/pivot
+    /// against traininstance6's 0.7 and 80bau3b's 0.24, and is abandoned at 8158 pivots still 122
+    /// infeasible — the pace check trips it at ~2000, saving ~0.45 s of grind, while greenbea's
+    /// slowest window (0.126/pivot, ~1.5k projected vs ~18k remaining) keeps a >10× margin.
+    /// Changes the answer path only on cells that trip (earlier fallback, same cost-shift retry);
+    /// same-optimum gate, not byte-identity.
+    ///
+    /// **Default `true` since ADR 0049** (2026-08-16, the third promotion under ADR 0046): Cruise
+    /// **0.9199** against the run's own null [0.9986, 1.0014], Sprint 0.9493, 22/22 `obj_ok` — the
+    /// trips are atrato 729 → 4967 iters at 0.6348 wall, loue 5843 → 2361 at 0.7050, neos-662469
+    /// 7095 → 3625 at 0.9251; every other cell iteration-identical. The forge validation showed the
+    /// trip's failure mode is benign: converging cells it reroutes (multicommodity-flow /
+    /// production-planning draws) land the same optimum at ~1.0 wall — cost-shift is a fine
+    /// destination — and the mcf class's mid-loop pinf_n RISE means no signal could separate it
+    /// anyway. `--no-phase1-pace-check` is the pre-flip carry, the A arm of any re-race.
+    pub phase1_pace_check: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -1066,6 +1101,9 @@ impl Default for Options {
             // Old carry: `--no-phase1-stall-budget`.
             phase1_stall_budget: true,
             phase1_seat_resync: true, // ADR 0048
+            // #1646 / ADR 0049: the post-handoff pace check is the default (Cruise 0.9199,
+            // Sprint 0.9493, 22/22 obj_ok). Old carry: `--no-phase1-pace-check`.
+            phase1_pace_check: true,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1212,6 +1250,7 @@ mod tests {
             chuzr_set,
             phase1_stall_budget,
             phase1_seat_resync,
+            phase1_pace_check,
             ftran_col_routing,
             drift_check_alpha,
             debug:
@@ -1220,6 +1259,7 @@ mod tests {
                     bound_flip_abandon_floor,
                     drift_alpha_tol,
                     phase1_stall_cap: phase1_stall_cap_seam,
+                    pace_check_consts,
                 },
             presolve,
             scale,
@@ -1306,6 +1346,10 @@ mod tests {
         // promoted (ADR 0048: Cruise 0.9901 / 0.9934, Sprint 0.9080). `--no-phase1-seat-resync` is
         // the pre-flip carry.
         assert!(phase1_seat_resync);
+        // #1646 / ADR 0049 — the post-handoff pace check is the default (Cruise 0.9199 vs null
+        // [0.9986, 1.0014], Sprint 0.9493). `--no-phase1-pace-check` is the pre-flip carry, the A
+        // arm of any re-race.
+        assert!(phase1_pace_check);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
@@ -1319,6 +1363,7 @@ mod tests {
         assert_eq!(drift_alpha_tol, None);
         // #1553 — production runs the shipped `PHASE1_STALL_CAP`; only a gate overrides it.
         assert_eq!(phase1_stall_cap_seam, None);
+        assert_eq!(pace_check_consts, None); // #1646 test-only seam
         // Preprocessing — #24 / ADR 0011: the compiled default flipped `Auto@2000` → `On`, so the
         // pinned carry is presolve-ON (the presolver is `DefaultPresolve::shipped()`, asserted
         // field-by-field in `shipped_default_matches_measured_b_arm`).

@@ -434,6 +434,13 @@ pub struct Solution {
     /// bound-flip never reached the post-handoff loop (synthetic-only conclusion, the primal driver, a
     /// warm dual root). Diagnostics / gate observable only.
     pub bound_flip_handoff_iters: u64,
+    /// **#1646 pace-check non-vacuity observable** — the post-handoff pivot count at which the pace
+    /// check (`Options::phase1_pace_check`) tripped the #721 abandon cap early, `0` when it never
+    /// tripped (option off, loop converged, or the pace stayed above the projection bar). On a trip,
+    /// [`bound_flip_phase1_fell_back`](Self::bound_flip_phase1_fell_back) is `true` and
+    /// [`bound_flip_handoff_iters`](Self::bound_flip_handoff_iters) reads this same (tripped) count
+    /// rather than the full abandon window.
+    pub pace_check_trip_iter: u64,
     /// **#1553 stall high-water mark.** The longest run of consecutive dual pivot attempts that
     /// committed nothing, over the whole solve. It is the measurement that set the stall budget's
     /// constant — the bar had to clear the *healthy* tail, since a legitimate degenerate stretch
@@ -689,6 +696,7 @@ impl Solution {
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
+            pace_check_trip_iter: 0,
             max_stall_since_commit: 0,
             phase1_stall_abandons: 0,
             phase1_abandoned_wall_secs: 0.0,

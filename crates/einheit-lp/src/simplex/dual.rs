@@ -12,6 +12,27 @@ use super::*;
 #[cfg(feature = "phase1-probe")]
 static PROBE_DEGEN_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// **#1646 pace check** (`Options::phase1_pace_check`) — the post-handoff loop samples its
+/// basic-value primal-infeasibility count every `PACE_CHECK_PERIOD` committed pivots (an O(m) scan,
+/// ~1% of a pivot's own work amortized). The first `PACE_CHECK_WARMUP` post-handoff pivots are never
+/// judged: the bound restore makes the count RISE before the loop can drive it down (greenbea
+/// 5 → 699 over its first ~260 post-handoff pivots), so a rate read across the injection would
+/// misfire on healthy cells. From `WARMUP + WINDOW` on, the trailing `PACE_CHECK_WINDOW`-pivot
+/// removal rate projects the pivots still needed; see the check in [`Solver::dual_phase2`]'s commit
+/// epilogue. Traced (#1646): atrato removes ~0.07 infeasibilities/pivot where traininstance6 does
+/// 0.7 and 80bau3b 0.24 — an order of magnitude, so the projection separates them with margin.
+const PACE_CHECK_PERIOD: u64 = 100;
+const PACE_CHECK_WARMUP: u64 = 1000;
+const PACE_CHECK_WINDOW: u64 = 1000;
+/// Consecutive judged samples that must ALL read "cannot finish" before the trip fires. A single
+/// sample is not enough: the census sawtooths (transient mid-loop infeasibility rises appear in
+/// every healthy trace, and read as `rate ≤ 0` for one window), and the forge validation measured
+/// exactly that — 4/24 tuning and 4/16 held-out cells with 3.5–5.5k-pivot *converging* loops
+/// tripped on a single bad sample. A genuine grinder's deficit persists (atrato's projection reads
+/// ≥ 2× the remaining budget from pivot 2000 to the cap); a transient rise heals within a sample
+/// or two.
+const PACE_CHECK_STREAK: u32 = 3;
+
 // #14 LANE-1 probe: boxed re-seat census (boxed, upper, sum|x|, max|x|, thin-margin-upper).
 #[cfg(feature = "phase1-probe")]
 thread_local! {
@@ -641,6 +662,10 @@ impl<
                 .saturating_add(abandon_window)
                 .min(self.core.opts.max_iters),
         );
+        // #1646: arm the pace check with the window — samples restart at every handoff.
+        self.dual.pace_armed_at = self.core.iters;
+        self.dual.pace_samples.clear();
+        self.dual.pace_bad_streak = 0;
         // #14 LANE-1 probe: the handoff-basis quality — the objective `c·x` at true-bounds phase-2
         // entry (HiGHS's `DuPh2` start objective is the comparable), plus phase-2 dynamics.
         #[cfg(feature = "phase1-probe")]
@@ -1304,9 +1329,55 @@ impl<
             self.core.recycle_col(col); // #1025: hand the entering column back to the pool
             self.core.iters += 1;
             self.core.stall_since_commit = 0; // #1553: progress resets the stall
+            // #1646 pace check: while the #721 abandon window is armed, judge the post-handoff
+            // loop's pace and trip the cap early when it cannot finish inside the window. Tripping
+            // shrinks the cap to the current iteration, so the loop top's resource check exits and
+            // the existing #721 dispatch falls back to cost-shift — no second mechanism.
+            if self.core.opts.phase1_pace_check
+                && let Some(cap) = self.dual.bound_flip_handoff_cap
+            {
+                // #1646 seam: the gate substitutes tiny constants so the trip is reachable on a
+                // ~55-pivot CI fixture; production always takes the consts (seam `None`).
+                let (period, warmup, window) = self.core.opts.debug.pace_check_consts.unwrap_or((
+                    PACE_CHECK_PERIOD,
+                    PACE_CHECK_WARMUP,
+                    PACE_CHECK_WINDOW,
+                ));
+                let elapsed = self.core.iters - self.dual.pace_armed_at;
+                if elapsed.is_multiple_of(period) {
+                    let tol = self.core.opts.feasibility_tol;
+                    let mut pinf_n: u32 = 0;
+                    for &k in &self.core.basis {
+                        let v = self.core.x[k];
+                        if self.core.lo[k] - v > tol || v - self.core.hi[k] > tol {
+                            pinf_n += 1;
+                        }
+                    }
+                    self.dual.pace_samples.push(pinf_n);
+                    let window_samples = (window / period) as usize;
+                    let n = self.dual.pace_samples.len();
+                    if elapsed >= warmup + window && n > window_samples {
+                        let prev = self.dual.pace_samples[n - 1 - window_samples];
+                        let rate = (f64::from(prev) - f64::from(pinf_n)) / window as f64;
+                        let remaining = (cap - self.core.iters.min(cap)) as f64;
+                        if rate <= 0.0 || f64::from(pinf_n) / rate > remaining {
+                            self.dual.pace_bad_streak += 1;
+                            if self.dual.pace_bad_streak >= PACE_CHECK_STREAK {
+                                self.dual.bound_flip_handoff_cap = Some(self.core.iters);
+                                self.dual.pace_check_trip_iter = elapsed;
+                            }
+                        } else {
+                            self.dual.pace_bad_streak = 0;
+                        }
+                    }
+                }
+            }
             // #1634 path trace: one line per committed dual pivot — iteration and the objective at
-            // the working costs (shifted / perturbed as the phase has them). Compiled out without
-            // `iter-profile`; with it, printed only when `EINHEIT_ITER_TRACE` is set (read once).
+            // the working costs (shifted / perturbed as the phase has them). #1646 adds the primal-
+            // infeasibility census over the basis (count + Σ violation vs the working bounds) — the
+            // quantity the dual loop drives out, i.e. the progress axis for the post-handoff
+            // converging-vs-grinding read. Compiled out without `iter-profile`; with it, printed only
+            // when `EINHEIT_ITER_TRACE` is set (read once).
             #[cfg(feature = "iter-profile")]
             {
                 use std::sync::OnceLock;
@@ -1319,7 +1390,21 @@ impl<
                         .zip(self.core.x.iter())
                         .map(|(c, x)| c * x)
                         .sum();
-                    eprintln!("iter.trace iter={} obj={obj:.10e}", self.core.iters);
+                    let tol = self.core.opts.feasibility_tol;
+                    let mut pinf_n = 0u64;
+                    let mut pinf_sum = 0.0f64;
+                    for &k in &self.core.basis {
+                        let v = self.core.x[k];
+                        let viol = (self.core.lo[k] - v).max(v - self.core.hi[k]);
+                        if viol > tol {
+                            pinf_n += 1;
+                            pinf_sum += viol;
+                        }
+                    }
+                    eprintln!(
+                        "iter.trace iter={} obj={obj:.10e} pinf_n={pinf_n} pinf_sum={pinf_sum:.10e}",
+                        self.core.iters
+                    );
                 }
             }
         }
