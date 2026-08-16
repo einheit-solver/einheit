@@ -349,7 +349,7 @@ bench-report FILE:
 # These build release first and resolve the (main-checkout-only) cache off the shared git dir, so they
 # work from a worktree. Run under pueue (single slot) so the timing box is clean.
 
-# Cross-section lever gate over a duration tier (dash|stride|sprint|cruise|tempo). A=carry, B=carry +
+# Cross-section lever ABBA over a duration tier (stride|sprint|cruise|tempo). A=carry, B=carry +
 # LEVER_ARGS (same binary + flags; for a separate lever BUILD call suite_abba.py with --lever-bin).
 # LEVER_ARGS is forwarded verbatim after a `--` sentinel, so --flag values pass through cleanly.
 #   just bench-suite sprint                                      # carry-vs-carry self-ABBA (sizes the tier)
@@ -365,7 +365,6 @@ bench-suite TIER="sprint" LEVER_ARGS="" LABEL="lever":
         {{ if LEVER_ARGS != "" { "-- " + LEVER_ARGS } else { "" } }}
 
 # Thin per-tier aliases (each forwards LEVER_ARGS / LABEL to bench-suite).
-bench-dash   LEVER_ARGS="" LABEL="lever": (bench-suite "dash"   LEVER_ARGS LABEL)
 bench-stride LEVER_ARGS="" LABEL="lever": (bench-suite "stride" LEVER_ARGS LABEL)
 bench-sprint LEVER_ARGS="" LABEL="lever": (bench-suite "sprint" LEVER_ARGS LABEL)
 bench-cruise LEVER_ARGS="" LABEL="lever": (bench-suite "cruise" LEVER_ARGS LABEL)
