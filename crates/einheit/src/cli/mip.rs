@@ -75,6 +75,7 @@ use super::Preloaded;
 /// The flags that consume the NEXT argument as their value — the MIP twin of [`super::lp::VALUE_FLAGS`],
 /// read by [`super`]'s auto-mode instance-path scanner. Kept beside the parser that consumes them.
 pub const VALUE_FLAGS: &[&str] = &[
+    "--mps-format",
     "--time-limit",
     "--node-limit",
     "--mip-gap",
@@ -205,7 +206,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         }
     }
     let path = path.ok_or(
-        "usage: einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N] \
+        "usage: einheit mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--time-limit SECS] [--node-limit N] \
          [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] \
          [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default] \
          [--output silent|familiar|fancy]",
@@ -215,7 +216,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     // the shared by-extension router.
     let lp = match preloaded {
         Some((detected, model)) if detected == path => model,
-        _ => super::load(path)?,
+        _ => super::load_with(path, super::mps_format_from_args(args)?)?,
     };
 
     // Dispatch (#1001 × #1011): brancher AND reporter are both monomorphized in — six paths

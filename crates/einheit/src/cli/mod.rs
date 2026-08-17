@@ -64,6 +64,14 @@ pub fn detect(model: &Lp) -> Mode {
 /// [MPS](einheit_lp::mps) — and both readers produce the same [`Lp`], so everything downstream is
 /// format-agnostic.
 pub fn load(path: &str) -> Result<Lp, String> {
+    load_with(path, mps::MpsFormat::default())
+}
+
+/// Read and parse an instance under an explicit MPS record layout (`--mps-format`).
+///
+/// The layout is a parameter because no single rule reads every MPS file: some parse only as
+/// free-form and some only as fixed-column (#1676). `format` is ignored for `.lp` input.
+pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)
         .extension()
@@ -71,8 +79,31 @@ pub fn load(path: &str) -> Result<Lp, String> {
     if is_lp_format {
         lp_format::parse_lp(&text).map_err(|e| e.to_string())
     } else {
-        mps::parse_mps(&text).map_err(|e| e.to_string())
+        mps::parse_mps_with(&text, format).map_err(|e| e.to_string())
     }
+}
+
+/// The `--mps-format` value, scanned out of the raw arguments.
+///
+/// Scanned separately from each subcommand's option parser because the model is loaded *before*
+/// the subcommand is known in auto-detect mode — the flag has to be readable at that point.
+pub(crate) fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a != "--mps-format" {
+            continue;
+        }
+        return match it.next().map(String::as_str) {
+            Some("free") => Ok(mps::MpsFormat::Free),
+            Some("fixed") => Ok(mps::MpsFormat::Fixed),
+            Some("auto") => Ok(mps::MpsFormat::Auto),
+            Some(other) => Err(format!(
+                "--mps-format expects free|fixed|auto, got `{other}`"
+            )),
+            None => Err("--mps-format expects free|fixed|auto".to_string()),
+        };
+    }
+    Ok(mps::MpsFormat::default())
 }
 
 /// A model already read off disk, handed to a subcommand so auto-detection costs only one parse.
@@ -118,7 +149,14 @@ fn auto(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let model = match load(path) {
+    let format = match mps_format_from_args(args) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("einheit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let model = match load_with(path, format) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("einheit: {e}");

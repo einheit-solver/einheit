@@ -5,9 +5,24 @@
 //! `N L G E`, bound types `UP LO FX FR MI PL BV` (plus the integer variants `UI LI`), and ranged
 //! rows. The objective is the first `N` row; extra `N` rows (free rows) are ignored.
 //!
-//! Parsing is **free-form**: every record is split on ASCII whitespace into tokens. This reads
-//! both the column-aligned classics (Netlib `afiro`) and the looser modern exports (MIPLIB) with
-//! one code path. **Integrality is captured** (#926): a column inside a `MARKER INTORG/INTEND`
+//! **Two record layouts, chosen by [`MpsFormat`], because no single rule reads both** (#1676):
+//!
+//! * [`MpsFormat::Free`] splits each record on ASCII whitespace. This is what modern exporters
+//!   (MIPLIB, HiGHS, Gurobi) write, and it tolerates records that ignore column alignment
+//!   entirely — but it cannot represent a name containing a blank, and it cannot tell an omitted
+//!   optional field from a present one.
+//! * [`MpsFormat::Fixed`] reads the classic column positions (field 1 at columns 2–3, then names
+//!   at 5–12 / 15–22 / 40–47 and values at 25–36 / 50–61). This is what the Netlib set uses, and
+//!   it is the only way to read the two things free-form loses: **names containing blanks**
+//!   (`forplan`'s rows are called `DEDO3 1R`) and an **omitted bound-set name**, where free-form
+//!   silently shifts every field left and reads the *value* as the column name.
+//! * [`MpsFormat::Auto`] (the default) parses free-form and retries fixed-column on failure.
+//!
+//! There is deliberately no attempt to guess a single universal rule: some files parse only as
+//! free-form and some only as fixed-column, so the layout is a **parameter** (`--mps-format` on the
+//! CLI), with `Auto` as a convenience rather than a claim to have solved it.
+//!
+//! **Integrality is captured** (#926): a column inside a `MARKER INTORG/INTEND`
 //! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Lp::col_type`] as
 //! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`). This only fills the
 //! type vector — the column's **bounds are unchanged**, so the LP relaxation the simplex solves is
@@ -120,7 +135,20 @@ impl ColData {
     }
 }
 
-/// Parse the text of an MPS file into an [`Lp`].
+/// Which record layout to read. See the module docs — this is a parameter, not a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MpsFormat {
+    /// Split every record on ASCII whitespace. Modern exporters (MIPLIB, HiGHS) write this.
+    Free,
+    /// Read the classic fixed column positions. The Netlib set needs this.
+    Fixed,
+    /// Try [`Free`](MpsFormat::Free), then [`Fixed`](MpsFormat::Fixed) if it fails.
+    #[default]
+    Auto,
+}
+
+/// Parse the text of an MPS file into an [`Lp`], choosing the record layout automatically
+/// ([`MpsFormat::Auto`]). Use [`parse_mps_with`] to pin the layout.
 ///
 /// The model is returned in [`Sense::Minimize`] by default (the Netlib/MIPLIB convention). An
 /// `OBJSENSE` section overrides it: both the bare-header-then-data-line form and the inline
@@ -132,12 +160,86 @@ impl ColData {
 /// Returns [`MpsError`] if the file is malformed (unknown section, bad numeric field, reference
 /// to an undeclared row/column, …).
 pub fn parse_mps(text: &str) -> Result<Lp, MpsError> {
-    let mut p = Parser::new();
+    parse_mps_with(text, MpsFormat::Auto)
+}
+
+/// Parse MPS text under an explicit record layout.
+///
+/// `Auto` prefers free-form and falls back to fixed-column. The preference matters: a fixed-column
+/// read of a free-form file mis-slices names rather than failing, so trying free-form first means
+/// the fallback only ever runs on input free-form has already rejected.
+pub fn parse_mps_with(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
+    match format {
+        MpsFormat::Free | MpsFormat::Fixed => parse_one_pass(text, format),
+        MpsFormat::Auto => match parse_one_pass(text, MpsFormat::Free) {
+            Ok(lp) => Ok(lp),
+            Err(free_err) => parse_one_pass(text, MpsFormat::Fixed).map_err(|fixed_err| {
+                // Report BOTH: with `Auto` the caller does not know which layout was expected, and
+                // a lone fixed-column complaint about a free-form file misdirects the reader.
+                MpsError {
+                    message: format!(
+                        "neither record layout parsed this file. \
+                         free-form: {free_err}; fixed-column: {fixed_err}"
+                    ),
+                    line: None,
+                }
+            }),
+        },
+    }
+}
+
+fn parse_one_pass(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
+    let mut p = Parser::new(format);
     for (idx, raw_line) in text.lines().enumerate() {
         p.line_no = idx + 1;
         p.feed(raw_line)?;
     }
     p.finish()
+}
+
+/// Field boundaries of the classic fixed-column MPS record, as 0-indexed `start..end` byte ranges.
+///
+/// The standard puts field 1 in columns 2–3, names in 5–12 / 15–22 / 40–47, and values in
+/// 25–36 / 50–61. Each field here runs to the *start of the next* rather than to its nominal end,
+/// so a writer that widens the value fields (netlib's own `emps` emits 15-wide values) still reads
+/// correctly; the content is trimmed either way.
+const FIXED_FIELDS: [(usize, usize); 6] = [
+    (1, 3),           // field 1 — row sense / bound type
+    (4, 12),          // field 2 — name (row, column, or set)
+    (14, 22),         // field 3 — name
+    (24, 39),         // field 4 — value
+    (39, 47),         // field 5 — name
+    (49, usize::MAX), // field 6 — value (to end of record)
+];
+
+/// Slice one record into its fixed-column fields.
+///
+/// Interior blanks are preserved as empty tokens so **position survives**: that is the whole point
+/// on a BOUNDS record whose optional set name is omitted, where dropping the gap would leave
+/// `["UP", "P1AG", "1."]` — indistinguishable from a set name with no value, and exactly the
+/// mis-read free-form makes. Trailing blanks are dropped, and a leading blank field 1 is dropped
+/// (COLUMNS/RHS/RANGES records have no field 1) so the token vector matches what the section
+/// handlers already expect.
+fn tokenize_fixed(line: &str) -> Vec<&str> {
+    // `'MARKER'` records are quoted free-form annotations, not column-aligned data; exporters place
+    // them wherever they like, so they are read by whitespace in both layouts.
+    if line.contains("MARKER") {
+        return line.split_whitespace().collect();
+    }
+    let mut fields: Vec<&str> = FIXED_FIELDS
+        .iter()
+        .map(|&(a, b)| {
+            let n = line.len();
+            if a >= n { "" } else { line[a..b.min(n)].trim() }
+        })
+        .collect();
+    while fields.last().is_some_and(|f| f.is_empty()) {
+        fields.pop();
+    }
+    if fields.first().is_some_and(|f| f.is_empty()) {
+        fields.remove(0);
+    }
+    fields
 }
 
 /// Mutable parsing state threaded through the file line by line.
@@ -170,11 +272,15 @@ struct Parser {
 
     /// Whether we are inside an `INTORG`/`INTEND` integer marker block.
     in_integer_block: bool,
+
+    /// The record layout this pass reads. Never `Auto` — `parse_mps_with` resolves that.
+    format: MpsFormat,
 }
 
 impl Parser {
-    fn new() -> Self {
+    fn new(format: MpsFormat) -> Self {
         Self {
+            format,
             line_no: 0,
             section: Section::Top,
             name: String::new(),
@@ -208,7 +314,11 @@ impl Parser {
             return self.feed_header(line);
         }
 
-        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let tokens: Vec<&str> = match self.format {
+            MpsFormat::Fixed => tokenize_fixed(line),
+            // `Auto` is resolved before a Parser is built, so it never reaches here.
+            MpsFormat::Free | MpsFormat::Auto => line.split_whitespace().collect(),
+        };
         if tokens.is_empty() {
             return Ok(());
         }
@@ -947,6 +1057,153 @@ ENDATA
         // ...but the MIP carries integrality the stripped LP does not.
         assert!(mip.has_integer_vars());
         assert!(!lp.has_integer_vars());
+    }
+
+    // ── #1676: the two things free-form cannot represent ──────────────────────────────────────
+    //
+    // Both of these are legal fixed-column MPS that HiGHS reads, both appear in the Netlib set,
+    // and both are UNREADABLE free-form — not slightly wrong, but rejected or mis-assigned. They
+    // are why the record layout is a parameter rather than a guess.
+
+    /// A row name containing a blank, as `forplan` has (`DEDO3 1R`, `DEDO3 2R`, …).
+    ///
+    /// Free-form tokenisation reads the name as `DEDO3` every time and collapses the rows
+    /// together. Column positions: field 1 at 2-3, names at 5-12 and 15-22, values at 25-36.
+    const BLANK_IN_NAME: &str = "\
+NAME          BLANKY
+ROWS
+ N  COST
+ E  DEDO3 1R
+ E  DEDO3 2R
+COLUMNS
+    X 1       COST      1.0            DEDO3 1R  1.0
+    X 1       DEDO3 2R  1.0
+    X 2       COST      2.0            DEDO3 2R  1.0
+RHS
+    RHS       DEDO3 1R  4.0            DEDO3 2R  6.0
+ENDATA
+";
+
+    #[test]
+    fn fixed_layout_reads_names_containing_blanks() {
+        let lp = parse_mps_with(BLANK_IN_NAME, MpsFormat::Fixed).expect("fixed layout must parse");
+        assert_eq!(lp.row_names, vec!["DEDO3 1R", "DEDO3 2R"]);
+        assert_eq!(lp.col_names, vec!["X 1", "X 2"]);
+        assert_eq!(lp.num_rows(), 2);
+        assert_eq!(lp.num_cols(), 2);
+    }
+
+    #[test]
+    fn free_layout_cannot_read_names_containing_blanks() {
+        // The point of the parameter: this is not a fixable free-form case, it is a format the
+        // free-form rule cannot express. Recording the failure keeps that honest.
+        let err = parse_mps_with(BLANK_IN_NAME, MpsFormat::Free)
+            .expect_err("free-form must not silently accept a blank-containing name");
+        assert!(
+            err.message.contains("duplicate row name"),
+            "unexpected free-form error: {err}"
+        );
+    }
+
+    #[test]
+    fn auto_falls_back_to_fixed_for_names_containing_blanks() {
+        let lp = parse_mps(BLANK_IN_NAME).expect("auto must fall back to fixed");
+        assert_eq!(lp.row_names, vec!["DEDO3 1R", "DEDO3 2R"]);
+    }
+
+    /// A BOUNDS record with the *optional* bound-set name omitted, as `gfrd-pnc`, `dfl001` and
+    /// `sierra` have. Free-form sees three tokens and reads the VALUE as the column name.
+    const NO_BOUND_SET_NAME: &str = "\
+NAME          NOSET
+ROWS
+ N  COST
+ L  C1
+COLUMNS
+    P1AG      COST      1.0            C1        1.0
+RHS
+    RHS       C1        10.0
+BOUNDS
+ UP           P1AG      1.
+ENDATA
+";
+
+    #[test]
+    fn fixed_layout_reads_a_bound_with_no_set_name() {
+        let lp =
+            parse_mps_with(NO_BOUND_SET_NAME, MpsFormat::Fixed).expect("fixed layout must parse");
+        assert_eq!(lp.col_names, vec!["P1AG"]);
+        assert_eq!(
+            lp.col_upper[0], 1.0,
+            "the UP bound is 1.0, not the set name"
+        );
+    }
+
+    #[test]
+    fn free_layout_misreads_a_bound_with_no_set_name() {
+        // Free-form shifts every field left: it takes `P1AG` for the set and `1.` for the column.
+        let err = parse_mps_with(NO_BOUND_SET_NAME, MpsFormat::Free)
+            .expect_err("free-form must not silently accept the shifted record");
+        assert!(
+            err.message.contains("undeclared column `1.`"),
+            "unexpected free-form error: {err}"
+        );
+    }
+
+    #[test]
+    fn auto_falls_back_to_fixed_for_a_bound_with_no_set_name() {
+        let lp = parse_mps(NO_BOUND_SET_NAME).expect("auto must fall back to fixed");
+        assert_eq!(lp.col_upper[0], 1.0);
+    }
+
+    /// A plain free-form model, of the shape a modern exporter writes.
+    const FREE_FORM: &str = "\
+NAME TINYFREE
+ROWS
+ N COST
+ L C1
+COLUMNS
+ X1 COST 1.0 C1 1.0
+ X2 COST 2.0 C1 3.0
+RHS
+ RHS C1 10.0
+BOUNDS
+ UP BND X1 8.0
+ENDATA
+";
+
+    #[test]
+    fn free_stays_the_default_path_for_files_it_handles() {
+        // The change must be INERT wherever free-form already worked: `Auto` tries free first, so
+        // a free-form file must parse to exactly what the pinned `Free` layout gives.
+        let auto = parse_mps(FREE_FORM).expect("auto");
+        let free = parse_mps_with(FREE_FORM, MpsFormat::Free).expect("free");
+        assert_eq!(auto.col_names, free.col_names);
+        assert_eq!(auto.row_names, free.row_names);
+        assert_eq!(auto.val, free.val);
+        assert_eq!(auto.obj, free.obj);
+    }
+
+    #[test]
+    fn auto_reports_both_layouts_when_neither_parses() {
+        let err = parse_mps("NAME  X\nROWS\n Q  BAD\nENDATA\n")
+            .expect_err("a nonsense row sense parses under neither layout");
+        assert!(err.message.contains("free-form:"), "{err}");
+        assert!(err.message.contains("fixed-column:"), "{err}");
+    }
+
+    #[test]
+    fn fixed_tokenizer_preserves_an_interior_blank_field() {
+        // The property the BOUNDS fix rests on: a blank field 2 must survive as an empty token so
+        // field 3 stays field 3. Dropping it is exactly the free-form mis-read.
+        assert_eq!(
+            tokenize_fixed(" UP           P1AG      1."),
+            vec!["UP", "", "P1AG", "1."]
+        );
+        // A leading blank field 1 IS dropped — COLUMNS/RHS records have none.
+        assert_eq!(
+            tokenize_fixed("    X 1       COST      1.0"),
+            vec!["X 1", "COST", "1.0"]
+        );
     }
 }
 
