@@ -28,6 +28,7 @@
 //! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
+use crate::compensated::Compensated;
 use crate::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
 use crate::dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge};
 use crate::dual_ratio_test::{
@@ -888,9 +889,25 @@ fn column_hash(col: usize) -> u64 {
 /// box-interval test is sign-convention-free and exact (it never needs the dual's internal pivot
 /// signs), so it is a sound oracle for *any* valid ray, however the driver produced it.
 ///
-/// A relatively-tiny `z_j` (noise from the BTRAN through an ill-conditioned basis) is zeroed against
-/// the feasibility scale before it can spoil an interval bound, mirroring HiGHS's `small_matrix_value`
-/// guard in `proofOfPrimalInfeasibility`.
+/// **Numerics of the certificate** (traced from HiGHS `HEkk::proofOfPrimalInfeasibility`, and the
+/// fix for the false `Infeasible` pilot87 declared under a perturbed or re-associated path):
+///
+/// - A ray entry `y_i` is dropped only when its **contribution** is negligible — `|y_i| · max_k
+///   |A_ik| ≤ FARKAS_SMALL_VALUE` (HiGHS zeroes `row_ep` entries by `|row_ep_i| · max|A_i·| ≤
+///   small_matrix_value`), never by an absolute bar on `y_i` alone.
+/// - A projected coefficient `z_j` that points at an **infinite** bound is not silently ignored:
+///   its magnitude is accumulated (`sum_inf`) and once that sum exceeds FARKAS_SMALL_VALUE the
+///   reachable interval is genuinely unbounded on that side and **no proof exists**. The former
+///   absolute drop of every `|z_j| ≤ feas_tol` erased exactly these terms — on a badly scaled model
+///   whose ray comes through an ill-conditioned basis, hundreds of `z_j ∈ (1e-9, 1e-7)` on
+///   one-sided columns were dropped and a bounded "interval" was manufactured (pilot87 →
+///   `Infeasible` after 3975 pivots under `--dual-perturb-bound-flip`; a feasible LP).
+/// - Every sum — `z = Aᵀy`, the two interval ends — is **compensated** (Neumaier), the f64
+///   analogue of HiGHS's `HighsCDouble` / `productTransposeQuad`: the gap test is absolute in
+///   `feas_tol`, so the accumulation error must sit well below it.
+///
+/// The crate-private `farkas_ray_certifies` threads its own bounds; both are `false` for a ray of
+/// the wrong length.
 #[must_use]
 pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
     farkas_ray_certifies(
@@ -903,6 +920,13 @@ pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
         &lp.row_upper,
     )
 }
+
+/// **The certificate's small-value bar** (HiGHS `small_matrix_value = 1e-9`): a ray entry whose
+/// contribution `|y_i| · max|A_i·|` is below it is noise and is dropped; the accumulated magnitude
+/// of projected coefficients pointing at infinite bounds must stay below it for the reachable
+/// interval to count as bounded. **Provisional**: HiGHS's constant, adopted unfitted — it is a
+/// noise floor, not a tuning knob.
+const FARKAS_SMALL_VALUE: f64 = 1e-9;
 
 /// The core of [`farkas_ray_is_valid`] against **explicitly supplied** variable/row boxes instead of
 /// `lp`'s own bounds. The matrix `A` still comes from `lp` — branching only tightens bounds, never
@@ -928,45 +952,87 @@ pub(crate) fn farkas_ray_certifies(
     if y.len() != m {
         return false;
     }
-    // z_j = (Aᵀ y)_j over the sparse columns of A.
+    // Row-side refinement (HiGHS: zero `row_ep` entries by contribution): an entry whose product
+    // with the largest coefficient in its row is below the small-value bar cannot move the proof
+    // and only adds noise to `z`. Refined ONCE, and both sides read the refined ray — a term
+    // dropped from `yᵀs` is dropped from `Aᵀy` too, so the certificate stays an identity of one
+    // vector.
+    let mut row_max = vec![0.0f64; m];
+    for j in 0..n {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let i = lp.row_idx[k];
+            let a = lp.val[k].abs();
+            if a > row_max[i] {
+                row_max[i] = a;
+            }
+        }
+    }
+    let y_ref: Vec<f64> = y
+        .iter()
+        .zip(&row_max)
+        .map(|(&yi, &rmax)| {
+            if (yi * rmax).abs() <= FARKAS_SMALL_VALUE {
+                0.0
+            } else {
+                yi
+            }
+        })
+        .collect();
+    // z_j = (Aᵀ y)_j over the sparse columns of A, compensated.
     let mut z = vec![0.0; n];
     for (j, zj) in z.iter_mut().enumerate() {
-        let mut s = 0.0;
+        let mut acc = Compensated::default();
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-            s += lp.val[k] * y[lp.row_idx[k]];
+            acc.add(lp.val[k] * y_ref[lp.row_idx[k]]);
         }
-        *zj = s;
+        *zj = acc.value();
     }
 
-    // The reachable interval of `z·x` over the column boxes, and of `yᵀs` over the row boxes. A
-    // coefficient pointing toward an infinite bound makes that side unbounded (`±∞`), which can never
-    // be disjoint from the other — so a finite-gap certificate needs the relevant bounds finite.
-    let interval = |coeffs: &[f64], lo: &[f64], hi: &[f64]| -> (f64, f64) {
-        let mut min = 0.0;
-        let mut max = 0.0;
+    // The reachable interval of a linear form `Σ c_i v_i` over the boxes `[lo_i, hi_i]`. A
+    // coefficient pointing at an infinite bound makes that end unbounded — unless the coefficient is
+    // noise: HiGHS accumulates the magnitude of such coefficients and declares the end infinite once
+    // the sum passes the small-value bar, so an ill-conditioned ray's dust on one-sided columns
+    // cannot fake a bounded interval, while genuine round-off does not forbid every proof. `None`
+    // = unbounded on that end (no proof can use it).
+    let interval = |coeffs: &[f64], lo: &[f64], hi: &[f64]| -> (Option<f64>, Option<f64>) {
+        let (mut min, mut max) = (Compensated::default(), Compensated::default());
+        let (mut inf_min, mut inf_max) = (0.0f64, 0.0f64);
         for (i, &c) in coeffs.iter().enumerate() {
-            // Drop noise-level coefficients (relative to the feasibility scale) before they bound an
-            // interval — the same guard HiGHS applies to the ray projection.
-            if c.abs() <= feas_tol {
+            if c == 0.0 {
                 continue;
             }
-            if c > 0.0 {
-                min += c * lo[i];
-                max += c * hi[i];
+            // Which bound each end reaches for: c > 0 ⇒ min at lo, max at hi; c < 0 ⇒ the reverse.
+            let (min_b, max_b) = if c > 0.0 {
+                (lo[i], hi[i])
             } else {
-                min += c * hi[i];
-                max += c * lo[i];
+                (hi[i], lo[i])
+            };
+            if min_b.is_finite() {
+                min.add(c * min_b);
+            } else {
+                inf_min += c.abs();
+            }
+            if max_b.is_finite() {
+                max.add(c * max_b);
+            } else {
+                inf_max += c.abs();
             }
         }
-        (min, max)
+        (
+            (inf_min <= FARKAS_SMALL_VALUE).then(|| min.value()),
+            (inf_max <= FARKAS_SMALL_VALUE).then(|| max.value()),
+        )
     };
 
     let (zx_min, zx_max) = interval(&z, col_lower, col_upper);
-    let (ys_min, ys_max) = interval(y, row_lower, row_upper);
+    let (ys_min, ys_max) = interval(&y_ref, row_lower, row_upper);
 
     // Disjoint reachable intervals ⇒ `z·x = yᵀs` is unsatisfiable ⇒ the ray proves infeasibility.
-    // A strict gap past the feasibility tolerance guards against a touching-but-not-crossing pair.
-    zx_min > ys_max + feas_tol || ys_min > zx_max + feas_tol
+    // A strict gap past the feasibility tolerance guards against a touching-but-not-crossing pair;
+    // an unbounded end can never be strictly past a finite one.
+    let gap_a = matches!((zx_min, ys_max), (Some(a), Some(b)) if a > b + feas_tol);
+    let gap_b = matches!((ys_min, zx_max), (Some(a), Some(b)) if a > b + feas_tol);
+    gap_a || gap_b
 }
 
 /// Which bound a nonbasic variable currently sits at.

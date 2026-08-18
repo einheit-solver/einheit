@@ -55,6 +55,7 @@ pub mod builder;
 /// Firing canaries proving a default-off code path ran (measurement only, `stats`-gated).
 #[cfg(feature = "stats")]
 pub mod canary;
+pub mod compensated;
 pub mod dual_phase1;
 pub mod dual_pricing;
 pub mod dual_ratio_test;
