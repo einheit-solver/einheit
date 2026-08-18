@@ -325,6 +325,12 @@ pub struct Solution {
     /// `0` under the carry (and below the sustain m-bar); ≈ the DSE-phase rebuild count when
     /// `--dse-sustain` is armed. Diagnostics only.
     pub dse_refactor_sweeps: u64,
+    /// **Exact-on-accept — accepted leaving rows whose stored DSE weight was replaced by the exact
+    /// `ρᵀρ` before the recurrence consumed it** (`DseConfig::exact_on_accept`, HiGHS `chooseRow`'s
+    /// write). A guard-only observable: `0` under the carry (which writes back only on a reject),
+    /// one per accepted DSE CHUZR when the lever is armed — the same-optimum gate's non-vacuity arm.
+    /// Diagnostics only.
+    pub dse_exact_writes: u64,
     /// **#1545 dual Devex — weight updates taken.** How many pivots ran the reference-framework
     /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
     /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
@@ -709,6 +715,7 @@ impl Solution {
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
+            dse_exact_writes: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,

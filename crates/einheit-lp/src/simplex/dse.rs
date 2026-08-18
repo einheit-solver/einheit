@@ -242,11 +242,16 @@ impl<
     /// ```
     /// `τ = B⁻¹ρ` was cached in `dse_tau` by the capture.
     ///
-    /// **Input weight is already validated by CHUZR.** With the write-back-on-select drift control, the
-    /// leaving row's `w[p]` was validated against the exact `ρᵀρ` *before* this pivot was accepted (and
-    /// written back to the exact value if it had rotted). So the recurrence consumes `w[p]` directly —
-    /// no post-pivot honest check, no failure counting, no recompute. This is HiGHS's mechanism: the
-    /// only weight validation is at selection time.
+    /// **Input weight is the exact `ρᵀρ` (ADR 0052).** Under the carry's `exact_on_accept`,
+    /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) overwrites the leaving
+    /// row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
+    /// alike, HiGHS's `chooseRow` write — so `γ_new = w[p]/α_p²` is formed from the exact value every
+    /// pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
+    /// `--no-dse-exact-on-accept` the pre-flip behaviour returns: the value is written back only on
+    /// a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
+    /// above — is consumed as-is and propagated to every touched row.) Either way there is no
+    /// post-pivot honest check and no failure counting here: the only weight validation is at
+    /// selection time.
     ///
     /// **Refactorize guard:** a refactorize rebuilds the *factorization* of the **same** basis `B`, so
     /// `τ` (formed from `ρ` against the pre-refactorize factor) is the same vector mathematically — but

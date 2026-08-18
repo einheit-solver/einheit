@@ -1915,7 +1915,11 @@ impl<
     /// [`DSE_ACCEPT_RATIO`] of the exact (so the row looked over-attractive), **write back** the exact
     /// weight and **re-choose**. Each write-back strictly raises that row's weight to its exact value,
     /// so a row is rejected at most once and the loop terminates in `≤ m` re-choices ([`DSE_MAX_RECHOOSE`]
-    /// caps it as a paranoia backstop). The accepted row's `ρ` is the one left in `rho_buf`.
+    /// caps it as a paranoia backstop). **On accept the exact weight is written too** (ADR 0052,
+    /// [`DseConfig::exact_on_accept`] — HiGHS `chooseRow` writes `edge_weight[row_out] = row_ep.norm2()`
+    /// before the test on every candidate), so the recurrence downstream forms `γ_new` from the exact
+    /// value rather than an approximation the one-sided test bounds only from below. The accepted
+    /// row's `ρ` is the one left in `rho_buf`.
     ///
     /// Under [`EdgeWeightMode::DualDantzig`] (no DSE weights) there is nothing to validate, so it is a
     /// single `dual_choose_leaving` + the one BTRAN the pivot row needs — identical to before.
@@ -2044,6 +2048,10 @@ impl<
             }
             if !dse || rechoices >= max_rechoose {
                 // Dantzig, or the backstop — accept this candidate.
+                if dse && self.core.opts.dual.dse.exact_on_accept {
+                    self.dual.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
+                    self.dual.dse_exact_writes += 1;
+                }
                 if pe_overrode {
                     self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
                 }
@@ -2056,6 +2064,14 @@ impl<
                 rechoices += 1;
                 self.dual.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
                 continue;
+            }
+            // HiGHS `chooseRow`: the accepted row's weight is overwritten with the exact `ρᵀρ`
+            // BEFORE the recurrence forms `γ_new = w[p]/α_p²`. The carry consumes the stored
+            // approximation here — bounded from below by the accept test, unbounded above — and
+            // every row the sweep touches inherits that error (`DseConfig::exact_on_accept`).
+            if self.core.opts.dual.dse.exact_on_accept {
+                self.dual.dse_weight[p] = exact.max(DSE_MIN_WEIGHT);
+                self.dual.dse_exact_writes += 1;
             }
             if pe_overrode {
                 self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max

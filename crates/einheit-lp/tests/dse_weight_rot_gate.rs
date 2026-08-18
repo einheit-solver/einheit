@@ -100,6 +100,12 @@ fn build(
 /// #22 weight-rot guard set to `smart`. Only these fields are forced — every other tolerance/cap is
 /// `Options::default()`, so the gate measures *the guard alone* against the otherwise-identical
 /// DSE-without-it run (`smart = false`).
+///
+/// `exact_on_accept` is pinned **off** (the pre-ADR-0052 recurrence input): this gate exists to
+/// prove the guard fires on a *rotting* recurrence and holds the optimum, and under the ADR 0052
+/// carry the rot it guards against no longer forms (greenbea's recomputes 4 → 0, so ROT-3's
+/// non-vacuity arm would read "the lever did not fire" — true, and beside the point). Pinning the
+/// pre-flip input keeps the gate testing what it was written to test.
 fn dual_dse(lp: &Lp, smart: bool) -> Solution {
     solve(
         lp,
@@ -109,6 +115,7 @@ fn dual_dse(lp: &Lp, smart: bool) -> Solution {
             dual: DualConfig {
                 dse: DseConfig {
                     smart_refresh: smart,
+                    exact_on_accept: false,
                     ..DseConfig::default()
                 },
                 ..DualConfig::default()

@@ -298,6 +298,20 @@ pub struct DseConfig {
     /// fires (it changes the pricer mid-solve); firing observables:
     /// [`Solution::dse_abandoned`] and [`Solution::dse_abandon_iter`].
     pub abandon: bool,
+    /// **ADR 0052 — the accepted leaving row's weight is replaced by its exact norm before the
+    /// recurrence consumes it** (HiGHS `HEkkDual::chooseRow`: `edge_weight[row_out] = row_ep.norm2()`
+    /// is written *before* the accept test, so `updateDual`'s `new_pivotal_edge_weight =
+    /// edge_weight[row_out]/α²` is always formed from the exact weight). The pre-flip carry wrote the
+    /// exact value back only on a **reject**; on an accept the recurrence consumed the stored
+    /// approximation, which the one-sided accept test bounds only from below (`≥ 0.25·exact`) and
+    /// never from above. Every touched row then inherited that error through `γ_new·αᵢ²`, and the new
+    /// `w[p] = γ_new` carried it forward — the source of the rot the mid-solve `m`-BTRAN recompute
+    /// exists to reset. The exact value is already in hand (the CHUZR BTRAN), so this costs one store
+    /// per pivot. **Armed in the carry** (`true` — promoted on the Cruise ship-gate 0.8670 / Sprint
+    /// 0.8095, 22/22 same optimum; rechooses and mid-solve recomputes fall to zero on the large-`m`
+    /// cells). `false` (`--no-dse-exact-on-accept`) is the pre-flip carry, the A arm of any re-race.
+    /// Not bit-identical across the flip (it changes the pivot path).
+    pub exact_on_accept: bool,
 }
 
 impl Default for DseConfig {
@@ -315,6 +329,8 @@ impl Default for DseConfig {
             // #1545 slipstream member 3: the DSE→Devex abandonment switch — off in the carry,
             // raced inside the slipstream configuration only.
             abandon: false,
+            // ADR 0052: the accepted row's exact weight feeds the recurrence (HiGHS `chooseRow`).
+            exact_on_accept: true,
         }
     }
 }
@@ -1244,6 +1260,7 @@ mod tests {
                             max_rechoose_per_m,
                             sustain_min_rows,
                             abandon,
+                            exact_on_accept,
                         },
                     ratio:
                         DualRatioConfig {
@@ -1317,6 +1334,10 @@ mod tests {
         assert_eq!(sustain_min_rows, None);
         // #1545 slipstream member 3 — the DSE abandonment switch, off in the carry (raced in the arm).
         assert!(!abandon);
+        // ADR 0052 exact-on-accept — the accepted row's weight replaced by its exact norm before
+        // the recurrence consumes it (HiGHS's `chooseRow` write). PROMOTED on the Cruise ship-gate
+        // (0.8670, 22/22 same optimum); `--no-dse-exact-on-accept` selects the pre-flip carry.
+        assert!(exact_on_accept);
         // Dual ratio test — BFRT armed (#582), largeAlpha band off.
         assert!(bound_flip); // #140/#582 BFRT armed
         assert_eq!(pivot_growth, None);

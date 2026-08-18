@@ -500,6 +500,10 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// sweep half of the lever: `0` under the carry and below the m-bar, ≈ the DSE-phase rebuild
     /// count when sustain is armed. Surfaced on [`Solution::dse_refactor_sweeps`].
     pub(super) dse_refactor_sweeps: u64,
+    /// **Exact-on-accept writes** — accepted DSE CHUZR rows whose stored weight was replaced by the
+    /// exact norm before the recurrence consumed it (`DseConfig::exact_on_accept`). `0` under the
+    /// carry; the lever's guard-only firing observable. Surfaced on [`Solution::dse_exact_writes`].
+    pub(super) dse_exact_writes: u64,
     /// **#1394 non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
     /// `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
     /// would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure
