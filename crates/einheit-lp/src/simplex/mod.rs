@@ -39,7 +39,7 @@ use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
 use crate::scaling::Scaler;
-use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status};
+use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual

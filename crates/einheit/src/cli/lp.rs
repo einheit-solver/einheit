@@ -1916,7 +1916,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         Status::Unbounded => "Unbounded",
         Status::IterationLimit => "Iteration limit",
     };
-    println!("Model status: {status}");
+    // #1680: `Iteration limit` is the wire status for four different endings — the iteration cap,
+    // the wall deadline, an unrepairable singular basis, and the #721 early-abandon. The status
+    // line names WHICH, so a numerical give-up is never read as a spent budget. The wire status
+    // itself is unchanged (einheit-py documents exactly four values and the harness buckets on it).
+    if sol.status == Status::IterationLimit {
+        println!("Model status: {status} ({})", sol.stop_reason.describe());
+    } else {
+        println!("Model status: {status}");
+    }
     if sol.status == Status::Optimal {
         println!("Objective value: {:.12}", sol.objective);
     }

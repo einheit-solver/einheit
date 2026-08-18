@@ -31,6 +31,74 @@ impl Status {
     }
 }
 
+/// **Why a solve stopped without concluding** (#1680).
+///
+/// [`Status::IterationLimit`] is the single "did not finish" wire status, and it is reported for
+/// four quite different endings — only one of which is an iteration limit. That cost real
+/// diagnostic time on #1677, where `pilot87` reported an iteration limit having used 337k of a
+/// 5,000,000 iteration budget and 215 s of a 600 s deadline: **neither limit was reached**, and the
+/// status said one was. [`soul`] asks that when the solver cannot prove something it says so
+/// plainly; a numerical give-up dressed as budget exhaustion is not plain.
+///
+/// The wire status is deliberately **unchanged** — it is a shipped contract (`einheit-py` documents
+/// and tests exactly four values, and the benchmark harness buckets on it), so the reason rides
+/// *beside* it rather than widening the enum.
+///
+/// [`soul`]: https://github.com/Dniskk/einheit/blob/main/wiki/soul.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The solve concluded — [`Status::Optimal`], [`Infeasible`](Status::Infeasible) or
+    /// [`Unbounded`](Status::Unbounded). Not a stop reason so much as the absence of one.
+    Concluded,
+    /// `iters >= max_iters`: the user's iteration cap, the only ending the status names correctly.
+    IterationCap,
+    /// The wall deadline (`--time-limit`) expired.
+    TimeLimit,
+    /// An **unrepairable singular basis** — a numerical failure, not a budget. The solver exits
+    /// rather than solving on garbage (`reopt.rs`, `driver.rs`, `primal.rs`), which is right;
+    /// calling it an iteration limit was not.
+    SingularBasis,
+    /// The **#721 internal early-abandon** budget tripped (`bound_flip_handoff_cap`) — the
+    /// bound-flip post-handoff loop gave up early so the cost-shift fallback could have a fair
+    /// budget.
+    EarlyAbandon,
+    /// Stopped for a reason none of the above explains.
+    ///
+    /// Deliberately a value rather than a fallback to [`IterationCap`](StopReason::IterationCap):
+    /// an unattributed exit is a **finding**, and silently labelling it as a budget is exactly the
+    /// mistake this enum exists to stop. If this shows up, the exit came from a path the reason
+    /// derivation does not know about.
+    Unattributed,
+}
+
+impl StopReason {
+    /// Lower-case wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::Concluded => "concluded",
+            StopReason::IterationCap => "iteration_cap",
+            StopReason::TimeLimit => "time_limit",
+            StopReason::SingularBasis => "singular_basis",
+            StopReason::EarlyAbandon => "early_abandon",
+            StopReason::Unattributed => "unattributed",
+        }
+    }
+
+    /// Human phrasing for the CLI's status line.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            StopReason::Concluded => "concluded",
+            StopReason::IterationCap => "iteration cap reached",
+            StopReason::TimeLimit => "time limit reached",
+            StopReason::SingularBasis => "unrepairable singular basis — a numerical failure",
+            StopReason::EarlyAbandon => "internal early-abandon budget (#721)",
+            StopReason::Unattributed => "UNATTRIBUTED — no known limit explains this exit",
+        }
+    }
+}
+
 /// Per-variable basis status at termination — the complete warm-start state a
 /// [`branch-and-bound`](crate) node needs to restore a parent basis (#925 surface 3, feeding #142).
 /// The portable vertex spec of the LP↔B&B contract (`lp-reopt-contract`): it round-trips
@@ -104,6 +172,10 @@ pub struct PhaseBreakdown {
 pub struct Solution {
     /// What the solve concluded.
     pub status: Status,
+    /// **Why** it stopped (#1680). Meaningful when [`status`](Self::status) is
+    /// [`Status::IterationLimit`], which is reported for four different endings;
+    /// [`StopReason::Concluded`] otherwise.
+    pub stop_reason: StopReason,
     /// Optimal objective value in the model's original [`crate::Sense`] (meaningful when
     /// [`Status::Optimal`]; `NaN` otherwise).
     pub objective: f64,
@@ -611,6 +683,7 @@ impl Solution {
     pub fn structurally_infeasible() -> Self {
         Self {
             status: Status::Infeasible,
+            stop_reason: StopReason::Concluded,
             objective: f64::NAN,
             x: Vec::new(),
             iters: 0,

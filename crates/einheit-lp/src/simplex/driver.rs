@@ -251,6 +251,7 @@ impl<
         let objective = self.core.report_objective(&x);
         Solution {
             status: Status::Optimal,
+            stop_reason: StopReason::Concluded,
             objective,
             x,
             iters: 0,
@@ -361,6 +362,7 @@ impl<
     fn unbounded(&self, x: Vec<f64>) -> Solution {
         Solution {
             status: Status::Unbounded,
+            stop_reason: StopReason::Concluded,
             objective: f64::NAN,
             x,
             iters: self.core.iters,
@@ -1033,6 +1035,47 @@ impl<
     }
     // --- Finalization ----------------------------------------------------------------------
 
+    /// Why this solve stopped (#1680), derived at the single `finish` chokepoint.
+    ///
+    /// Derived rather than threaded: there are ~22 `return Status::IterationLimit` sites across the
+    /// drivers, and plumbing a reason through every one of them would be a large diff with many
+    /// chances to attach the wrong label. Every condition below is already observable here — these
+    /// are the same fields [`hit_resource_limit`](Solver::hit_resource_limit) consults.
+    ///
+    /// **Order is the semantics.** A numerical failure is checked first because it can coincide
+    /// with a spent budget, and "unrepairable singular basis" is the honest answer whenever it
+    /// holds — reporting the budget in that case is the very confusion this fixes.
+    ///
+    /// [`Unattributed`](StopReason::Unattributed) is a real outcome, not a fallback: if a solve
+    /// stops with no known limit reached, that is a finding, and labelling it as a budget would
+    /// hide exactly what #1677 spent time chasing.
+    fn derive_stop_reason(&self, status: Status) -> StopReason {
+        if status != Status::IterationLimit {
+            return StopReason::Concluded;
+        }
+        if self.core.singular_basis {
+            return StopReason::SingularBasis;
+        }
+        if self
+            .core
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return StopReason::TimeLimit;
+        }
+        if self.core.iters >= self.core.opts.max_iters {
+            return StopReason::IterationCap;
+        }
+        if self
+            .dual
+            .bound_flip_handoff_cap
+            .is_some_and(|c| self.core.iters >= c)
+        {
+            return StopReason::EarlyAbandon;
+        }
+        StopReason::Unattributed
+    }
+
     /// Package the structural solution and objective in the model's original sense.
     pub(super) fn finish(mut self, status: Status) -> Solution {
         // #581 τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
@@ -1328,6 +1371,7 @@ impl<
                 );
             }
         }
+        let stop_reason = self.derive_stop_reason(status);
         match status {
             Status::Optimal => {
                 // One clean resync to remove accumulated round-off before reporting.
@@ -1336,6 +1380,7 @@ impl<
                 let objective = self.core.report_objective(&x);
                 Solution {
                     status,
+                    stop_reason,
                     objective,
                     x,
                     iters: self.core.iters,
@@ -1447,6 +1492,7 @@ impl<
                 let farkas_ray = self.farkas_ray_from_seed();
                 Solution {
                     status,
+                    stop_reason,
                     objective: f64::NAN,
                     x: self.core.x[..self.core.n].to_vec(),
                     iters: self.core.iters,
