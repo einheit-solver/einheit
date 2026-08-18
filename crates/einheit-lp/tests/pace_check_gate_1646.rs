@@ -27,7 +27,7 @@ mod common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
-    DebugSeams, Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
+    DebugSeams, Driver, DualConfig, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
 
@@ -95,6 +95,13 @@ fn dual_solve_arming(
             debug: DebugSeams {
                 pace_check_consts: consts,
                 ..DebugSeams::default()
+            },
+            // ADR 0053: the perturbed handoff dissolves the fixture's degenerate grind, so the pace
+            // check has nothing to trip on under the shipped default — pinned to the pre-flip
+            // carry so this gate keeps judging the pace-check mechanism itself.
+            dual: DualConfig {
+                perturb_bound_flip: false,
+                ..DualConfig::default()
             },
             presolve: PresolveMode::Off,
             ..Options::default()

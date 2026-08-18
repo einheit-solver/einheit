@@ -331,6 +331,12 @@ pub struct Solution {
     /// one per accepted DSE CHUZR when the lever is armed — the same-optimum gate's non-vacuity arm.
     /// Diagnostics only.
     pub dse_exact_writes: u64,
+    /// **Bound-flip perturbation — how many nonbasic costs the #223 perturbation touched at the
+    /// bound-flip phase-1→2 handoff** (`DualConfig::perturb_bound_flip`, ADR 0053). `0` when the
+    /// lever is off, when the solve never reached the handoff, or when the near-optimal gate
+    /// (fewer than 1000 primal infeasibilities, all below 1e-3) skipped it. The lever's firing
+    /// observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
+    pub perturb_bound_flip_applied: u64,
     /// **#1545 dual Devex — weight updates taken.** How many pivots ran the reference-framework
     /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
     /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
@@ -716,6 +722,7 @@ impl Solution {
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             dse_exact_writes: 0,
+            perturb_bound_flip_applied: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,

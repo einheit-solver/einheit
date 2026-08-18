@@ -734,6 +734,9 @@ impl<
         let perturbed = self.core.opts.dual.perturb_bound_flip && self.dual_apply_perturbation();
         if perturbed {
             self.dual.dual_d_valid = false;
+            // ADR 0053 firing observable: how many nonbasic costs the perturbation touched.
+            self.dual.perturb_bound_flip_applied +=
+                self.dual.perturb.iter().filter(|p| **p != 0.0).count() as u64;
         }
         let snap = self.phase_snap();
         let status = self.dual_phase2();

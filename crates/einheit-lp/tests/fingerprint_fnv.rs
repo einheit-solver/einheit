@@ -34,19 +34,20 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "afiro.mps",
         obj_bits: 13870255676800256592,
-        x_fnv: 13176530986989138356,
-        bv_fnv: 10521706665280629303,
+        x_fnv: 10022197226203778807,
+        bv_fnv: 5489775792740509642,
         x_len: 32,
         bv_len: 21,
     },
-    // Re-captured with the refactor golden at the movability-screen default flip (ADR 0039):
-    // adlittle's path moves (87 → 90 iterations), afiro's does not. The objective agrees with its
-    // prior capture to 1.0e-15 relative — a different pivot order, not a different optimum.
+    // Re-captured with the refactor golden at the bound-flip perturbation default flip (ADR 0053):
+    // both fixtures land a different optimal VERTEX (x and basis move, the objective bits do not) —
+    // the perturbed dual walks another path to the same optimum. (Prior: ADR 0039's movability
+    // screen moved adlittle's path 87 → 90 iterations.)
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506529,
-        x_fnv: 14650941305196339626,
-        bv_fnv: 480911134202918612,
+        x_fnv: 564773887944049427,
+        bv_fnv: 9700980614113468011,
         x_len: 97,
         bv_len: 53,
     },

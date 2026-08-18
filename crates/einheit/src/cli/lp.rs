@@ -717,6 +717,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--dual-perturb" => dual_perturb = true,
             // #1634: apply the #223 perturbation on the bound-flip phase-1 path too (probe flag).
             "--dual-perturb-bound-flip" => dual_perturb_bound_flip = true,
+            "--no-dual-perturb-bound-flip" => dual_perturb_bound_flip = false, // ADR 0053 pre-flip carry
             "--bound-flip-ratio" => bound_flip_ratio = true, // #140 BFRT long step
             // #582 off-switch: BFRT is ON by the compiled default since the #582 promotion, so the
             // explicit `--bound-flip-ratio` above is a no-op for the carry. `--no-bound-flip-ratio`
@@ -2120,6 +2121,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         ); // #922 batched-kernel firing (guard-only)
         println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // #844 sustain sweeps across rebuilds
         println!("stats.dse_exact_writes={}", sol.dse_exact_writes); // exact-on-accept: accepted rows written exact
+        println!(
+            "stats.perturb_bound_flip_applied={}",
+            sol.perturb_bound_flip_applied
+        ); // ADR 0053: costs perturbed at the bound-flip handoff
         // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.
         println!(

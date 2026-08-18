@@ -430,8 +430,9 @@ impl Default for PositiveEdgeConfig {
 /// ratio test's [`DualRatioConfig`], the positive-edge decorator's [`PositiveEdgeConfig`], and the
 /// phase-2 cost-perturbation policy. Reached via [`Options::dual`]. Phase 2+ lifts this onto the typed
 /// `DualSimplex<P, H, R, …>` backend; for now it is the runtime facade's data home. [`Default`] is the
-/// shipped carry arm (each sub-config already defaults to its carry value, and `perturb` is `false`).
-#[derive(Debug, Clone, Default)]
+/// shipped carry arm (each sub-config already defaults to its carry value, `perturb` is `false`, and
+/// `perturb_bound_flip` is `true` — ADR 0053).
+#[derive(Debug, Clone)]
 pub struct DualConfig {
     /// The dual steepest-edge pricer's weight-maintenance tuning (#22/#396/#758/#844).
     pub dse: DseConfig,
@@ -455,9 +456,25 @@ pub struct DualConfig {
     /// perturbs every dual solve at start. When `true`, the same #223 perturbation is applied at the
     /// bound-flip handoff (before the true-bounds phase 2; the basis is dual-feasible there, so the
     /// placement-keyed sign is right) and stripped before the primal cleanup, mirroring the cost-shift
-    /// path. Default `false` — the byte-identical carry. A probe flag for the substitution path-swing
-    /// question, not a fitted constant.
+    /// path. **Default `true` — ADR 0053** (`--no-dual-perturb-bound-flip` is the pre-flip carry):
+    /// the ship-gate read Cruise 0.9246 within-run against the ADR 0052 carry (dense 0.9221, node
+    /// 0.8899, degenerate 0.9378 WIN; sparse 1.0794 at its null's edge), Sprint 0.9978, every cell
+    /// at the same optimum; traininstance6 1582 → 117 pivots, neos-662469 0.96 → 0.64 s. Firing
+    /// observable: `Solution::perturb_bound_flip_applied`.
     pub perturb_bound_flip: bool,
+}
+
+impl Default for DualConfig {
+    fn default() -> Self {
+        Self {
+            dse: DseConfig::default(),
+            ratio: DualRatioConfig::default(),
+            positive_edge: PositiveEdgeConfig::default(),
+            perturb: false,
+            // ADR 0053: the bound-flip handoff is perturbed like every HiGHS dual solve is.
+            perturb_bound_flip: true,
+        }
+    }
 }
 
 /// Test-only / debug seams — internal budgets a correctness gate overrides on a *tiny* instance to
@@ -1352,8 +1369,10 @@ mod tests {
         assert_eq!(positive_edge_psi, Some(0.5));
         // #223 dual phase-2 cost perturbation — opt-in, off (DSE turns it on via the driver path).
         assert!(!perturb);
-        // #1634 perturbation on the bound-flip path — a probe flag, off.
-        assert!(!perturb_bound_flip);
+        // #1634 perturbation on the bound-flip path — PROMOTED (ADR 0053): Cruise 0.9246 within-run
+        // vs the ADR 0052 carry, Sprint 0.9978, same optimum on every cell; the pilot87 `Infeasible`
+        // that shadowed it was presolve's (#1690), not this lever's.
+        assert!(perturb_bound_flip);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // #1156 append updateFT scheme — a default-off race arm; the carry ships.

@@ -504,6 +504,11 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// exact norm before the recurrence consumed it (`DseConfig::exact_on_accept`). `0` under the
     /// carry; the lever's guard-only firing observable. Surfaced on [`Solution::dse_exact_writes`].
     pub(super) dse_exact_writes: u64,
+    /// **Bound-flip perturbation — costs perturbed at the phase-1→2 handoff**
+    /// (`DualConfig::perturb_bound_flip`, ADR 0053). `0` when the lever is off or the near-optimal
+    /// gate skipped it; the count of nonbasic costs the #223 perturbation touched otherwise. The
+    /// lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
+    pub(super) perturb_bound_flip_applied: u64,
     /// **#1394 non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
     /// `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
     /// would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure

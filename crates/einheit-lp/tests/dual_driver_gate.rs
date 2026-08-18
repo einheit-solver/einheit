@@ -368,6 +368,10 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
                         bound_flip: false,
                         ..DualRatioConfig::default()
                     },
+                    // ADR 0053: the perturbed handoff re-routes afiro so the natural path takes
+                    // MORE pivots than forced Bland (16 vs 15) — pinned to the pre-flip carry, as
+                    // BFRT is, so this gate keeps judging the Bland branch and nothing else.
+                    perturb_bound_flip: false,
                     ..DualConfig::default()
                 },
                 ..Options::default()
@@ -392,6 +396,10 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
                         bound_flip: false,
                         ..DualRatioConfig::default()
                     },
+                    // ADR 0053: the perturbed handoff re-routes afiro so the natural path takes
+                    // MORE pivots than forced Bland (16 vs 15) — pinned to the pre-flip carry, as
+                    // BFRT is, so this gate keeps judging the Bland branch and nothing else.
+                    perturb_bound_flip: false,
                     ..DualConfig::default()
                 },
                 ..Options::default()
