@@ -33,6 +33,7 @@
 
 use std::cell::RefCell;
 
+use crate::compensated::Compensated;
 use crate::model::{Lp, Sense};
 
 /// One recorded, reversible model reduction. The log stores these in the order
@@ -1274,6 +1275,96 @@ struct FillScanScratch {
 /// accumulators, reset at `run_default` entry and printed at exit. Presolve runs once, off the
 /// simplex hot path, so the timer overhead is negligible; still fully gated so the default release
 /// build compiles it out. Used to size WHERE the aggregator candidate-search pass spends its time.
+/// **The known-point probe** (feature `presolve-profile`, env `EINHEIT_PRESOLVE_XSTAR=<file>`): a
+/// point known to be feasible for the ORIGINAL model — one value per original column, in order
+/// (e.g. HiGHS's optimum) — checked against the working model after every rule of every pass, and
+/// against every column fixing. A primal reduction must keep the point's projection feasible, so
+/// the first line printed names the rule that manufactured an infeasibility; this is how #1690
+/// (pilot87, propagation cancellation) was localized in one run. Fully gated: the release build
+/// compiles it out.
+#[cfg(feature = "presolve-profile")]
+mod xstar_probe {
+    use super::Working;
+    use std::cell::RefCell;
+    thread_local! {
+        static XS: RefCell<Option<Option<Vec<f64>>>> = const { RefCell::new(None) };
+    }
+    fn with_point<R>(f: impl FnOnce(&[f64]) -> R) -> Option<R> {
+        XS.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(std::env::var_os("EINHEIT_PRESOLVE_XSTAR").map(|path| {
+                    std::fs::read_to_string(&path)
+                        .expect("EINHEIT_PRESOLVE_XSTAR must name a readable file")
+                        .lines()
+                        .filter_map(|l| l.trim().parse::<f64>().ok())
+                        .collect()
+                }));
+            }
+            slot.as_ref().unwrap().as_deref().map(f)
+        })
+    }
+    /// Live boxes and live rows against the point's projection.
+    pub(super) fn check(w: &Working, label: &str) {
+        with_point(|x| {
+            if x.len() != w.cols.len() {
+                return;
+            }
+            let mut bad = 0usize;
+            for j in 0..w.cols.len() {
+                if w.cols[j].is_none() {
+                    continue;
+                }
+                let v = x[j];
+                let tol = 1e-6 * (1.0 + v.abs());
+                if v < w.col_lower[j] - tol || v > w.col_upper[j] + tol {
+                    if bad < 5 {
+                        eprintln!(
+                            "xstar[{label}] COL j={j} x*={v:.10} box=[{:.10},{:.10}]",
+                            w.col_lower[j], w.col_upper[j]
+                        );
+                    }
+                    bad += 1;
+                }
+            }
+            for i in 0..w.row_alive.len() {
+                if !w.row_alive[i] {
+                    continue;
+                }
+                let mut act = 0.0;
+                for &(j, a) in &w.row_entries[i] {
+                    if w.cols[j].is_some() {
+                        act += a * x[j];
+                    }
+                }
+                let tol = 1e-6 * (1.0 + act.abs());
+                if act < w.row_lower[i] - tol || act > w.row_upper[i] + tol {
+                    if bad < 5 {
+                        eprintln!(
+                            "xstar[{label}] ROW i={i} act={act:.10} box=[{:.10},{:.10}]",
+                            w.row_lower[i], w.row_upper[i]
+                        );
+                    }
+                    bad += 1;
+                }
+            }
+            if bad > 0 {
+                eprintln!("xstar[{label}] {bad} violations");
+            }
+        });
+    }
+    /// A column about to be removed at `value` — a primal fixing must agree with the point.
+    pub(super) fn check_fixed(j: usize, value: f64, label: &str) {
+        with_point(|x| {
+            if let Some(&v) = x.get(j) {
+                if (v - value).abs() > 1e-6 * (1.0 + v.abs()) {
+                    eprintln!("xstar[{label}] FIX j={j} at {value:.10} but x*={v:.10}");
+                }
+            }
+        });
+    }
+}
+
 #[cfg(feature = "presolve-profile")]
 mod pprof {
     use std::cell::{Cell, RefCell};
@@ -1694,6 +1785,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             pin_live = all_passes && converted > 0;
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} a0-dualpin"));
         // (a) Fold singleton rows into column bounds.
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 1 {
@@ -1708,6 +1801,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             changed = true;
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} a-singleton"));
         // (b) Drop empty rows.
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 0 {
@@ -1722,6 +1817,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             changed = true;
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} b-empty"));
         // (c) Tighten bounds by constraint propagation.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
@@ -1732,6 +1829,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             return infeasible_after(n, pinned_rows);
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} c-propagate"));
         // (d) Remove fixed columns.
         for j in 0..n {
             if w.cols[j].is_none() {
@@ -1766,6 +1865,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             }
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} d-fixed"));
         // (d2) #1446 — absorb ZERO-COST SINGLETON COLUMNS into their row's bounds.
         //
         // The column-side dual of (a). A column living in exactly one row with no objective
@@ -1843,6 +1944,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             }
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} d2-absorb"));
         // (e) Substitute one variable out via an equality row per outer pass
         //     (doubleton always; longer aggregator/free-column rows only when
         //     opted in; re-enter for fixpoint).
@@ -1879,6 +1982,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         pprof::add("e-substitute", _t.elapsed());
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} e-subst"));
         // (f) Drop dominated constraints.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
@@ -1887,6 +1992,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         pprof::add("f-dominated", _t.elapsed());
         changed |= _dd;
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} f-dominated"));
         // (g) Dependent-equation removal — drop equality rows that are scalar
         //     multiples of another live equality row (the redundant row adds no
         //     constraint; dropping it shrinks the basis the solver must maintain).
@@ -1915,6 +2022,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             Ok(dropped) => changed |= dropped,
         }
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} g-parallel"));
         // (g2) Duplicate-column merge — HiGHS rule 13's column half. Runs while live; a dry
         //      pass deactivates it (twins are structural — see `dup_cols_live` above).
         #[cfg(feature = "presolve-profile")]
@@ -1929,6 +2038,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         pprof::add("g2-dupcols", _t.elapsed());
 
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} g2-dupcols"));
         // (h) Forcing rows — a row whose activity is pinned to one bound forces
         //     every variable to a bound; fix them and drop the row (HiGHS rule 6,
         //     the #1 missing greenbea reduction). One row per pass; re-enter.
@@ -1938,6 +2049,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         pprof::add("h-forcing", _t.elapsed());
         changed |= _fr;
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} h-forcing"));
 
         // #1408 probe: per-pass equality census. `manufactured` = live rows that are equalities
         // now but were not at input — the only writers that can shrink a row's bound gap are the
@@ -2094,6 +2207,161 @@ fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper
     }
 }
 
+/// A row's activity interval `[act_min, act_max]` over its members' boxes, kept in the form
+/// every activity-based reduction must read it: **infinite contributions counted, finite ones
+/// summed with compensation** ([`Compensated`]). Nothing infinite ever enters a floating sum
+/// (the carry's `−∞ + ∞ = NaN` silently disabled a row's propagation for the rest of a pass), and
+/// a member's residual is [`Compensated::value_without`] — the read that #1690 needed.
+#[derive(Clone, Copy)]
+struct RowActivity {
+    fin_min: Compensated,
+    fin_max: Compensated,
+    inf_min: u32,
+    inf_max: u32,
+}
+
+impl RowActivity {
+    /// Build from the members' effective boxes.
+    fn of<const LAYER: bool>(w: &Working, entries: &[(usize, f64)]) -> Self {
+        let mut act = Self {
+            fin_min: Compensated::default(),
+            fin_max: Compensated::default(),
+            inf_min: 0,
+            inf_max: 0,
+        };
+        for &(j, a) in entries {
+            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
+            let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
+            if min_b.is_finite() {
+                act.fin_min.add(a * min_b);
+            } else {
+                act.inf_min += 1;
+            }
+            if max_b.is_finite() {
+                act.fin_max.add(a * max_b);
+            } else {
+                act.inf_max += 1;
+            }
+        }
+        act
+    }
+
+    /// Build from the members' MODEL boxes (`col_lower` / `col_upper`), the box the row-local
+    /// implied-free derivation reasons on regardless of the layer.
+    fn of_model(w: &Working, entries: &[(usize, f64)]) -> Self {
+        let mut act = Self {
+            fin_min: Compensated::default(),
+            fin_max: Compensated::default(),
+            inf_min: 0,
+            inf_max: 0,
+        };
+        for &(j, a) in entries {
+            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
+            let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
+            if min_b.is_finite() {
+                act.fin_min.add(a * min_b);
+            } else {
+                act.inf_min += 1;
+            }
+            if max_b.is_finite() {
+                act.fin_max.add(a * max_b);
+            } else {
+                act.inf_max += 1;
+            }
+        }
+        act
+    }
+
+    /// One member's box moved from `old` to `new` (coefficient `a`): retire its old contribution
+    /// and add the new one, each as its own exactly-formed product — never as the difference
+    /// `a·(new − old)`, which is the very subtraction that cancelled (#1690: `16 − 1.15e18` is
+    /// `−1.15e18` in f64). Neumaier's compensation carries the low-order parts through the
+    /// retire-and-add, so the running value stays exact to second order; against the O(row)
+    /// rebuild this is O(1) per tightening — a long row (eil33-2's 1400-nnz rows) tightens
+    /// hundreds of members per visit, and the rebuild read as +90 ms on that cell.
+    #[inline]
+    fn retighten(&mut self, a: f64, old: (f64, f64), new: (f64, f64)) {
+        let (old_min, old_max) = if a > 0.0 { old } else { (old.1, old.0) };
+        let (new_min, new_max) = if a > 0.0 { new } else { (new.1, new.0) };
+        if old_min.is_finite() {
+            self.fin_min.add(-(a * old_min));
+        } else {
+            self.inf_min -= 1;
+        }
+        if new_min.is_finite() {
+            self.fin_min.add(a * new_min);
+        } else {
+            self.inf_min += 1;
+        }
+        if old_max.is_finite() {
+            self.fin_max.add(-(a * old_max));
+        } else {
+            self.inf_max -= 1;
+        }
+        if new_max.is_finite() {
+            self.fin_max.add(a * new_max);
+        } else {
+            self.inf_max += 1;
+        }
+    }
+
+    /// The deps' activity interval for the row-local implied-free test — every member EXCEPT the
+    /// candidate, where only the *deps'* boxes decide finiteness: a candidate whose own box is
+    /// one-sided still gets a finite deps interval when it is the row's only unbounded member.
+    /// That is the carry's exact reach for this test (it summed the deps and never looked at the
+    /// candidate's box), distinct from [`Self::residual`]'s propagation semantics.
+    #[inline]
+    fn residual_deps(&self, a: f64, cl: f64, cu: f64) -> (f64, f64) {
+        let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
+        let rest_min = if min_b.is_finite() {
+            if self.inf_min == 0 {
+                self.fin_min.value_without(a * min_b)
+            } else {
+                f64::NEG_INFINITY
+            }
+        } else if self.inf_min == 1 {
+            self.fin_min.value()
+        } else {
+            f64::NEG_INFINITY
+        };
+        let rest_max = if max_b.is_finite() {
+            if self.inf_max == 0 {
+                self.fin_max.value_without(a * max_b)
+            } else {
+                f64::INFINITY
+            }
+        } else if self.inf_max == 1 {
+            self.fin_max.value()
+        } else {
+            f64::INFINITY
+        };
+        (rest_min, rest_max)
+    }
+
+    /// `(rest_min, rest_max)`: the activity interval of every member EXCEPT the one with
+    /// coefficient `a` and box `[cl, cu]`. An end is `±∞` — "no bound can be derived" — as soon
+    /// as ANY member (this one included) is unbounded on it. That is exactly the carry's reach:
+    /// its naive `act − own` was `±∞` or `NaN` in those cases and the derivation skipped. (HiGHS
+    /// would still derive a bound for the lone unbounded member — but it keeps the result in an
+    /// implied layer; materialized into the model it turns a free column non-free and blocks the
+    /// aggregator, which is #1409's lever, not this fix.)
+    #[inline]
+    fn residual(&self, a: f64, cl: f64, cu: f64) -> (f64, f64) {
+        let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
+        let rest_min = if self.inf_min == 0 {
+            self.fin_min.value_without(a * min_b)
+        } else {
+            f64::NEG_INFINITY
+        };
+        let rest_max = if self.inf_max == 0 {
+            self.fin_max.value_without(a * max_b)
+        } else {
+            f64::INFINITY
+        };
+        (rest_min, rest_max)
+    }
+}
+
 fn propagate_bounds<const LAYER: bool>(
     w: &mut Working,
     implied_width_bar: Option<f64>,
@@ -2114,25 +2382,18 @@ fn propagate_bounds<const LAYER: bool>(
             continue;
         }
 
-        let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
-        for &(j, a) in &entries {
-            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
-            if a > 0.0 {
-                act_min += a * cl;
-                act_max += a * cu;
-            } else {
-                act_min += a * cu;
-                act_max += a * cl;
-            }
-        }
+        // The row's activity interval over the members' boxes, kept as [`RowActivity`]:
+        // infinite contributions are COUNTED, finite ones are summed with compensation, and a
+        // member's residual is read as `(sum − own) + c` — never as a naive `act − own` (#1690:
+        // three `1e17` implied bounds and three `−16`s read `0` for the fourth member's residual
+        // and fixed pilot87's PGPR09 at 0). After an accepted tightening the member's old
+        // contribution is retired and its new one added as two exact products (`retighten`) —
+        // never the carry's `act += a·(new − old)`, whose difference is what cancelled.
+        let mut act = RowActivity::of::<LAYER>(w, &entries);
 
         for &(j, a) in &entries {
             let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
-            let (rest_min, rest_max) = if a > 0.0 {
-                (act_min - a * cl, act_max - a * cu)
-            } else {
-                (act_min - a * cu, act_max - a * cl)
-            };
+            let (rest_min, rest_max) = act.residual(a, cl, cu);
             let mut imp_lo = f64::NEG_INFINITY;
             let mut imp_hi = f64::INFINITY;
             if a > 0.0 {
@@ -2182,13 +2443,7 @@ fn propagate_bounds<const LAYER: bool>(
                             return BoundChange::Infeasible;
                         }
                         if nl != before.0 || nu != before.1 {
-                            if a > 0.0 {
-                                act_min += a * (nl - before.0);
-                                act_max += a * (nu - before.1);
-                            } else {
-                                act_min += a * (nu - before.1);
-                                act_max += a * (nl - before.0);
-                            }
+                            act.retighten(a, before, (nl, nu));
                             any = BoundChange::Tightened;
                         }
                     }
@@ -2217,14 +2472,7 @@ fn propagate_bounds<const LAYER: bool>(
             match tighten_col(w, j, imp_lo, imp_hi) {
                 BoundChange::Infeasible => return BoundChange::Infeasible,
                 BoundChange::Tightened => {
-                    let (nl, nu) = (w.col_lower[j], w.col_upper[j]);
-                    if a > 0.0 {
-                        act_min += a * (nl - before.0);
-                        act_max += a * (nu - before.1);
-                    } else {
-                        act_min += a * (nu - before.1);
-                        act_max += a * (nl - before.0);
-                    }
+                    act.retighten(a, before, (w.col_lower[j], w.col_upper[j]));
                     any = BoundChange::Tightened;
                 }
                 BoundChange::Unchanged => {}
@@ -2546,6 +2794,11 @@ fn choose_substitution_pivot(
     let reclaimed = entries.len() as isize; // the dropped equality row's nonzeros
 
     let mut best: Option<(usize, f64, isize)> = None;
+    // The row's activity over the members' model boxes, built ONCE per row: every candidate's
+    // implied-free test reads its own residual off it in O(1) (`RowActivity::residual`), where the
+    // carry re-summed the other members per candidate — O(row²) per equality row, 74M terms and
+    // 99% of eil33-2's presolve (#1507's sizing). A doubleton never asks; its two terms cost nothing.
+    let row_act = RowActivity::of_model(w, entries);
     // #1507 sizing: accumulated in locals and folded once at return, so the scan below is unchanged.
     #[cfg(feature = "presolve-profile")]
     let (mut n_cands, mut n_scanned, mut n_rows, mut n_nnz) = (0u64, 0u64, 0u64, 0u64);
@@ -2565,7 +2818,7 @@ fn choose_substitution_pivot(
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
         // coupling bound constraint. Doubleton pivots are always admissible.
-        if !is_doubleton && !pivot_is_implied_free(w, i, cand_j, cand_a, entries) {
+        if !is_doubleton && !pivot_is_implied_free(w, i, cand_j, cand_a, entries, &row_act) {
             #[cfg(feature = "presolve-profile")]
             {
                 n_rej_free += 1;
@@ -2688,6 +2941,7 @@ fn pivot_is_implied_free(
     cand_j: usize,
     cand_a: f64,
     entries: &[(usize, f64)],
+    row_act: &RowActivity,
 ) -> bool {
     let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
     if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
@@ -2713,18 +2967,19 @@ fn pivot_is_implied_free(
         // (HiGHS needs no such fallback because it maintains its implied bounds incrementally.)
         // Short-circuiting on `layer_ok` also makes the common case CHEAPER than the carry — the
         // O(row) re-derivation only runs on candidates the layer cannot settle.
-        let admitted = layer_ok || pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries);
+        let admitted =
+            layer_ok || pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act);
         // Non-vacuity counter (`stats` only, and the whole re-derivation scan compiles out with
         // it): how many pivots the layer form admits that the row-local derivation below would
         // have rejected. This is the arm that proves the lever FIRED — expected > 0 on the
         // equality-rich greenbea and 0 on the equality-free 80bau3b.
         #[cfg(feature = "stats")]
-        if layer_ok && !pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries) {
+        if layer_ok && !pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act) {
             admit_probe::bump();
         }
         return admitted;
     }
-    pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries)
+    pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act)
 }
 
 /// #1409 non-vacuity counter for the implied-free layer — measurement only, fully gated.
@@ -2753,14 +3008,14 @@ fn pivot_is_implied_free_rowlocal(
     cand_j: usize,
     cand_a: f64,
     entries: &[(usize, f64)],
+    row_act: &RowActivity,
 ) -> bool {
     let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
     if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
         return true; // genuinely free
     }
 
-    // #1507 sizing: this is the `O(row_len)` re-derivation run once per candidate — the whole cost
-    // of `e-substitute` on a short-and-wide cell like eil33-2.
+    // #1507 sizing: once O(row_len) per candidate; now O(1) — the residual off the row's activity.
     #[cfg(feature = "presolve-profile")]
     {
         let len = entries.len() as u64;
@@ -2769,22 +3024,13 @@ fn pivot_is_implied_free_rowlocal(
             c.rowlocal_nnz += len;
         });
     }
+    #[cfg(not(feature = "presolve-profile"))]
+    let _ = entries;
 
-    // Deps' activity interval [act_min, act_max] from their current boxes.
-    let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
-    for &(dep_j, b) in entries {
-        if dep_j == cand_j {
-            continue;
-        }
-        let (cl, cu) = (w.col_lower[dep_j], w.col_upper[dep_j]);
-        if b > 0.0 {
-            act_min += b * cl;
-            act_max += b * cu;
-        } else {
-            act_min += b * cu;
-            act_max += b * cl;
-        }
-    }
+    // Deps' activity interval [act_min, act_max] from their model boxes = the row's activity with
+    // the candidate's own contribution retired (compensated, #1690); an infinite dep box (any end
+    // unbounded once the candidate is out) ends the test at once.
+    let (act_min, act_max) = row_act.residual_deps(cand_a, lo_p, hi_p);
     if !act_min.is_finite() || !act_max.is_finite() {
         #[cfg(feature = "presolve-profile")]
         pprof::counts(|c| c.rowlocal_rej_inf += 1);
@@ -3207,39 +3453,12 @@ fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
             continue;
         }
 
-        let mut act_min = 0.0f64;
-        let mut act_max = 0.0f64;
-        let mut min_bounded = true;
-        let mut max_bounded = true;
-
         // #1409: reason on the EFFECTIVE box so the rule keeps the carry's reach, then seat
         // whatever it leaned on (below) — the layer only shields bounds nothing consumed.
-        for &(j, a) in &entries {
-            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
-            if a > 0.0 {
-                if cl.is_finite() {
-                    act_min += a * cl;
-                } else {
-                    min_bounded = false;
-                }
-                if cu.is_finite() {
-                    act_max += a * cu;
-                } else {
-                    max_bounded = false;
-                }
-            } else {
-                if cu.is_finite() {
-                    act_min += a * cu;
-                } else {
-                    min_bounded = false;
-                }
-                if cl.is_finite() {
-                    act_max += a * cl;
-                } else {
-                    max_bounded = false;
-                }
-            }
-        }
+        // Compensated sums (#1690): the same activity primitive as propagation and forcing.
+        let act = RowActivity::of::<LAYER>(w, &entries);
+        let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
+        let (min_bounded, max_bounded) = (act.inf_min == 0, act.inf_max == 0);
 
         // Lower bound dominated: act_min >= row_lo (or row_lo is -inf).
         let lo_ok =
@@ -3327,37 +3546,13 @@ fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reducti
 
         // Activity interval [act_min, act_max] from current column boxes, tracking
         // whether each end is finite (an open end can never force).
-        let (mut act_min, mut act_max) = (0.0f64, 0.0f64);
-        let (mut min_finite, mut max_finite) = (true, true);
         // #1409: the EFFECTIVE box, as in the dominated rule — a forcing argument is a valid
         // deduction from any live consequence, and every column it touches is fixed (hence
-        // materialized) right below.
-        for &(j, a) in &entries {
-            let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
-            if a > 0.0 {
-                if cl.is_finite() {
-                    act_min += a * cl;
-                } else {
-                    min_finite = false;
-                }
-                if cu.is_finite() {
-                    act_max += a * cu;
-                } else {
-                    max_finite = false;
-                }
-            } else {
-                if cu.is_finite() {
-                    act_min += a * cu;
-                } else {
-                    min_finite = false;
-                }
-                if cl.is_finite() {
-                    act_max += a * cl;
-                } else {
-                    max_finite = false;
-                }
-            }
-        }
+        // materialized) right below. Compensated sums (#1690): a forcing test is an equality
+        // test on the activity, which a naive sum of mixed magnitudes cannot be trusted with.
+        let act = RowActivity::of::<LAYER>(w, &entries);
+        let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
+        let (min_finite, max_finite) = (act.inf_min == 0, act.inf_max == 0);
 
         let (lo, hi) = (w.row_lower[i], w.row_upper[i]);
         // Forced at the minimum: activity can only meet `hi` at the low end.
@@ -3807,6 +4002,8 @@ fn drop_row(w: &mut Working, i: usize) {
 }
 
 fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
+    #[cfg(feature = "presolve-profile")]
+    xstar_probe::check_fixed(j, value, "remove_fixed_column");
     let entries = w.cols[j].take().expect("removing a live column");
     for (i, a) in entries {
         if !w.row_alive[i] {
@@ -4096,6 +4293,41 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
 
 #[cfg(test)]
 mod tests {
+    /// #1690, at the arithmetic: three `1e17`-class members retightened to 16 inside one visit
+    /// must leave the fourth member's residual at `−48`, not `0`. Built directly on
+    /// [`RowActivity`] so the test pins the primitive, not the rule around it.
+    #[test]
+    fn row_activity_retighten_keeps_the_small_residual() {
+        use super::{Compensated, RowActivity};
+        let huge = [
+            134_583_087_597_579_820.0,
+            14_935_895_571_669_580.0,
+            1_148_880_016_076_900_900.0,
+        ];
+        let mut act = RowActivity {
+            fin_min: Compensated::default(),
+            fin_max: Compensated::default(),
+            inf_min: 0,
+            inf_max: 0,
+        };
+        // Row: −x1 − x2 − x3 + x4 = 0 with x1..x3 ∈ [0, huge], x4 ∈ [0, 16] — as `of` would build it.
+        for h in huge {
+            act.fin_min.add(-h);
+            act.fin_max.add(0.0);
+        }
+        act.fin_min.add(0.0);
+        act.fin_max.add(16.0);
+        for h in huge {
+            act.retighten(-1.0, (0.0, h), (0.0, 16.0));
+        }
+        let (rest_min, rest_max) = act.residual(1.0, 0.0, 16.0);
+        assert!(
+            (rest_min + 48.0).abs() < 1e-9,
+            "rest_min {rest_min} (the carry read 0)"
+        );
+        assert!((rest_max - 0.0).abs() < 1e-9, "rest_max {rest_max}");
+    }
+
     use super::*;
 
     /// **#24 / ADR 0011 faithfulness pin.** The shipped compiled default presolver
