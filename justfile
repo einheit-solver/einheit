@@ -384,6 +384,26 @@ bench-marathon REPEATS="3" PRESOLVE="on":
         --presolve-mode {{PRESOLVE}} \
         --repeats {{REPEATS}}
 
+# Fetch one CIRCUIT suite (the eval-only family, ADR 0051) into its own cache directory.
+# The Circuit NEVER gates: it books to wiki/research/performance/lp/validation-log.md, never to a
+# standing ledger. See wiki/benchmarking/lp/validation-suites.md.
+bench-circuit-fetch SUITE="netlib":
+    uv run --project labs bench --root {{justfile_directory()}}/labs setup-instances --eval-suite {{SUITE}}
+
+# Cross-solver standing on one CIRCUIT suite — einheit vs the field on a set the field publishes on.
+# Evaluation only; no lever is promoted, refused or tuned on what this reports.
+# Run through pueue on a silent box; the per-instance cap comes from the suite's committed `cap_s`.
+bench-circuit SUITE="netlib" REPEATS="3" PRESOLVE="on":
+    cargo build --release -p einheit
+    uv run --project labs python labs/src/benchmark/eval_standing.py \
+        --suite {{SUITE}} \
+        --bin {{justfile_directory()}}/target/release/einheit \
+        --highs "$(command -v highs)" \
+        --soplex "$(command -v soplex)" \
+        --presolve {{PRESOLVE}} \
+        --repeats {{REPEATS}} \
+        --json-out {{justfile_directory()}}/labs/results/circuit-{{SUITE}}.json
+
 # Regenerate the dense (Thicket) cache: strip integrality from the MIPLIB relaxations to pure LP.
 bench-prep-dense:
     #!/usr/bin/env bash
