@@ -1789,6 +1789,15 @@ impl Drop for SparseLu {
 /// arena-bloat source. Integer form keeps the guard exact and branch-cheap; `1.4` is central in the
 /// probe's per-instance break-even (rebuild ns/edge ÷ patch ns/edge ∈ [1.1, 1.4] on the heavies,
 /// `< 1` on the small dense cells).
+/// **U-column-adjacency relocation growth factor.** When an insert/append outgrows a column's arena
+/// slot the list relocates to the tail and claims `ADJ_GROWTH ×` its new length — the geometric
+/// policy [`FlatRows`] took for U rows in ADR 0031 (`U_ROW_GROWTH_DEFAULT`). The exact-fit-plus-one
+/// policy it replaces (`cap = n + 2`) relocated on every second insert into the same column, so `k`
+/// consecutive edges into one column cost `O(k²)` copies — the mechanism behind the anchored store's
+/// 205 ms `shiftapp` on mushroom-best's 8124-nnz spike column (#1656's attribution). Layout only:
+/// values and order untouched, bit-identical results.
+const ADJ_GROWTH: usize = 2;
+
 const ADJ_GUARD_CONSUMPTION_NUM: usize = 7;
 const ADJ_GUARD_CONSUMPTION_DEN: usize = 5;
 
@@ -1857,17 +1866,25 @@ impl FlatAdj {
             self.val.copy_within(off + pos..off + n, off + pos + 1);
             self.val[off + pos] = v;
         } else {
+            // Relocate to the arena tail with **geometric** headroom (`ADJ_GROWTH ×` the new
+            // length — the same policy `FlatRows::append_entry` took in ADR 0031). The former
+            // exact-fit-plus-one (`cap = n + 2`) made every second insert into the same column
+            // relocate and copy the whole list: `O(k²)` copies over `k` inserts, which is exactly
+            // what a dense spike column receiving thousands of class-2 edges per FT update paid
+            // (mushroom-best: 205 ms of `shiftapp` on 285 updates). Values and order untouched —
+            // bit-identical.
             let new_off = self.idx.len();
+            let new_cap = (n + 1) * ADJ_GROWTH;
             self.idx.extend_from_within(off..off + pos);
             self.idx.push(k);
             self.idx.extend_from_within(off + pos..off + n);
-            self.idx.push(0); // headroom slot (dead until a future in-place insert uses it)
+            self.idx.resize(new_off + new_cap, 0); // headroom (dead until in-place inserts use it)
             self.val.extend_from_within(off..off + pos);
             self.val.push(v);
             self.val.extend_from_within(off + pos..off + n);
-            self.val.push(0.0);
+            self.val.resize(new_off + new_cap, 0.0);
             self.off[s] = new_off as u32;
-            self.cap[s] = (n + 2) as u32;
+            self.cap[s] = new_cap as u32;
         }
         self.len[s] += 1;
         self.live += 1; // #1215: one edge added
@@ -1931,15 +1948,18 @@ impl FlatAdj {
             self.idx[off + n] = k;
             self.val[off + n] = v;
         } else {
+            // Geometric headroom on relocation (see `insert_sorted`): the anchored store's dense
+            // spike is where the exact-fit policy went quadratic.
             let new_off = self.idx.len();
+            let new_cap = (n + 1) * ADJ_GROWTH;
             self.idx.extend_from_within(off..off + n);
             self.idx.push(k);
-            self.idx.push(0); // headroom slot (dead until a future in-place append uses it)
+            self.idx.resize(new_off + new_cap, 0);
             self.val.extend_from_within(off..off + n);
             self.val.push(v);
-            self.val.push(0.0);
+            self.val.resize(new_off + new_cap, 0.0);
             self.off[s] = new_off as u32;
-            self.cap[s] = (n + 2) as u32;
+            self.cap[s] = new_cap as u32;
         }
         self.len[s] += 1;
         self.live += 1;
