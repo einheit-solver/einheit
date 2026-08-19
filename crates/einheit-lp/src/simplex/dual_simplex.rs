@@ -643,6 +643,21 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// tripped the abandon cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`:
     /// `> 0` in the lever arm on a grinding cell, `0` in the carry arm on the same cell.
     pub(super) pace_check_trip_iter: u64,
+    /// **Cold-start dual-infeasibility census** (`Solver::phase1_coldstart_census`): at the
+    /// all-logical basis `y = 0`, so `d̄_j = c_j` — the wrong-signed nonbasic structurals split into
+    /// those a bound flip fixes for free (a finite opposite bound) and those only a cost shift or an
+    /// artificial bound can reach (one-sided / free). The share of the latter is what separates
+    /// the cells where the shifted-cost phase 1 lands next to the true optimum (a handful of
+    /// shifted columns, a short primal cleanup: neos-662469) from those where its post-strip primal
+    /// cleanup grinds (mcsched's 1263 zero-cost one-sided columns, #1649). Read once per solve,
+    /// before phase 1; surfaced as `stats.phase1_coldstart_flippable` /
+    /// `stats.phase1_coldstart_shiftable`.
+    pub(super) phase1_coldstart_flippable: u64,
+    pub(super) phase1_coldstart_shiftable: u64,
+    /// **`Options::phase1_route_shift_share` firing observable** — `true` iff the route sent this
+    /// solve to the cost-shift phase 1 instead of the bound-flip carry. Surfaced as
+    /// `stats.phase1_routed_costshift`.
+    pub(super) phase1_routed_costshift: bool,
     /// **#14 safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed

@@ -110,7 +110,17 @@ impl<
             // the runtime `dual_phase1` enum — same value, byte-identical decision. Kept a COLD branch
             // (once per solve): `H` names the strategy but does not stamp out extra copies
             // of the phase-2 hot loop.
-            if H::USES_BOUND_FLIP {
+            // Cold-start census (always — one O(ntot) pass; the route reads it, the stats report it).
+            self.phase1_coldstart_census();
+            // `Options::phase1_route_shift_share`: send the solve to the cost-shift phase 1 when the
+            // wrong-signed columns are almost all flippable — the shifted-cost problem then sits
+            // next to the true one (a handful of shifts, a short primal cleanup) and the bound-flip
+            // carry's synthetic-subproblem solve + post-handoff probing is the tax being routed
+            // around (neos-662469: 0.75 s -> 0.49 s). A cell whose census is mostly shiftable keeps
+            // the carry (mcsched: the cost-shift primal cleanup grinds, #1649).
+            let route_costshift = self.phase1_route_costshift();
+            self.dual.phase1_routed_costshift = route_costshift;
+            if H::USES_BOUND_FLIP && !route_costshift {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.core.phases.phase1 = self.phase_delta(snap);
@@ -342,6 +352,9 @@ impl<
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
             pace_check_trip_iter: 0,
+            phase1_coldstart_flippable: 0,
+            phase1_coldstart_shiftable: 0,
+            phase1_routed_costshift: false,
             max_stall_since_commit: 0,
             phase1_stall_abandons: 0,
             phase1_abandoned_wall_secs: 0.0,
@@ -457,6 +470,9 @@ impl<
             bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
             bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
             pace_check_trip_iter: self.dual.pace_check_trip_iter,
+            phase1_coldstart_flippable: self.dual.phase1_coldstart_flippable,
+            phase1_coldstart_shiftable: self.dual.phase1_coldstart_shiftable,
+            phase1_routed_costshift: self.dual.phase1_routed_costshift,
             max_stall_since_commit: self.core.max_stall_since_commit,
             phase1_stall_abandons: self.dual.phase1_stall_abandons,
             phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,
@@ -1545,6 +1561,9 @@ impl<
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
                     bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
                     pace_check_trip_iter: self.dual.pace_check_trip_iter,
+                    phase1_coldstart_flippable: self.dual.phase1_coldstart_flippable,
+                    phase1_coldstart_shiftable: self.dual.phase1_coldstart_shiftable,
+                    phase1_routed_costshift: self.dual.phase1_routed_costshift,
                     max_stall_since_commit: self.core.max_stall_since_commit,
                     phase1_stall_abandons: self.dual.phase1_stall_abandons,
                     phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,
@@ -1661,6 +1680,9 @@ impl<
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
                     bound_flip_handoff_iters: self.dual.bound_flip_handoff_iters,
                     pace_check_trip_iter: self.dual.pace_check_trip_iter,
+                    phase1_coldstart_flippable: self.dual.phase1_coldstart_flippable,
+                    phase1_coldstart_shiftable: self.dual.phase1_coldstart_shiftable,
+                    phase1_routed_costshift: self.dual.phase1_routed_costshift,
                     max_stall_since_commit: self.core.max_stall_since_commit,
                     phase1_stall_abandons: self.dual.phase1_stall_abandons,
                     phase1_abandoned_wall_secs: self.dual.phase1_abandoned_wall_secs,

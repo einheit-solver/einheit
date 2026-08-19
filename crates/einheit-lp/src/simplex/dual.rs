@@ -85,6 +85,63 @@ impl<
     /// At the all-logical start `y = 0`, so `d̄_j = c_j` for every nonbasic `j` — phase 1 reads costs
     /// directly. (After future warm starts the parent basis is already dual-feasible and phase 1 is a
     /// no-op, the B&B hot path — `dual-phase-1`.)
+    /// **Cold-start dual-infeasibility census.** At the all-logical basis `y = 0` and `d̄_j = c_j`,
+    /// so a wrong-signed nonbasic structural is one whose cost has the wrong sign for the bound it
+    /// sits at (the seat `init_nonbasic_at_bounds` gave it). Split by what makes it dual-feasible:
+    /// **flippable** — a finite opposite bound (a bound flip fixes it for free, both phase 1s do
+    /// exactly that) — or **shiftable** — one-sided / free, reachable only by a cost shift
+    /// (cost-shift phase 1) or an artificial bound (bound-flip phase 1). Both phase 1s see the
+    /// same census; they differ only in what they do with the shiftable part, which is why its
+    /// share is the route feature. One O(ntot) pass, once per solve, before phase 1.
+    pub(super) fn phase1_coldstart_census(&mut self) {
+        let opt = self.core.opts.optimality_tol;
+        let (mut flippable, mut shiftable) = (0u64, 0u64);
+        for k in 0..self.core.n {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            let d = self.core.cost[k];
+            match at {
+                NonbasicAt::Lower if d < -opt => {
+                    if self.core.hi[k].is_finite() {
+                        flippable += 1;
+                    } else {
+                        shiftable += 1;
+                    }
+                }
+                NonbasicAt::Upper if d > opt => {
+                    if self.core.lo[k].is_finite() {
+                        flippable += 1;
+                    } else {
+                        shiftable += 1;
+                    }
+                }
+                NonbasicAt::Zero if d.abs() > opt => shiftable += 1,
+                _ => {}
+            }
+        }
+        self.dual.phase1_coldstart_flippable = flippable;
+        self.dual.phase1_coldstart_shiftable = shiftable;
+    }
+
+    /// **`Options::phase1_route_shift_share`** — route this solve to the cost-shift phase 1 iff the
+    /// census's shiftable share `shiftable / (flippable + shiftable)` is at most the bar (an empty
+    /// census routes too: nothing to shift, the cost-shift path is the plain dual). `None` = the
+    /// carry, never routes.
+    pub(super) fn phase1_route_costshift(&self) -> bool {
+        let Some(bar) = self.core.opts.phase1_route_shift_share else {
+            return false;
+        };
+        let f = self.dual.phase1_coldstart_flippable;
+        let s = self.dual.phase1_coldstart_shiftable;
+        if f + s == 0 {
+            return true;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let share = s as f64 / (f + s) as f64;
+        share <= bar
+    }
+
     pub(super) fn dual_phase1(&mut self) -> Vec<f64> {
         let opt = self.core.opts.optimality_tol;
         let y = self.core.btran(&self.core.cost.clone());

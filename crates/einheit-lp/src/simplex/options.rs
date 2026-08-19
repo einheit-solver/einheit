@@ -811,6 +811,19 @@ pub struct Options {
     /// cost-shift a worse basis; filed as debt. `--no-phase1-pace-peak-arming` is the pre-flip
     /// carry, the A arm of any re-race.
     pub phase1_pace_peak_arming: bool,
+    /// **Route phase 1 by the cold-start census** (#1659). `Some(bar)`: the solve takes the
+    /// cost-shift phase 1 instead of the bound-flip carry when the wrong-signed nonbasic
+    /// structurals at the all-logical start are almost all *flippable* — shiftable share
+    /// `≤ bar` (`Solution::phase1_coldstart_shiftable / (flippable + shiftable)`; an empty census
+    /// routes). Mechanism: both phase 1s flip the flippable set for free; on a cell whose census
+    /// is nearly all flippable the shifted-cost problem sits next to the true one (a handful of
+    /// shifted columns, a short primal cleanup: neos-662469 0.75 s → 0.49 s direct) and the
+    /// bound-flip carry pays a synthetic-subproblem solve plus post-handoff probing for nothing;
+    /// on a cell whose census is mostly shiftable the cost-shift path's post-strip primal cleanup
+    /// grinds (mcsched, #1649) and the carry is right. **Default `None`** (the carry, never routes)
+    /// until it wins the ship-gate; the bar is a forge-fitting question. Firing observable
+    /// [`Solution::phase1_routed_costshift`].
+    pub phase1_route_shift_share: Option<f64>,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -1195,6 +1208,8 @@ impl Default for Options {
             // #1659 / ADR 0050: the peak-armed window is the default (Cruise 0.9172, Sprint
             // 0.9721, 22/22 obj_ok). Old carry: `--no-phase1-pace-peak-arming`.
             phase1_pace_peak_arming: true,
+            // #1659 census route — off in the carry until it wins the ship-gate.
+            phase1_route_shift_share: None,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1347,6 +1362,7 @@ mod tests {
             phase1_seat_resync,
             phase1_pace_check,
             phase1_pace_peak_arming,
+            phase1_route_shift_share,
             ftran_col_routing,
             drift_check_alpha,
             pivot_threshold_escalation,
@@ -1459,6 +1475,8 @@ mod tests {
         // #1659 / ADR 0050 — the peak-armed window is the default (Cruise 0.9172 vs null
         // [0.9988, 1.0012], Sprint 0.9721). `--no-phase1-pace-peak-arming` is the pre-flip carry.
         assert!(phase1_pace_peak_arming);
+        // #1659 census route — off in the carry until it wins the ship-gate.
+        assert_eq!(phase1_route_shift_share, None);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).

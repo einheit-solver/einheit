@@ -544,6 +544,16 @@ pub struct Solution {
     /// [`bound_flip_handoff_iters`](Self::bound_flip_handoff_iters) reads this same (tripped) count
     /// rather than the full abandon window.
     pub pace_check_trip_iter: u64,
+    /// **Cold-start dual-infeasibility census** — wrong-signed nonbasic structurals at the
+    /// all-logical start (`d̄_j = c_j`) that a bound flip fixes for free (a finite opposite bound).
+    /// Diagnostics; the route input for `Options::phase1_route_shift_share`.
+    pub phase1_coldstart_flippable: u64,
+    /// The rest of that census — one-sided / free wrong-signed columns that only a cost shift or
+    /// an artificial bound can make dual-feasible. Their share of the census is the route feature.
+    pub phase1_coldstart_shiftable: u64,
+    /// **`Options::phase1_route_shift_share` firing observable** — did the route send this solve to
+    /// the cost-shift phase 1 (`true`) instead of the bound-flip carry. `false` under the carry.
+    pub phase1_routed_costshift: bool,
     /// **#1553 stall high-water mark.** The longest run of consecutive dual pivot attempts that
     /// committed nothing, over the whole solve. It is the measurement that set the stall budget's
     /// constant — the bar had to clear the *healthy* tail, since a legitimate degenerate stretch
@@ -805,6 +815,9 @@ impl Solution {
             bound_flip_phase1_fell_back: false,
             bound_flip_handoff_iters: 0,
             pace_check_trip_iter: 0,
+            phase1_coldstart_flippable: 0,
+            phase1_coldstart_shiftable: 0,
+            phase1_routed_costshift: false,
             max_stall_since_commit: 0,
             phase1_stall_abandons: 0,
             phase1_abandoned_wall_secs: 0.0,

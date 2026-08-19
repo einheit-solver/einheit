@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -499,6 +499,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
     let mut phase1_pace_check = defaults.phase1_pace_check; // #1646 post-handoff pace check
     let mut phase1_pace_peak_arming = defaults.phase1_pace_peak_arming; // #1659 peak-armed window
+    let mut phase1_route_shift_share = defaults.phase1_route_shift_share; // #1659 census route
     // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
     // decided. `--no-slipstream` clears both back to the pre-flip carry.
@@ -809,6 +810,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-phase1-pace-check" => phase1_pace_check = false,
             "--phase1-pace-peak-arming" => phase1_pace_peak_arming = true,
             "--no-phase1-pace-peak-arming" => phase1_pace_peak_arming = false,
+            // #1659 census route: cost-shift phase 1 when the shiftable share of the cold-start
+            // dual infeasibilities is at most F.
+            "--phase1-route-shift-share" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --phase1-route-shift-share needs a value in [0, 1]");
+                    return ExitCode::FAILURE;
+                };
+                phase1_route_shift_share = match value.parse::<f64>() {
+                    Ok(f) if (0.0..=1.0).contains(&f) => Some(f),
+                    _ => {
+                        eprintln!(
+                            "einheit lp: --phase1-route-shift-share wants a number in [0, 1], got '{value}'"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--no-phase1-route-shift-share" => phase1_route_shift_share = None,
             // #1553 / ADR 0044 stall budget — the default. `--no-phase1-stall-budget` is the
             // carry-escape and reaches the pre-flip carry.
             "--phase1-stall-budget" => phase1_stall_budget = true,
@@ -1733,6 +1752,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         phase1_seat_resync,
         phase1_pace_check,
         phase1_pace_peak_arming,
+        phase1_route_shift_share,
         xfold_sparse,
         ftran_col_routing,
         drift_check_alpha,
@@ -2250,6 +2270,18 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         );
         // #1646: the post-handoff pivot at which the pace check tripped the abandon cap (0 = never).
         println!("stats.pace_check_trip_iter={}", sol.pace_check_trip_iter);
+        println!(
+            "stats.phase1_coldstart_flippable={}",
+            sol.phase1_coldstart_flippable
+        ); // #1659 census
+        println!(
+            "stats.phase1_coldstart_shiftable={}",
+            sol.phase1_coldstart_shiftable
+        );
+        println!(
+            "stats.phase1_routed_costshift={}",
+            u8::from(sol.phase1_routed_costshift)
+        );
         // #1553: the longest commitless run of dual pivot attempts. The measurement that sets the
         // stall budget's constant — the bar has to clear the healthy tail, not just the grinders.
         println!(
