@@ -30,12 +30,12 @@ manifest-path = "Cargo.toml"
 # abi3 (one wheel for CPython 3.11+) is always on via the crate's default pyo3 features.
 features = ["extension-module"]
 
-[tool.uv]
 # Dev-only tooling, identical set to labs/: ruff (lint+format), basedpyright
 # (types), pytest (tests), maturin (local builds for `just python-build` / pytest).
 # pyomo and pulp are here too so both modeling-layer backends + their tests run in the
 # dev env.
-dev-dependencies = [
+[dependency-groups]
+dev = [
   "ruff>=0.8",
   "basedpyright>=1.21",
   "pytest>=8",
