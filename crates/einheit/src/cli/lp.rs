@@ -2185,6 +2185,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.perturb_bound_flip_applied={}",
             sol.perturb_bound_flip_applied
         ); // ADR 0053: costs perturbed at the bound-flip handoff
+        // #1704: dual-infeasibility repairs inside the dual loop — the wrong-signed entering
+        // shifts and the recompute-time flips / shifts. Zero when the maintained duals never drifted.
+        println!(
+            "stats.dual_entering_cost_shifts={}",
+            sol.dual_entering_cost_shifts
+        );
+        println!("stats.dual_recompute_flips={}", sol.dual_recompute_flips);
+        println!("stats.dual_recompute_shifts={}", sol.dual_recompute_shifts);
         // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.
         println!(

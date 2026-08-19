@@ -356,6 +356,14 @@ pub struct Solution {
     /// (fewer than 1000 primal infeasibilities, all below 1e-3) skipped it. The lever's firing
     /// observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
     pub perturb_bound_flip_applied: u64,
+    /// **#1704 dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
+    /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (HiGHS
+    /// `shiftCost`); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
+    /// one-sided/free nonbasics shifted by the from-scratch recompute's `correctDualInfeasibilities`
+    /// pass. All zero on a solve whose maintained duals never drifted wrong-signed. Diagnostics only.
+    pub dual_entering_cost_shifts: u64,
+    pub dual_recompute_flips: u64,
+    pub dual_recompute_shifts: u64,
     /// **#1545 dual Devex — weight updates taken.** How many pivots ran the reference-framework
     /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
     /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
@@ -754,6 +762,9 @@ impl Solution {
             dse_exact_writes: 0,
             price_accumulate_projections: 0,
             perturb_bound_flip_applied: 0,
+            dual_entering_cost_shifts: 0,
+            dual_recompute_flips: 0,
+            dual_recompute_shifts: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,

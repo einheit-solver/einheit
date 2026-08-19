@@ -284,7 +284,9 @@ impl<
             (rng_state >> 11) as f64 / (1u64 << 53) as f64
         };
 
-        self.dual.perturb.clear();
+        // #1704: the buffer may already hold phase-2 cost shifts (allocated on demand); take them
+        // back off the costs before the perturbation claims the vector, or they would leak.
+        self.dual_strip_perturbation();
         self.dual.perturb.resize(self.core.ntot, 0.0);
         let mut applied = false;
         #[allow(clippy::needless_range_loop)]
@@ -322,6 +324,97 @@ impl<
     /// reduced costs after this (the maintained `dual_d` is now stale) and re-optimize from the
     /// primal-feasible basis — declaring any status on a still-perturbed basis is a false status
     /// (`#241`/`#267` strip-before-declare).
+    /// **#1704 phase-2 cost shift** — HiGHS `shiftCost`. Add `amount` to variable `k`'s working cost
+    /// and record it beside the perturbation so [`dual_strip_perturbation`](Self::dual_strip_perturbation)
+    /// takes it back off at the cleanup boundary. Allocates the record on first use (the
+    /// unperturbed paths never touch it otherwise).
+    fn record_cost_shift(&mut self, k: usize, amount: f64) {
+        if self.dual.perturb.is_empty() {
+            self.dual.perturb.resize(self.core.ntot, 0.0);
+        }
+        self.dual.perturb[k] += amount;
+        self.core.cost[k] += amount;
+    }
+
+    /// **#1704 — a wrong-signed entering variable takes a zero dual step and a cost shift** (HiGHS
+    /// `updateDual`: `theta_dual == 0 ⇒ shiftCost(variable_in, −workDual[variable_in])`). The ratio
+    /// test prices a dual-infeasible candidate at breakpoint 0 ([`dual_breakpoint_ratio`]), so it
+    /// enters first; but folding its wrong-signed `d̄_q` through `delta = d̄_q / α_pq` would move
+    /// every other dual *backwards* by `delta·α_pj` — a negative dual step that undoes progress and
+    /// seeds new wrong signs. Instead shift `c_q` by `−d̄_q`: `d̄_q` reads exactly 0, the dual step is
+    /// exactly 0, no other reduced cost moves, and the shift is stripped with the perturbation (the
+    /// primal cleanup that follows re-optimizes at the true costs). Only a seated (`Lower`/`Upper`)
+    /// entering is judged — a free `Zero` nonbasic's `d̄_q ≠ 0` is its genuine step.
+    fn dual_shift_wrong_signed_entering(&mut self, q: usize) {
+        let dq = self.dual.dual_d[q];
+        let wrong = match self.core.status[q] {
+            VarStatus::Nonbasic(NonbasicAt::Lower) => dq < 0.0,
+            VarStatus::Nonbasic(NonbasicAt::Upper) => dq > 0.0,
+            _ => false,
+        };
+        if wrong {
+            self.record_cost_shift(q, -dq);
+            self.dual.dual_d[q] = 0.0;
+            self.dual.entering_cost_shifts += 1;
+        }
+    }
+
+    /// **#1704 — correct the dual infeasibilities a from-scratch recompute exposes** (HiGHS
+    /// `correctDualInfeasibilities`, run at every rebuild). The maintained duals drift between
+    /// refactorizes, and the Harris band / BFRT group members the last steps overshot sit a hair
+    /// past their sign; left alone they are amplified by every step that passes them. A **boxed**
+    /// nonbasic (both bounds finite) is repaired by **flipping** it to the bound whose sign its
+    /// `d̄` already satisfies — a primal move the dual loop then drives out, the same
+    /// `correctDualInfeasibilities` flip bound-flip phase 1 is built on; a **fixed** one has no
+    /// sign condition at all (HiGHS `nonbasicMove == 0`) and is left alone; a **one-sided or
+    /// free** nonbasic has no opposite bound and is **shifted**
+    /// (`c_k −= d̄_k`, recorded for the strip). Judged at the optimality tolerance — a `d̄` inside it
+    /// is not an infeasibility. Returns whether any flip moved a nonbasic value (the caller owes
+    /// one `recompute_basic_values`).
+    fn dual_correct_infeasibilities_at_recompute(&mut self) -> bool {
+        let opt = self.core.opts.optimality_tol;
+        let mut moved = false;
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+            if lo == hi {
+                // A fixed nonbasic cannot move, so no sign condition on its reduced cost holds
+                // it (HiGHS: `nonbasicMove == 0`, never a dual infeasibility) — an equality row's
+                // logical carries `−y_i` of either sign. Nothing to repair.
+                continue;
+            }
+            let dk = self.dual.dual_d[k];
+            let infeasible = match at {
+                NonbasicAt::Lower => dk < -opt,
+                NonbasicAt::Upper => dk > opt,
+                NonbasicAt::Zero => dk.abs() > opt,
+            };
+            if !infeasible {
+                continue;
+            }
+            let boxed = lo.is_finite() && hi.is_finite();
+            let flip_to = match at {
+                NonbasicAt::Lower if boxed => Some(NonbasicAt::Upper),
+                NonbasicAt::Upper if boxed => Some(NonbasicAt::Lower),
+                // A free nonbasic with a wrong `d̄` has no seat to flip to; shift it (below).
+                _ => None,
+            };
+            if let Some(new_at) = flip_to {
+                self.core.status[k] = VarStatus::Nonbasic(new_at);
+                self.core.x[k] = self.core.nonbasic_value(k, new_at);
+                moved = true;
+                self.dual.recompute_dual_flips += 1;
+            } else {
+                self.record_cost_shift(k, -dk);
+                self.dual.dual_d[k] = 0.0;
+                self.dual.recompute_dual_shifts += 1;
+            }
+        }
+        moved
+    }
+
     pub(super) fn dual_strip_perturbation(&mut self) {
         if self.dual.perturb.is_empty() {
             return;
@@ -583,6 +676,10 @@ impl<
             // sweep each round, timed separately from B on purpose.
             #[cfg(feature = "iter-profile")]
             let p1bf_t = std::time::Instant::now();
+            // #1704: the synthetic rounds may have shifted costs (wrong-signed entering / recompute
+            // repairs); the residual is judged at the TRUE costs, so take them off first — any
+            // infeasibility a shift was covering is exactly what the next round's flip must see.
+            self.dual_strip_perturbation();
             let residual = self.bound_flip_count_dual_infeasibilities();
             #[cfg(feature = "iter-profile")]
             self.dual
@@ -597,6 +694,10 @@ impl<
         // #1553 attribution: term F, the exit restore.
         #[cfg(feature = "iter-profile")]
         let p1bf_t = std::time::Instant::now();
+        // #1704: a round that broke out early (singular / iteration limit / unbounded) did not
+        // reach the per-round strip above — take any cost shifts off before anything downstream
+        // (the cost-shift fallback, the Unbounded read) sees the costs.
+        self.dual_strip_perturbation();
         // Restore the true bounds before interpreting the synthetic outcome.
         self.core.lo = true_lo;
         self.core.hi = true_hi;
@@ -859,6 +960,9 @@ impl<
         if self.primal_infeasibility() > 0.0 {
             self.dual.dual_d_valid = false;
             let status = self.dual_phase2();
+            // #1704: that loop may have shifted costs; the dual-infeasibility read below is at the
+            // true costs, and the cleanup it routes to re-optimizes there.
+            self.dual_strip_perturbation();
             if status != Status::Optimal {
                 return status;
             }
@@ -981,6 +1085,12 @@ impl<
             // iteration; between refactorizes the per-pivot update below keeps them current).
             if !self.dual.dual_d_valid {
                 self.recompute_dual_reduced_costs();
+                // #1704: repair what the recompute exposed — flips for boxed, shifts for the rest
+                // (HiGHS `correctDualInfeasibilities` at every rebuild). A flip moves a nonbasic
+                // value, so `x_B` is rebuilt before CHUZR reads it.
+                if self.dual_correct_infeasibilities_at_recompute() {
+                    self.core.recompute_basic_values();
+                }
             }
 
             // #513 positive-edge: rebuild the per-row compatibility partition on the cadence (one FTRAN
@@ -1181,6 +1291,11 @@ impl<
             if self.devex_pricing_active() {
                 self.devex_capture_pivotal_weight();
             }
+            // #1704: a wrong-signed entering reduced cost is a zero dual step plus a cost shift —
+            // never a backwards fold through `delta = d̄_q / α_pq` (see the method).
+            if self.dual.dual_d_valid {
+                self.dual_shift_wrong_signed_entering(q);
+            }
             // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
             // solve the greenbea ON decomposition put at ~13% of wall. Sized here to compare per-op vs
             // HiGHS's `kSimplexNlaFtran` clock.
@@ -1208,6 +1323,26 @@ impl<
                 self.core
                     .col_ftran_seq
                     .push((self.core.cols[q].len() as u32, support as u32));
+            }
+            // #1704 trace: small pivots (the singular-basis suspects) — the row pivot `α_pq` the
+            // ratio test chose and the column pivot the FTRAN produced, plus the entering's
+            // reduced cost and seat.
+            #[cfg(feature = "iter-profile")]
+            {
+                use std::sync::OnceLock;
+                static ON: OnceLock<bool> = OnceLock::new();
+                if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some())
+                    && (col[p].abs() < 1e-4 || self.core.alpha_buf[q].abs() < 1e-4)
+                {
+                    eprintln!(
+                        "small.pivot iter={} p={p} q={q} alpha_row={:.3e} alpha_col={:.3e} d_q={:.3e} at={:?} t={t:.3e} dir={dir}",
+                        self.core.iters,
+                        self.core.alpha_buf[q],
+                        col[p],
+                        self.dual.dual_d[q],
+                        self.core.status[q]
+                    );
+                }
             }
             let col = self.dual_drift_guard(p, q, col);
             if self.core.singular_basis {
@@ -2190,6 +2325,47 @@ impl<
         self.dual.dual_d = d;
         self.core.cost = cost;
         self.dual.dual_d_valid = true;
+        // #1704 trace: the dual-infeasibility census over the nonbasics at every from-scratch
+        // recompute — how far the maintained duals had drifted wrong-signed since the last one.
+        #[cfg(feature = "iter-profile")]
+        {
+            use std::sync::OnceLock;
+            static ON: OnceLock<bool> = OnceLock::new();
+            if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                let opt = self.core.opts.optimality_tol;
+                let (mut n_inf, mut sum_inf, mut max_inf) = (0u64, 0.0f64, 0.0f64);
+                let (mut n_boxed_inf, mut n_upper) = (0u64, 0u64);
+                for k in 0..self.core.ntot {
+                    let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                        continue;
+                    };
+                    if self.core.lo[k] == self.core.hi[k] {
+                        continue; // fixed: no sign condition
+                    }
+                    if at == NonbasicAt::Upper {
+                        n_upper += 1;
+                    }
+                    let dk = self.dual.dual_d[k];
+                    let inf = match at {
+                        NonbasicAt::Lower => -dk,
+                        NonbasicAt::Upper => dk,
+                        NonbasicAt::Zero => dk.abs(),
+                    };
+                    if inf > opt {
+                        n_inf += 1;
+                        sum_inf += inf;
+                        max_inf = max_inf.max(inf);
+                        if self.core.lo[k].is_finite() && self.core.hi[k].is_finite() {
+                            n_boxed_inf += 1;
+                        }
+                    }
+                }
+                eprintln!(
+                    "dual.recompute iter={} dinf_n={n_inf} dinf_boxed={n_boxed_inf} dinf_sum={sum_inf:.6e} dinf_max={max_inf:.6e} nb_upper={n_upper}",
+                    self.core.iters
+                );
+            }
+        }
     }
 
     /// **#50: per-pivot update of the maintained reduced costs**, from the pivotal row the dual

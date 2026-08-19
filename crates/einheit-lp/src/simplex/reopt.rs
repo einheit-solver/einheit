@@ -230,8 +230,12 @@ impl<
                 *c -= s;
             }
         }
+        // #1704: phase 2 may have shifted costs even when no perturbation was applied (a
+        // wrong-signed entering variable, or a recompute repair); a non-empty record means the
+        // costs the loop optimized were not the true ones, so the cleanup below is owed.
+        let shifted = !self.dual.perturb.is_empty();
         self.dual_strip_perturbation();
-        if had_shift || perturbed {
+        if had_shift || perturbed || shifted {
             let snap = self.phase_snap();
             let status = self.phase2();
             self.core.phases.primal2 = self.phase_delta(snap);

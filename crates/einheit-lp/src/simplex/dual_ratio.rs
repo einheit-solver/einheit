@@ -34,6 +34,25 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
+    /// **#1704 — the dual ratio test's pivot tolerance** (HiGHS `HEkkDualRow::choosePossible`'s
+    /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
+    /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
+    /// because a long eta chain makes the projected row less trustworthy and a near-zero pivot
+    /// taken late in it is how a basis goes singular (dano3mip: `α_pq = −1.02e-7` at update ~180
+    /// against the carry's flat `1e-7` guard, a singular basis, and a 275 s #322 repair). With
+    /// wrong-signed reduced costs now entering first at breakpoint 0, the flat guard was no
+    /// longer enough: the ratio-0 group is exactly where tiny pivots collect.
+    fn dual_pivot_tolerance(&self) -> f64 {
+        let updates = self.core.basis_fact.eta_count();
+        if updates < 10 {
+            1e-9
+        } else if updates < 20 {
+            3e-8
+        } else {
+            1e-6
+        }
+    }
+
     /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
     /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,
     /// and the reduced costs `d̄_j`, choose the entering variable `q` that bounds the dual step while
@@ -67,6 +86,8 @@ impl<
         d: &[f64],
     ) -> Option<(usize, f64, f64)> {
         let feas = self.core.opts.feasibility_tol;
+        let pivot_tol = self.dual_pivot_tolerance();
+        let dual_tol = self.core.opts.optimality_tol;
         // s: the sign the dual step applies through the pivotal row (see the doc above).
         let s = match leave_at {
             NonbasicAt::Lower => 1.0,
@@ -119,6 +140,8 @@ impl<
                     &self.core.hi,
                     d,
                     feas,
+                    pivot_tol,
+                    dual_tol,
                     s,
                     bland,
                     j,
@@ -136,6 +159,8 @@ impl<
                     &self.core.hi,
                     d,
                     feas,
+                    pivot_tol,
+                    dual_tol,
                     s,
                     bland,
                     j,
@@ -179,7 +204,8 @@ impl<
         d: &[f64],
         tau: f64,
     ) -> Option<usize> {
-        let feas = self.core.opts.feasibility_tol;
+        let pivot_tol = self.dual_pivot_tolerance();
+        let dual_tol = self.core.opts.optimality_tol;
         // Pass 1: collect eligible candidates `(j, ratio, |α|)`, tracking `t_min` and `maxα`.
         let mut cands: Vec<(usize, f64, f64)> = Vec::new();
         let mut t_min = f64::INFINITY;
@@ -188,7 +214,7 @@ impl<
             let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
                 return;
             };
-            if a.abs() <= feas {
+            if a.abs() <= pivot_tol {
                 return;
             }
             let sa = s * a;
@@ -200,7 +226,7 @@ impl<
             if !eligible {
                 return;
             }
-            let ratio = (d.iget(j) / sa).abs().max(0.0);
+            let ratio = dual_breakpoint_ratio(at, d.iget(j), sa, dual_tol);
             let pivot = a.abs();
             t_min = t_min.min(ratio);
             max_alpha = max_alpha.max(pivot);
@@ -276,6 +302,8 @@ impl<
         d: &[f64],
     ) -> Option<(usize, Vec<(usize, NonbasicAt)>)> {
         let feas = self.core.opts.feasibility_tol;
+        let pivot_tol = self.dual_pivot_tolerance();
+        let dual_tol = self.core.opts.optimality_tol;
         let s = match leave_at {
             NonbasicAt::Lower => 1.0,
             NonbasicAt::Upper => -1.0,
@@ -313,8 +341,8 @@ impl<
             let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
                 return;
             };
-            if a.abs() <= feas {
-                return; // sub-feasibility pivot can't bound the step (near-singular guard)
+            if a.abs() <= pivot_tol {
+                return; // below the pivot tolerance (near-singular guard, #1704 `Ta`)
             }
             // #1432 census (feature `stats`): the pivot row's usable nonbasic support, and how much
             // of it is FIXED. Counted BEFORE the screen deliberately, so the census still reports the
@@ -351,13 +379,14 @@ impl<
             if !eligible {
                 return;
             }
-            let ratio = (d.iget(j) / sa).abs().max(0.0);
+            let ratio = dual_breakpoint_ratio(at, d.iget(j), sa, dual_tol);
             let pivot = a.abs();
             let take = match std_best {
                 None => true,
                 Some((_, best_ratio, best_pivot)) => {
-                    ratio < best_ratio - feas * (1.0 + best_ratio)
-                        || (ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+                    let (below, above) = dual_tie_windows(best_ratio, best_pivot, pivot, feas);
+                    ratio < best_ratio - below
+                        || (ratio <= best_ratio + above && pivot > best_pivot)
                 }
             };
             if take {
@@ -516,7 +545,14 @@ impl<
         // order, so those calls keep the walk. `consumed` gets the identical band count the walk
         // would report, so the router EWMA sees the same fraction. Debug builds run the full walk
         // instead and assert this prediction against it (the differential net).
-        let g1_bound = t_min + feas * (1.0 + t_min);
+        // #1704: the first group's bound is the band bound tightened to the group's own
+        // `Td`-bounded reach — the walk's exact expression (`group_bound` below), so the
+        // prediction and the walk agree member for member.
+        let g1_band = t_min + feas * (1.0 + t_min);
+        let g1_bound = breakpoints
+            .iter()
+            .filter(|&&(_, r, _)| r <= g1_band)
+            .fold(g1_band, |m, &(_, r, ap)| m.min(r + feas / ap));
         let mut g1_end = 0usize;
         let mut g1_nonboxed = false;
         for &(j, r, _) in &breakpoints {
@@ -568,6 +604,12 @@ impl<
         let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
         let mut absorbed = 0.0_f64;
         let mut entering: Option<usize> = None;
+        // #1704 pivot-quality backoff (HiGHS `chooseFinalLargeAlpha`): the walk's flipped groups,
+        // as `(ordered range, flips index where the group's flips begin)`, so the stopping group
+        // can be backed off to an earlier one whose largest pivot clears the stability floor.
+        let mut groups: Vec<((usize, usize), usize)> = Vec::new();
+        // The stopping group's range in `ordered`; `None` until the walk stops (or exhausts).
+        let mut stop_group: Option<(usize, usize)> = None;
         // An exhausted walk consumed everything (both arms); a #1176-skipped call consumed
         // exactly the first band group — the same count the walk would have reported.
         let mut consumed = if g1_skip { g1_end } else { bp_total };
@@ -599,7 +641,7 @@ impl<
             // Band lookahead: under the heap arm, pop every breakpoint inside the band —
             // exactly the members the sorted array's `position(> group_ratio + band)` boundary
             // delimits, which is what the sort arm computes directly.
-            let group_end = if use_heap {
+            let band_end = if use_heap {
                 while let Some(std::cmp::Reverse(BfrtBp(top))) = heap.peek() {
                     if top.1 > group_ratio + band {
                         break;
@@ -616,6 +658,22 @@ impl<
                     .position(|bp| bp.1 > group_ratio + band)
                     .map_or(ordered.len(), |off| idx + off)
             };
+            // #1704: tighten the band group to its `Td`-bounded reach (HiGHS
+            // `chooseFinalWorkGroupQuad`): the group's bound is the least `ratio_k + feas/|α_k|`
+            // over the band members, so every member the entering passes crosses its sign by at
+            // most `feas` on the reduced-cost axis — the relative band alone let a member overshoot
+            // by `feas·(1 + ratio)·|α|`, which on traininstance2's node was 1484 manufactured
+            // infeasibilities the recompute repair then flipped. The head always qualifies (its own
+            // relaxed ratio exceeds its ratio), so the walk always advances; members the
+            // tightening leaves out stay in `ordered` as the next group's prefix (the heap arm
+            // popped them inside this band, and the next head's band contains them).
+            let group_bound = ordered[idx..band_end]
+                .iter()
+                .fold(group_ratio + band, |m, &(_, r, ap)| m.min(r + feas / ap));
+            let group_end = ordered[idx..band_end]
+                .iter()
+                .position(|bp| bp.1 > group_bound)
+                .map_or(band_end, |off| idx + off);
 
             // Largest-|α| candidate in this group (the stability pick if the walk stops here).
             let (best_j, _) = ordered[idx..group_end]
@@ -650,8 +708,10 @@ impl<
                     };
                     cnt.set(cnt.get() + 1);
                 }
-                // Stop here: the largest-|α| member of this group is the entering variable.
+                // Stop here: the largest-|α| member of this group is the entering variable
+                // (subject to the pivot-quality backoff below).
                 entering = Some(best_j);
+                stop_group = Some((idx, group_end));
                 consumed = group_end;
                 break;
             }
@@ -661,6 +721,7 @@ impl<
             self.dual
                 .ip_groups_flipped
                 .set(self.dual.ip_groups_flipped.get() + 1);
+            groups.push(((idx, group_end), flips.len()));
             for &(j, _, _) in &ordered[idx..group_end] {
                 if let Some(new_at) = self.boxed_flip_side(j) {
                     flips.push((j, new_at));
@@ -715,23 +776,59 @@ impl<
             .bfrt_bp_consumed
             .set(self.dual.bfrt_bp_consumed.get() + consumed as u64);
         if let (None, Some(&(last_j, last_ratio, _))) = (entering, ordered.last()) {
-            let band = feas * (1.0 + last_ratio);
-            let start = ordered
+            // Exhausted: the last flipped group is the entering group — pop it off the flip set
+            // (its members were speculatively flipped) and read its range back. The walk pushed
+            // every group it flipped, so an exhausted walk always has one to pop; the band
+            // recomputation is the retired carry's form, kept as the fallback if it did not.
+            if let Some(((gs, ge), fstart)) = groups.pop() {
+                flips.truncate(fstart);
+                stop_group = Some((gs, ge));
+            } else {
+                let band = feas * (1.0 + last_ratio);
+                let start = ordered
+                    .iter()
+                    .position(|bp| bp.1 >= last_ratio - band)
+                    .unwrap_or(0);
+                flips.retain(|&(j, _)| ordered[start..].iter().all(|&(bj, _, _)| bj != j));
+                stop_group = Some((start, ordered.len()));
+            }
+            entering = Some(last_j);
+        }
+
+        // #1704 pivot-quality backoff — HiGHS `chooseFinalLargeAlpha`. A near-zero pivot is never
+        // chosen even where it is the smallest ratio: the entering group must hold a pivot that
+        // clears `min(0.1·max|α|, 1)` over the walked candidates, else the step backs off to the
+        // previous group — un-flipping it and entering its largest-|α| member — until one does
+        // (the group carrying `max|α|` always qualifies). The carry had no floor here: with
+        // wrong-signed reduced costs now priced at breakpoint 0 and entering FIRST, a ratio-0
+        // group of tiny pivots would otherwise be taken blind (dano3mip: one such pivot reached a
+        // singular basis whose #322 repair cost 250 s). Backing off trades the bounded dual
+        // infeasibility of the skipped group for a stable pivot — exactly the trade HiGHS makes,
+        // and the skipped group's members are repaired by the recompute-time correction.
+        if let Some((gs, ge)) = stop_group {
+            let walked_max = ordered[..ge]
                 .iter()
-                .position(|bp| bp.1 >= last_ratio - band)
-                .unwrap_or(0);
-            let best_j = ordered[start..]
-                .iter()
-                .map(|&(j, _, ap)| (j, ap))
-                .fold(
-                    (last_j, 0.0_f64),
-                    |(bj, bp), (j, ap)| {
+                .fold(0.0_f64, |m, &(_, _, ap)| m.max(ap));
+            let floor = (0.1 * walked_max).min(1.0);
+            let largest = |range: (usize, usize)| -> (usize, f64) {
+                ordered[range.0..range.1]
+                    .iter()
+                    .map(|&(j, _, ap)| (j, ap))
+                    .fold((usize::MAX, 0.0_f64), |(bj, bp), (j, ap)| {
                         if ap > bp { (j, ap) } else { (bj, bp) }
-                    },
-                )
-                .0;
-            flips.retain(|&(j, _)| ordered[start..].iter().all(|&(bj, _, _)| bj != j));
-            entering = Some(best_j);
+                    })
+            };
+            let (mut q, mut qa) = largest((gs, ge));
+            while qa < floor {
+                let Some((range, fstart)) = groups.pop() else {
+                    break;
+                };
+                flips.truncate(fstart);
+                let (j, ap) = largest(range);
+                q = j;
+                qa = ap;
+            }
+            entering = Some(q);
         }
 
         // The entering variable never flips (it enters the basis).

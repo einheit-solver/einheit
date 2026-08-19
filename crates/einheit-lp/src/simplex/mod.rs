@@ -1611,6 +1611,9 @@ impl<
                 bound_flip_steps: 0,
                 farkas_seed: None,
                 perturb: Vec::new(),
+                entering_cost_shifts: 0,
+                recompute_dual_flips: 0,
+                recompute_dual_shifts: 0,
                 // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
                 // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
                 dse_weight: if weights_enabled {
@@ -1745,6 +1748,61 @@ impl<
     }
 }
 
+/// The dual ratio test's **breakpoint** for an eligible nonbasic `j`: how far the dual step can
+/// grow before `d̄_j` reaches the zero that would break its sign condition. The step drives an
+/// eligible `d̄_j` **toward** zero, so the distance is the *signed* reduced cost in the direction its
+/// seat requires — `d̄_j` at Lower (wants `≥ 0`), `−d̄_j` at Upper (wants `≤ 0`) — over the pivotal
+/// magnitude `|s·α_pj|`.
+///
+/// A **wrong-signed** `d̄_j` beyond the dual-feasibility tolerance is a dual infeasibility: it has
+/// *already* crossed zero, so its breakpoint is **0** — it blocks the step at once and is the first
+/// candidate to enter, which is what repairs it (HiGHS `choosePossible`: `relax = dual·move + Td`,
+/// negative ⇒ `workTheta ≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
+/// instead, reading a dual-infeasible candidate as a feasible one the same distance on the
+/// *other* side: the step could pass it, and each pass **doubled** its infeasibility
+/// (`−ε → −ε − θ|α| ≥ −2ε`). On dano3mip's presolved shape that amplified 1e-7 seeds to `0.17`
+/// across thousands of columns within a few hundred pivots, the "dual" loop walked a
+/// dual-infeasible basis with no monotone objective, and the 13× blowup of #1704 followed.
+///
+/// A wrong sign **inside** the tolerance is not an infeasibility (HiGHS prices it at the relaxed
+/// `(dual·move + Td)/α > 0`, never forcing it first) and keeps the carry's reflected `|d̄_j|/|s·α|`
+/// — a small positive breakpoint. Forcing those too was measured a pure cost: traininstance6
+/// 182 → 519 pivots, 25fv47 2833 → 3077, fastxgemm 1450 → 1533, every step then a zero-step entry
+/// of a tolerance-level overshoot the BFRT band had just made. The doubling an inside-tolerance
+/// reflection can still do is capped: four passes and it is past `tol`, forced, entered, gone.
+/// A free nonbasic (`Zero`, eligible in both directions) keeps `|d̄_j|`: its sign condition is
+/// `d̄_j = 0`, which either direction can hit.
+#[inline(always)]
+fn dual_breakpoint_ratio(at: NonbasicAt, dj: f64, sa: f64, tol: f64) -> f64 {
+    let dist = match at {
+        NonbasicAt::Lower => dj,
+        NonbasicAt::Upper => -dj,
+        NonbasicAt::Zero => dj.abs(),
+    };
+    if dist < -tol {
+        return 0.0;
+    }
+    (dist / sa).abs()
+}
+
+/// The dual ratio test's **tie windows** around an incumbent `(best_ratio, best_pivot)` for a
+/// candidate with pivot magnitude `pivot` (#1704): `below` is how far under the incumbent's ratio
+/// the candidate may sit and still count as tied (the incumbent enters, the candidate is passed
+/// and overshoots by `pivot·(best_ratio − ratio)`); `above` how far over (the candidate enters,
+/// the incumbent is passed and overshoots by `best_pivot·(ratio − best_ratio)`). The carry's band
+/// was the relative `feas·(1 + best_ratio)` on the ratio axis on both sides, which on the
+/// reduced-cost axis is `feas·(1 + ratio)·|α|` — past the dual tolerance by orders of magnitude
+/// whenever the ratio or the pivot is large, so the test itself *manufactured* dual
+/// infeasibilities the #1704 repairs then had to flip or force out (traininstance2's node: 1484
+/// recompute flips and 924 zero-step entries in 2294 pivots). Each window is now capped at
+/// `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
+/// at most `feas` (HiGHS `chooseFinalWorkGroupQuad`'s `Td`-bounded groups, in our tie form).
+#[inline(always)]
+fn dual_tie_windows(best_ratio: f64, best_pivot: f64, pivot: f64, feas: f64) -> (f64, f64) {
+    let band = feas * (1.0 + best_ratio);
+    (band.min(feas / pivot), band.min(feas / best_pivot))
+}
+
 /// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the #308
 /// support walk in [`Solver::dual_ratio_test`], so the two paths cannot drift apart. A free
 /// function (not a closure) and `#[inline(always)]`: the dense sweep runs it `ntot` times per
@@ -1758,6 +1816,8 @@ fn dual_consider_entering(
     hi: &[f64],
     d: &[f64],
     feas: f64,
+    pivot_tol: f64,
+    dual_tol: f64,
     s: f64,
     bland: bool,
     j: usize,
@@ -1772,8 +1832,8 @@ fn dual_consider_entering(
     let VarStatus::Nonbasic(at) = status[j] else {
         return; // only nonbasic columns can enter
     };
-    if a.abs() <= feas {
-        return; // a sub-feasibility pivot can't bound the step (near-singular guard)
+    if a.abs() <= pivot_tol {
+        return; // below the pivot tolerance: cannot bound the step (near-singular guard, #1704 `Ta`)
     }
     // #1432 movability screen — the same predicate as the BFRT collect closure, applied here so the
     // whole form is ported rather than only the path the census measured. A fixed variable cannot
@@ -1793,19 +1853,19 @@ fn dual_consider_entering(
     if !eligible {
         return;
     }
-    let dj = d[j];
-    // Ratio: how far the dual step can grow before d̄_j hits 0. Clamp tiny negative reduced
-    // costs (round-off past the valid sign) to 0 so the ratio stays ≥ 0.
-    let ratio = (dj / sa).abs().max(0.0);
+    let ratio = dual_breakpoint_ratio(at, d[j], sa, dual_tol);
     let pivot = a.abs();
     let take = match *best {
         None => true,
         Some((_, best_ratio, best_pivot)) => {
-            // Strictly smaller ratio always wins. On a (relative) tie: Bland keeps the
-            // lower-index candidate (the incumbent, since `j` ascends) for termination;
-            // otherwise prefer the larger pivot for numerical stability.
-            ratio < best_ratio - feas * (1.0 + best_ratio)
-                || (!bland && ratio <= best_ratio + feas * (1.0 + best_ratio) && pivot > best_pivot)
+            // Strictly smaller ratio always wins. On a tie: Bland keeps the lower-index
+            // candidate (the incumbent, since `j` ascends) for termination; otherwise prefer the
+            // larger pivot for numerical stability. The tie window is the relative band capped so
+            // that whichever candidate does NOT enter crosses its sign by at most `feas` on the
+            // reduced-cost axis (#1704, `dual_tie_windows`).
+            let (below, above) = dual_tie_windows(best_ratio, best_pivot, pivot, feas);
+            ratio < best_ratio - below
+                || (!bland && ratio <= best_ratio + above && pivot > best_pivot)
         }
     };
     if take {
@@ -1977,5 +2037,93 @@ mod positive_edge_buffer_tests {
             "positive_edge_refresh leaked stale scratch state into wDual — the reused `positive_edge_agg` \
              buffer (#576) is not fully cleared each refresh"
         );
+    }
+}
+
+#[cfg(test)]
+mod dual_breakpoint_tests {
+    //! **#1704 — a wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The
+    //! dual ratio test's breakpoint for an eligible candidate is the signed distance of `d̄_j` to
+    //! its sign boundary over `|s·α_pj|`. The carry took `|d̄_j / s·α_pj|`, which read a
+    //! dual-infeasible candidate (sign already wrong) as a feasible one the same distance on the
+    //! other side; a step passing it doubled the infeasibility, and on dano3mip's presolved shape
+    //! that amplified 1e-7 seeds to 0.17 across thousands of columns (the 13× cap of #1704). These
+    //! pin the mechanism: right-signed candidates keep their ratio bit-for-bit, wrong-signed ones
+    //! block at once, a free nonbasic keeps `|d̄_j|`.
+
+    use super::*;
+
+    const TOL: f64 = 1e-7;
+
+    #[test]
+    fn right_signed_candidates_keep_the_carry_ratio() {
+        // Lower wants d̄ ≥ 0: a positive d̄ over |s·α| = 2 reads 3/2, whatever the sign of s·α.
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Lower, 3.0, -2.0, TOL),
+            1.5
+        );
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Lower, 3.0, 2.0, TOL), 1.5);
+        // Upper wants d̄ ≤ 0: a negative d̄ reads the same magnitude.
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Upper, -3.0, 2.0, TOL),
+            1.5
+        );
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Upper, -3.0, -2.0, TOL),
+            1.5
+        );
+        // Exactly on the boundary is a zero breakpoint on both sides.
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Lower, 0.0, 2.0, TOL), 0.0);
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Upper, 0.0, 2.0, TOL), 0.0);
+    }
+
+    #[test]
+    fn wrong_signed_candidates_block_at_zero() {
+        // The #1704 mechanism: a dual-infeasible candidate (wrong-signed beyond the tolerance)
+        // has already crossed its boundary. The carry reflected it to 1.5 (so a step of up to 1.5
+        // could pass it and double the infeasibility); the breakpoint must be 0 — it blocks the
+        // step and enters first.
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Lower, -3.0, -2.0, TOL),
+            0.0
+        );
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Lower, -1e-6, 2.0, TOL),
+            0.0
+        );
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Upper, 3.0, 2.0, TOL), 0.0);
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Upper, 1e-6, -2.0, TOL),
+            0.0
+        );
+        // Exactly at the tolerance is still inside it (HiGHS: `< Td` is not an infeasibility).
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Lower, -TOL, 2.0, TOL),
+            TOL / 2.0
+        );
+    }
+
+    #[test]
+    fn a_wrong_sign_inside_the_tolerance_keeps_the_reflected_breakpoint() {
+        // Not an infeasibility: a tolerance-level overshoot (the BFRT band's own making) is priced
+        // like a candidate the same small distance on the feasible side — never forced first.
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Lower, -1e-9, 2.0, TOL),
+            5e-10
+        );
+        assert_eq!(
+            dual_breakpoint_ratio(NonbasicAt::Upper, 1e-9, -2.0, TOL),
+            5e-10
+        );
+        // `-0.0` is a zero breakpoint either way.
+        assert!(dual_breakpoint_ratio(NonbasicAt::Lower, -0.0, 2.0, TOL) == 0.0);
+    }
+
+    #[test]
+    fn a_free_nonbasic_keeps_the_magnitude() {
+        // A free nonbasic's sign condition is d̄ = 0, reachable from either side — it is eligible
+        // in both directions and its breakpoint is |d̄| / |s·α| as before.
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Zero, -3.0, 2.0, TOL), 1.5);
+        assert_eq!(dual_breakpoint_ratio(NonbasicAt::Zero, 3.0, -2.0, TOL), 1.5);
     }
 }

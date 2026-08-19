@@ -39,15 +39,16 @@ const GOLDENS: &[Golden] = &[
         x_len: 32,
         bv_len: 21,
     },
-    // Re-captured with the refactor golden at the bound-flip perturbation default flip (ADR 0053):
-    // both fixtures land a different optimal VERTEX (x and basis move, the objective bits do not) —
-    // the perturbed dual walks another path to the same optimum. (Prior: ADR 0039's movability
-    // screen moved adlittle's path 87 → 90 iterations.)
+    // Re-captured with the refactor golden at the #1704 dual-feasibility repair: adlittle walks
+    // another path (91 → 87 pivots) to the same optimum (objective bits move by 2 ulp, x and
+    // basis move), afiro is byte-identical. (Prior: ADR 0053's perturbed bound-flip handoff moved
+    // both vertices with the objective bits fixed; ADR 0039's movability screen moved adlittle's
+    // path 87 → 90 iterations.)
     Golden {
         name: "adlittle.mps",
-        obj_bits: 4686987960775506529,
-        x_fnv: 564773887944049427,
-        bv_fnv: 9700980614113468011,
+        obj_bits: 4686987960775506531,
+        x_fnv: 13090941289669611263,
+        bv_fnv: 13594960996350105620,
         x_len: 97,
         bv_len: 53,
     },

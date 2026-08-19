@@ -405,7 +405,20 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// bound) keeps the perturbed problem dual-feasible while breaking degenerate ties (HiGHS
     /// `initialiseCost`); the strip-before-declare is mandatory (declaring on a perturbed basis is a
     /// false status — `#241`/`#267` cleanup family).
+    ///
+    /// **#1704: the phase-2 cost shifts live here too.** When the entering variable's reduced cost is
+    /// wrong-signed the dual step is zero and its cost is shifted so `d̄_q = 0` exactly (HiGHS
+    /// `updateDual` → `shiftCost`); when a from-scratch recompute finds a one-sided or free nonbasic
+    /// wrong-signed it is shifted to zero the same way (HiGHS `correctDualInfeasibilities`). Both
+    /// are recorded here (allocated on demand), so the one strip removes perturbation and shifts
+    /// alike and the primal cleanup that follows a non-empty strip re-optimizes at the true costs.
     pub(super) perturb: Vec<f64>,
+    /// #1704 observables — how often the phase-2 loop had to repair a dual infeasibility: cost
+    /// shifts on a wrong-signed entering variable, and the flips / shifts a from-scratch recompute
+    /// applied. Non-zero means the maintained duals had drifted wrong-signed since the last recompute.
+    pub(super) entering_cost_shifts: u64,
+    pub(super) recompute_dual_flips: u64,
+    pub(super) recompute_dual_shifts: u64,
 
     /// **Per-row edge weights**, one per basis **row** `i` (length `m`) — what the weighted leaving
     /// rules divide `Δᵢ²` by. Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig

@@ -199,8 +199,12 @@ impl<
                     *c -= s;
                 }
             }
+            // #1704: phase 2 may have shifted costs even when no perturbation was applied (a
+            // wrong-signed entering variable, or a recompute repair); a non-empty record means the
+            // costs the loop optimized were not the true ones, so the cleanup below is owed.
+            let shifted = !self.dual.perturb.is_empty();
             self.dual_strip_perturbation();
-            if had_shift || perturbed {
+            if had_shift || perturbed || shifted {
                 let snap = self.phase_snap();
                 let status = self.phase2();
                 self.core.phases.primal2 = self.phase_delta(snap);
@@ -291,6 +295,9 @@ impl<
             dse_exact_writes: 0,
             price_accumulate_projections: self.core.price_accumulate_projections,
             perturb_bound_flip_applied: 0,
+            dual_entering_cost_shifts: 0,
+            dual_recompute_flips: 0,
+            dual_recompute_shifts: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,
@@ -409,6 +416,9 @@ impl<
             dse_exact_writes: self.dual.dse_exact_writes,
             price_accumulate_projections: self.core.price_accumulate_projections,
             perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
+            dual_entering_cost_shifts: self.dual.entering_cost_shifts,
+            dual_recompute_flips: self.dual.recompute_dual_flips,
+            dual_recompute_shifts: self.dual.recompute_dual_shifts,
             devex_iters: self.dual.devex_iters,
             devex_resets: self.dual.devex_resets,
             dse_abandoned: self.dual.dse_abandoned,
@@ -560,6 +570,11 @@ impl<
             // the repair succeeds the solve continues from a full-rank basis (a different, valid
             // vertex); only a genuinely unrepairable singular sets `singular_basis` and stops the
             // loops (they check it at their top and exit with `IterationLimit`).
+            #[cfg(feature = "iter-profile")]
+            eprintln!(
+                "singular.basis iter={} refactorizes={} — entering the #322 repair",
+                self.core.iters, self.core.refactorizes
+            );
             if !self.repair_singular_basis() {
                 self.core.singular_basis = true;
                 return;
@@ -1500,6 +1515,9 @@ impl<
                     dse_exact_writes: self.dual.dse_exact_writes,
                     price_accumulate_projections: self.core.price_accumulate_projections,
                     perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
+                    dual_entering_cost_shifts: self.dual.entering_cost_shifts,
+                    dual_recompute_flips: self.dual.recompute_dual_flips,
+                    dual_recompute_shifts: self.dual.recompute_dual_shifts,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
                     dse_abandoned: self.dual.dse_abandoned,
@@ -1619,6 +1637,9 @@ impl<
                     dse_exact_writes: self.dual.dse_exact_writes,
                     price_accumulate_projections: self.core.price_accumulate_projections,
                     perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
+                    dual_entering_cost_shifts: self.dual.entering_cost_shifts,
+                    dual_recompute_flips: self.dual.recompute_dual_flips,
+                    dual_recompute_shifts: self.dual.recompute_dual_shifts,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
                     dse_abandoned: self.dual.dse_abandoned,
