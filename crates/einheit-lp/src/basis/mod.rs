@@ -250,6 +250,17 @@ pub trait Basis {
         Some(Vec::new())
     }
 
+    /// **Escalate the factorization's threshold-pivoting tolerance on numerical trouble** (HiGHS
+    /// `HEkk::reinvertOnNumericalTrouble`). The driver calls this when its α cross-check fires
+    /// within a few updates of a rebuild — the factor disagrees with itself before eta drift could
+    /// explain it, so the next from-scratch factorization should admit only more stable pivots.
+    /// Returns the tolerance now in force. A *hint*: only a threshold-pivoting factorization has
+    /// anything to escalate, so the default is a no-op returning `0.0`; [`SparseLu`] escalates
+    /// `τ` 0.1 → 0.5 (×5, capped) and reads it at every rebuild.
+    fn escalate_pivot_threshold_hint(&self) -> f64 {
+        0.0
+    }
+
     /// **#1278 instance-adaptive DSE-recompute hint.** Route the DSE-weight recompute through the
     /// batched B⁻ᵀ row-norms kernel (`true`, the #922 shipped default) or the per-row BTRAN carry
     /// (`false`) — the seam [`crate::adaptive::instance::dse_batch`] applies its per-instance

@@ -632,6 +632,27 @@ pub struct Options {
     /// four legs winning, Cruise 0.9933; 94-98% of the scan removed. The scanning route stays
     /// reachable as an A arm via `--no-dse-sweep-sparse`.
     pub dse_sweep_sparse: bool,
+    /// **Row-wise PRICE by plain accumulation** (HiGHS `priceByRow` / `priceByRowWithSwitch`
+    /// shape). The pivot row `α = ρᵀ[A | −I]` is formed by walking `ρ`'s support against the CSR
+    /// row view and accumulating `α_j += ρ_r·a_rj` straight into the dense `α` buffer — no
+    /// `(column, rank)` scatter, no per-column rank sort — with a touched bitset that yields the
+    /// ascending candidate list the ratio test walks. Column-wise PRICE (every nonzero of `A`)
+    /// runs only once `ρ` is denser than `PRICE_COL_DENSITY` (HiGHS's
+    /// `density_for_column_price_switch = 0.75`); the carry switches to it at 12.5%
+    /// (`DENSITY_DEN = 8`) because its rank-ordered scatter costs ~8× a column-sweep visit per
+    /// product, which is why that switch was measured well-set for *that* arm
+    /// ([[2026-08-06-cbc-gap-routing/2026-08-06-density-den-sweep]]). Measured (`iter-profile`,
+    /// post-ADR-0052): PRICE is 59% of neos-662469's pivot loop (1405 of 5575 projections take the
+    /// column sweep at ~40% `ρ` density, visiting 282M entries to multiply 114M) and 50% of air05's.
+    ///
+    /// **Not bit-identical to the rank-ordered arms** — the products are summed in row order rather
+    /// than the column's storage order, so tie-adjacent ratio-test picks can flip; same-optimum
+    /// gated (Category-B). **Armed in the carry** (`true` — ADR 0055, promoted on the Cruise
+    /// ship-gate 0.9241 / Sprint 0.9456, 22/22 same optimum: neos-662469 0.7738, ship08l 0.6536,
+    /// sctap2 0.7210, loue 0.8632, air05 0.9189; PRICE 249 → 30 µs/iter on neos-662469).
+    /// `--no-price-accumulate` is the pre-flip carry (rank-ordered scatter to 12.5%, the sweep
+    /// above), the A arm of any re-race.
+    pub price_accumulate: bool,
     /// **#1545 slipstream member 2 — the sparse `x_B` fold.** When `true`, the pivot-commit primal
     /// update (`x_B -= dir·t·(B⁻¹a_q)`, the census's `pivot_xfold` leg — a declared-dense O(m) fold,
     /// 2.6→6.8% of wall across the m-ladder) rides the entering column's armed support
@@ -816,6 +837,19 @@ pub struct Options {
     /// off-switch (the default-flip drift-trap discipline). Dual-only: the primal loops FTRAN
     /// before the leaving row exists, so they keep the residual sweep either way.
     pub drift_check_alpha: bool,
+    /// **Escalate the LU's threshold-pivoting tolerance on numerical trouble** (HiGHS
+    /// `HEkk::reinvertOnNumericalTrouble`). When the α cross-check
+    /// ([`drift_check_alpha`](Self::drift_check_alpha)) fires within `PIVOT_ESCALATION_UPDATE_WINDOW`
+    /// (10) etas of a rebuild, the factor itself — not eta drift — is the unstable thing, and the
+    /// rebuild that follows is built at `τ ← min(5τ, 0.5)` (from 0.1): fewer admissible pivots,
+    /// multipliers ≤ 1/τ, stability bought with fill. One-way within a solve; the carry's fixed 0.1
+    /// is a factorization that has no answer to a model whose bases keep coming out
+    /// ill-conditioned (the PILOT family: pilot87 stops on an unrepairable singular basis at a
+    /// deterministic pivot, #1677; pilot presolve-on runs to the cap or converges depending on the
+    /// last bits of the PRICE arithmetic). **Default `false`** until it wins the ship-gate; not
+    /// bit-identical when it fires (a different factor, a different path). Firing observable
+    /// [`Solution::pivot_threshold_escalations`].
+    pub pivot_threshold_escalation: bool,
     /// **Test-only / debug seams** — the dual Bland trigger and the bound-flip abandon-window overrides
     /// a correctness gate uses to reach a fallback on a tiny instance (pluggability Phase 1, #848).
     /// Both default `None`; production never sets them, so the carry is unchanged.
@@ -1120,6 +1154,9 @@ impl Default for Options {
             // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
             // unchanged. Old carry: `--no-dse-sweep-sparse`.
             dse_sweep_sparse: true,
+            // ADR 0055: row-wise accumulate PRICE, column sweep only above 0.75 (HiGHS's
+            // choosePriceTechnique). Old carry: `--no-price-accumulate`.
+            price_accumulate: true,
             // #1545 slipstream member 2: the sparse x_B fold — its own default stays `false`, which
             // is what "routed out" restores. The route below is what turns it on, per solve.
             xfold_sparse: false,
@@ -1166,6 +1203,8 @@ impl Default for Options {
             // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `--no-drift-check-alpha`
             // reaches the pre-flip residual-sweep carry.
             drift_check_alpha: true,
+            // Threshold-pivoting escalation on numerical trouble — off until it wins the ship-gate.
+            pivot_threshold_escalation: false,
             // Test-only seams: both `None` in production (the correctness gate sets them per-test).
             debug: DebugSeams::default(),
             // #24 / ADR 0011: presolve default flipped Auto@2000 → On (the #321-sanctioned revisit —
@@ -1297,6 +1336,7 @@ mod tests {
             ft_scheme_append,
             bfrt_flip_sparse,
             dse_sweep_sparse,
+            price_accumulate,
             xfold_sparse,
             ft_update_column_u,
             adj_guard_consumption,
@@ -1309,6 +1349,7 @@ mod tests {
             phase1_pace_peak_arming,
             ftran_col_routing,
             drift_check_alpha,
+            pivot_threshold_escalation,
             debug:
                 DebugSeams {
                     dual_bland_iters,
@@ -1385,6 +1426,9 @@ mod tests {
         // #1394 / ADR 0032 — the sparse DSE weight sweep is PROMOTED to the default (bit-identical;
         // Sprint 0.9967 at 40 cycles, all four legs). Old carry: `--no-dse-sweep-sparse`.
         assert!(dse_sweep_sparse);
+        // ADR 0055 — row-wise accumulate PRICE PROMOTED to the default (Cruise 0.9241, 22/22 same
+        // optimum). Old carry: `--no-price-accumulate`.
+        assert!(price_accumulate);
         assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
@@ -1422,6 +1466,9 @@ mod tests {
         // #1151 / ADR 0020 — the alpha cross-check drift signal is armed (Sprint ship-gate
         // B/A 0.9609, all ten cells < 1).
         assert!(drift_check_alpha);
+        // Threshold-pivoting escalation on numerical trouble — off in the carry until it wins the
+        // ship-gate.
+        assert!(!pivot_threshold_escalation);
         // Test-only debug seams — production leaves them off.
         assert_eq!(dual_bland_iters, None);
         assert_eq!(bound_flip_abandon_floor, None);

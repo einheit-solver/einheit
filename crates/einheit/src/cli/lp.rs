@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -91,6 +91,14 @@
 //!   pre-flip carry, the A arm of any re-race. Firing observable `stats.dse_exact_writes` (one per
 //!   accepted DSE CHUZR; 0 under `--no-…`); mechanism readout `stats.dse_rechooses` /
 //!   `stats.dse_recomputes`, which fall to 0 on the large-m cells (seymour 415/19 → 0/0).
+//! - `--price-accumulate` / `--no-price-accumulate`: **ADR 0055 — row-wise PRICE by plain
+//!   accumulation** (HiGHS `priceByRow` shape): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
+//!   into the dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up
+//!   to 0.75 ρ density (HiGHS's `density_for_column_price_switch`), the column sweep above. The
+//!   pre-flip carry's row-wise arm was a rank-ordered scatter kept bit-identical to the sweep, and
+//!   switched to the sweep at 12.5%. **Default ON** (Cruise 0.9241, Sprint 0.9456, 22/22 same
+//!   optimum; PRICE 249 → 30 µs/iter on neos-662469); `--no-…` is the pre-flip carry. Firing
+//!   observable `stats.price_accumulate_projections` (0 under `--no-…`).
 //! - `--adaptive-dse-batch`: **#1278 instance-adaptive DSE recompute** — decide, per instance, whether the #922
 //!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
 //!   (a decision tree fitted on a forge tuning corpus, #1275; the #964 crossover). Default-off
@@ -503,6 +511,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dse_exact_on_accept = defaults.dual.dse.exact_on_accept; // exact weight into the recurrence
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
+    let mut pivot_threshold_escalation = defaults.pivot_threshold_escalation; // LU τ escalation on trouble
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // #22 productized smart trigger
@@ -605,6 +614,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut abover_touched_only = true; // #1370 / ADR 0035 — default ON
     let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
     let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
+    let mut price_accumulate = defaults.price_accumulate; // row-wise accumulate PRICE
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
@@ -861,6 +871,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-dse-exact-on-accept" => dse_exact_on_accept = false,
             "--drift-check-alpha" => drift_check_alpha = true,
             "--no-drift-check-alpha" => drift_check_alpha = false,
+            // HiGHS reinvertOnNumericalTrouble: escalate the LU's τ (0.1 -> 0.5) when the α
+            // cross-check fires within 10 etas of a rebuild.
+            "--pivot-threshold-escalation" => pivot_threshold_escalation = true,
+            "--no-pivot-threshold-escalation" => pivot_threshold_escalation = false,
             "--dual-pivot-growth" => {
                 // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
@@ -1326,6 +1340,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-dse-sweep-sparse" => {
                 dse_sweep_sparse = false;
             }
+            // Row-wise accumulate PRICE (HiGHS priceByRow shape; column sweep only above 0.75).
+            "--price-accumulate" => price_accumulate = true,
+            "--no-price-accumulate" => price_accumulate = false,
             // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
             // forces the next update onto the `abover` scan (1.9-4.6% of wall).
             "--adj-guard-num" | "--adj-guard-den" => {
@@ -1584,7 +1601,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -1673,6 +1690,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let opts = simplex::Options {
         bfrt_flip_sparse,
         dse_sweep_sparse,
+        price_accumulate,
         driver,
         edge_weight,
         dual_phase1,
@@ -1718,6 +1736,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         xfold_sparse,
         ftran_col_routing,
         drift_check_alpha,
+        pivot_threshold_escalation,
         scale,
         start_crash,
         node_shape_select,
@@ -2063,6 +2082,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
         println!(
+            "stats.pivot_threshold_escalations={}",
+            sol.pivot_threshold_escalations
+        ); // LU τ escalations on trouble
+        println!(
             "stats.eta_budget_refactorizes={}",
             sol.eta_budget_refactorizes
         );
@@ -2134,6 +2157,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         ); // #922 batched-kernel firing (guard-only)
         println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // #844 sustain sweeps across rebuilds
         println!("stats.dse_exact_writes={}", sol.dse_exact_writes); // exact-on-accept: accepted rows written exact
+        println!(
+            "stats.price_accumulate_projections={}",
+            sol.price_accumulate_projections
+        ); // row-wise accumulate PRICE
         println!(
             "stats.perturb_bound_flip_applied={}",
             sol.perturb_bound_flip_applied

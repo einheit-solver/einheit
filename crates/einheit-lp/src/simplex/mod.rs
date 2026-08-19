@@ -78,6 +78,13 @@ const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 /// [`SimplexCore::ftran_residual`] sweep.
 const NUMERICAL_TROUBLE_TOL: f64 = 1e-7;
 
+/// **Threshold-pivoting escalation window** (`Options::pivot_threshold_escalation`, HiGHS
+/// `reinvertOnNumericalTrouble`: `update_count < 10`). The α cross-check firing with fewer than this
+/// many etas since the last rebuild is read as an unstable *factor* rather than eta drift, and the
+/// LU's τ is escalated for the rebuild that follows. **Provisional**: HiGHS's constant, adopted
+/// unfitted.
+const PIVOT_ESCALATION_UPDATE_WINDOW: usize = 10;
+
 /// **Dual steepest-edge** weight floor (`kMinDualSteepestEdgeWeight`): the rank-1 update can drive a
 /// reference weight `wᵢ` arbitrarily small, and dividing the infeasibility by a near-zero norm would
 /// over-prefer a numerically fragile leaving row. Clamp every updated weight to this tiny positive
@@ -1085,6 +1092,16 @@ const RANK_BITS: u32 = 24;
 /// `8` (≤ 12.5% support) measured well on the hard tier; revisit with data, not vibes.
 const DENSITY_DEN: usize = 8;
 
+/// ρ-density switch for the **accumulate** PRICE arm (`Options::price_accumulate`): row-wise while
+/// `|supp ρ| / m ≤ PRICE_COL_DENSITY_NUM / PRICE_COL_DENSITY_DEN` (= 0.75, HiGHS's
+/// `density_for_column_price_switch`, `HEkk::choosePriceTechnique`), the column sweep above it.
+/// Row-wise visits `≈ density(ρ) · nnz(A)` entries against the sweep's `nnz(A)`, so with a
+/// per-product cost near the sweep's per-visit cost the crossover sits high — unlike the
+/// rank-ordered scatter's `DENSITY_DEN`. **Provisional**: HiGHS's constant, adopted as the starting
+/// point (their arm and ours differ in the touched-list emission); a fit is a forge step.
+const PRICE_COL_DENSITY_NUM: usize = 3;
+const PRICE_COL_DENSITY_DEN: usize = 4;
+
 /// CSR row-view of `[A | −I]` for the hyper-sparse Devex projection (phase 2 of hyper-sparsity,
 /// milestone-4-scope): `ptr[r]..ptr[r+1]` spans row `r`'s entries in the struct-of-arrays
 /// `col`/`val`/`rank` (lp-data-layout — flat, contiguous, no per-row `Vec` headers). With it the
@@ -1364,6 +1381,8 @@ impl<
                 col_count: vec![0; ntot],
                 col_cursor: vec![0; ntot],
                 alpha_touched: Vec::new(),
+                alpha_bits: vec![0u64; ntot.div_ceil(64)],
+                price_accumulate_projections: 0,
                 alpha_dense: false,
                 #[cfg(feature = "iter-profile")]
                 proj_sparse_arm: 0,
@@ -1382,6 +1401,7 @@ impl<
                     std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)
                 }),
                 residual_refactorizes: 0,
+                pivot_threshold_escalations: 0,
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,
                 lu_fill_peak: 0,

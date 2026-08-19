@@ -463,9 +463,9 @@ impl ColStats {
 /// relative stability threshold against its column's exact live max — byte-for-byte the same
 /// predicate the full sweep applied (numerical-stability; the τ-guarantee is untouched by #49).
 #[inline]
-fn admissible(v: f64, col_max: f64) -> bool {
+fn admissible(v: f64, col_max: f64, tau: f64) -> bool {
     let mag = v.abs();
-    mag > ZERO_PIVOT && mag >= PIVOT_THRESHOLD * col_max
+    mag > ZERO_PIVOT && mag >= tau * col_max
 }
 
 /// Scratch for [`choose_pivot`]'s in-place compaction of the lazy `col_rows` lists: an
@@ -519,6 +519,7 @@ impl ScanMarks {
 /// deterministic tie-break from the #49 sign-off. Returns `None` when no live entry passes the
 /// stability threshold; the caller falls back to the full largest-magnitude sweep (rare, and
 /// exactly the old in-sweep fallback choice).
+#[allow(clippy::too_many_arguments)] // the search's flattened state; `tau` rides beside `limit`
 fn choose_pivot(
     rows: &[Vec<(usize, f64)>],
     row_live: &[bool],
@@ -527,6 +528,7 @@ fn choose_pivot(
     col_rows: &mut [Vec<usize>],
     marks: &mut ScanMarks,
     limit: Option<usize>,
+    tau: f64,
 ) -> Option<(usize, usize, f64)> {
     let m = rows.len();
     // (score, row, col, value); the tuple order is the pinned tie-break.
@@ -580,7 +582,7 @@ fn choose_pivot(
                 marks.seen[i] = epoch;
                 list[w] = i;
                 w += 1;
-                if admissible(v, stats.max[j]) {
+                if admissible(v, stats.max[j], tau) {
                     let score = rows[i].len().saturating_sub(1) * (k - 1);
                     if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
                         best = Some((score, i, j, v));
@@ -617,7 +619,7 @@ fn choose_pivot(
                 {
                     continue;
                 }
-                if admissible(v, stats.max[j2]) {
+                if admissible(v, stats.max[j2], tau) {
                     best = Some((score, i, j2, v));
                 }
             }
@@ -645,6 +647,7 @@ fn assert_exact_pick(
     rows: &[Vec<(usize, f64)>],
     row_live: &[bool],
     stats: &ColStats,
+    tau: f64,
 ) {
     let mut want: Option<(usize, usize, usize, f64)> = None;
     for (i, row) in rows.iter().enumerate() {
@@ -652,7 +655,7 @@ fn assert_exact_pick(
             continue;
         }
         for &(j, v) in row {
-            if !admissible(v, stats.max[j]) {
+            if !admissible(v, stats.max[j], tau) {
                 continue;
             }
             let score = row.len().saturating_sub(1) * stats.cnt[j].saturating_sub(1);
@@ -723,6 +726,7 @@ pub(super) trait InvertKernel {
         m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
+        tau: f64,
         out: &mut FactorArrays<'_>,
     ) -> bool;
 
@@ -749,6 +753,7 @@ impl InvertKernel for MarkowitzInvert {
         m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
+        tau: f64,
         out: &mut FactorArrays<'_>,
     ) -> bool {
         debug_assert_eq!(cols.len(), m);
@@ -843,10 +848,11 @@ impl InvertKernel for MarkowitzInvert {
                 &mut col_rows,
                 &mut marks,
                 search_limit,
+                tau,
             );
             #[cfg(debug_assertions)]
             if search_limit.is_none() {
-                assert_exact_pick(picked, &rows, &row_live, &stats);
+                assert_exact_pick(picked, &rows, &row_live, &stats, tau);
             }
             let pivot = picked.or_else(|| {
                 let mut fallback: Option<(usize, usize, f64)> = None; // largest |value| seen
@@ -1042,6 +1048,7 @@ impl InvertKernel for BumpInvert {
         m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
+        tau: f64,
         out: &mut FactorArrays<'_>,
     ) -> bool {
         debug_assert_eq!(cols.len(), m);
@@ -1279,6 +1286,7 @@ impl InvertKernel for BumpInvert {
                     &mut bump_col_rows,
                     &mut marks,
                     search_limit,
+                    tau,
                     out,
                 )
             });
@@ -1317,6 +1325,7 @@ fn choose_pivot_flat(
     col_rows: &mut FlatLists,
     marks: &mut ScanMarks,
     limit: Option<usize>,
+    tau: f64,
 ) -> Option<(usize, usize, f64)> {
     // (score, row, col, value); the tuple order is the pinned tie-break.
     let mut best: Option<(usize, usize, usize, f64)> = None;
@@ -1372,7 +1381,7 @@ fn choose_pivot_flat(
                 marks.seen.iset(i, epoch);
                 list.iset(w, i as u32);
                 w += 1;
-                if admissible(v, stats.max.iget(j)) {
+                if admissible(v, stats.max.iget(j), tau) {
                     let score = rows.row_len(i).saturating_sub(1) * (k - 1);
                     if best.is_none_or(|(bs, bi, bj, _)| (score, i, j) < (bs, bi, bj)) {
                         best = Some((score, i, j, v));
@@ -1410,7 +1419,7 @@ fn choose_pivot_flat(
                 {
                     continue;
                 }
-                if admissible(v, stats.max.iget(j2)) {
+                if admissible(v, stats.max.iget(j2), tau) {
                     best = Some((score, i, j2, v));
                 }
             }
@@ -1450,6 +1459,7 @@ fn assert_exact_pick_flat(
     rows: &FlatRows,
     row_live: &[bool],
     stats: &ColStats,
+    tau: f64,
 ) {
     let mut want: Option<(usize, usize, usize, f64)> = None;
     for (i, &live) in row_live.iter().enumerate() {
@@ -1460,7 +1470,7 @@ fn assert_exact_pick_flat(
         let rl = ix.len();
         for (&ju, &v) in ix.iter().zip(vx) {
             let j = ju as usize;
-            if !admissible(v, stats.max[j]) {
+            if !admissible(v, stats.max[j], tau) {
                 continue;
             }
             let score = rl.saturating_sub(1) * stats.cnt[j].saturating_sub(1);
@@ -1503,6 +1513,7 @@ pub(super) fn flat_csc_invert(
     m: usize,
     cols: &dyn BasisColumns,
     search_limit: Option<usize>,
+    tau: f64,
     out: &mut FactorArrays<'_>,
 ) -> bool {
     debug_assert_eq!(cols.len(), m);
@@ -1575,6 +1586,7 @@ pub(super) fn flat_csc_invert(
         &mut col_rows,
         &mut marks,
         search_limit,
+        tau,
         out,
     ) {
         return false;
@@ -1612,6 +1624,7 @@ fn markowitz_eliminate_flat(
     col_rows: &mut FlatLists,
     marks: &mut ScanMarks,
     search_limit: Option<usize>,
+    tau: f64,
     out: &mut FactorArrays<'_>,
 ) -> bool {
     // Unchecked-index precondition (#1023): every row/col id this loop touches is `< m` by
@@ -1666,11 +1679,12 @@ fn markowitz_eliminate_flat(
                 col_rows,
                 marks,
                 search_limit,
+                tau,
             )
         });
         #[cfg(debug_assertions)]
         if search_limit.is_none() {
-            assert_exact_pick_flat(picked, rows, row_live, stats);
+            assert_exact_pick_flat(picked, rows, row_live, stats, tau);
         }
         let pivot = picked.or_else(|| {
             let mut fallback: Option<(usize, usize, f64)> = None;
@@ -1879,7 +1893,10 @@ impl SparseLu {
             u_rows: &mut self.u_rows,
             diag: &mut self.diag,
         };
-        if !self.kernel.invert(m, cols, search_limit, &mut out) {
+        if !self
+            .kernel
+            .invert(m, cols, search_limit, self.pivot_threshold.get(), &mut out)
+        {
             return false; // singular basis (the #322 exact-retry lives in `refactorize`)
         }
         // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
@@ -1939,6 +1956,7 @@ impl SparseLu {
         if m == 0 {
             return Some(Vec::new());
         }
+        let tau = self.pivot_threshold.get();
 
         // Active submatrix as sparse rows in **original-row** coordinates (rows stay original
         // throughout, mirroring `factorize_with`), live columns only.
@@ -2000,7 +2018,7 @@ impl SparseLu {
                 }
                 let rc = row.len() - 1;
                 for &(j, v) in row {
-                    if !col_live[j] || !admissible(v, col_max[j]) {
+                    if !col_live[j] || !admissible(v, col_max[j], tau) {
                         continue;
                     }
                     let cc = rows
@@ -2132,7 +2150,7 @@ mod bump_tests {
     //! zero L fill), and bordered-triangular (BOTH phases — the peel→bump handoff). Solver-level
     //! same-optimum rides the cross-process refactor-gate (`EINHEIT_FACTORIZE=bump`).
 
-    use super::super::FlatRows;
+    use super::super::{FlatRows, PIVOT_THRESHOLD};
     use super::{BumpInvert, FactorArrays, InvertKernel, MarkowitzInvert};
     use crate::basis::BasisColumns;
 
@@ -2222,6 +2240,7 @@ mod bump_tests {
             m,
             b,
             None,
+            PIVOT_THRESHOLD,
             &mut FactorArrays {
                 piv_row: &mut piv_row,
                 piv_col: &mut piv_col,

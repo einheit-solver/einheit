@@ -256,6 +256,7 @@ impl<
             x,
             iters: 0,
             residual_refactorizes: 0,
+            pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             lu_fill_peak: 0,
@@ -278,6 +279,7 @@ impl<
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             dse_exact_writes: 0,
+            price_accumulate_projections: self.core.price_accumulate_projections,
             perturb_bound_flip_applied: 0,
             devex_iters: 0,
             devex_resets: 0,
@@ -369,6 +371,7 @@ impl<
             x,
             iters: self.core.iters,
             residual_refactorizes: self.core.residual_refactorizes,
+            pivot_threshold_escalations: self.core.pivot_threshold_escalations,
             eta_budget_refactorizes: self.core.eta_budget_refactorizes,
             refactorizes: self.core.refactorizes,
             lu_fill_peak: self.core.lu_fill_peak,
@@ -391,6 +394,7 @@ impl<
             dse_batched_recomputes: self.dual.dse_batched_recomputes,
             dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
             dse_exact_writes: self.dual.dse_exact_writes,
+            price_accumulate_projections: self.core.price_accumulate_projections,
             perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
             devex_iters: self.dual.devex_iters,
             devex_resets: self.dual.devex_resets,
@@ -1017,6 +1021,16 @@ impl<
         if (a_col - a_row).abs() <= tol * a_col.min(a_row) {
             return col;
         }
+        // HiGHS `HEkk::reinvertOnNumericalTrouble`: trouble this soon after a rebuild is not eta
+        // drift — the factor itself is unstable — so the next from-scratch factorization admits
+        // only more conservative pivots (τ ×5, capped at 0.5). One-way within the solve; the
+        // rebuild below is what puts the new τ to work.
+        if self.core.opts.pivot_threshold_escalation
+            && self.core.basis_fact.eta_count() < PIVOT_ESCALATION_UPDATE_WINDOW
+        {
+            self.core.basis_fact.escalate_pivot_threshold_hint();
+            self.core.pivot_threshold_escalations += 1;
+        }
         self.drift_refactorize_and_resolve(q, col)
     }
 
@@ -1445,6 +1459,7 @@ impl<
                     x,
                     iters: self.core.iters,
                     residual_refactorizes: self.core.residual_refactorizes,
+                    pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
                     lu_fill_peak: self.core.lu_fill_peak,
@@ -1467,6 +1482,7 @@ impl<
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
                     dse_exact_writes: self.dual.dse_exact_writes,
+                    price_accumulate_projections: self.core.price_accumulate_projections,
                     perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
@@ -1559,6 +1575,7 @@ impl<
                     x: self.core.x[..self.core.n].to_vec(),
                     iters: self.core.iters,
                     residual_refactorizes: self.core.residual_refactorizes,
+                    pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
                     lu_fill_peak: self.core.lu_fill_peak,
@@ -1581,6 +1598,7 @@ impl<
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
                     dse_refactor_sweeps: self.dual.dse_refactor_sweeps,
                     dse_exact_writes: self.dual.dse_exact_writes,
+                    price_accumulate_projections: self.core.price_accumulate_projections,
                     perturb_bound_flip_applied: self.dual.perturb_bound_flip_applied,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,

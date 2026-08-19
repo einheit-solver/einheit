@@ -31,6 +31,10 @@ impl Basis for SparseLu {
         self.dependent_pivots_impl(cols, deadline)
     }
 
+    fn escalate_pivot_threshold_hint(&self) -> f64 {
+        self.escalate_pivot_threshold()
+    }
+
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
         // #1278: the instance-adaptive DSE-recompute seam — same Cell the CLI's explicit
         // `--[no-]dse-recompute-batched` setter writes.

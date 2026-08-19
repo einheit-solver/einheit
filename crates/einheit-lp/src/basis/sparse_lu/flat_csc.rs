@@ -127,12 +127,13 @@ impl InvertKernel for FlatCscInvert {
         m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
+        tau: f64,
         out: &mut FactorArrays<'_>,
     ) -> bool {
         // The flat-CSC row arena + bucketed Markowitz search live in `factorize::flat_csc_invert`
         // (beside the shared `MarkowitzInvert` machinery it reuses); this backend is the seam type
         // the `EINHEIT_FACTORIZE` selector constructs. Byte-identical to the carry, default-off.
-        flat_csc_invert(m, cols, search_limit, out)
+        flat_csc_invert(m, cols, search_limit, tau, out)
     }
 }
 
@@ -154,6 +155,7 @@ mod diff_gate {
     //! singular bases.
 
     use super::super::FlatRows;
+    use super::super::PIVOT_THRESHOLD;
     use super::super::factorize::{FactorArrays, InvertKernel, MarkowitzInvert};
     use super::{FactorizeBackend, FlatCscInvert};
     use crate::basis::BasisColumns;
@@ -289,11 +291,11 @@ mod diff_gate {
 
         let mut mk_out = FactorBacking::new(m);
         let mut mk = MarkowitzInvert;
-        let ok_mk = mk.invert(m, basis, None, &mut mk_out.view());
+        let ok_mk = mk.invert(m, basis, None, PIVOT_THRESHOLD, &mut mk_out.view());
 
         let mut fl_out = FactorBacking::new(m);
         let mut fl = FlatCscInvert::new();
-        let ok_fl = fl.invert(m, basis, None, &mut fl_out.view());
+        let ok_fl = fl.invert(m, basis, None, PIVOT_THRESHOLD, &mut fl_out.view());
 
         assert_eq!(
             ok_mk, ok_fl,

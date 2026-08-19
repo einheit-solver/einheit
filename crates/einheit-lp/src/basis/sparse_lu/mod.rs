@@ -57,6 +57,13 @@ mod append;
 /// `≤ 1/τ = 10` (numerical-stability, lp-numerics).
 const PIVOT_THRESHOLD: f64 = 0.1;
 
+/// **Escalation of `τ` on numerical trouble** (HiGHS `HFactorConst.h`: `kPivotThresholdChangeFactor
+/// = 5`, `kMaxPivotThreshold = 0.5`, `kDefaultPivotThreshold = 0.1`). Each firing of the driver's
+/// α cross-check within a few updates of a rebuild multiplies `τ` by the factor, capped at the max:
+/// 0.1 → 0.5 in one step. **Provisional**: HiGHS's constants, adopted unfitted.
+const PIVOT_THRESHOLD_CHANGE_FACTOR: f64 = 5.0;
+const PIVOT_THRESHOLD_MAX: f64 = 0.5;
+
 /// A pivot smaller than this (after the threshold test, in absolute terms) is treated as a
 /// structural zero — the basis is singular. Distinct from `τ`, which is *relative*.
 const ZERO_PIVOT: f64 = 1e-12;
@@ -991,6 +998,15 @@ pub struct SparseLu {
     /// #49 cap, opt-in via [`with_search_limit`](Self::with_search_limit) until the #241-class
     /// fix lands).
     search_limit: Option<usize>,
+    /// **Threshold-pivoting tolerance `τ` for the next from-scratch factorization** — starts at
+    /// [`PIVOT_THRESHOLD`] (0.1) and is **escalated by the driver on numerical trouble** (HiGHS
+    /// `HEkk::reinvertOnNumericalTrouble`: ×5 per firing up to 0.5, only when the trouble fires
+    /// within a few updates of a rebuild — a fresh factor that already disagrees with itself is an
+    /// unstable factor, not eta drift). A larger `τ` admits fewer pivots (multipliers ≤ 1/τ), buying
+    /// stability with fill. Read at every `factorize_with` and by the exact rank-completion repair;
+    /// a `Cell` because the driver escalates through `&self` on the `Basis` seam. Never lowered
+    /// within a solve; each `SparseLu` starts a solve at the default.
+    pivot_threshold: std::cell::Cell<f64>,
     /// The pluggable **from-scratch INVERT kernel** (#1027 Phase 0, ADR 0002). Default
     /// [`MarkowitzInvert`](factorize::MarkowitzInvert) — the shipped carry. A **cold** seam:
     /// `refactorize` dispatches through it once per rebuild, filling the elimination-order factor
@@ -2237,6 +2253,7 @@ impl SparseLu {
             refactor_clock_alpha: std::cell::Cell::new(Some(DEFAULT_REFACTOR_CLOCK_ALPHA)),
             base_fill: 0,
             search_limit: None,
+            pivot_threshold: std::cell::Cell::new(PIVOT_THRESHOLD),
             kernel: flat_csc::select_invert_kernel(),
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
@@ -2442,6 +2459,26 @@ impl SparseLu {
     #[must_use]
     pub fn btran_cost_model_enabled(&self) -> bool {
         self.btran_cost_model.get()
+    }
+
+    /// The threshold-pivoting tolerance the next from-scratch factorization will use (0.1 until
+    /// escalated — see [`escalate_pivot_threshold`](Self::escalate_pivot_threshold)).
+    #[must_use]
+    pub fn pivot_threshold(&self) -> f64 {
+        self.pivot_threshold.get()
+    }
+
+    /// **Escalate the threshold-pivoting tolerance on numerical trouble** (HiGHS
+    /// `HEkk::reinvertOnNumericalTrouble`): `τ ← min(τ · PIVOT_THRESHOLD_CHANGE_FACTOR,
+    /// PIVOT_THRESHOLD_MAX)`. Returns the new value; a no-op (returning the current value) once at
+    /// the cap. Called by the driver when its α cross-check fires within a few updates of a
+    /// rebuild — the factor itself is unstable, so the next one is built more conservatively.
+    /// One-way within a solve.
+    pub fn escalate_pivot_threshold(&self) -> f64 {
+        let cur = self.pivot_threshold.get();
+        let next = (cur * PIVOT_THRESHOLD_CHANGE_FACTOR).min(PIVOT_THRESHOLD_MAX);
+        self.pivot_threshold.set(next);
+        next
     }
 
     /// **#922 seam.** Route the DSE-weight recompute through the blocked

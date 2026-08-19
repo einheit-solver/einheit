@@ -199,6 +199,11 @@ pub struct Solution {
     /// whatever this is); it lets a test assert the drift trigger demonstrably fired on an
     /// ill-conditioned instance, and feeds the Forrest–Tomlin refactorize-frequency telemetry.
     pub residual_refactorizes: u64,
+    /// **`Options::pivot_threshold_escalation` firing observable** — how many times the LU's
+    /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
+    /// within a few updates of a rebuild; HiGHS `reinvertOnNumericalTrouble`). `0` under the carry
+    /// (the tolerance is the fixed 0.1). Diagnostics only.
+    pub pivot_threshold_escalations: u64,
     /// How many **eta-budget / singular-update** refactorizes fired — a from-scratch rebuild forced
     /// because the product-form (eta) file hit its budget or an update reported a singular pivot,
     /// as distinct from the [residual][Self::residual_refactorizes] and startup paths. This is the
@@ -341,6 +346,10 @@ pub struct Solution {
     /// one per accepted DSE CHUZR when the lever is armed — the same-optimum gate's non-vacuity arm.
     /// Diagnostics only.
     pub dse_exact_writes: u64,
+    /// **`Options::price_accumulate` — projections served by the row-wise accumulate arms.**
+    /// Guard-only: `0` under the carry, one per pivot-row projection the lever formed. The
+    /// same-optimum gate's non-vacuity observable. Diagnostics only.
+    pub price_accumulate_projections: u64,
     /// **Bound-flip perturbation — how many nonbasic costs the #223 perturbation touched at the
     /// bound-flip phase-1→2 handoff** (`DualConfig::perturb_bound_flip`, ADR 0053). `0` when the
     /// lever is off, when the solve never reached the handoff, or when the near-optimal gate
@@ -710,6 +719,7 @@ impl Solution {
             x: Vec::new(),
             iters: 0,
             residual_refactorizes: 0,
+            pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
             lu_fill_peak: 0,
@@ -732,6 +742,7 @@ impl Solution {
             dse_batched_recomputes: 0,
             dse_refactor_sweeps: 0,
             dse_exact_writes: 0,
+            price_accumulate_projections: 0,
             perturb_bound_flip_applied: 0,
             devex_iters: 0,
             devex_resets: 0,

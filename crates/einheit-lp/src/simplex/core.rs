@@ -163,6 +163,17 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Scratch: every `α` position the previous scatter wrote. Zeroing exactly these before the
     /// next scatter keeps `alpha_buf` all-zero off the live support without an `O(ntot)` clear.
     pub(super) alpha_touched: Vec<u32>,
+    /// Scratch (`Options::price_accumulate`): one bit per column, set as the row-wise accumulate
+    /// arm touches `α_j`, then walked word-by-word to emit `alpha_touched` in ascending `j` — an
+    /// `O(ntot/64 + touched)` order the ratio test needs, where a sort would be `O(t log t)`.
+    /// All-zero between projections (the walk clears each word it reads).
+    pub(super) alpha_bits: Vec<u64>,
+    /// **`Options::price_accumulate` firing observable** — projections the row-wise accumulate arms
+    /// served (hyper-sparse tracked + medium untracked). `0` under the carry (its arms are the
+    /// rank-ordered scatter and the sweep), so a same-optimum gate can prove the lever engaged.
+    /// One `+= 1` on the lever's own branch — nothing when off. Surfaced on
+    /// [`Solution::price_accumulate_projections`].
+    pub(super) price_accumulate_projections: u64,
     /// `alpha_buf` currently holds a full dense-sweep write (every entry live, no touched
     /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
     pub(super) alpha_dense: bool,
@@ -221,6 +232,13 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the drift trigger *demonstrably fired* (issue #42) and feeds Forrest–Tomlin's
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
+    /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
+    /// numerical trouble (`Options::pivot_threshold_escalation`, HiGHS
+    /// `reinvertOnNumericalTrouble`): the α cross-check fired within
+    /// `PIVOT_ESCALATION_UPDATE_WINDOW` etas of a rebuild, and the next rebuild was built at a
+    /// larger τ. Guard-only: `0` under the carry. Surfaced on
+    /// [`Solution::pivot_threshold_escalations`].
+    pub(super) pivot_threshold_escalations: u64,
     /// How many **eta-budget / singular-update** refactorizes fired (the post-pivot
     /// `!updated || needs_refactorize()` path). Surfaced on [`Solution::eta_budget_refactorizes`];
     /// this is the refactorize frequency Forrest–Tomlin cuts. Diagnostics only.
@@ -424,7 +442,86 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         let (mut took_sparse, mut dense_visited, mut dense_multiplied) = (false, 0u64, 0u64);
         let rho = &self.rho_buf.values;
         let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
+        // `Options::price_accumulate`: row-wise until ρ is denser than PRICE_COL_DENSITY (HiGHS's
+        // 0.75), plain accumulation into the dense α — the switch is a different one from
+        // `DENSITY_DEN` because the arm's per-product cost is a different one.
+        let accumulate = self.opts.price_accumulate
+            && self.rho_buf.index.len() * PRICE_COL_DENSITY_DEN <= self.m * PRICE_COL_DENSITY_NUM;
         match &self.row_view {
+            Some(view) if accumulate && sparse_rho => {
+                // Hyper-sparse ρ: accumulate in row order and track the touched columns, so the
+                // ratio test walks a short ascending list. Basic columns are skipped (#1483 —
+                // their pivot-row entry is the identity row of B⁻¹B and the ratio test never reads
+                // it). The products of one column are summed in row order — NOT the column's
+                // storage order — which is what makes this arm not bit-identical to the sweep, and
+                // what lets it drop the `(column, rank)` scatter and the per-column rank sort.
+                #[cfg(feature = "iter-profile")]
+                {
+                    took_sparse = true;
+                }
+                if self.alpha_dense {
+                    alpha.fill(0.0);
+                    self.alpha_dense = false;
+                } else {
+                    for &j in &self.alpha_touched {
+                        alpha[j as usize] = 0.0;
+                    }
+                }
+                self.alpha_touched.clear();
+                self.price_accumulate_projections += 1;
+                let bits = &mut self.alpha_bits;
+                for &r in &self.rho_buf.index {
+                    let rr = rho[r as usize];
+                    if rr == 0.0 {
+                        continue;
+                    }
+                    for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
+                        let j = view.col[k] as usize;
+                        if matches!(self.status[j], VarStatus::Basic) {
+                            continue;
+                        }
+                        alpha[j] += rr * view.val[k];
+                        bits[j >> 6] |= 1u64 << (j & 63);
+                    }
+                }
+                // Emit the touched columns ascending by walking the bitset, clearing as we go
+                // (`alpha_touched` MUST ascend in `j`: the dual ratio test's breakpoint selection
+                // is order-sensitive). O(ntot/64) words plus one push per touched column.
+                for (w, word) in bits.iter_mut().enumerate() {
+                    let mut x = *word;
+                    if x == 0 {
+                        continue;
+                    }
+                    *word = 0;
+                    let base = (w << 6) as u32;
+                    while x != 0 {
+                        let b = x.trailing_zeros();
+                        self.alpha_touched.push(base + b);
+                        x &= x - 1;
+                    }
+                }
+            }
+            Some(view) if accumulate => {
+                // ρ between the hyper-sparse bar and PRICE_COL_DENSITY: row-wise still visits only
+                // `density(ρ)·nnz(A)` entries against the sweep's `nnz(A)`, but the result touches
+                // most columns, so tracking them buys the ratio test nothing — accumulate into a
+                // freshly zeroed dense α with no touched record (the sweep's own contract:
+                // `alpha_dense`, the ratio test scans `ntot`, basic entries guard-skipped there).
+                // The inner loop is one FMA into α per entry and nothing else.
+                self.price_accumulate_projections += 1;
+                alpha.fill(0.0);
+                for &r in &self.rho_buf.index {
+                    let rr = rho[r as usize];
+                    if rr == 0.0 {
+                        continue;
+                    }
+                    for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
+                        alpha[view.col[k] as usize] += rr * view.val[k];
+                    }
+                }
+                self.alpha_touched.clear();
+                self.alpha_dense = true;
+            }
             Some(view) if sparse_rho => {
                 #[cfg(feature = "iter-profile")]
                 {
@@ -595,18 +692,33 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 continue;
             }
             let mut s = 0.0;
+            let mut mag = 0.0;
             for &(r, v) in col {
                 let rr = rho[r];
                 if rr != 0.0 {
                     s += rr * v;
+                    mag += (rr * v).abs();
                 }
             }
-            debug_assert!(
-                alpha[j].to_bits() == s.to_bits(),
-                "sparse pivot-row projection drifted from the dense sweep at α_{j}: {} vs {}",
-                alpha[j],
-                s
-            );
+            if accumulate {
+                // The accumulate arm sums each α_j in row order — the same products, a different
+                // association — so it is exact only up to round-off: check it to a tolerance
+                // scaled by the products' magnitude (cancellation makes a relative-to-|s| bar
+                // meaningless), never to the bit.
+                debug_assert!(
+                    (alpha[j] - s).abs() <= 1e-9 * (1.0 + mag),
+                    "accumulate pivot-row projection drifted from the dense sweep at α_{j}: {} vs {} (Σ|products| {mag})",
+                    alpha[j],
+                    s
+                );
+            } else {
+                debug_assert!(
+                    alpha[j].to_bits() == s.to_bits(),
+                    "sparse pivot-row projection drifted from the dense sweep at α_{j}: {} vs {}",
+                    alpha[j],
+                    s
+                );
+            }
         }
     }
 
