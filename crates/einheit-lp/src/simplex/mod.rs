@@ -1409,6 +1409,7 @@ impl<
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
                 factorize_samples: Vec::new(),
                 singular_basis: false,
+                infeasible_point: false,
                 crash_seated: 0, // #1203: set by construct_crash_start when --start-crash arms it
                 crash_no_repair: false, // #1226: armed only around the crash startup factorize
                 crash_abandoned: false, // #1226: set if a singular crash basis is abandoned

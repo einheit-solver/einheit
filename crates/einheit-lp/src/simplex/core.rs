@@ -55,6 +55,10 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
     pub(super) cols: Vec<Vec<(usize, f64)>>,
 
+    /// **#1710 — the final feasibility audit failed**: a loop concluded `Optimal` but the returned
+    /// point violates the model at the engine tolerance; the status was downgraded
+    /// ([`StopReason::InfeasiblePoint`](crate::solution::StopReason::InfeasiblePoint)).
+    pub(super) infeasible_point: bool,
     /// `status[k]` — basic / nonbasic-at-bound. Length `ntot`.
     pub(super) status: Vec<VarStatus>,
     /// The `m` basic variable indices, `basis[i]` is the variable basic in row `i`.

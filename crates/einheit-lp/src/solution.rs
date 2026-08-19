@@ -62,6 +62,12 @@ pub enum StopReason {
     /// bound-flip post-handoff loop gave up early so the cost-shift fallback could have a fair
     /// budget.
     EarlyAbandon,
+    /// **The returned point failed the final feasibility audit** (#1710): a loop concluded
+    /// `Optimal`, but the point it hands back violates a column bound or a row of the model at the
+    /// engine tolerance — a numerical failure the solve did not see (dano3mip: the dual carry
+    /// declared `Optimal 289.57` on a point violating 664 rows, the field reads 576.23). The status
+    /// is downgraded to [`Status::IterationLimit`] rather than lie; the point is still returned.
+    InfeasiblePoint,
     /// Stopped for a reason none of the above explains.
     ///
     /// Deliberately a value rather than a fallback to [`IterationCap`](StopReason::IterationCap):
@@ -81,6 +87,7 @@ impl StopReason {
             StopReason::TimeLimit => "time_limit",
             StopReason::SingularBasis => "singular_basis",
             StopReason::EarlyAbandon => "early_abandon",
+            StopReason::InfeasiblePoint => "infeasible_point",
             StopReason::Unattributed => "unattributed",
         }
     }
@@ -94,6 +101,9 @@ impl StopReason {
             StopReason::TimeLimit => "time limit reached",
             StopReason::SingularBasis => "unrepairable singular basis — a numerical failure",
             StopReason::EarlyAbandon => "internal early-abandon budget (#721)",
+            StopReason::InfeasiblePoint => {
+                "returned point failed the feasibility audit — a numerical failure, not an optimum"
+            }
             StopReason::Unattributed => "UNATTRIBUTED — no known limit explains this exit",
         }
     }

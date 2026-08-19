@@ -261,9 +261,21 @@ impl<
             // FTRAN the entering column, then refactorize if it has drifted — a drifted `col` could
             // otherwise mislead the ratio test (even into a false unbounded) before the count cap.
             let col = self.core.ftran_col(q);
+            let repairs_before = self.core.singular_repairs;
             let col = self.refactorize_if_drifted(q, col);
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
+            }
+            // #1710: a drift refactorize that REPAIRED a singular basis moved the vertex (structurals
+            // evicted to bounds, logicals seated), and this loop's contract is a primal-feasible
+            // basis. Re-establish it through phase 1 before pricing on — the entering column is
+            // stale against the repaired basis either way.
+            if self.core.singular_repairs != repairs_before && self.primal_infeasibility() > 0.0 {
+                self.core.recycle_col(col);
+                if let Some(status) = self.phase1() {
+                    return status;
+                }
+                continue;
             }
             match self.primal_ratio_test(q, dir, &col) {
                 RatioOutcome::Unbounded => return Status::Unbounded,

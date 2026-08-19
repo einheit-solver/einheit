@@ -793,6 +793,20 @@ impl<
             return Status::IterationLimit;
         }
         self.core.recompute_basic_values();
+        // #1710: that refactorize may have REPAIRED a singular basis (#322 evicts structurals to
+        // their bounds and seats logicals), which moves the vertex — the resynced basics need not
+        // be primal-feasible any more, and the primal cleanup below assumes they are. Restore
+        // primal feasibility with the dual at the true costs first; a non-Optimal outcome stands.
+        // (dano3mip: two repairs on this path handed the cleanup an infeasible vertex, and it
+        // declared `Optimal 289.57` on a point violating 664 rows — the field reads 576.23.)
+        if self.primal_infeasibility() > 0.0 {
+            self.dual.dual_d_valid = false;
+            let status = self.dual_phase2();
+            if status != Status::Optimal {
+                return status;
+            }
+            self.core.recompute_basic_values();
+        }
         if self.bound_flip_count_dual_infeasibilities() == 0 {
             return Status::Optimal; // genuinely optimal: primal- and dual-feasible at the true costs
         }

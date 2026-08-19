@@ -1053,9 +1053,47 @@ impl<
     /// [`Unattributed`](StopReason::Unattributed) is a real outcome, not a fallback: if a solve
     /// stops with no known limit reached, that is a finding, and labelling it as a budget would
     /// hide exactly what #1677 spent time chasing.
+    /// **The returned point, checked against the model** (#1710): every structural inside its
+    /// box and every row activity `(Ax)_i` inside its row box, each at the engine's relative
+    /// feasibility bar — the same bar the loops certify basics with, applied to the whole point
+    /// instead of the loops' partial view. Read after the final resync. `O(nnz)`, once per solve.
+    fn returned_point_is_feasible(&self) -> bool {
+        let n = self.core.n;
+        for j in 0..n {
+            let (x, lo, hi) = (self.core.x[j], self.core.lo[j], self.core.hi[j]);
+            let tol = self.bound_violation_tol(x, lo, hi);
+            if !x.is_finite() || x < lo - tol || x > hi + tol {
+                return false;
+            }
+        }
+        // Row activities from the structurals alone (`Ax`), against the row boxes the logicals
+        // carry — independent of the maintained logical values, which is the point.
+        let mut act = vec![0.0f64; self.core.m];
+        for j in 0..n {
+            let x = self.core.x[j];
+            if x == 0.0 {
+                continue;
+            }
+            for &(i, a) in &self.core.cols[j] {
+                act[i] += a * x;
+            }
+        }
+        for (i, &v) in act.iter().enumerate() {
+            let (lo, hi) = (self.core.lo[n + i], self.core.hi[n + i]);
+            let tol = self.bound_violation_tol(v, lo, hi);
+            if !v.is_finite() || v < lo - tol || v > hi + tol {
+                return false;
+            }
+        }
+        true
+    }
+
     fn derive_stop_reason(&self, status: Status) -> StopReason {
         if status != Status::IterationLimit {
             return StopReason::Concluded;
+        }
+        if self.core.infeasible_point {
+            return StopReason::InfeasiblePoint;
         }
         if self.core.singular_basis {
             return StopReason::SingularBasis;
@@ -1375,6 +1413,24 @@ impl<
                 );
             }
         }
+        // #1710 — the final feasibility audit. A loop's `Optimal` is a claim about its OWN view of
+        // the point (the basic values it maintained, against the boxes it holds); the point it
+        // hands back is a fact. Resync once and check every column and every row of the model at
+        // the engine tolerance; a violation means a numerical failure the loops did not see
+        // (dano3mip: the dual carry declared `Optimal 289.57` on a point violating 664 rows —
+        // repairs had moved the vertex under the primal cleanup), and the honest status for that is
+        // a stop, never `Optimal`. The point is still returned so it can be read.
+        let status = if status == Status::Optimal {
+            self.core.recompute_basic_values();
+            if self.returned_point_is_feasible() {
+                Status::Optimal
+            } else {
+                self.core.infeasible_point = true;
+                Status::IterationLimit
+            }
+        } else {
+            status
+        };
         let stop_reason = self.derive_stop_reason(status);
         match status {
             Status::Optimal => {
