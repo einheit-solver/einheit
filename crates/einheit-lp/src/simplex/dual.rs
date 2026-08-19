@@ -968,7 +968,9 @@ impl<
             }
             self.core.recompute_basic_values();
         }
-        if self.bound_flip_count_dual_infeasibilities() == 0 {
+        // #1677: the final read is at the per-variable tolerance — a tolerance-level reduced cost on
+        // a wide-reach column is an objective error the field does not accept (pilot87 1.6e-6).
+        if self.final_dual_infeasibility_count() == 0 {
             return Status::Optimal; // genuinely optimal: primal- and dual-feasible at the true costs
         }
         let snap = self.phase_snap();
@@ -1013,6 +1015,37 @@ impl<
             }
         }
         flipped
+    }
+
+    /// **#1677 — the FINAL dual-feasibility read**, at the per-variable tolerance
+    /// ([`SimplexCore::dual_tol`]): nonbasics wrong-signed at the true costs past the tolerance their
+    /// column's reach earns. Zero ⇒ the vertex is optimal to the precision the field reports; a
+    /// non-zero count routes to the primal cleanup ([`phase2`](Self::phase2)), which prices at the
+    /// same per-variable tolerance and so removes exactly these. Never used inside a loop's own
+    /// exit test — the synthetic phase-1 rounds flip and count at the absolute tolerance, and a
+    /// tighter count there would spin them.
+    pub(super) fn final_dual_infeasibility_count(&self) -> usize {
+        let y = self.core.btran(&self.core.cost.clone());
+        let mut n = 0;
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            if self.core.lo[k] == self.core.hi[k] {
+                continue; // fixed: no sign condition
+            }
+            let d = self.reduced_cost(k, &self.core.cost, &y);
+            let tol = self.core.dual_tol[k];
+            let bad = match at {
+                NonbasicAt::Lower => d < -tol,
+                NonbasicAt::Upper => d > tol,
+                NonbasicAt::Zero => d.abs() > tol,
+            };
+            if bad {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Count nonbasics dual-infeasible at the **true** costs (the bound-flip phase-1 exit test). Zero ⇒
@@ -1592,9 +1625,16 @@ impl<
                     };
                     let window_samples = (window / period) as usize;
                     let n = self.dual.pace_samples.len();
+                    // #1731 trace: every sample, with the judgement it produced.
+                    #[cfg(feature = "iter-profile")]
+                    let mut pace_trace_rate = f64::NAN;
                     if judged && n > window_samples {
                         let prev = self.dual.pace_samples[n - 1 - window_samples];
                         let rate = (f64::from(prev) - f64::from(pinf_n)) / window as f64;
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            pace_trace_rate = rate;
+                        }
                         let remaining = (cap - self.core.iters.min(cap)) as f64;
                         if rate <= 0.0 || f64::from(pinf_n) / rate > remaining {
                             self.dual.pace_bad_streak += 1;
@@ -1604,6 +1644,29 @@ impl<
                             }
                         } else {
                             self.dual.pace_bad_streak = 0;
+                        }
+                    }
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        use std::sync::OnceLock;
+                        static ON: OnceLock<bool> = OnceLock::new();
+                        if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                            let tol = self.core.opts.feasibility_tol;
+                            let mut pinf_sum = 0.0f64;
+                            for &k in &self.core.basis {
+                                let v = self.core.x[k];
+                                let viol = (self.core.lo[k] - v).max(v - self.core.hi[k]);
+                                if viol > tol {
+                                    pinf_sum += viol;
+                                }
+                            }
+                            eprintln!(
+                                "pace.sample elapsed={elapsed} iter={} pinf_n={pinf_n} pinf_sum={pinf_sum:.6e} peak={} peak_at={} judged={judged} rate={pace_trace_rate:.6} streak={} cap={cap}",
+                                self.core.iters,
+                                self.dual.pace_peak,
+                                self.dual.pace_peak_at,
+                                self.dual.pace_bad_streak
+                            );
                         }
                     }
                 }

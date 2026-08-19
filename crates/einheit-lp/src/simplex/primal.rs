@@ -241,12 +241,31 @@ impl<
         self.primal.pricer.reset(self.core.ntot);
         // Discard any accumulated ratio-test tolerance drift entering phase 2 (no-op except EXPAND).
         self.primal.ratio.reset();
+        // #1677: every from-scratch refactorize inside this loop (the eta-budget rebuild in
+        // `apply_step`, the drift guard, a singular repair) resyncs `x_B` from fresh factors, and on
+        // an ill-conditioned model the resynced basics can sit outside their boxes by more than the
+        // tolerance — the chain's drift made real. This loop's contract is a primal-feasible basis,
+        // so each such rebuild is followed by a feasibility read and, if needed, a phase-1 re-entry
+        // before pricing on (the #1710 singular-repair case generalized: pilot87's cleanup walked
+        // 691 pivots into a vertex the #1715 audit then rejected).
+        let mut refactorizes_seen = self.core.refactorizes;
+        let mut optimal_rounds = 0u32;
         loop {
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize (#210)
             }
             if self.hit_resource_limit() {
                 return Status::IterationLimit;
+            }
+            if self.core.refactorizes != refactorizes_seen {
+                refactorizes_seen = self.core.refactorizes;
+                if self.primal_infeasibility() > 0.0 {
+                    if let Some(status) = self.phase1() {
+                        return status;
+                    }
+                    refactorizes_seen = self.core.refactorizes;
+                    continue;
+                }
             }
             // `self.core.cost` is immutable for the solve; take it out so the `&mut self` pricing call
             // doesn't alias it, then restore. Zero-copy (a Vec move each way).
@@ -256,6 +275,21 @@ impl<
             self.core.cost = cost;
 
             let Some((q, dir)) = entering else {
+                // #1677: price says optimal — but the maintained `x_B` may have drifted from the
+                // vertex the factors describe. Resync and read feasibility once; a drifted-out
+                // vertex goes back through phase 1 (bounded rounds, so two tolerances cannot make
+                // the loop ping-pong), otherwise this is the optimum.
+                if optimal_rounds < 3 {
+                    optimal_rounds += 1;
+                    self.core.recompute_basic_values();
+                    if self.primal_infeasibility() > 0.0 {
+                        if let Some(status) = self.phase1() {
+                            return status;
+                        }
+                        refactorizes_seen = self.core.refactorizes;
+                        continue;
+                    }
+                }
                 return Status::Optimal;
             };
             // FTRAN the entering column, then refactorize if it has drifted — a drifted `col` could
@@ -323,7 +357,9 @@ impl<
                 let VarStatus::Nonbasic(at) = self.core.status[k] else {
                     continue;
                 };
-                let d = self.reduced_cost(k, cost, y);
+                // #1677: judged at the per-variable tolerance (`dual_tol`), expressed by scaling
+                // the reduced cost up by `tol / dual_tol[k]` — the same read the final check takes.
+                let d = self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
                 let dir = match at {
                     NonbasicAt::Lower if d < -tol => 1.0,
                     NonbasicAt::Upper if d > tol => -1.0,
@@ -337,10 +373,15 @@ impl<
         }
 
         // Fill the pricer's view: reduced cost per variable + a nonbasic-status projection.
+        // #1677: the reduced cost is scaled up by `tol / dual_tol[k]` so the pricer's single
+        // tolerance reads as the per-variable one — a wide-reach column's 1e-8 counts as the
+        // candidate it is; the pricer's Devex score then weighs that scaled magnitude, which is
+        // pricing in the column-scaled space the tolerance is defined in.
         for k in 0..self.core.ntot {
             match self.core.status[k] {
                 VarStatus::Nonbasic(at) => {
-                    self.primal.reduced_buf[k] = self.reduced_cost(k, cost, y);
+                    self.primal.reduced_buf[k] =
+                        self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
                     self.primal.status_view[k] = Some(at.into());
                 }
                 VarStatus::Basic => self.primal.status_view[k] = None,

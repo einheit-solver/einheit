@@ -50,6 +50,20 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Lower/upper box per variable (structural then logical), length `ntot`.
     pub(super) lo: Vec<f64>,
     pub(super) hi: Vec<f64>,
+    /// **#1677 — the per-variable dual tolerance the FINAL optimality read and the primal cleanup
+    /// judge by**: `optimality_tol / max(1, 1/√(max|a_ij|·min|a_ij|))` for a structural column, the
+    /// plain `optimality_tol` for a logical. A reduced cost is an objective rate *per unit of x_j*,
+    /// and a column with small coefficients moves its rows little per unit, so its feasible reach is
+    /// large and a tolerance-level `d̄_j` on it buys a large objective error: pilot87's vertex at the
+    /// absolute 1e-7 sat 4.8e-4 (1.6e-6 relative) above the optimum on two columns with `|a| ~ 0.1`,
+    /// `|d̄| ~ 1e-8`, reach 6e3. HiGHS reaches the optimum because it prices in *scaled* space, where
+    /// the same 1e-7 on `d̄_j·c_j` is `1e-7/c_j` in original units (`c_j = 1/√(max·min)`, the
+    /// geometric-mean column factor) — and its unscaled refinement caps the other direction at 1e-7,
+    /// so its effective tolerance is the **tighter** of the two. This vector is that: the scaled-space
+    /// tolerance for columns whose factor would tighten it, never looser than the absolute one. Only
+    /// the final read and the cleanup consult it — the dual loop's own repairs keep the absolute
+    /// tolerance (a loop-health criterion, and the synthetic phase-1 rounds flip at it).
+    pub(super) dual_tol: Vec<f64>,
 
     /// Column-wise nonzeros of `[A | −I]`. For structural `j`, the constraint coefficients; for
     /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
@@ -408,6 +422,37 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         for i in 0..self.m {
             self.x[self.basis[i]] = self.out_buf[i];
         }
+    }
+
+    /// **#1677 — one step of iterative refinement on `x_B`.** [`recompute_basic_values`] solves
+    /// `B x_B = −N x_N` to the factorization's accuracy; on an ill-conditioned basis the residual
+    /// `r = B x_B + N x_N = A x − s` of the returned point can sit above the feasibility tolerance
+    /// (pilot87's final basis: a row activity of `9.0e-6` where the basic logical reads `0`). One
+    /// correction `x_B −= B⁻¹ r` removes the factorization's own error (the residual is computed
+    /// from the exact columns, so this is classical iterative refinement), at the price of one pass
+    /// over the nonzeros and one FTRAN — paid once, at the final read, never per pivot. Returns the
+    /// max-norm of the residual it removed.
+    pub(super) fn refine_basic_values(&mut self) -> f64 {
+        self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
+        for k in 0..self.ntot {
+            let xk = self.x[k];
+            if xk != 0.0 {
+                for &(row, val) in &self.cols[k] {
+                    self.rhs_buf[row] += val * xk;
+                }
+            }
+        }
+        let max_res = self.rhs_buf.iter().fold(0.0f64, |m, r| m.max(r.abs()));
+        if max_res == 0.0 {
+            return 0.0;
+        }
+        self.orchestrator
+            .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
+        for i in 0..self.m {
+            self.x[self.basis[i]] -= self.out_buf[i];
+        }
+        self.xb_epoch += 1;
+        max_res
     }
 
     /// BTRAN the leaving row's unit RHS `e_row` into `rho_buf` (`ρ = B⁻ᵀe_row`, the pivotal row of

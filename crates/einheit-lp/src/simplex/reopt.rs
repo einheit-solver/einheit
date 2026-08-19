@@ -235,7 +235,8 @@ impl<
         // costs the loop optimized were not the true ones, so the cleanup below is owed.
         let shifted = !self.dual.perturb.is_empty();
         self.dual_strip_perturbation();
-        if had_shift || perturbed || shifted {
+        // #1677: the final read at the per-variable tolerance (see `run`).
+        if had_shift || perturbed || shifted || self.final_dual_infeasibility_count() > 0 {
             let snap = self.phase_snap();
             let status = self.phase2();
             self.core.phases.primal2 = self.phase_delta(snap);

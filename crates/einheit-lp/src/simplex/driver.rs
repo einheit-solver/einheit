@@ -204,7 +204,10 @@ impl<
             // costs the loop optimized were not the true ones, so the cleanup below is owed.
             let shifted = !self.dual.perturb.is_empty();
             self.dual_strip_perturbation();
-            if had_shift || perturbed || shifted {
+            // #1677: even an unshifted, unperturbed dual optimum is read once more at the
+            // per-variable tolerance — a wide-reach column's tolerance-level reduced cost is an
+            // objective error the cleanup removes.
+            if had_shift || perturbed || shifted || self.final_dual_infeasibility_count() > 0 {
                 let snap = self.phase_snap();
                 let status = self.phase2();
                 self.core.phases.primal2 = self.phase_delta(snap);
@@ -1104,10 +1107,16 @@ impl<
     /// instead of the loops' partial view. Read after the final resync. `O(nnz)`, once per solve.
     fn returned_point_is_feasible(&self) -> bool {
         let n = self.core.n;
+        #[cfg(feature = "iter-profile")]
+        let trace = std::env::var_os("EINHEIT_ITER_TRACE").is_some();
         for j in 0..n {
             let (x, lo, hi) = (self.core.x[j], self.core.lo[j], self.core.hi[j]);
             let tol = self.bound_violation_tol(x, lo, hi);
             if !x.is_finite() || x < lo - tol || x > hi + tol {
+                #[cfg(feature = "iter-profile")]
+                if trace {
+                    eprintln!("audit.fail col={j} x={x:.6e} lo={lo:.6e} hi={hi:.6e} tol={tol:.3e}");
+                }
                 return false;
             }
         }
@@ -1127,6 +1136,13 @@ impl<
             let (lo, hi) = (self.core.lo[n + i], self.core.hi[n + i]);
             let tol = self.bound_violation_tol(v, lo, hi);
             if !v.is_finite() || v < lo - tol || v > hi + tol {
+                #[cfg(feature = "iter-profile")]
+                if trace {
+                    eprintln!(
+                        "audit.fail row={i} act={v:.9e} lo={lo:.6e} hi={hi:.6e} tol={tol:.3e} basic_logical_x={:.9e}",
+                        self.core.x[n + i]
+                    );
+                }
                 return false;
             }
         }
@@ -1467,6 +1483,10 @@ impl<
         // a stop, never `Optimal`. The point is still returned so it can be read.
         let status = if status == Status::Optimal {
             self.core.recompute_basic_values();
+            // #1677: remove the factorization's own error from the returned point before judging
+            // it — two refinement steps (the second is a no-op on a well-conditioned basis).
+            self.core.refine_basic_values();
+            self.core.refine_basic_values();
             if self.returned_point_is_feasible() {
                 Status::Optimal
             } else {

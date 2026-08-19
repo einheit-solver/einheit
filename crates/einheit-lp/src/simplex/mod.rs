@@ -1321,6 +1321,24 @@ impl<
         for i in 0..m {
             cols[n + i].push((i, -1.0));
         }
+        // #1677: the per-variable dual tolerance of the final read (see `SimplexCore::dual_tol`) —
+        // one pass over the nonzeros, the geometric-mean column magnitude tightening the absolute
+        // tolerance where the column's reach would otherwise buy objective error.
+        let dual_tol: Vec<f64> = (0..ntot)
+            .map(|k| {
+                let opt = opts.optimality_tol;
+                if k >= n || cols[k].is_empty() {
+                    return opt;
+                }
+                let (amax, amin) = cols[k]
+                    .iter()
+                    .fold((0.0f64, f64::INFINITY), |(mx, mn), &(_, v)| {
+                        (mx.max(v.abs()), mn.min(v.abs()))
+                    });
+                let factor = (amax * amin).sqrt().recip().max(1.0);
+                opt / factor
+            })
+            .collect();
 
         // Start with the all-logical basis: structural columns nonbasic at a bound, the `m`
         // logical columns basic (one per row). The basic logicals MUST be marked `Basic` so the
@@ -1348,6 +1366,7 @@ impl<
                 cost,
                 lo,
                 hi,
+                dual_tol,
                 cols,
                 status,
                 basis: (n..ntot).collect(), // start with the all-logical basis
