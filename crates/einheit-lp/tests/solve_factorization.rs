@@ -518,6 +518,18 @@ fn eta_budget_does_not_change_the_optimum() {
 /// residual trigger is load-bearing, not that some safe count cap is masking the
 /// cliff (without the trigger, an unbounded count cap → the wrong answer).
 ///
+/// **Raising the budget stopped being enough (#1749).** [[0017-synthetic-clock-default|ADR 0017]]
+/// made the fill-based synthetic clock the default: it rebuilds when the eta file's nnz exceeds
+/// `α × base_fill`, which on greenbea fires roughly every 370 pivots **regardless of the count
+/// budget**. Budgets 500 and 100_000 therefore produce identical rebuild counts (13 each), the
+/// residual trigger is never reached, and its counter reads 0 — so the non-vacuity assertion below
+/// was failing on a premise the solver had outgrown, not on a regression.
+///
+/// Isolating the residual trigger now requires **disarming the clock**, which is exactly what
+/// `refactor_clock_off()` is for. Measured 2026-08-20 on greenbea at budget 100_000:
+/// clock ON → `residual_refactorizes = 0`; clock OFF → **7**, still Optimal. The trigger is alive;
+/// it was being preempted by the clock.
+///
 /// Budget 150 also validates the **x_B long-chain resync** (#186): at that budget
 /// the eta chain runs up to 150 pivots before a forced rebuild; pivots 100–149 each
 /// trigger a per-pivot `x_B` resync (the `XB_RESYNC_ETA_LEN = 100` guard). Without
@@ -564,11 +576,39 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
         // by luck (issue #42). Only checked at the huge budget — at small budgets
         // the eta-count cap pre-empts the residual trigger, so a 0 there is fine.
         if k == 100_000 {
+            // The shipped configuration above proves greenbea stays correct past the old cliff.
+            // It cannot prove WHY, because ADR 0017's fill clock rebuilds long before the count
+            // budget is approached. Re-solve with the clock disarmed so the residual trigger really
+            // is the sole drift control — the condition this gate's docstring claims — and only
+            // then assert it fired.
+            let isolated = solve_with(
+                &lp,
+                &Options::default(),
+                SparseLu::with_eta_budget(m, k).refactor_clock_off(),
+            );
+            assert_eq!(
+                isolated.status,
+                Status::Optimal,
+                "greenbea at eta budget {k} with the fill clock disarmed must still be Optimal — \
+                 the residual trigger alone has to hold the cliff"
+            );
+            assert_close_rel(
+                isolated.objective,
+                -72_555_248.130,
+                1e-6,
+                &format!("greenbea optimum at eta budget {k}, fill clock disarmed"),
+            );
+            // Non-vacuity, now on a setup that can actually produce the condition. Measured 7 on
+            // 2026-08-20; asserted `>= 1` rather than as a margin floor because this count is
+            // drift-path dependent and one sample does not establish its variance — the measured
+            // value is recorded here instead so erosion is visible by comparison
+            // ([[2026-08-20-a-guard-at-zero-reports-extinction-not-erosion]]).
             assert!(
-                sol.residual_refactorizes >= 1,
-                "greenbea at eta budget {k}: the residual-triggered refactorize never fired \
-                 (residual_refactorizes = 0) — with the count cap off it is the only drift \
-                 control, so a 0 means the trigger is silent and the gate is hollow"
+                isolated.residual_refactorizes >= 1,
+                "greenbea at eta budget {k} with the fill clock disarmed: the residual-triggered \
+                 refactorize never fired (residual_refactorizes = 0) — with both the count cap and \
+                 the fill clock out of the way it is the only drift control, so a 0 means the \
+                 trigger is silent and the gate is hollow. Measured 7 on 2026-08-20."
             );
         }
 

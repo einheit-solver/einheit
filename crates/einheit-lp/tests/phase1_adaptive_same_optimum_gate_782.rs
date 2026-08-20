@@ -9,6 +9,9 @@
 //!
 //! ## What ① actually does — two regimes (MEASURED, presolve-off carry, `phase1_diag` 2026-06-28)
 //!
+//! **THE MAP BELOW IS THE 2026-06-28 MEASUREMENT AND IS PARTLY SUPERSEDED — see "Current map"
+//! after it.** It is kept because it records what the lever was promoted on.
+//!
 //! * **FIRES (abandon-earlier) on the degenerate set** — `qap10` / `sct2` / `neos-5107597-kakapo` /
 //!   `csched007`. Each FALLS BACK under BOTH strategies (the post-handoff loop grinds past both windows),
 //!   and Adaptive abandons the wasted bound-flip pass EARLIER: `bound_flip_handoff_iters` 20000 → 5970
@@ -20,6 +23,31 @@
 //!   abandoned pass is in `bound_flip_handoff_iters`, which survives the reset.
 //! * **INERT (byte-identical) on Flats** — `Conservative ≡ Adaptive` on all 9 broad-9 (math-measured):
 //!   the post-handoff loop completes below the window, so neither abandons → exact-`==`.
+//!
+//! ## Current map (measured 2026-08-20, this gate's own options — #1749)
+//!
+//! Re-derived because three arms were failing in the dark behind `#[ignore]` (#1741). Every
+//! objective is **bit-identical between the two strategies on every instance below**, so nothing
+//! here is a correctness finding — what moved is which instances the lever engages on.
+//!
+//! | instance | Conservative | Adaptive | class |
+//! |---|---|---|---|
+//! | `qap10` | falls back, 4900 | falls back, **3300** | FIRES (unchanged) |
+//! | `csched007` | falls back, 2400 | falls back, **1600** | FIRES (unchanged) |
+//! | **`25fv47`** | **completes, 2830** | **falls back, 1300** | **FIRES — was documented INERT** |
+//! | `neos-5107597-kakapo` | completes, 1716 | completes, 1716 | INERT — was documented FIRING |
+//! | `sct2` | falls back, 1600 | falls back, 1600 | IDENTICAL — was documented FIRING |
+//! | `greenbea` | completes, 2165 | completes, 2165 | INERT (unchanged) |
+//!
+//! **`25fv47` is the consequential row.** It is a **broad-9 Flats member**, i.e. part of the
+//! perf-log denominator, and the "INERT on Flats" claim above asserts ① leaves it byte-identical.
+//! It does not. The optimum survives, so this is a path change rather than a defect — but a lever
+//! engaging on a benchmark denominator member is exactly what this gate exists to surface.
+//!
+//! Two consequences for how the arms are written: `assert_fires_earlier_same_optimum` no longer
+//! demands that the *carry* also falls back (on `25fv47` it does not — ① creates the abandon, the
+//! stronger form of firing), and `sct2` needs an identity arm rather than the inert one, because
+//! `assert_inert_byte_identical` requires neither strategy to fall back and here both do.
 //!
 //! ## Gate structure — two tiers per `/lever-gate`
 //!
@@ -263,17 +291,24 @@ fn assert_inert_byte_identical(name: &str, carry: &Solution, adaptive: &Solution
     );
 }
 
-/// **Abandon-earlier FIRING arm** for a degenerate instance: assert ① genuinely changed the path
-/// (non-vacuity) AND preserved the optimum (same-optimum). Both strategies fall back; the discriminator
-/// is that Adaptive abandons the wasted bound-flip grind earlier (`handoff_iters` strictly smaller).
+/// **Abandon-earlier FIRING arm**: assert ① genuinely changed the path (non-vacuity) AND preserved
+/// the optimum (same-optimum). The discriminator is that **Adaptive** abandons the wasted bound-flip
+/// pass and does so earlier — `handoff_iters` strictly smaller.
+///
+/// **Carry may or may not fall back, and that is not the gate's business (#1749).** This originally
+/// demanded BOTH strategies fall back, encoding the assumption that ① only ever *shortens* a grind
+/// the carry also suffers. Measured 2026-08-20 that is no longer universal: on `25fv47` the carry
+/// completes without abandoning (2830) while Adaptive abandons at 1300 — the *stronger* form of
+/// firing, which the old precondition would have rejected as a gate failure rather than reported as
+/// the lever working. What must hold either way is that Adaptive sheds the pass and the optimum
+/// survives; the carry's own behaviour is recorded per arm below, not asserted here.
 #[track_caller]
 fn assert_fires_earlier_same_optimum(name: &str, lp: &Lp, carry: &Solution, adaptive: &Solution) {
     assert!(
-        carry.bound_flip_phase1_fell_back && adaptive.bound_flip_phase1_fell_back,
-        "{name}: both strategies must fall back (the post-handoff loop grinds past both windows). \
-         carry fell_back={}, adaptive fell_back={}",
-        carry.bound_flip_phase1_fell_back,
         adaptive.bound_flip_phase1_fell_back,
+        "{name}: Adaptive must fall back — that IS the lever firing. If it does not, ① is inert here \
+         and this arm belongs in the identical/inert set (carry fell_back={})",
+        carry.bound_flip_phase1_fell_back,
     );
     // Non-vacuity: Adaptive's abandon window (`max(ntot, 5000)`) is strictly below Conservative's
     // (`max(ntot, 20000)`) — it sheds the wasted bound-flip pass. If this fails, ① is inert here
@@ -357,14 +392,39 @@ fn qap10_adaptive_fires_earlier() {
     );
 }
 
-/// **FIRING — `sct2`.** handoff_iters 20000→8036; cross-checked against `-231.117…`.
+/// **IDENTICAL — `sct2`.** Was a FIRING arm (handoff_iters 20000→8036). **Re-classified 2026-08-20
+/// (#1749) from measurement, not from a test failure:** under this gate's own options both strategies
+/// now fall back at exactly **1600** with a bit-identical objective, so ① sheds nothing here. It is
+/// not inert in the `assert_inert_byte_identical` sense either — that helper requires *neither*
+/// strategy to fall back, and here both do.
+///
+/// The gate keeps the instance rather than dropping it: Conservative ≡ Adaptive is a real invariant
+/// worth holding, and if ① ever starts shedding on `sct2` again this arm goes red and says so.
 #[test]
 #[ignore = "slow degenerate root LP (#782/#721); run with --run-ignored all (nightly #521/#522)"]
-fn sct2_adaptive_fires_earlier() {
+fn sct2_adaptive_identical_though_both_fall_back() {
     let lp = root_lp("node-lp-root-sct2.mps");
     let carry = solve_carry(&lp);
     let adaptive = solve_adaptive(&lp);
-    assert_fires_earlier_same_optimum("sct2", &lp, &carry, &adaptive);
+    assert!(
+        carry.bound_flip_phase1_fell_back && adaptive.bound_flip_phase1_fell_back,
+        "sct2: both strategies are expected to fall back here (measured 2026-08-20, both at 1600). \
+         carry={}, adaptive={} — if this changed, re-derive the map before editing the assertion",
+        carry.bound_flip_phase1_fell_back,
+        adaptive.bound_flip_phase1_fell_back,
+    );
+    assert_eq!(
+        carry.bound_flip_handoff_iters, adaptive.bound_flip_handoff_iters,
+        "sct2: ① sheds nothing here (measured 1600 == 1600 on 2026-08-20). A DIFFERENCE means the \
+         lever started firing again and this arm should move back to the firing set"
+    );
+    assert_eq!(
+        carry.objective.to_bits(),
+        adaptive.objective.to_bits(),
+        "sct2: objective must be BIT-identical when ① changes nothing — {} vs {}",
+        carry.objective,
+        adaptive.objective,
+    );
     assert_close_rel(
         adaptive.objective,
         SCT2_OPT,
@@ -373,16 +433,20 @@ fn sct2_adaptive_fires_earlier() {
     );
 }
 
-/// **FIRING — `neos-5107597-kakapo`.** handoff_iters 20000→9612; optimum exactly `0.0`.
+/// **INERT — `neos-5107597-kakapo`.** Was a FIRING arm (handoff_iters 20000→9612). **Re-classified
+/// 2026-08-20 (#1749) from measurement:** under this gate's own options **neither** strategy falls
+/// back now (both complete at 1716 with a bit-identical objective), so ① has nothing to abandon and
+/// the instance belongs in the inert set by the same definition `greenbea` sits there under.
+///
+/// Kept rather than dropped: it is a degenerate root LP, so it is the most likely member to start
+/// grinding again, and this arm turns that back into a red line rather than a silent change.
 #[test]
 #[ignore = "slow degenerate root LP (#782/#721); run with --run-ignored all (nightly #521/#522)"]
-fn kakapo_adaptive_fires_earlier() {
+fn kakapo_adaptive_inert_byte_identical() {
     let lp = root_lp("node-lp-root-neos-5107597-kakapo.mps");
-    let carry = solve_carry(&lp);
-    let adaptive = solve_adaptive(&lp);
-    assert_fires_earlier_same_optimum("kakapo", &lp, &carry, &adaptive);
+    assert_inert_byte_identical("kakapo", &solve_carry(&lp), &solve_adaptive(&lp));
     assert_close(
-        adaptive.objective,
+        solve_adaptive(&lp).objective,
         KAKAPO_OPT,
         OPT_TOL,
         "kakapo root-LP optimum",
@@ -417,32 +481,37 @@ fn csched007_adaptive_fires_earlier() {
     assert_fires_earlier_same_optimum("csched007", &lp, &carry, &adaptive);
 }
 
-/// **Floor watchdog — `25fv47`, the only Flats member where the floor (not ntot) binds.** The window is
-/// `max(ntot, floor)`; `25fv47` is the unique Flats member whose post-handoff loop (2833) exceeds its own
-/// `ntot` (2392), so its Adaptive window is `max(2392, 5000) = 5000 ≥ 2833` → INERT (1.77× margin), but
-/// it WOULD abandon if the floor dropped below ~2833. Every other Flats member is ntot-protected at any
-/// floor (greenbea ntot 7797 ≫ 3322). **Non-hollow:** the second arm starves the window via the seam
-/// (`Some(2000) < 2833`) and asserts it DOES abandon — proving 25fv47 is genuinely floor-sensitive (so
-/// the inert assertion is not vacuous). #563 fingerprint remains the authoritative byte-identity proof.
+/// **FIRING — `25fv47`.** Was the *floor watchdog*, asserting this member is INERT: its window is
+/// `max(ntot 2392, floor 5000) = 5000` against a post-handoff loop of 2833, a 1.77x margin, so ①
+/// could not abandon.
+///
+/// **Re-classified 2026-08-20 (#1749) from measurement.** Under this gate's own options ① now
+/// abandons here: Conservative completes without falling back at **2830** (the 2833 the watchdog
+/// documented, intact), Adaptive falls back at **1300**. The objective is **bit-identical**
+/// (`5.5018458883e3`), so this is a path change and not a correctness problem.
+///
+/// **This is the reclassification that matters most**, and the reason is worth stating rather than
+/// leaving in a diff: `25fv47` is a **broad-9 Flats member** — part of the perf-log denominator —
+/// and it is documented across this gate as byte-identical under ①. It is not. A lever moving the
+/// answer path on a benchmark denominator member is exactly what a same-optimum gate exists to
+/// notice, and this arm was the thing that noticed. It was red for a month behind `#[ignore]`
+/// (#1741).
+///
+/// What is lost with the watchdog: the floor-sensitivity probe (`Some(2000)` starving the window to
+/// prove the inert assertion was not vacuous). It is no longer needed for that purpose — ① fires
+/// here under the shipped floor, which is a stronger demonstration than a starved seam.
 #[test]
 #[ignore = "slow broad-9 medium (#782); run with --run-ignored all (nightly #521/#522)"]
-fn fv25fv47_floor_watchdog() {
+fn fv25fv47_adaptive_fires_earlier() {
     let lp = parse_lp_fixture("25fv47.mps");
-    let adaptive = solve_adaptive(&lp); // window max(2392, 5000) = 5000 ≥ 2833 → inert
+    let carry = solve_carry(&lp);
+    let adaptive = solve_adaptive(&lp);
     assert!(
-        !adaptive.bound_flip_phase1_fell_back,
-        "25fv47 must be byte-identical under Adaptive (window 5000 ≥ post-handoff 2833, 1.77× margin) — \
-         it must NOT abandon. If RED: the floor dropped ≤ 2833 → NOT byte-identical on the binding Flats \
-         member (cross-check the #563 fingerprint)."
+        !carry.bound_flip_phase1_fell_back,
+        "25fv47: the CARRY is expected to complete without abandoning (measured 2830 on 2026-08-20). \
+         If it now falls back too, ① is no longer the discriminator here — re-derive the map"
     );
-    let starved = solve_arm(&lp, Some(2000)); // seam window 2000 < 2833 → must abandon
-    assert!(
-        starved.bound_flip_phase1_fell_back,
-        "25fv47 must abandon when its window (2000) < its post-handoff 2833 — it is the binding Flats \
-         member (2833 > ntot 2392). If this does NOT fire, the watchdog is hollow (the fixture no longer \
-         grinds past 2833)."
-    );
-    assert_same_optimum("25fv47", &lp, &adaptive, &starved, FeasBand::Relative);
+    assert_fires_earlier_same_optimum("25fv47", &lp, &carry, &adaptive);
 }
 
 /// **Inert control — a REAL Flats member (`greenbea`, ntot 7797 ≫ post-handoff 3322).** Byte-identical

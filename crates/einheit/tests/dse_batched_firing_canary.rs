@@ -123,8 +123,15 @@ fn run_stats(fixture: &str, arm: Arm) -> Stats {
 
 /// Assert the guard-only firing contract on one fixture: the batched kernel fires under the shipped
 /// default AND the explicit ON, never under the explicit OFF, with the recompute proven non-vacuous.
+///
+/// `min_recomputes` is a **margin floor**, not a count. The distinction matters: this file refuses
+/// to assert an exact count because `dse_recomputes` legitimately drifts by a ulp-path pivot or two
+/// between arms, and pinning equality would bake in the nondeterminism REQ-CORRECT-05 rejects. But
+/// `> 0` proved to be no guard at all — it stayed satisfied while ADR 0052 walked 25fv47 from 30-32
+/// recomputes to exactly 1, one pivot from vacuity, and nothing said a word. A floor set well below
+/// the measured value catches the erosion while there is still room to react.
 #[track_caller]
-fn assert_firing_contract(fixture: &str) {
+fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
     let off = run_stats(fixture, Arm::Off);
     let on = run_stats(fixture, Arm::On);
     let dflt = run_stats(fixture, Arm::Default);
@@ -145,14 +152,18 @@ fn assert_firing_contract(fixture: &str) {
     // Non-vacuity: the weight-rot recompute genuinely fires in every arm, so OFF `batched == 0` means
     // "the carry serviced it", not "the recompute never ran".
     assert!(
-        off.recomputes > 0,
-        "{fixture}: OFF dse_recomputes must be > 0, else the batched==0 canary is VACUOUS (the \
-         recompute never fired — refresh the fixture to one that storms the DSE recompute). got {}",
+        off.recomputes >= min_recomputes,
+        "{fixture}: OFF dse_recomputes must be >= {min_recomputes} (the non-vacuity MARGIN, not \
+         just > 0), else the batched==0 canary is VACUOUS or about to be — the recompute is the \
+         thing the batched kernel services, so a fixture that has stopped storming it certifies \
+         nothing. got {}. See [[2026-08-20-does-the-batched-kernel-still-fire/verdict]]: this \
+         assertion was `> 0` and ADR 0052 walked 25fv47 from 30-32 recomputes down to 1 without \
+         anyone noticing, because 1 still satisfies `> 0`.",
         off.recomputes,
     );
     assert!(
-        on.recomputes > 0,
-        "{fixture}: ON dse_recomputes must be > 0. got {}",
+        on.recomputes >= min_recomputes,
+        "{fixture}: ON dse_recomputes must be >= {min_recomputes}. got {}",
         on.recomputes,
     );
 
@@ -182,23 +193,56 @@ fn assert_firing_contract(fixture: &str) {
     );
 }
 
-/// Fast tier — deterministic small Netlib LPs that reliably storm the DSE weight-rot recompute (afiro
-/// fires it 2×, adlittle 4×), so the non-vacuity guard has margin without a slow solve. Two fixtures
-/// so the whole test cannot go vacuous unless BOTH stop storming.
+/// Fast tier — small deterministic LPs that storm the recompute cheaply (measured 2026-08-20: afiro
+/// 4×, adlittle 5×), so a non-vacuity guard runs in normal CI without a slow solve.
+///
+/// **This tier does NOT cover the shipped regime, and must not be mistaken for coverage that does.**
+/// Both fixtures are an order of magnitude below `DSE_SUSTAIN_MIN_ROWS = 600` (28 and 57 rows), where
+/// the below-bar layer-3 recompute still runs by design. They prove the CLI plumbing and the kernel
+/// branch, not that the lever does anything on the instances it ships for. That is the heavy tier's
+/// job — and the heavy tier is the one that was `#[ignore]`d and failing for a month while this one
+/// stayed green ([[2026-08-20-does-the-batched-kernel-still-fire/verdict]]).
 #[test]
 fn batched_recompute_fires_by_default_and_never_when_disabled() {
     for f in ["afiro.mps", "adlittle.mps"] {
-        assert_firing_contract(f);
+        assert_firing_contract(f, 2);
     }
 }
 
-/// Hard tier — the instances the #922 ABBA actually times (25fv47 storms the recompute 30–32×,
-/// greenbea/degen3 heavily). Ties the firing canary to the ABBA's own cross-section. Behind
-/// `#[ignore]` (slow large Netlib solves); runs in the nightly `--run-ignored all` job.
+/// Heavy tier — proves the batched kernel fires **above** `DSE_SUSTAIN_MIN_ROWS = 600`, the regime
+/// its size-gated economics ship for. The only tier that tests the lever where it is meant to work.
+///
+/// It used to name the three instances the #922 ABBA timed — `25fv47`, `greenbea`, `degen3` — and
+/// that is no longer possible. [[0052-dse-exact-on-accept-default|ADR 0052]] removed the DSE weight
+/// rot at source, and with it the recompute this kernel exists to service. Measured 2026-08-20 over
+/// every repo fixture (`dse_recomputes`, default arm):
+///
+/// | fixture | rows | recomputes |
+/// |---|---|---|
+/// | `greenbea` | 2393 | **0** |
+/// | `degen3` | 1504 | **0** |
+/// | `80bau3b` | 2263 | **0** |
+/// | `node-lp-root-qap10` | 1821 | **0** |
+/// | `node-lp-root-neos-5107597-kakapo` | 6499 | **0** |
+/// | `25fv47` | 822 | **1** (was 30-32) |
+/// | `node-lp-root-sct2` | 2152 | **144** |
+///
+/// `greenbea` and `degen3` are **retired** from this tier: they no longer storm the recompute, so a
+/// canary pinned on them asserts nothing. `25fv47` is retired for the subtler reason — at exactly 1
+/// it still satisfies `> 0`, which is precisely how this tier went vacuous without a word, and a
+/// guard one pivot from silence is not a guard.
+///
+/// `node-lp-root-sct2` replaces all three, and **the tier's claim narrows honestly with it: it now
+/// proves the batched kernel fires above the sustain bar, NOT that it fires across the #922 ABBA's
+/// cross-section.** That cross-section can no longer support the claim, and keeping the old sentence
+/// over a new fixture would be the same vacuity one level up.
+///
+/// Behind `#[ignore]` (slow solve); runs in the nightly `--run-ignored all` job.
 #[test]
-#[ignore = "slow large Netlib LPs; run with --run-ignored all to tie the firing canary to the #922 ABBA instances"]
-fn batched_recompute_fires_on_abba_heavies() {
-    for f in ["25fv47.mps", "greenbea.mps", "degen3.mps"] {
-        assert_firing_contract(f);
-    }
+#[ignore = "slow large LP; run with --run-ignored all to prove the batched kernel fires ABOVE the sustain bar"]
+fn batched_recompute_fires_above_the_sustain_bar() {
+    // Floor 32 against a measured 144: low enough to absorb ulp-path drift, high enough that a slide
+    // toward vacuity trips here long before it reaches zero. The predecessor asserted `> 0` and
+    // stayed green all the way down to 1.
+    assert_firing_contract("node-lp-root-sct2.mps", 32);
 }
