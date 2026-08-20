@@ -171,6 +171,61 @@ macro_rules! invert_phase {
     ($acc:ident, $body:block) => {{ $body }};
 }
 
+/// **#1771 density trace** — measurement only, behind `iter-profile` AND the
+/// `EINHEIT_DENSITY_TRACE` env var: per elimination step, the live-window size, its nnz, and the
+/// step's wall nanos, folded into density bands and printed at the end of every
+/// [`markowitz_eliminate_flat`]. Answers the dense-window sizing question directly — *what share
+/// of elimination wall lands past each active-submatrix density bar* — which the attributed 37%
+/// refactorize share cannot (attribution ≠ removability). The O(live) nnz recompute per step is
+/// probe-grade cost and exists only under the feature + env; a default release build carries
+/// neither the scan nor the branch.
+#[cfg(feature = "iter-profile")]
+mod density_trace {
+    /// Band upper bounds on active density `nnz / live²` (the last band is ≥ the previous bound).
+    pub(super) const BANDS: [f64; 6] = [0.05, 0.10, 0.20, 0.30, 0.50, f64::INFINITY];
+
+    pub(super) fn on() -> bool {
+        use std::sync::OnceLock;
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("EINHEIT_DENSITY_TRACE").is_some())
+    }
+
+    /// Fold one step into the per-band accumulators: `(steps, nanos)` per band.
+    pub(super) fn record(acc: &mut [(u64, u64); 6], live: usize, nnz: usize, nanos: u64) {
+        let dens = if live == 0 {
+            0.0
+        } else {
+            nnz as f64 / (live as f64 * live as f64)
+        };
+        let band = BANDS.iter().position(|&b| dens < b).unwrap_or(5);
+        acc[band].0 += 1;
+        acc[band].1 += nanos;
+    }
+
+    pub(super) fn report(m: usize, start: usize, acc: &[(u64, u64); 6]) {
+        let total: u64 = acc.iter().map(|&(_, ns)| ns).sum();
+        eprintln!(
+            "density-trace: m={m} start={start} steps={} total_ms={:.3}",
+            m - start,
+            total as f64 / 1e6
+        );
+        let mut lo = 0.0;
+        for (band, &(steps, ns)) in acc.iter().enumerate() {
+            let hi = BANDS[band];
+            eprintln!(
+                "density-trace:   band {lo:.2}..{hi:5.2} steps={steps:6} ms={:9.3} share={:5.1}%",
+                ns as f64 / 1e6,
+                if total > 0 {
+                    100.0 * ns as f64 / total as f64
+                } else {
+                    0.0
+                }
+            );
+            lo = hi;
+        }
+    }
+}
+
 /// Doubly-linked **count buckets** (Suhl–Suhl / MA48 / HiGHS lineage — markowitz-candidate-limit):
 /// `head[k]` chains the live ids whose count is exactly `k`, so the pivot search visits candidates
 /// in ascending-count order instead of sweeping the whole active submatrix (the sweep profiled at
@@ -1645,7 +1700,37 @@ fn markowitz_eliminate_flat(
     let mut touched: Vec<usize> = Vec::new();
     let mut l_col: Vec<(usize, f64)> = Vec::new();
 
+    #[cfg(feature = "iter-profile")]
+    let mut density_acc = [(0u64, 0u64); 6];
+    #[cfg(feature = "iter-profile")]
+    let density_on = density_trace::on();
+    // The previous step's (live, nnz, start-instant), committed at the TOP of the next iteration
+    // (and once after the loop), so every exit path of the step body — `continue`s included — is
+    // timed: a step's cost is the delta between consecutive step starts.
+    #[cfg(feature = "iter-profile")]
+    let mut density_prev: Option<(usize, usize, std::time::Instant)> = None;
+
     for step in start..m {
+        #[cfg(feature = "iter-profile")]
+        if density_on {
+            let now = std::time::Instant::now();
+            if let Some((live, nnz, t0)) = density_prev.take() {
+                density_trace::record(
+                    &mut density_acc,
+                    live,
+                    nnz,
+                    now.duration_since(t0).as_nanos() as u64,
+                );
+            }
+            let live = m - step;
+            let nnz: usize = row_live
+                .iter()
+                .enumerate()
+                .filter(|&(_, &l)| l)
+                .map(|(i, _)| rows.row_len(i))
+                .sum();
+            density_prev = Some((live, nnz, std::time::Instant::now()));
+        }
         #[cfg(debug_assertions)]
         stats.assert_consistent_flat(rows, row_live);
         #[cfg(debug_assertions)]
@@ -1832,6 +1917,13 @@ fn markowitz_eliminate_flat(
         }
         out.u_rows.push_row(&u_off);
         out.l_cols.push_row(&l_col);
+    }
+    #[cfg(feature = "iter-profile")]
+    if density_on {
+        if let Some((live, nnz, t0)) = density_prev.take() {
+            density_trace::record(&mut density_acc, live, nnz, t0.elapsed().as_nanos() as u64);
+        }
+        density_trace::report(m, start, &density_acc);
     }
     true
 }
