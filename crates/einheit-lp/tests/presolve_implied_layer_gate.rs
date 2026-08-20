@@ -268,34 +268,35 @@ fn layer_reaches_the_no_presolve_optimum_on_the_roster() {
     }
 }
 
-/// The layer ships in **`Admit`** (ADR 0057): the no-flag shipped config must be the Admit arm
-/// bit-for-bit, the pre-flip `Off` arm must stay reachable and genuinely different on a fixture
-/// the layer's admissibility decides (non-vacuity: the flip FIRED), and `Full` must remain
-/// reachable. Without this, a future default drift silently turns ABBA arms into the same lever.
+/// The layer ships **`Off`** (#1768: the ADR 0057 Admit default returned a wrong optimum on
+/// sierra/d2q06c and was reverted the same day): the no-flag shipped config must be the Off arm
+/// bit-for-bit, and the `Admit` arm must stay reachable and genuinely different on a fixture the
+/// layer's admissibility decides — it is the B arm of #1768's eventual fix. Without this, a
+/// future default drift silently turns ABBA arms into the same lever.
 #[test]
-fn shipped_default_is_the_layer_admit_arm() {
+fn shipped_default_is_the_layer_off_arm() {
     let lp = cross_row_implied_free_lp();
     let noflag = DefaultPresolve::shipped().presolve(&lp);
-    let admit = DefaultPresolve::shipped()
-        .implied_layer(ImpliedLayer::Admit)
-        .presolve(&lp);
     let off = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Off)
         .presolve(&lp);
+    let admit = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Admit)
+        .presolve(&lp);
     assert_eq!(
-        noflag.model.val, admit.model.val,
-        "the no-flag shipped config must be byte-identical to the Admit arm (ADR 0057)"
+        noflag.model.val, off.model.val,
+        "the no-flag shipped config must be byte-identical to the layer-OFF arm (#1768 revert)"
     );
     assert_eq!(
-        noflag.model.col_lower, admit.model.col_lower,
-        "the no-flag shipped config must match the Admit arm's column bounds exactly"
+        noflag.model.col_lower, off.model.col_lower,
+        "the no-flag shipped config must not move a single column bound"
     );
     assert!(
-        noflag.model.num_cols() < off.model.num_cols(),
-        "non-vacuity: the shipped Admit default must out-reduce the pre-flip Off arm on the \
-         cross-row implied-free fixture (shipped={} cols, off={} cols)",
+        admit.model.num_cols() < noflag.model.num_cols(),
+        "the Admit arm must stay reachable and actually different (shipped={} cols, admit={} \
+         cols) — it is #1768's B arm",
         noflag.model.num_cols(),
-        off.model.num_cols()
+        admit.model.num_cols()
     );
 }
 

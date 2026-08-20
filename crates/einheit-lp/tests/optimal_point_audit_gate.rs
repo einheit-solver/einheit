@@ -118,3 +118,42 @@ fn pilot87_returns_the_point_the_audit_certified() {
     // scales by max(1, |bound|), which is 1.
     common::assert_feasible_and_consistent(&lp, &sol);
 }
+
+/// **OPA-4 (#1768).** sierra, presolve on, the shipped carry: the reduced model is NOT a
+/// relaxation. With `ImpliedLayer::Admit` shipped (ADR 0057, reverted same day) the admission
+/// dropped binding structure and the solve returned 12,495,559.50 against the published
+/// 15,394,362.18 — a super-optimal objective off a point violating 35 column bounds (worst
+/// 3.8e3, the #1711 audit's read). This pins the shipped default at the published optimum with
+/// a feasible point; it fails on the `8a0a9fbe` Admit default and passes with the layer off.
+#[test]
+#[ignore = "slow (sierra, Netlib cache); --run-ignored lane"]
+fn sierra_reaches_the_published_optimum_on_a_feasible_point() {
+    let path = cache_dirs("netlib")
+        .into_iter()
+        .map(|d| d.join("sierra.mps"))
+        .find(|p| p.exists());
+    let Some(path) = path else {
+        panic!("sierra.mps not found in labs/cache/netlib — fetch the Circuit's netlib suite");
+    };
+    let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+    let sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::On,
+            ..Options::default()
+        },
+    );
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "sierra is Optimal on every backend"
+    );
+    let reference = 15_394_362.183_631_9;
+    assert!(
+        (sol.objective - reference).abs() <= 1e-6 * reference.abs(),
+        "objective {} not within 1e-6 relative of the published {reference} — a smaller value \
+         means presolve relaxed the model (#1768's signature)",
+        sol.objective
+    );
+    common::assert_feasible_and_consistent(&lp, &sol);
+}

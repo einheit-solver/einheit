@@ -973,15 +973,14 @@ impl DefaultPresolve {
 
     /// **The shipped default presolve config (#24, ADR [[0011-presolve-regime-default]]).** The
     /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
-    /// **ungated** (#1764: the #30 keep-gate is retired from the shipped config — its 0.20 bar was
-    /// reverting reductions that cash to wall, dfl001's −16% among them, while the cells it was
-    /// built to protect no longer need it under the ADR 0047 carry: gate-off Cruise B/A 0.9802,
-    /// and with the admit layer 0.9634), and the **#1409 implied column-bound layer in `Admit`**
-    /// (admissibility only, no bound materialized into the model — the `Full` half stays off; it
-    /// measured +1601 iterations on dfl001 for zero reductions). It is what `solve_with_presolve`
-    /// and the CLI run by default. [`default`](Self::default) stays strict for tests; the gate
-    /// machinery itself is kept and reachable via [`aggregator_row_gate`](Self::aggregator_row_gate)
-    /// (`--presolve-agg-gate`).
+    /// **ungated** (#1764/ADR 0057: the #30 keep-gate is retired from the shipped config — its
+    /// 0.20 bar was reverting reductions that cash to wall, dfl001's −16% among them, while the
+    /// cells it was built to protect no longer need it under the ADR 0047 carry: gate-off Cruise
+    /// B/A 0.9802), and the implied column-bound layer **`Off`** (#1768: the `Admit` half of
+    /// ADR 0057 returned a wrong optimum on sierra/d2q06c and was reverted the same day —
+    /// correctness is absolute). It is what `solve_with_presolve` and the CLI run by default.
+    /// [`default`](Self::default) stays strict for tests; the gate machinery is kept and
+    /// reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`--presolve-agg-gate`).
     #[must_use]
     pub fn shipped() -> Self {
         Self::with_aggregator_fill(5, 20)
@@ -1015,13 +1014,13 @@ impl DefaultPresolve {
             // load-bearing: unfloored, the candidate scan's O(nnz) fixed cost reads as a real
             // node-leg loss on sub-10 ms solves.
             .dup_cols(true)
-            // #1764 / #1409: the implied column-bound layer in `Admit` — the per-side HiGHS-form
-            // implied-free test over every live row, admissibility only (no derived bound turns an
-            // infinite model side finite). Its earlier default flip was ABBA-refused (Cruise
-            // 1.0158, 2026-08-05) under the GATED carry, where the gate's revert threw away the
-            // very reductions it admitted; re-raced ungated it is worth 0.9802 -> 0.9634 on the
-            // same run pair. `Full` stays off (dfl001: +1601 iterations, zero extra reductions).
-            .implied_layer(ImpliedLayer::Admit)
+        // #1768: `ImpliedLayer::Admit` was shipped by ADR 0057 and REVERTED the same day —
+        // on sierra it returns 12,495,559.5 against the published 15,394,362.18 (d2q06c
+        // 122,768.12 vs 122,784.21; pilotnov's point violates 14 column bounds): the layer's
+        // admission drops binding structure, so the reduced model is a relaxation. Correctness
+        // is absolute; the layer stays reachable behind `--presolve-implied-layer` for the
+        // fix's own gate. The retired keep-gate (the other ADR 0057 half) measured CLEAN on
+        // the same triage and stays retired.
     }
 }
 
@@ -4345,12 +4344,13 @@ mod tests {
 
     /// **#24 / ADR 0011 + ADR 0057 faithfulness pin.** The shipped compiled default presolver
     /// ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `--presolve on`)
-    /// MUST equal the exact config the promotion ABBA's B arm measured —
+    /// MUST equal the exact shipped config —
     /// `--presolve on --presolve-fill-cap 5 --presolve-multi-sub --presolve-agg-gate 0.0
-    /// --presolve-implied-layer admit`, i.e. aggregator on, net-fill cap 5, per-row fill 5·4 = 20,
+    /// --presolve-implied-layer off`, i.e. aggregator on, net-fill cap 5, per-row fill 5·4 = 20,
     /// multi-substitution on, **no keep-gate** (ADR 0057 retired the 0.20 bar), implied layer
-    /// **Admit**. If any field drifts, the compiled default no longer matches the number we ship
-    /// and report — the whole point of pinning the standing to the default (ADR 0011).
+    /// **Off** (#1768: the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
+    /// field drifts, the compiled default no longer matches the number we ship and report — the
+    /// whole point of pinning the standing to the default (ADR 0011).
     #[test]
     fn shipped_default_matches_measured_b_arm() {
         let s = DefaultPresolve::shipped();
@@ -4370,8 +4370,10 @@ mod tests {
         );
         assert_eq!(
             s.implied_layer,
-            ImpliedLayer::Admit,
-            "ADR 0057: the implied column-bound layer ships in Admit"
+            ImpliedLayer::Off,
+            "#1768: the implied column-bound layer ships OFF — Admit returned a wrong optimum \
+             on sierra/d2q06c and was reverted; it returns only through a sound admission plus \
+             the full promotion protocol"
         );
         assert!(
             s.revert_multi_sub,

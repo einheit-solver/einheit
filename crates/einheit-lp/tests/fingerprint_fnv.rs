@@ -35,14 +35,14 @@ const GOLDENS: &[Golden] = &[
         name: "afiro.mps",
         obj_bits: 13870255676800256592,
         x_fnv: 798825189349002999,
-        bv_fnv: 13755185904686584270,
+        bv_fnv: 5489775792740509642,
         x_len: 32,
-        bv_len: 15,
+        bv_len: 21,
     },
-    // Re-captured with the refactor golden at ADR 0057 (the keep-gate retirement + Admit
-    // default): afiro's presolve now substitutes 8 columns (16 → 6 pivots, x_len 32 → 24) and
-    // adlittle is untouched by the flip. (Prior: the #1704 dual-feasibility repair moved
-    // adlittle's path 91 → 87 pivots; ADR 0053 moved both vertices at fixed objective bits.)
+    // Re-captured with the refactor golden at the #1768 Admit revert: the shipped config is
+    // ungated + layer Off, so afiro returns to its ungated-Off path; adlittle is untouched.
+    // (Prior: ADR 0057 briefly shipped Admit — afiro 16 → 6 pivots — reverted same day; the
+    // #1704 dual-feasibility repair moved adlittle 91 → 87 pivots.)
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506531,
