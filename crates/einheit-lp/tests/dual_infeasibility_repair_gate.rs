@@ -33,7 +33,7 @@ use einheit_lp::solution::Status;
 /// **DIR-1.** dano3mip presolve ON (the shipped default) converges to the field's value.
 /// `cargo nextest run --run-ignored all -E 'test(dano3mip_presolved_shape_converges)'`.
 #[test]
-#[ignore]
+#[ignore = "slow cache-resident Meszaros LP (dano3mip); nightly --run-ignored all"]
 fn dano3mip_presolved_shape_converges() {
     let Some(path) = find_in_cache("meszaros/misc", "dano3mip.mps") else {
         panic!(

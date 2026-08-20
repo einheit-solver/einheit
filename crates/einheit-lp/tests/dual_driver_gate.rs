@@ -1506,8 +1506,8 @@ fn gate5b_taboo_never_causes_a_false_termination() {
 /// fixture + the exact `Options` (forced `dual_bland_iters`) that drives the revisit, and assert
 /// `dual_cycle_breaks >= 1` + Optimal at the fixture's known optimum.
 #[test]
-#[ignore = "STAGED (#343): awaiting math's degenerate basis-revisit fixture + Bland trigger that \
-            makes dual_cycle_breaks >= 1. The inert (5a) + safe (5b) gates are the load-bearing ones."]
+#[ignore = "known-failure(#343): STAGED — awaiting a degenerate basis-revisit fixture \
+           plus a Bland trigger that reaches it"]
 fn gate5c_taboo_fires_on_a_basis_revisit_cycle() {
     // Placeholder anchored on a real solve so the test is not hollow once activated. math will supply
     // the degenerate fixture whose Bland path revisits a basis; the assertion to add is:

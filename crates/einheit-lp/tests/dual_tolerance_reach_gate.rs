@@ -103,7 +103,7 @@ fn a_wide_reach_column_is_priced_at_its_scaled_tolerance() {
 /// **DTR-2.** pilot87 at the default tolerances, both presolve arms, within the Circuit's bar of
 /// the reference optimum. `cargo nextest run --run-ignored all -E 'test(pilot87_reaches_the_reference)'`.
 #[test]
-#[ignore]
+#[ignore = "slow cache-resident Netlib LP (pilot87), both presolve arms; nightly --run-ignored all"]
 fn pilot87_reaches_the_reference() {
     const REFERENCE: f64 = 301.710_347_333_107_45;
     let Some(path) = find_in_cache("netlib", "pilot87.mps") else {

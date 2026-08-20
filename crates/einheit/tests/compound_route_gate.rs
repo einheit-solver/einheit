@@ -243,7 +243,7 @@ fn an_explicit_edge_weight_stands_the_route_down() {
 /// committed fixtures is shaped like `fastxgemm-n2r6s0t2` or `CMS750_4`, so a `compound-soft-probe`
 /// may have to be minted from a corpus row inside the fitted evidence box.
 #[test]
-#[ignore = "may need a soft-side probe fixture minted from the fitted evidence box (#1559)"]
+#[ignore = "known-failure(#1559): may need a soft-side probe fixture minted from the fitted evidence box"]
 fn the_pool_exercises_both_compounds() {
     let mut seen_hard = false;
     let mut seen_soft = false;
@@ -314,9 +314,9 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
 /// move [[2026-08-13-fit-and-the-red-gate]] forbids. Full evidence in that page and the
 /// experiment's `verdict.md`.
 #[test]
-#[ignore = "the two prize cells route carry because the fitted BOUNDARY says so, not \
-           because the fence refuses — re-enable when the corpus carries soft evidence \
-           in the leaf they land in (#1594)"]
+#[ignore = "known-failure(#1594): the two prize cells route carry because the fitted \
+           BOUNDARY says so, not because the fence refuses — re-enable when the corpus \
+           carries soft evidence in the leaf they land in"]
 fn the_five_increment_5_cells_route_as_measured() {
     const CELLS: &[(&str, &str)] = &[
         ("node-lp/fastxgemm-n2r6s0t2/s0_d0.mps", "soft"),

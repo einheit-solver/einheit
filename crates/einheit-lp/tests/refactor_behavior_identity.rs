@@ -820,7 +820,7 @@ fn goldens_match_published_optima() {
 /// it never runs in a normal lane: `cargo nextest run --test refactor_behavior_identity
 /// capture_fingerprints --run-ignored all --no-capture`.
 #[test]
-#[ignore = "golden re-capture harness — run manually on a lever promotion, never in CI"]
+#[ignore = "manual: golden re-capture harness — run on a lever promotion, never in CI"]
 fn capture_fingerprints() {
     for g in GOLDENS {
         let name = g.name;

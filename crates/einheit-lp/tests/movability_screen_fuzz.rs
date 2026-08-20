@@ -213,7 +213,7 @@ fn differential_sweep_ci_sized() {
 }
 
 #[test]
-#[ignore = "long sweep — run explicitly for the gate"]
+#[ignore = "manual: long differential sweep — run explicitly for the gate"]
 fn differential_sweep_long() {
     let (checked, fired) = sweep(1..8000);
     eprintln!("#1432 fuzz LONG: {checked} LPs checked, {fired} contained a fixed nonbasic source");

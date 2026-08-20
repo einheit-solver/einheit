@@ -128,7 +128,7 @@ fn propagation_still_tightens_where_it_should() {
 /// published optimum if it converges. Slow (the cell does not converge quickly on the carry —
 /// #1677); `cargo nextest run --run-ignored all -E 'test(pilot87_reduced_model_admits_the_optimum)'`.
 #[test]
-#[ignore]
+#[ignore = "slow cache-resident Netlib LP (pilot87, does not converge quickly on the carry #1677); nightly --run-ignored all"]
 fn pilot87_reduced_model_admits_the_optimum() {
     let path = cache_dirs("netlib")
         .into_iter()
