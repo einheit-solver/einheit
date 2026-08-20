@@ -972,18 +972,24 @@ impl DefaultPresolve {
     }
 
     /// **The shipped default presolve config (#24, ADR [[0011-presolve-regime-default]]).** The
-    /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on, and the
-    /// per-instance **total** row-reduction gate at 0.20 — the exact config the #24 regime ABBA
-    /// measured (Sprint B/A 0.8625 vs the old `auto` default). It is what `solve_with_presolve` and
-    /// the CLI run by default; the gate reverts to the byte-identical [`default`](Self::default)
-    /// doubleton-only result on the instances the aggressor does not help (csched007/degen3), so a
-    /// non-winner takes zero risk. [`default`](Self::default) stays strict for tests and the gate's own
-    /// carry baseline.
+    /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
+    /// **ungated** (#1764: the #30 keep-gate is retired from the shipped config — its 0.20 bar was
+    /// reverting reductions that cash to wall, dfl001's −16% among them, while the cells it was
+    /// built to protect no longer need it under the ADR 0047 carry: gate-off Cruise B/A 0.9802,
+    /// and with the admit layer 0.9634), and the **#1409 implied column-bound layer in `Admit`**
+    /// (admissibility only, no bound materialized into the model — the `Full` half stays off; it
+    /// measured +1601 iterations on dfl001 for zero reductions). It is what `solve_with_presolve`
+    /// and the CLI run by default. [`default`](Self::default) stays strict for tests; the gate
+    /// machinery itself is kept and reachable via [`aggregator_row_gate`](Self::aggregator_row_gate)
+    /// (`--presolve-agg-gate`).
     #[must_use]
     pub fn shipped() -> Self {
         Self::with_aggregator_fill(5, 20)
             .multi_substitution(true)
-            .aggregator_row_gate(Some(0.20))
+            // #1764: no `.aggregator_row_gate(...)` — the aggressive pass is KEPT on every
+            // instance. The #30 gate's protective premise (csched007/degen3 pay for small
+            // reductions) expired under the doubleton-uncapped carry: both cells now read faster
+            // with the gate off (csched007 0.9901, degen3 0.8974, Cruise 8-cycle combo run).
             // ADR 0047 (2026-08-16): HiGHS rule-9 parity — a doubleton equation is substituted
             // whatever its net fill (row fill is 1 by construction). It is the #30 gate's REVERT arm
             // that this reaches: strict `cap = 0` had refused every doubleton whose pivot column sits
@@ -1009,6 +1015,13 @@ impl DefaultPresolve {
             // load-bearing: unfloored, the candidate scan's O(nnz) fixed cost reads as a real
             // node-leg loss on sub-10 ms solves.
             .dup_cols(true)
+            // #1764 / #1409: the implied column-bound layer in `Admit` — the per-side HiGHS-form
+            // implied-free test over every live row, admissibility only (no derived bound turns an
+            // infinite model side finite). Its earlier default flip was ABBA-refused (Cruise
+            // 1.0158, 2026-08-05) under the GATED carry, where the gate's revert threw away the
+            // very reductions it admitted; re-raced ungated it is worth 0.9802 -> 0.9634 on the
+            // same run pair. `Full` stays off (dfl001: +1601 iterations, zero extra reductions).
+            .implied_layer(ImpliedLayer::Admit)
     }
 }
 
@@ -4330,13 +4343,14 @@ mod tests {
 
     use super::*;
 
-    /// **#24 / ADR 0011 faithfulness pin.** The shipped compiled default presolver
+    /// **#24 / ADR 0011 + ADR 0057 faithfulness pin.** The shipped compiled default presolver
     /// ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `--presolve on`)
-    /// MUST equal the exact config the regime ABBA's B arm measured and the perf-log booked —
-    /// `--presolve on --presolve-fill-cap 5 --presolve-multi-sub --presolve-agg-gate 0.20`, i.e.
-    /// aggregator on, net-fill cap 5, per-row fill 5·4 = 20, multi-substitution on, total-reduction
-    /// gate 0.20. If any field drifts, the compiled default no longer matches the number we ship and
-    /// report — the whole point of pinning the standing to the default (ADR 0011).
+    /// MUST equal the exact config the promotion ABBA's B arm measured —
+    /// `--presolve on --presolve-fill-cap 5 --presolve-multi-sub --presolve-agg-gate 0.0
+    /// --presolve-implied-layer admit`, i.e. aggregator on, net-fill cap 5, per-row fill 5·4 = 20,
+    /// multi-substitution on, **no keep-gate** (ADR 0057 retired the 0.20 bar), implied layer
+    /// **Admit**. If any field drifts, the compiled default no longer matches the number we ship
+    /// and report — the whole point of pinning the standing to the default (ADR 0011).
     #[test]
     fn shipped_default_matches_measured_b_arm() {
         let s = DefaultPresolve::shipped();
@@ -4351,9 +4365,13 @@ mod tests {
             "multi-substitution on (--presolve-multi-sub)"
         );
         assert_eq!(
-            s.aggregator_row_gate,
-            Some(0.20),
-            "total-reduction gate (--presolve-agg-gate 0.20)"
+            s.aggregator_row_gate, None,
+            "ADR 0057: the #30 keep-gate is retired — the aggressive pass is kept ungated"
+        );
+        assert_eq!(
+            s.implied_layer,
+            ImpliedLayer::Admit,
+            "ADR 0057: the implied column-bound layer ships in Admit"
         );
         assert!(
             s.revert_multi_sub,

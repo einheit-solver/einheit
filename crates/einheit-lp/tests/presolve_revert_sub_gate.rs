@@ -32,7 +32,11 @@ const INF: f64 = f64::INFINITY;
 /// Presolve with the given revert-sub arm and solve the reduced model (presolve OFF — the
 /// reduced model IS the arm\'s product). Returns (reduced-rows, reduced-cols, passes, objective).
 fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
+    // ADR 0057 retired the keep-gate from `shipped()`; the REVERT arm this file gates only
+    // exists behind an explicit `aggregator_row_gate`, so pin an impossible 1.0 bar (every
+    // fixture reverts — the pre-0057 shipped path for low-reduction instances).
     let result = DefaultPresolve::shipped()
+        .aggregator_row_gate(Some(1.0))
         .revert_multi_sub(multi)
         .presolve(lp);
     assert!(
@@ -163,8 +167,9 @@ fn revert_arms_agree_and_multi_takes_fewer_passes() {
     );
 }
 
-/// **Parity + same-optimum, Netlib roster** (mostly a no-regression arm: on instances the #30
-/// gate KEEPs, the revert arm never runs and both configs are identical by construction).
+/// **Parity + same-optimum, Netlib roster** (with the explicit 1.0 bar every roster instance
+/// REVERTS, so the revert arm actually runs on each — post-ADR-0057 this is the only way the
+/// arm is reachable at all).
 #[test]
 fn revert_arms_reach_the_same_optimum_on_the_roster() {
     for name in [
@@ -185,19 +190,18 @@ fn revert_arms_reach_the_same_optimum_on_the_roster() {
     }
 }
 
-/// **Default pinning** — since the #1188 flip the no-flag shipped config IS the
-/// multi-substitution revert arm, bit-for-bit; `--presolve-revert-sub single` remains the
-/// reachable A arm of history (the default-flip drift trap's escape hatch).
+/// **Default pinning** — since the #1188 flip the shipped `revert_multi_sub` field is TRUE, so
+/// whenever a gate is set (ADR 0057 removed it from `shipped()`; `--presolve-agg-gate` sets it)
+/// the no-extra-flag config IS the multi-substitution revert arm, bit-for-bit;
+/// `--presolve-revert-sub single` remains the reachable A arm of history (the default-flip
+/// drift trap's escape hatch).
 #[test]
 fn shipped_default_is_the_multi_sub_revert_arm() {
     let lp = revert_doubleton_chain_lp();
-    let noflag = DefaultPresolve::shipped().presolve(&lp);
-    let multi = DefaultPresolve::shipped()
-        .revert_multi_sub(true)
-        .presolve(&lp);
-    let single = DefaultPresolve::shipped()
-        .revert_multi_sub(false)
-        .presolve(&lp);
+    let gated = || DefaultPresolve::shipped().aggregator_row_gate(Some(1.0));
+    let noflag = gated().presolve(&lp);
+    let multi = gated().revert_multi_sub(true).presolve(&lp);
+    let single = gated().revert_multi_sub(false).presolve(&lp);
     assert_eq!(
         noflag.passes, multi.passes,
         "no-flag default must equal the multi-substitution arm (#1188 flip)"

@@ -52,7 +52,7 @@ fn footprint(name: &str) -> String {
 const PINNED: &[(&str, &str)] = &[
     (
         "afiro.mps",
-        "rows=21 cols=30 nnz=73 fixed=0 subst=2 merged=0 absorbed=0 passes=2",
+        "rows=15 cols=24 nnz=61 fixed=0 subst=8 merged=0 absorbed=0 passes=3",
     ),
     (
         "adlittle.mps",
@@ -60,7 +60,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=720 cols=1489 nnz=10013 fixed=25 subst=53 merged=0 absorbed=4 passes=3",
+        "rows=685 cols=1454 nnz=9818 fixed=25 subst=88 merged=0 absorbed=4 passes=5",
     ),
     (
         "80bau3b.mps",
@@ -68,11 +68,11 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "greenbea.mps",
-        "rows=1408 cols=3445 nnz=21539 fixed=1235 subst=561 merged=141 absorbed=23 passes=8",
+        "rows=1349 cols=3386 nnz=21555 fixed=1227 subst=628 merged=141 absorbed=23 passes=8",
     ),
     (
         "degen3.mps",
-        "rows=1412 cols=1727 nnz=24464 fixed=0 subst=91 merged=0 absorbed=0 passes=2",
+        "rows=1408 cols=1723 nnz=24430 fixed=0 subst=95 merged=0 absorbed=0 passes=2",
     ),
     (
         "ran14x18-disj-8.mps",
@@ -88,7 +88,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "node-lp-root-sct2.mps",
-        "rows=1668 cols=3672 nnz=20255 fixed=2213 subst=0 merged=0 absorbed=0 passes=3",
+        "rows=1659 cols=3663 nnz=20255 fixed=2213 subst=9 merged=0 absorbed=0 passes=3",
     ),
     (
         "node-lp-root-neos-5107597-kakapo.mps",

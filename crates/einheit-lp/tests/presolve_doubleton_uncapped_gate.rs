@@ -179,23 +179,32 @@ fn flag_off_is_the_carry() {
         shape(&DefaultPresolve::shipped().doubleton_uncapped(true), &lp),
         "ADR 0047: shipped() with explicit true must be byte-identical to shipped()"
     );
-    let (shipped_rows, _, _) = shape(&DefaultPresolve::shipped(), &lp);
-    let (capped_rows, _, _) = shape(&DefaultPresolve::shipped().doubleton_uncapped(false), &lp);
+    // ADR 0057 retired the keep-gate from `shipped()`, and the UNGATED aggressive pass (fill
+    // cap 5) substitutes this fixture's doubleton in both arms — so the ADR 0047 non-vacuity
+    // contrast lives on the strict carry, where the cap is the only thing refusing the pivot.
+    let (uncapped_rows, _, _) = shape(&DefaultPresolve::default().doubleton_uncapped(true), &lp);
+    let (capped_rows, _, _) = shape(&DefaultPresolve::default(), &lp);
     assert!(
-        shipped_rows < capped_rows,
-        "ADR 0047 non-vacuity: the shipped default must reach fewer rows than the capped carry \
-         on the fixture: {shipped_rows} !< {capped_rows}"
+        uncapped_rows < capped_rows,
+        "ADR 0047 non-vacuity: the exemption must reach fewer rows than the capped strict carry \
+         on the fixture: {uncapped_rows} !< {capped_rows}"
     );
 }
 
-/// **The exemption rides the #30-gate REVERT path.** Under `shipped()` this fixture's aggressive
-/// reduction is far below the 0.20 threshold, so the gate REVERTS to carry-strict — exactly
-/// degen3's path — and the exemption (the shipped default since ADR 0047) must fire there.
+/// **The exemption rides the #30-gate REVERT path.** ADR 0057 retired the gate from `shipped()`,
+/// so the revert path is exercised through an EXPLICIT `aggregator_row_gate` (an impossible 1.0
+/// bar forces REVERT on any fixture) — exactly degen3's old path — and the exemption (the shipped
+/// default since ADR 0047) must fire there.
 #[test]
 fn exemption_survives_the_gate_revert_path() {
     let lp = strict_rejected_doubleton_lp();
-    let (off_rows, _, _) = shape(&DefaultPresolve::shipped().doubleton_uncapped(false), &lp);
-    let (on_rows, _, _) = shape(&DefaultPresolve::shipped(), &lp);
+    let gated = |uncapped: bool| {
+        DefaultPresolve::shipped()
+            .aggregator_row_gate(Some(1.0))
+            .doubleton_uncapped(uncapped)
+    };
+    let (off_rows, _, _) = shape(&gated(false), &lp);
+    let (on_rows, _, _) = shape(&gated(true), &lp);
     assert!(
         on_rows < off_rows,
         "exemption must fire on the gate's REVERT path: rows {on_rows} !< {off_rows}"

@@ -1148,7 +1148,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             // #1409: keep propagation-derived column bounds in a separate layer (HiGHS's
             // implColLower/Upper) instead of materializing them into the model's own bounds;
-            // `off` pins the carry. Subsumes --presolve-implied-width-bar when on.
+            // `admit` is the shipped default since ADR 0057, `off` the pre-flip arm. Subsumes
+            // --presolve-implied-width-bar when on.
             "--presolve-implied-layer" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -1497,7 +1498,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 presolve_implied_width_bar = Some(bar);
             }
-            // #30 per-instance aggregator gate. `--presolve-agg-gate F` keeps the aggregator only
+            // #30 per-instance aggregator gate — retired from `shipped()` by ADR 0057; passing
+            // the flag re-engages the machinery. `--presolve-agg-gate F` keeps the aggregator only
             // where its TOTAL row-reduction fraction ≥ F (F in [0, 1], e.g. 0.20); below F the
             // instance reverts to the carry-strict result. Read off the aggressive pass alone so a
             // KEEP cashes its full win with no second presolve (#12). Only active with the aggregator.

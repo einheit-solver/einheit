@@ -18,7 +18,7 @@
 //!   produce identical reduced shapes and bounds.
 
 use einheit_lp::model::{Lp, Sense};
-use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
@@ -117,8 +117,13 @@ fn boxed_columns(model: &Lp) -> usize {
 #[test]
 fn bar_suppresses_a_wide_materialized_bound_and_stays_same_optimum() {
     let lp = wide_box_lp();
-    let carry = DefaultPresolve::shipped();
-    let barred = DefaultPresolve::shipped().implied_width_bar(Some(1e4));
+    // ADR 0057 ships the implied layer in `Admit`, under which the aggregator substitutes this
+    // fixture's implied-free column away entirely — the bar (#1121, subsumed by the layer) is a
+    // pre-layer mechanism, so both arms pin `Off` to keep the column it inspects in the model.
+    let carry = DefaultPresolve::shipped().implied_layer(ImpliedLayer::Off);
+    let barred = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .implied_width_bar(Some(1e4));
 
     let carry_model = reduced(&carry, &lp);
     let barred_model = reduced(&barred, &lp);

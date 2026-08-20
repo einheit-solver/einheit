@@ -35,15 +35,14 @@ const GOLDENS: &[Golden] = &[
         name: "afiro.mps",
         obj_bits: 13870255676800256592,
         x_fnv: 798825189349002999,
-        bv_fnv: 5489775792740509642,
+        bv_fnv: 13755185904686584270,
         x_len: 32,
-        bv_len: 21,
+        bv_len: 15,
     },
-    // Re-captured with the refactor golden at the #1704 dual-feasibility repair: adlittle walks
-    // another path (91 → 87 pivots) to the same optimum (objective bits move by 2 ulp, x and
-    // basis move), afiro is byte-identical. (Prior: ADR 0053's perturbed bound-flip handoff moved
-    // both vertices with the objective bits fixed; ADR 0039's movability screen moved adlittle's
-    // path 87 → 90 iterations.)
+    // Re-captured with the refactor golden at ADR 0057 (the keep-gate retirement + Admit
+    // default): afiro's presolve now substitutes 8 columns (16 → 6 pivots, x_len 32 → 24) and
+    // adlittle is untouched by the flip. (Prior: the #1704 dual-feasibility repair moved
+    // adlittle's path 91 → 87 pivots; ADR 0053 moved both vertices at fixed objective bits.)
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506531,
