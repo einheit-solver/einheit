@@ -94,10 +94,6 @@ pub(crate) const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
 /// among already-threshold-passing pivots), it is HiGHS's shipped form, and the exact mode's
 /// full-bucket level scans lose at large `m` (brazil3: ~2.22 ms/iter exact vs ~0.78 capped).
 /// Measured: 3-Netlib SGM ×0.711 vs the pre-#49 sweep (exact mode: ×0.848).
-// expect(dead_code): the shipped default is the exact bucketed search until the #241-class
-// false-status lottery is fixed (#282); PR #183's one-line default flip re-uses this constant
-// (and must then drop this attribute — the `expect` turns stale on purpose).
-#[expect(dead_code)]
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 
 /// **U-row relocation growth factor** (ADR 0031). When an FT update grows a `U` row past its arena
@@ -2146,13 +2142,16 @@ impl SparseLu {
     /// triggered* refactorize is the primary accuracy control; this count cap is only a worst-case
     /// ceiling on the eta chain (memory + a hard stop if the residual check somehow lags).
     ///
-    /// The Markowitz pivot search runs in **exact bucketed** mode (`search_limit = None`) — the
-    /// same pivot an exhaustive sweep picks under the pinned `(score, row, col)` tie-break, but
-    /// found through the count buckets (~×0.85 refactorize-heavy SGM vs the naive sweep). The
-    /// capped mode (`DEFAULT_SEARCH_LIMIT` = 8, math-signed for #49) stays the opt-in
-    /// [`with_search_limit`](Self::with_search_limit) seam until the #241-class false-status
-    /// lottery is fixed — under the dual driver a capped order can steer the basis into a
-    /// singular mid-solve refactorize (25fv47 repro on PR #183).
+    /// The Markowitz pivot search runs in **capped bucketed** mode (`search_limit =
+    /// Some(DEFAULT_SEARCH_LIMIT)` = 8, HiGHS's own `min(nwork, 8)` constant) — promoted
+    /// 2026-08-20 after winning the Cruise gate 0.9401 as a same-binary ABBA: on dense bumps the
+    /// exact search is fill-ADVERSE (maros-r7: fill peak 219,810 exact vs 139,581 capped, wall
+    /// 1.49×), and the June-2026 counter-evidence (25fv47 3.6× fill explosion, PR #183) died with
+    /// the pre-ADR-0016 bump kernel — on the flat_csc carry 25fv47 reads ~1.01–1.07× with FEWER
+    /// iterations. The **exact** bucketed mode ([`with_exact_search`](Self::with_exact_search),
+    /// `--markowitz-limit exact`) remains the oracle/debug configuration and the A arm of any
+    /// re-race; both modes pick threshold-stable pivots — they differ only in fill-merit
+    /// tie-break, never in stability.
     #[must_use]
     pub fn new(m: usize) -> Self {
         Self::with_eta_budget(m, DEFAULT_ETA_BUDGET)
@@ -2252,7 +2251,7 @@ impl SparseLu {
             hyper_btran: K_HYPER_BTRAN,
             refactor_clock_alpha: std::cell::Cell::new(Some(DEFAULT_REFACTOR_CLOCK_ALPHA)),
             base_fill: 0,
-            search_limit: None,
+            search_limit: Some(DEFAULT_SEARCH_LIMIT),
             pivot_threshold: std::cell::Cell::new(PIVOT_THRESHOLD),
             kernel: flat_csc::select_invert_kernel(),
             work: std::cell::RefCell::new(vec![0.0; m]),
@@ -2618,9 +2617,9 @@ impl SparseLu {
 
     /// A factorization with an explicit Markowitz candidate cap: accept the best threshold-stable
     /// pivot once `limit` candidate columns/rows have been examined (HiGHS's `searchLimit`,
-    /// markowitz-candidate-limit). [`new`](Self::new) runs the exact bucketed search; this seam
-    /// opts into the cap (`DEFAULT_SEARCH_LIMIT` = 8 is the #49 default-to-be) for measurement
-    /// and for the eventual default flip. `limit` is clamped to at least 1.
+    /// markowitz-candidate-limit). [`new`](Self::new) runs this capped search at
+    /// `DEFAULT_SEARCH_LIMIT` = 8 (the shipped default since 2026-08-20); this seam sets an
+    /// explicit non-default cap for measurement. `limit` is clamped to at least 1.
     #[must_use]
     pub fn with_search_limit(m: usize, limit: usize) -> Self {
         let mut lu = Self::new(m);

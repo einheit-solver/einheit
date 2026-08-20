@@ -160,12 +160,15 @@
 //!   bit-identical on instances where either signal fires (refactorize timing moves →
 //!   same-optimum path change), so math-gated. `--no-drift-check-alpha` reaches the residual-sweep
 //!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
-//! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries
-//!   (measurement seam for #49); `exact` pins the exhaustive-equivalent order. **The default is
-//!   `exact`** — `SparseLu::new` sets `search_limit: None`, so no-flag and `--markowitz-limit exact`
-//!   are the same run. (`DEFAULT_SEARCH_LIMIT = 8` exists but is referenced only from doc comments;
-//!   no code path reads it, so it is a "default-to-be", not the default. This bullet previously
-//!   claimed cap-8 was the default and it never was — #1531.) The cap **does** reach the shipped
+//! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries;
+//!   `exact` pins the exhaustive-equivalent order. **The default is the cap at
+//!   `DEFAULT_SEARCH_LIMIT = 8`** (HiGHS's `min(nwork, 8)`; promoted 2026-08-20 — Cruise 0.9401
+//!   same-binary ABBA, the exact search is fill-adverse on dense bumps: maros-r7 fill 219,810
+//!   exact vs 139,581 capped, wall 1.49×) — `SparseLu::new` sets `search_limit: Some(8)`, so
+//!   no-flag and `--markowitz-limit 8` are the same run and `--markowitz-limit exact` reaches the
+//!   pre-promotion oracle arm. (History: #1531 pinned that cap-8 was NOT the default after the
+//!   help text claimed it aspirationally; the 2026-06-15 #183 refusal was re-raced and superseded
+//!   on the flat_csc carry, where 25fv47's old 3.6× fill explosion no longer reproduces.) The cap **does** reach the shipped
 //!   `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
 //!   `choose_pivot_flat`, and tightening it measurably moves the pivot sequence, `lu_fill_*` and the
 //!   iteration count. Its **wall** effect is small, which is not the same as inert — the

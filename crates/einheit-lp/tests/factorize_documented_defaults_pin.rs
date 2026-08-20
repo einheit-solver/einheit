@@ -14,10 +14,13 @@
 //! large forge instance. [`default_backend_is_bump`] pins the shipped resolution.
 //!
 //! **`--markowitz-limit`** was documented as defaulting to "the math-signed cap-8, matching the
-//! HiGHS default". It does not: `SparseLu::new` sets `search_limit: None` — the *exact* bucketed
-//! search — and `DEFAULT_SEARCH_LIMIT = 8` is referenced only from doc comments, never read by any
-//! code path. The help text had promoted an aspirational constant into a claimed default.
-//! [`default_markowitz_search_is_exact_not_capped`] pins that no-flag ≡ `exact`.
+//! HiGHS default" while the code shipped `search_limit: None` (the exact bucketed search) — the
+//! help text had promoted an aspirational constant into a claimed default, and this pin held the
+//! line at no-flag ≡ `exact`. Since the 2026-08-20 promotion (Cruise 0.9401 same-binary ABBA;
+//! the exact search is fill-adverse on dense bumps — maros-r7 fill 219,810 exact vs 139,581
+//! capped) the compiled default IS `DEFAULT_SEARCH_LIMIT = 8`, and
+//! [`default_markowitz_search_is_cap8`] pins that no-flag ≡ `--markowitz-limit 8`, with `exact`
+//! remaining the reachable oracle arm.
 //!
 //! ## And the knob is NOT inert, contrary to an earlier verdict
 //!
@@ -99,46 +102,85 @@ fn default_backend_is_bump() {
     }
 }
 
-/// **The default Markowitz search is `exact`, not a cap.** No-flag and `--markowitz-limit exact`
-/// must be indistinguishable, because both resolve to `search_limit = None`.
+/// **The default Markowitz search is the cap-8, not `exact`** (the 2026-08-20 promotion). No-flag
+/// and `--markowitz-limit 8` must be indistinguishable, because both resolve to
+/// `search_limit = Some(8)`.
 ///
-/// The non-vacuity arm asserts a tight cap changes an observable, which is what stops the equality
-/// above from being green for the wrong reason — and is the standing refutation of "the shipped
-/// kernel ignores `search_limit`".
+/// The non-vacuity arm asserts the default genuinely differs from the `exact` oracle arm on a
+/// fixture whose bump responds to the cap (25fv47: the promotion ABBA moved its path 1188 → 769
+/// iterations presolve-on), which is what stops the equality above from being green for the wrong
+/// reason — a build where `--markowitz-limit` stopped reaching the kernel would make every arm
+/// identical and fail HERE rather than passing the pin vacuously.
 #[test]
-fn default_markowitz_search_is_exact_not_capped() {
+fn default_markowitz_search_is_cap8() {
     let lp = bumpy_lp();
     let no_flag = solve_at(&lp, None);
+    let cap8 = solve_at(&lp, Some(Some(8)));
+    let capped2 = solve_at(&lp, Some(Some(2)));
     let exact = solve_at(&lp, Some(None));
-    let capped = solve_at(&lp, Some(Some(2)));
 
-    for (name, sol) in [("no-flag", &no_flag), ("exact", &exact), ("cap-2", &capped)] {
+    for (name, sol) in [
+        ("no-flag", &no_flag),
+        ("cap-8", &cap8),
+        ("cap-2", &capped2),
+        ("exact", &exact),
+    ] {
         assert_eq!(sol.status, Status::Optimal, "{name} arm must solve");
     }
 
-    // The pin: the compiled default IS the exact search.
+    // The pin: the compiled default IS the cap-8 search.
     assert_eq!(
         (no_flag.iters, no_flag.lu_fill_peak, no_flag.lu_fill_sum),
-        (exact.iters, exact.lu_fill_peak, exact.lu_fill_sum),
-        "no-flag must be identical to --markowitz-limit exact; if the compiled default became a \
-         cap, say so in the --markowitz-limit help text in the same PR"
+        (cap8.iters, cap8.lu_fill_peak, cap8.lu_fill_sum),
+        "no-flag must be identical to --markowitz-limit 8; if the compiled default moved again, \
+         say so in the --markowitz-limit help text in the same PR"
     );
 
-    // Non-vacuity: the cap reaches the shipped kernel and steers its pivot search.
+    // Non-vacuity: the cap reaches the shipped kernel and steers its pivot search (adlittle's
+    // bump responds to cap-2 — iterations 102 → 106 vs exact — so identical-everywhere means the
+    // knob stopped reaching the kernel).
     assert_ne!(
         (exact.iters, exact.lu_fill_peak, exact.lu_fill_sum),
-        (capped.iters, capped.lu_fill_peak, capped.lu_fill_sum),
+        (capped2.iters, capped2.lu_fill_peak, capped2.lu_fill_sum),
         "a cap of 2 moved no observable on adlittle — either this basis now peels completely (pick \
          another of the nine responders named on `bumpy_lp`) or --markowitz-limit has stopped \
          reaching the shipped kernel, which would make the pin above vacuous"
     );
 
-    // Same optimum either way: the cap changes the pivot order, never the answer.
+    // Same optimum on every arm: the cap changes the pivot order, never the answer.
+    for (name, sol) in [("no-flag/cap-8", &no_flag), ("cap-2", &capped2)] {
+        let tol = 1e-6 * (1.0 + exact.objective.abs());
+        assert!(
+            (sol.objective - exact.objective).abs() < tol,
+            "{name}: capping the candidate scan must not move the optimum ({} vs exact {})",
+            sol.objective,
+            exact.objective
+        );
+    }
+}
+
+/// **The same-optimum gate on a bump the cap decisively re-orders.** 25fv47 is the committed
+/// fixture where the promotion measured the largest path change; its default (cap-8) arm must
+/// reach the exact arm's optimum. Guarded non-vacuous: on a build where the two arms coincide the
+/// path-difference assert fires, pointing at a kernel that stopped consulting the cap.
+#[test]
+fn cap8_default_reaches_the_exact_optimum_on_25fv47() {
+    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47 fixture parses");
+    let default_arm = solve_at(&lp, None);
+    let exact = solve_at(&lp, Some(None));
+    assert_eq!(default_arm.status, Status::Optimal);
+    assert_eq!(exact.status, Status::Optimal);
     let tol = 1e-6 * (1.0 + exact.objective.abs());
     assert!(
-        (capped.objective - exact.objective).abs() < tol,
-        "capping the candidate scan must not move the optimum ({} vs {})",
-        capped.objective,
+        (default_arm.objective - exact.objective).abs() < tol,
+        "cap-8 default must reach the exact-search optimum on 25fv47 ({} vs {})",
+        default_arm.objective,
         exact.objective
+    );
+    assert_ne!(
+        (default_arm.iters, default_arm.lu_fill_peak),
+        (exact.iters, exact.lu_fill_peak),
+        "25fv47's path no longer responds to the cap — the same-optimum assert above just went \
+         vacuous; re-verify the cap reaches the kernel and pick a responding fixture"
     );
 }
