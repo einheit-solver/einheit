@@ -433,26 +433,24 @@ bench-prep-node:
 
 # --- Build hygiene -------------------------------------------------------
 
-# Evict our own crates from the shared CARGO_TARGET_DIR (both debug + release profiles).
+# Force a rebuild of our own crates (both debug + release profiles), leaving dependencies alone.
 #
-# WHY: all worktrees share one target/ (see .cargo/config.toml).
-# That is a memory + disk win on the 8 GB box, but it means a build from branch A can
-# leave stale artifacts that branch B links against. Symptom: a test binary silently
-# links an OLD struct layout (e.g. missing a field added on a sibling branch), causing
-# mysterious panics or wrong behaviour that `cargo test` alone won't catch because it
-# sees a "fresh" build hash.
+# WHY: this is a targeted rebuild-forcer, not a contamination fix. Dependencies are expensive to
+# rebuild and rarely the problem, so `cargo clean` on the whole target dir is the wrong hammer;
+# this cleans only einheit-lp (the solver), einheit-mip, and einheit (the CLI binary).
 #
-# WORKAROUND: run this recipe when switching branch focus OR when a solve/test behaves
-# as though an old binary is running. It cleans ONLY our own crates — einheit-lp (the
-# solver) and einheit (which builds the CLI binary from it) — in both profiles;
-# dependencies are expensive to rebuild and rarely stale, so touching them is unnecessary.
+# WHEN: after switching branches *inside* one worktree, or when a solve/test behaves as though an
+# old binary is running and you want to rule the build out before diagnosing further.
 #
-# DETECTION: there is no branch → artifact provenance fingerprinting. The heuristic is:
-# if a test fails in a way that looks like a struct-layout mismatch, run `just clean-lp`
-# before diagnosing further.
+# NOT a cross-worktree concern. Every worktree compiles into its OWN `target/` — `.cargo/config.toml`
+# sets no `target-dir` redirect — so a build on branch A cannot leave artifacts that branch B links
+# against. (This comment previously claimed the opposite, describing a shared-target setup that no
+# longer exists; the recipe outlived the config change that justified it. #1298.)
 clean-lp:
     cargo clean -p einheit-lp
     cargo clean -p einheit-lp --release
+    cargo clean -p einheit-mip
+    cargo clean -p einheit-mip --release
     cargo clean -p einheit
     cargo clean -p einheit --release
 
