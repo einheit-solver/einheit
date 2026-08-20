@@ -15,6 +15,16 @@
 //!   outcome must not be `Optimal`.
 //! * **OPA-2** ([`the_audit_reason_is_wired`]): the new stop reason has its wire name and
 //!   description.
+//! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **#1738 —
+//!   the point you audit must be the point you return.** The finish block resyncs, twice-refines
+//!   (#1677) and audits `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm
+//!   RESET the basic values to the raw factorization solve, discarding the refinement — so the
+//!   certified point and the returned point differed by the factorization's backward error. On
+//!   pilot87 (presolve on, 56 refactorizes, 7,722 appended updates) that error is a 9.05e-6
+//!   activity on row `IEBFUF09` (bound 0) — audited feasible, returned infeasible, caught by the
+//!   Circuit's external #1711 audit and never by our own. The pin drives the real failure path:
+//!   the returned point must clear the ABSOLUTE 1e-6 band (the external audit's bar on this row —
+//!   its bound is 0, so relative == absolute and the #33 large-magnitude caveat does not apply).
 
 mod common;
 
@@ -71,4 +81,40 @@ fn the_audit_reason_is_wired() {
             .describe()
             .contains("feasibility audit")
     );
+}
+
+/// **OPA-3 (#1738).** pilot87, presolve on, the shipped carry: the returned point IS the audited
+/// point. ~5 s release; minutes in debug.
+#[test]
+#[ignore = "slow (pilot87, ~5 s release); --run-ignored lane"]
+fn pilot87_returns_the_point_the_audit_certified() {
+    let path = cache_dirs("netlib")
+        .into_iter()
+        .map(|d| d.join("pilot87.mps"))
+        .find(|p| p.exists());
+    let Some(path) = path else {
+        panic!("pilot87.mps not found in labs/cache/netlib — fetch the Circuit's netlib suite");
+    };
+    let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+    let sol = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::On,
+            ..Options::default()
+        },
+    );
+    assert_eq!(sol.status, Status::Optimal, "pilot87 converges since #1704");
+    // The published reference, at the oracle's own bar (never widened — #1677).
+    let reference = 301.710_347_333_107_45;
+    assert!(
+        (sol.objective - reference).abs() <= 1e-6 * reference.abs(),
+        "objective {} not within 1e-6 relative of the reference {reference}",
+        sol.objective
+    );
+    // The returned point clears the ABSOLUTE band. This is the assertion that fails without the
+    // #1738 fix: the post-audit recompute handed back a point violating IEBFUF09 (bound 0) by
+    // 9.05e-6, while the refined point the audit certified sits at ~4e-12. An absolute band is
+    // correct here precisely because the violated row's bound is 0 — the external #1711 audit
+    // scales by max(1, |bound|), which is 1.
+    common::assert_feasible_and_consistent(&lp, &sol);
 }

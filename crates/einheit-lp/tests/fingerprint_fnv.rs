@@ -34,7 +34,7 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "afiro.mps",
         obj_bits: 13870255676800256592,
-        x_fnv: 10022197226203778807,
+        x_fnv: 798825189349002999,
         bv_fnv: 5489775792740509642,
         x_len: 32,
         bv_len: 21,
@@ -47,7 +47,7 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506531,
-        x_fnv: 13090941289669611263,
+        x_fnv: 12574727989613653687,
         bv_fnv: 13594960996350105620,
         x_len: 97,
         bv_len: 53,

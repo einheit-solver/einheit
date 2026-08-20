@@ -1499,8 +1499,14 @@ impl<
         let stop_reason = self.derive_stop_reason(status);
         match status {
             Status::Optimal => {
-                // One clean resync to remove accumulated round-off before reporting.
-                self.core.recompute_basic_values();
+                // #1738 — return the point the audit certified, UNCHANGED. Every `Optimal` reaching
+                // this arm passed through the #1710 block above: resynced, twice-refined (#1677),
+                // and audited against the model. A `recompute_basic_values()` here — the historical
+                // "one clean resync before reporting" — would RESET the basic values to the raw
+                // factorization solve, discarding the refinement and reintroducing exactly the
+                // residual it removed (pilot87: a 9.0e-6 row activity, certified feasible by the
+                // audit and then handed back infeasible). The point you audit must be the point
+                // you return.
                 let x: Vec<f64> = self.core.x[..self.core.n].to_vec();
                 let objective = self.core.report_objective(&x);
                 Solution {
