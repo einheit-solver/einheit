@@ -14,6 +14,12 @@ name = "einheit_mip"
 # The LP relaxation engine: every node solve is a dual warm-start `reoptimize` on einheit-lp
 # (the LP↔B&B contract, wiki/architecture/einheit-mip/lp-reopt-contract.md).
 einheit-lp = { path = "../einheit-lp" }
+# Exact rational arithmetic for the #999 ROOT cut derivation (`cuts::mir`): an f64 is a dyadic
+# rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an
+# RHS safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.
+# Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.
+num-rational = "0.4"
+num-traits = "0.2"
 
 [lints]
 workspace = true
