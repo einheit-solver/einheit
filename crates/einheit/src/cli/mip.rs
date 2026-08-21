@@ -187,6 +187,17 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--stats" => stats = true,
             "--solution" => solution = true,
+            // Value-checked here for an immediate rejection; the format itself reaches the loader
+            // below via `super::mps_format_from_args`, shared with the auto front-end (which must
+            // read it before the subcommand is known).
+            "--mps-format" => {
+                let v = it
+                    .next()
+                    .ok_or("--mps-format needs a value (free|fixed|auto)")?;
+                if !matches!(v.as_str(), "free" | "fixed" | "auto") {
+                    return Err(format!("bad --mps-format {v:?} (expected free|fixed|auto)"));
+                }
+            }
             // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
             // v1 has no MIP presolve, so every mode solves the original model.
             "--presolve" => {

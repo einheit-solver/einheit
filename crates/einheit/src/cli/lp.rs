@@ -647,6 +647,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut args = argv.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
+            // Value-checked here for an immediate rejection; the format itself reaches the loader
+            // via `super::mps_format_from_args` below, shared with the auto front-end (which must
+            // read it before the subcommand is known).
+            "--mps-format" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --mps-format needs a value (free|fixed|auto)");
+                    return ExitCode::FAILURE;
+                };
+                if !matches!(value, "free" | "fixed" | "auto") {
+                    eprintln!("einheit lp: unknown mps-format '{value}' (want free|fixed|auto)");
+                    return ExitCode::FAILURE;
+                }
+            }
             "--pricer" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --pricer needs a value (devex|dantzig)");
