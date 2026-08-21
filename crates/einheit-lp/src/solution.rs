@@ -394,6 +394,21 @@ pub struct Solution {
     /// degenerate instance so the oracle gate cannot pass by the filter being a silent no-op. Diagnostics
     /// only — it never changes the optimum, only which equally-valid leaving row CHUZR picks.
     pub positive_edge_overrides: u64,
+    /// **#1752 dual Bland — arming (non-vacuity) counter.** Accepted dual CHUZR leaving-row picks
+    /// chosen by the **Bland anti-cycling rule** (lowest-index; armed once `iters` passes the
+    /// [`DebugSeams::dual_bland_iters`](crate::simplex::DebugSeams::dual_bland_iters) /
+    /// `ntot·8 + 200` trigger). `> 0` proves the Bland regime actually drove pivots: the #210
+    /// pure-Bland pin (`dual_25fv47_bland_no_panic_no_oob`) reads it so an `Optimal` cannot pass as
+    /// "Bland converged" when the forcing seam silently stopped forcing (#1752 — the vacuity class
+    /// where the guarded condition stops existing). Maintained unconditionally so a plain
+    /// `--release` gate build reads it. Diagnostics only — it never changes the pick.
+    pub dual_bland_picks: u64,
+    /// **#1752 — the [`dual_bland_picks`](Self::dual_bland_picks) complement.** Accepted dual CHUZR
+    /// picks chosen by the ordinary rule (Dantzig/DSE/Devex) while Bland was NOT active. Under a
+    /// forced trigger `T` the ordinary rule can fire only in the pre-arm window, so a pin asserts
+    /// `dual_ordinary_picks ≤ T` per arming epoch — a #721 fallback's iteration reset re-opens the
+    /// window, and this counter is what turns that silent disarm into a visible number.
+    pub dual_ordinary_picks: u64,
     /// **#424 per-role density (measure-first)** — total DSE leaving-row **validation BTRANs**
     /// (`btran_leaving_row` in the CHUZR write-back loop), the unit-`e_p` storm role. With the two
     /// fields below it sizes the [[164-dse-hyper-sparse-per-role-density]] gap: the shared
@@ -770,6 +785,8 @@ impl Solution {
             dse_abandoned: false,
             dse_abandon_iter: 0,
             positive_edge_overrides: 0,
+            dual_bland_picks: 0,
+            dual_ordinary_picks: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]

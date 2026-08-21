@@ -306,6 +306,8 @@ impl<
             dse_abandoned: false,
             dse_abandon_iter: 0,
             positive_edge_overrides: 0,
+            dual_bland_picks: 0,
+            dual_ordinary_picks: 0,
             #[cfg(feature = "stats")]
             validation_btran_count: 0,
             #[cfg(feature = "stats")]
@@ -427,6 +429,8 @@ impl<
             dse_abandoned: self.dual.dse_abandoned,
             dse_abandon_iter: self.dual.dse_abandon_iter,
             positive_edge_overrides: self.dual.positive_edge_overrides,
+            dual_bland_picks: self.dual.bland_picks,
+            dual_ordinary_picks: self.dual.ordinary_picks,
             #[cfg(feature = "stats")]
             validation_btran_count: self.dual.validation_btran_count,
             #[cfg(feature = "stats")]
@@ -1549,6 +1553,8 @@ impl<
                     dse_abandoned: self.dual.dse_abandoned,
                     dse_abandon_iter: self.dual.dse_abandon_iter,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
+                    dual_bland_picks: self.dual.bland_picks,
+                    dual_ordinary_picks: self.dual.ordinary_picks,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
                     #[cfg(feature = "stats")]
@@ -1671,6 +1677,8 @@ impl<
                     dse_abandoned: self.dual.dse_abandoned,
                     dse_abandon_iter: self.dual.dse_abandon_iter,
                     positive_edge_overrides: self.dual.positive_edge_overrides,
+                    dual_bland_picks: self.dual.bland_picks,
+                    dual_ordinary_picks: self.dual.ordinary_picks,
                     #[cfg(feature = "stats")]
                     validation_btran_count: self.dual.validation_btran_count,
                     #[cfg(feature = "stats")]

@@ -2229,6 +2229,11 @@ impl<
             .accept_ratio
             .unwrap_or(DSE_ACCEPT_RATIO);
         let mut rechoices = 0u32;
+        // #1752 arming observable: classify every ACCEPTED pick below by the regime that chose it.
+        // `iters` does not move inside a CHUZR call, so one read serves both accept sites — and it is
+        // the same predicate `dual_choose_leaving` branches on, so the classification cannot drift
+        // from the actual rule.
+        let bland = self.dual_bland_active();
         // #22 smart trigger: track the worst per-candidate weight divergence this CHUZR. Reset to 1.0
         // (no divergence) and updated below from the same `exact` vs cheap the accept-threshold forms —
         // free. Only consulted when `dual_dse_smart_refresh` is armed; harmless to maintain otherwise.
@@ -2327,6 +2332,11 @@ impl<
                 if pe_overrode {
                     self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
                 }
+                if bland {
+                    self.dual.bland_picks += 1; // #1752 non-vacuity: the Bland rule chose this pivot
+                } else {
+                    self.dual.ordinary_picks += 1;
+                }
                 return Some((p, at, delta));
             }
             // Reject iff the cheap weight rotted *too small* (one-sided: only an under-estimate makes a
@@ -2347,6 +2357,11 @@ impl<
             }
             if pe_overrode {
                 self.dual.positive_edge_overrides += 1; // #513 non-vacuity: PE picked over the base max
+            }
+            if bland {
+                self.dual.bland_picks += 1; // #1752 non-vacuity: the Bland rule chose this pivot
+            } else {
+                self.dual.ordinary_picks += 1;
             }
             return Some((p, at, delta));
         }

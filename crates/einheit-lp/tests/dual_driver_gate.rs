@@ -1202,18 +1202,36 @@ fn dual_25fv47_no_panic_correct_optimum() {
 // broken factorization. The natural dual path (production Bland trigger `ntot·8+200`) is
 // unaffected — it never reaches the singular-basis state on these instances.
 //
-// This gate is slow (25fv47 runs many Bland pivots before hitting the singular refactorize), so it
-// carries `#[ignore]` for the speed lane.
+// This gate is slow (25fv47 runs tens of thousands of Bland pivots), so it carries `#[ignore]`
+// for the speed lane.
+//
+// #1752 re-pin (2026-08-20). The original pin expected `IterationLimit` at a 50k cap — #210's day
+// read forced pure Bland as non-convergent. Under the shipped carry the same forced solve
+// terminates at the published optimum in ~49 960 iterations, 40 UNDER that cap: the old
+// "non-convergence" was slow Bland convergence measured at its own edge (the #323 gate
+// `dual_bland_323_diagnostic.rs` already measured forced Bland from pivot 2 converging in ~134k),
+// and the carry's anti-degeneracy promotions (ADR 0052/0053, pace check) moved the crossing point
+// under 50k — disabling any one of them pushes it back over. Evidence:
+// wiki/research/experiments/lp/dual-simplex/2026-08-21-bland-arming-25fv47/. The cap below is 3x
+// the measured count so the gate pins the CATEGORY (terminates, correctly), not the knife-edge.
+//
+// A `status != Optimal` pin is the #1748/#1749 vacuity class (an assertion about the absence of
+// something passes when the condition stops existing), so the re-pin keys on the ARMING
+// observables `Solution::dual_bland_picks` / `dual_ordinary_picks`: an `Optimal` with zero Bland
+// picks would be the carry's answer wearing Bland's label — the forcing seam gone dark, exactly
+// what this gate must never green through.
 // =================================================================================================
 
-/// **#210 — dual pure-Bland on 25fv47 must not panic.**
+/// **#210/#1752 — dual pure-Bland on 25fv47: no panic, no OOB, correct optimum, demonstrably
+/// Bland.**
 ///
-/// Forcing `dual_bland_iters = Some(200)` triggers the degenerate-basis path that previously caused
-/// an OOB panic at `sparse_lu.rs:327`. After the fix the solve must complete without panicking and
-/// return `IterationLimit` (convergence is a separate concern — non-convergence under forced
-/// pure-Bland on a large instance is expected and documented in #210).
+/// Forcing `dual_bland_iters = Some(200)` puts every dual pivot after the 200-iteration pre-arm
+/// window on the pure-Bland regime — the degenerate path that once OOB-panicked at
+/// `sparse_lu.rs:327` (#210's real content: a graceful exit, never a panic, never a wrong answer).
+/// Measured 2026-08-20 (#1752): terminates Optimal at the published optimum in ~49 960 iterations
+/// with `dual_bland_picks = 51 137`, `dual_ordinary_picks = 402`.
 #[test]
-#[ignore = "slow (large Bland run on 25fv47 before hitting singular refactorize) — #210 fix gate"]
+#[ignore = "slow (forced pure-Bland run on 25fv47, ~50k pivots) — #210/#1752 gate"]
 fn dual_25fv47_bland_no_panic_no_oob() {
     let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
     let sol = dual_solve(
@@ -1223,26 +1241,76 @@ fn dual_25fv47_bland_no_panic_no_oob() {
                 dual_bland_iters: Some(200),
                 ..DebugSeams::default()
             },
-            max_iters: 50_000,
+            // 3x the measured ~49 960 (and above the #323 gate's ~134k harder-start measurement):
+            // the gate asserts "slow Bland convergence terminates", not the exact crossing point —
+            // a 50k cap sat 40 iterations from the measured termination and flipped on any path
+            // perturbation (ADR 0052/0053, pace check each did it).
+            max_iters: 150_000,
             ..Options::default()
         },
     );
-    // The fix: must not panic. Non-convergence (IterationLimit) is the expected outcome here;
-    // convergence is NOT required — the pure-Bland regime on a large instance is not a production
-    // path, and the goal is a graceful exit, not an optimal solve.
-    assert_ne!(
-        sol.status,
-        Status::Optimal,
-        "#210 regression: 25fv47 with forced Bland at iter 200 reached Optimal — \
-         expected IterationLimit (non-convergent pure-Bland path). If this changed, \
-         verify the result is correct before accepting it."
-    );
-    // The core guarantee: iters > 0 means the solver ran some pivots and exited cleanly.
+    // #210's original guard, kept: iters > 0 means the solver ran pivots and exited cleanly
+    // (0 would be the singular-basis guard firing at startup — a different bug).
     assert!(
         sol.iters > 0,
         "#210: 25fv47 with forced Bland at iter 200 ran 0 iterations — the singular-basis \
          guard may have fired at startup (a different bug)"
     );
+    // #1752 arming, half 1 — non-vacuity: the Bland rule actually chose pivots. Without this the
+    // Optimal below is unattributable (the forcing seam could be dark and the ordinary rule
+    // solving; that is the #1748/#1749 vacuity class this re-pin exists to close). The unforced
+    // control measures 0 here; the forced run measures ~51k.
+    assert!(
+        sol.dual_bland_picks > 0,
+        "#1752: forced Bland at iter 200 recorded ZERO Bland CHUZR picks over {} iterations — \
+         the forcing seam (DebugSeams::dual_bland_iters) has gone dark and this gate is testing \
+         the ordinary rule, not Bland",
+        sol.iters
+    );
+    // #1752 arming, half 2 — the ordinary rule fired only inside the single 200-iteration pre-arm
+    // window. CHUZR re-picks (taboo'd / DSE-rejected candidates) make picks exceed iterations at a
+    // measured ~2 per iteration (402 here, 2658/1263 unforced), so 600 = 3/iter headroom. A #721
+    // bound-flip→cost-shift fallback resets `core.iters` to 0 and re-opens the window (~+400+),
+    // which this bound catches — the solve would no longer be pure-Bland from iteration 200 on.
+    assert!(
+        sol.dual_ordinary_picks < 600,
+        "#1752: {} ordinary CHUZR picks — more than one 200-iteration pre-arm window's worth \
+         (~2 picks/iter measured): the Bland regime dis-armed mid-solve (an iters reset, e.g. the \
+         #721 fallback?) and this run is not pure Bland",
+        sol.dual_ordinary_picks
+    );
+    // The regime pin: the solve outlived the trigger (a sub-200-iteration solve would make the
+    // Bland assertions above vacuous by never arming).
+    assert!(
+        sol.iters > 200,
+        "#1752: the solve finished in {} <= 200 iterations — the forced trigger never armed and \
+         this gate asserted nothing about Bland",
+        sol.iters
+    );
+    // What is now true (#1752): pure Bland TERMINATES on 25fv47 under the shipped carry — slow
+    // (the lowest-index rule always is) but convergent. An IterationLimit at this 3x-headroom cap
+    // is a real regression: either Bland lost termination (the #323 cycle fear) or the path
+    // regressed past 3x, and both deserve a look.
+    assert_eq!(
+        sol.status,
+        Status::Optimal,
+        "#210/#1752: forced pure-Bland on 25fv47 no longer terminates inside 150k iterations \
+         (measured ~49 960 on 2026-08-20) — non-convergence has returned; check what changed the \
+         degenerate path (bland_picks={}, ordinary_picks={})",
+        sol.dual_bland_picks,
+        sol.dual_ordinary_picks
+    );
+    // ...at the published optimum (Hager LP-DASA, 1e-12 certified) — #210's "no wrong answer"
+    // half, now assertable because the solve terminates. Objective + feasibility only, never the
+    // vertex or exact iteration count (REQ-CORRECT-05); relative bands — 25fv47 is
+    // ill-conditioned (row activities ~1e4).
+    assert_close_rel(
+        sol.objective,
+        5_501.845_888_29,
+        OPT_TOL,
+        "25fv47 forced-Bland optimum",
+    );
+    assert_feasible_and_consistent_rel(&lp, &sol);
 }
 
 // =================================================================================================

@@ -1667,6 +1667,8 @@ impl<
                 },
                 positive_edge_next_refresh: 0,
                 positive_edge_overrides: 0,
+                bland_picks: 0,
+                ordinary_picks: 0,
                 bound_flip_phase1_fell_back: false,
                 bound_flip_handoff_iters: 0,
                 phase1_stall_cap: None,

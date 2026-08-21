@@ -490,6 +490,21 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// config). Maintained **unconditionally** (not behind a profiling feature) so the oracle test reads
     /// it in a plain `--release` build.
     pub(super) positive_edge_overrides: u64,
+    /// **#1752 Bland arming — non-vacuity counter (surfaced on [`Solution::dual_bland_picks`]).**
+    /// How many **accepted** dual CHUZR leaving-row picks were made by the Bland anti-cycling rule
+    /// (lowest-index; [`Solver::dual_bland_active`] true at the pick). `> 0` proves the Bland regime
+    /// actually chose pivots — the #210 pure-Bland pin's non-vacuity arm reads it, because a forced
+    /// `Optimal` with this at `0` would be the carry's answer wearing Bland's label. Maintained
+    /// **unconditionally** (not behind a profiling feature) so the gate reads it in a plain
+    /// `--release` build; one branch + increment per CHUZR accept, off the per-candidate loop.
+    pub(super) bland_picks: u64,
+    /// **#1752 — the [`bland_picks`](Self::bland_picks) complement (surfaced on
+    /// [`Solution::dual_ordinary_picks`]).** Accepted dual CHUZR picks made by the ordinary rule
+    /// (Dantzig/DSE/Devex, [`Solver::dual_bland_active`] false). Under a forced trigger of `T` the
+    /// ordinary rule can only fire in the pre-arm window, so the pin's arming assertion is
+    /// `ordinary ≤ T` per arming epoch — a #721 fallback's `core.iters = 0` reset opens a fresh
+    /// window, and this counter is what makes that disarm visible instead of silent.
+    pub(super) ordinary_picks: u64,
     /// Scratch for the DSE column `τ = B⁻¹ρ` (one extra FTRAN per dual pivot), in dual form so the
     /// FTRAN can take the hyper-sparse path (its `.values` are dense-readable — `0` off the support —
     /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
