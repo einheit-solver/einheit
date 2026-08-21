@@ -3,6 +3,12 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
+# The ONE shared version for every workspace crate. Release-please owns this line — its
+# `extra-files` TOML updater targets `$.workspace.package.version` — and each crate inherits it
+# with `version.workspace = true`, so a release bumps all five (and Cargo.lock) in one edit.
+# Before #1789 this key did not exist, so the updater matched nothing and silently left every
+# crate pinned at 0.0.0 through a shipped v0.1.0 release.
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/Dniskk/einheit"
