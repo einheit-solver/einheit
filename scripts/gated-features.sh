@@ -73,7 +73,7 @@ MARKERS=(
   "ftran-profile=ftran-profile: dse_recompute_nanos="
   "iter-profile=iter-profile: "
   "phase1-probe=phase1-probe entry: fixed "
-  "presolve-profile=presolve-profile: passes"
+  "presolve-profile=presolve-profile: runs="
   "stats=stats.validation_btran_count="
   "ustruct-probe=ustruct-probe: leg="
   "wide-bump-probe=wide-bump-probe: guard_mult="

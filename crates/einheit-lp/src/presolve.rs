@@ -1026,6 +1026,25 @@ impl DefaultPresolve {
 
 impl Presolver for DefaultPresolve {
     fn presolve(&self, lp: &Lp) -> PresolveResult {
+        // #1578: the profiling accumulators live at THIS boundary — one reset, one report, however
+        // many `run_default_impl` invocations the configuration takes (the #30 gate's aggressive →
+        // revert pair, the dual-pin infeasibility fallback). A per-run reset+report printed
+        // indistinguishable blocks whose keys a last-wins reader conflated across runs.
+        #[cfg(feature = "presolve-profile")]
+        pprof::reset();
+        #[cfg(feature = "presolve-profile")]
+        let _wall = std::time::Instant::now();
+        let result = self.presolve_runs(lp);
+        #[cfg(feature = "presolve-profile")]
+        pprof::report(_wall.elapsed());
+        result
+    }
+}
+
+impl DefaultPresolve {
+    /// The dispatch body of [`Presolver::presolve`] — split out so the profiling reset/report can
+    /// bracket every `return` path with one pair (#1578).
+    fn presolve_runs(&self, lp: &Lp) -> PresolveResult {
         // Duplicate-column merge, resolved ONCE against the INPUT model's row count: below the
         // floor the rule's prize is measured zero-to-negative while its candidate scan is a
         // fixed O(nnz) tax that sub-10ms solves resolve as a node-leg loss — see
@@ -1284,9 +1303,13 @@ struct FillScanScratch {
 }
 
 /// #29 presolve-phase profiling (feature `presolve-profile`): thread-local per-phase wall
-/// accumulators, reset at `run_default` entry and printed at exit. Presolve runs once, off the
-/// simplex hot path, so the timer overhead is negligible; still fully gated so the default release
-/// build compiles it out. Used to size WHERE the aggregator candidate-search pass spends its time.
+/// accumulators, reset at [`Presolver::presolve`] entry and printed ONCE at its exit — never per
+/// `run_default_impl` call. One `presolve()` can span several runs (the #30 gate's aggressive →
+/// revert pair, the dual-pin infeasibility fallback), and a per-run reset+report printed
+/// indistinguishable blocks whose keys a last-wins reader conflated across runs — eil33-2's
+/// `e2-choose 65.9ms` beside `e-substitute 0.0ms` (#1578). Presolve runs off the simplex hot
+/// path, so the timer overhead is negligible; still fully gated so the default release build
+/// compiles it out. Used to size WHERE the aggregator candidate-search pass spends its time.
 /// **The known-point probe** (feature `presolve-profile`, env `EINHEIT_PRESOLVE_XSTAR=<file>`): a
 /// point known to be feasible for the ORIGINAL model — one value per original column, in order
 /// (e.g. HiGHS's optimum) — checked against the working model after every rule of every pass, and
@@ -1384,8 +1407,9 @@ mod pprof {
     thread_local! {
         static ACC: RefCell<Vec<(&'static str, u128)>> = const { RefCell::new(Vec::new()) };
         static PASSES: Cell<u64> = const { Cell::new(0) };
-        /// #1628 trace: which `run_default` call a substitution belongs to (the #30 gate runs
-        /// presolve twice on a REVERT — aggressive, then strict). Never reset.
+        /// #1628 trace: which `run_default_impl` call within the current `presolve()` a
+        /// substitution belongs to (the #30 gate runs aggressive then strict on a REVERT).
+        /// Reset with the rest at the `presolve()` boundary, bumped per run (#1578).
         static RUNS: Cell<u64> = const { Cell::new(0) };
     }
     pub(super) fn add(key: &'static str, d: Duration) {
@@ -1400,6 +1424,11 @@ mod pprof {
     }
     pub(super) fn bump_pass() {
         PASSES.with(|p| p.set(p.get() + 1));
+    }
+    /// One `run_default_impl` invocation started. Accumulators are NOT touched — they span the
+    /// whole `presolve()` call (#1578); only the run index for the #1628 trace advances.
+    pub(super) fn bump_run() {
+        RUNS.with(|r| r.set(r.get() + 1));
     }
 
     /// #1628: one line per accepted substitution on stderr when `EINHEIT_PRESOLVE_TRACE` is set —
@@ -1429,7 +1458,7 @@ mod pprof {
     pub(super) fn reset() {
         ACC.with(|a| a.borrow_mut().clear());
         PASSES.with(|p| p.set(0));
-        RUNS.with(|r| r.set(r.get() + 1));
+        RUNS.with(|r| r.set(0));
         COUNTS.with(|c| *c.borrow_mut() = Counts::default());
     }
 
@@ -1484,26 +1513,61 @@ mod pprof {
         COUNTS.with(|c| f(&mut c.borrow_mut()));
     }
 
-    pub(super) fn report() {
+    /// Test-only reads of the accumulated state — the #1578 regression test asserts that the
+    /// counters and timers survive every `run_default_impl` call of one `presolve()`.
+    #[cfg(test)]
+    pub(super) fn elapsed_ns(key: &str) -> u128 {
+        ACC.with(|a| {
+            a.borrow()
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(0, |(_, ns)| *ns)
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn counts_snapshot() -> Counts {
+        COUNTS.with(|c| *c.borrow())
+    }
+
+    pub(super) fn report(wall: Duration) {
         let passes = PASSES.with(|p| p.get());
+        let runs = RUNS.with(|r| r.get());
         ACC.with(|a| {
             let mut v = a.borrow().clone();
             // The `e*-` keys are sub-splits of `e-substitute`, not siblings of it: counting them in
-            // the denominator would double-count the substitution pass.
-            let total: u128 = v
+            // the denominator would double-count the substitution pass. The parent wraps the
+            // children by construction, so `parent >= Σ children`; taking the max anyway keeps the
+            // total honest should a future call path ever time a child outside the parent region —
+            // the divergence #1578 was filed on (there it was cross-run conflation, fixed by
+            // reporting at the `presolve()` boundary).
+            let is_child = |k: &str| {
+                k.starts_with("e1-")
+                    || k.starts_with("e2-")
+                    || k.starts_with("e3-")
+                    || k.starts_with("e4-")
+            };
+            let children: u128 = v
                 .iter()
-                .filter(|(k, _)| {
-                    !k.starts_with("e1-")
-                        && !k.starts_with("e2-")
-                        && !k.starts_with("e3-")
-                        && !k.starts_with("e4-")
-                })
+                .filter(|(k, _)| is_child(k))
                 .map(|(_, ns)| *ns)
                 .sum();
+            let parent: u128 = v
+                .iter()
+                .find(|(k, _)| *k == "e-substitute")
+                .map_or(0, |(_, ns)| *ns);
+            let base: u128 = v
+                .iter()
+                .filter(|(k, _)| !is_child(k) && *k != "e-substitute")
+                .map(|(_, ns)| *ns)
+                .sum();
+            let total = base + parent.max(children);
             v.sort_by_key(|x| std::cmp::Reverse(x.1)); // biggest phase first
+            // `wall_ms` is the whole `presolve()` measured at its boundary — the in-band
+            // denominator that lets a reader (or a gate) check the timers' coverage directly.
             eprintln!(
-                "presolve-profile: passes={passes} timed_total_ms={:.3}",
-                total as f64 / 1e6
+                "presolve-profile: runs={runs} passes={passes} timed_total_ms={:.3} wall_ms={:.3}",
+                total as f64 / 1e6,
+                wall.as_nanos() as f64 / 1e6
             );
             for (k, ns) in v {
                 eprintln!(
@@ -1635,11 +1699,15 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     all_passes: bool,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
-    pprof::reset();
+    pprof::bump_run();
     #[cfg(feature = "stats")]
     admit_probe::reset();
     let n = lp.num_cols();
     let m = lp.num_rows();
+    // #1578: time the pre-loop working-form build too — the timed total should account for
+    // presolve's own wall, not only the fixpoint phases.
+    #[cfg(feature = "presolve-profile")]
+    let _t_build = std::time::Instant::now();
 
     // Build the scratch working form from the input CSC.
     let mut cols: Vec<Option<Vec<(usize, f64)>>> = vec![Some(Vec::new()); n];
@@ -1744,6 +1812,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     // one hash-grouped scan total. (A twin pair a later reduction manufactures is missed —
     // accepted, mirroring #1193.)
     let mut dup_cols_live = dup_cols;
+    #[cfg(feature = "presolve-profile")]
+    pprof::add("w0-build", _t_build.elapsed());
     loop {
         passes += 1;
         #[cfg(feature = "presolve-profile")]
@@ -1800,6 +1870,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} a0-dualpin"));
         // (a) Fold singleton rows into column bounds.
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 1 {
                 continue;
@@ -1812,10 +1884,14 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             drop_row(&mut w, i);
             changed = true;
         }
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("a-singleton", _t.elapsed());
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} a-singleton"));
         // (b) Drop empty rows.
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
         for i in 0..m {
             if !w.row_alive[i] || w.row_nnz[i] != 0 {
                 continue;
@@ -1828,6 +1904,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             drop_row(&mut w, i);
             changed = true;
         }
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("b-empty", _t.elapsed());
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} b-empty"));
@@ -1844,6 +1922,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} c-propagate"));
         // (d) Remove fixed columns.
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
         for j in 0..n {
             if w.cols[j].is_none() {
                 continue;
@@ -1876,6 +1956,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 changed = true;
             }
         }
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("d-fixed", _t.elapsed());
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} d-fixed"));
@@ -1888,6 +1970,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // second logical for its row, which is why the field removes them: CLP reduces roll3000 to
         // 878 columns against our 1045, and 160 of that cell's 161 singleton columns are zero-cost
         // ([[2026-08-07-clp-column-gap]]).
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
         if absorb_slack_cols {
             for j in 0..n {
                 let Some(entries) = w.cols[j].as_ref() else {
@@ -1955,6 +2039,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 changed = true;
             }
         }
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("d2-absorb", _t.elapsed());
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} d2-absorb"));
@@ -2099,9 +2185,6 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
     }
 
-    #[cfg(feature = "presolve-profile")]
-    pprof::report();
-
     // #1409 non-vacuity + geometry census. `admits` is the lever's fire count (pivots the layer
     // form admitted that the row-local derivation rejects); `boxed` is the shape the SIMPLEX is
     // handed — the probe's headline, counted here on the presolved column bounds so it is
@@ -2134,7 +2217,11 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         );
     }
 
+    #[cfg(feature = "presolve-profile")]
+    let _t_emit = std::time::Instant::now();
     let (model, kept_cols) = emit(lp, &w);
+    #[cfg(feature = "presolve-profile")]
+    pprof::add("z-emit", _t_emit.elapsed());
     PresolveResult {
         status: PresolveStatus::Reduced,
         model,
@@ -4389,6 +4476,77 @@ mod tests {
             s.fill.doubleton_uncapped,
             "ADR 0047: the doubleton exemption (HiGHS rule 9) ships ON; \
              --presolve-doubleton-capped is the pre-flip carry"
+        );
+    }
+
+    /// **#1578 regression.** One `presolve()` can span several `run_default_impl` runs (here the
+    /// #30 gate's aggressive → REVERT pair), and the profiling accumulators must span ALL of them:
+    /// the per-run reset used to wipe the aggressive run's counters, so a REVERT-path solve
+    /// reported `cands_scanned=0` beside a 74%-of-wall `e2-choose` (eil33-2, the #1576 census).
+    ///
+    /// The fixture is `presolve_agg_gate_30.rs`'s proven-firing shape: `x + y + z = 6` with `x`
+    /// free (the aggressive run substitutes through the L=3 equality; the strict revert run's
+    /// doubleton-only scan never calls the pivot chooser at all, so its counter contribution is
+    /// zero), plus `2x + y ≤ 10`. The gate threshold is **1.01** — a row-reduction fraction can
+    /// never reach it, so the REVERT run happens unconditionally. (First cut used 0.99 and the
+    /// aggressive fixpoint reduced the model to zero rows — achieved 1.0 KEPT the aggressive
+    /// result, the second run never ran, and the test passed against the unfixed per-run reset.)
+    #[cfg(feature = "presolve-profile")]
+    #[test]
+    fn profile_counters_span_every_run_of_one_presolve() {
+        let inf = f64::INFINITY;
+        let lp = Lp {
+            name: "pprof-1578".into(),
+            sense: Sense::Minimize,
+            obj: vec![1.0, 1.0, 1.0],
+            obj_offset: 0.0,
+            // Columns x, y, z over rows {x+y+z=6, 2x+y<=10} in CSC.
+            col_ptr: vec![0, 2, 4, 5],
+            row_idx: vec![0, 1, 0, 1, 0],
+            val: vec![1.0, 2.0, 1.0, 1.0, 1.0],
+            col_lower: vec![-inf, 0.0, 0.0],
+            col_upper: vec![inf, inf, inf],
+            row_lower: vec![6.0, -inf],
+            row_upper: vec![6.0, 10.0],
+            col_type: Vec::new(),
+            col_names: vec!["x".into(), "y".into(), "z".into()],
+            row_names: vec!["eq".into(), "ineq".into()],
+        };
+        let p = DefaultPresolve::with_aggregator_fill(5, 20)
+            .multi_substitution(true)
+            .aggregator_row_gate(Some(1.01));
+        let res = p.presolve(&lp);
+        assert_eq!(res.status, PresolveStatus::Reduced, "fixture must reduce");
+
+        let c = pprof::counts_snapshot();
+        // The aggressive (first) run scanned the L=3 equality and chose the free pivot; those
+        // counts must still be visible after the strict REVERT run, which never reaches the
+        // chooser. Unfixed, the revert run's reset zeroed all three.
+        assert!(
+            c.eq_rows > 0,
+            "the aggressive run's eq_rows must survive the revert run"
+        );
+        assert!(
+            c.cands >= 3,
+            "all three candidates of the L=3 row must be counted, got {}",
+            c.cands
+        );
+        assert!(
+            c.cands_scanned > 0,
+            "the free pivot reached the fill scan in the aggressive run — its count must survive"
+        );
+        assert!(
+            c.rowlocal_calls > 0,
+            "the bounded candidates ran the row-local implied-free derivation — must survive"
+        );
+        // The counters must describe the pass the timers time: a non-zero `e2-choose` without a
+        // single counted candidate is exactly the #1578 report shape.
+        let parent = pprof::elapsed_ns("e-substitute");
+        let child = pprof::elapsed_ns("e2-choose");
+        assert!(child > 0, "the chooser ran, so its timer must be non-zero");
+        assert!(
+            parent >= child,
+            "e-substitute wraps e2-choose across every run: parent {parent}ns < child {child}ns"
         );
     }
 }
