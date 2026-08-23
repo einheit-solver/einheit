@@ -258,6 +258,57 @@ docs-preview:
 docs-check:
     pnpm --dir docs run check
 
+# --- Web (marketing landing page + design playground) --------------------
+#
+# A pnpm workspace under web/ (its own lockfile, biome + turbo — separate from
+# docs/ and from the Rust workspace):
+#   web/packages/landing      the public landing page (Vite + React + TanStack Router + Tailwind)
+#   web/packages/playground   the design playground it is iterated in
+#
+# The playground is where visual direction is decided: `/` lists dated
+# explorations, `/gallery` renders the REAL landing primitives from
+# web/packages/landing/src/components/ui so the component library is never a
+# copy that drifts. Both packages read ONE token block —
+# web/packages/landing/src/index.css — so a palette change lands everywhere at
+# once. (The internal Obsidian wiki/ and the Starlight docs/ are separate.)
+#
+# Both need a long-running server: per CLAUDE.md an agent NEVER starts one —
+# run these yourself.
+#
+# Entrypoints:
+#   just web-install      install the workspace's npm dependencies (once per clone)
+#   just web-dev          run landing + playground together    → :5173 and :5175
+#   just web-landing      landing only                          → http://localhost:5173
+#   just web-playground   playground only                       → http://localhost:5175
+#   just web-build        production build of both
+#   just web-check        biome lint/format check + tsc typecheck
+
+# Install the web workspace's npm dependencies. Run once per clone (and after a package.json change).
+web-install:
+    pnpm --dir web install
+
+# Run BOTH dev servers (landing :5173, playground :5175) via turbo.
+web-dev:
+    pnpm --dir web dev
+
+# Start only the landing page (http://localhost:5173).
+web-landing:
+    pnpm --dir web --filter @einheit/landing dev
+
+# Start only the design playground (http://localhost:5175).
+web-playground:
+    pnpm --dir web --filter @einheit/playground dev
+
+# Production build of both packages into their dist/ (gitignored).
+web-build:
+    pnpm --dir web build
+
+# Lint + format check (biome) and type-check (tsc -b) the web workspace.
+# The playground is excluded from linting on purpose — explorations are scratch.
+web-check:
+    pnpm --dir web lint
+    pnpm --dir web typecheck
+
 # --- Benchmarks (run on this machine, not in CI) -------------------------
 
 # Dispatches to the per-OS installer — Homebrew on macOS, pacman on Arch-family Linux — both of
