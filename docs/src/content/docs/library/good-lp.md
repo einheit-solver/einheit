@@ -21,7 +21,7 @@ einheit-good-lp = { version = "*", features = ["good_lp"] }
 
 ## Usage
 
-```rust,no_run
+```rust
 use einheit_good_lp::einheit;
 use good_lp::{variables, variable, SolverModel, Solution};
 
