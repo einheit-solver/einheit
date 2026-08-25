@@ -219,6 +219,7 @@ code-hygiene: rust-formatting rust-linting rust-testing spelling workflow-lint r
 #
 # Entrypoints:
 #   just docs-install   install the site's npm dependencies (once per clone)
+#   just docs-stage-api stage target/doc into docs/public/api (build only if absent)
 #   just docs-dev       start the dev server with hot reload   → http://localhost:4321/einheit/
 #   just docs           build the full site (rustdoc + Starlight) into docs/dist/
 #   just docs-preview   serve the built site                    → http://localhost:4321/einheit/
@@ -242,11 +243,25 @@ docs: docs-api
     cp -R target/doc docs/public/api
     pnpm --dir docs run build
 
+# Stage the rustdoc into docs/public/api, building it first only when absent. `just docs-dev`
+# depends on this, so the dev server always serves /api/ — on a fresh clone the first start
+# pays one cargo doc; later starts are a copy. The staged copy can go stale as code changes:
+# refresh it with `just docs` (which rebuilds rustdoc from scratch).
+docs-stage-api:
+    #!/bin/sh
+    set -e
+    if [ ! -f target/doc/einheit/index.html ]; then
+        just docs-api
+    fi
+    rm -rf docs/public/api
+    mkdir -p docs/public
+    cp -R target/doc docs/public/api
+
 # Start the docs dev server with hot reload (http://localhost:4321/einheit/).
 # Authoring loop: edit a page under docs/src/content/docs/ and the browser updates.
-# NOTE: /api/ is only present if you have run `just docs-api` (or `just docs`) at least once —
-# the dev server serves docs/public/ as-is and does not build rustdoc itself.
-docs-dev:
+# The rustdoc API reference is staged into docs/public/api/ first (built only if absent), so
+# /api/ resolves. After editing Rust doc comments, run `just docs` once to refresh it.
+docs-dev: docs-stage-api
     pnpm --dir docs run dev
 
 # Serve the BUILT site (http://localhost:4321/einheit/) — what `just docs` produced, rustdoc
