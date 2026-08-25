@@ -394,9 +394,10 @@ fn qap10_adaptive_fires_earlier() {
 
 /// **IDENTICAL — `sct2`.** Was a FIRING arm (handoff_iters 20000→8036). **Re-classified 2026-08-20
 /// (#1749) from measurement, not from a test failure:** under this gate's own options both strategies
-/// now fall back at exactly **1600** with a bit-identical objective, so ① sheds nothing here. It is
-/// not inert in the `assert_inert_byte_identical` sense either — that helper requires *neither*
-/// strategy to fall back, and here both do.
+/// now fall back at the same point with a bit-identical objective, so ① sheds nothing here (measured
+/// 1600 on 2026-08-20, 1800 on 2026-08-21 — the point drifts with the carry; the equality is the
+/// invariant, #1222). It is not inert in the `assert_inert_byte_identical` sense either — that helper
+/// requires *neither* strategy to fall back, and here both do.
 ///
 /// The gate keeps the instance rather than dropping it: Conservative ≡ Adaptive is a real invariant
 /// worth holding, and if ① ever starts shedding on `sct2` again this arm goes red and says so.
@@ -408,14 +409,16 @@ fn sct2_adaptive_identical_though_both_fall_back() {
     let adaptive = solve_adaptive(&lp);
     assert!(
         carry.bound_flip_phase1_fell_back && adaptive.bound_flip_phase1_fell_back,
-        "sct2: both strategies are expected to fall back here (measured 2026-08-20, both at 1600). \
+        "sct2: both strategies are expected to fall back here (measured 2026-08-20 at 1600, \
+         2026-08-21 at 1800). \
          carry={}, adaptive={} — if this changed, re-derive the map before editing the assertion",
         carry.bound_flip_phase1_fell_back,
         adaptive.bound_flip_phase1_fell_back,
     );
     assert_eq!(
         carry.bound_flip_handoff_iters, adaptive.bound_flip_handoff_iters,
-        "sct2: ① sheds nothing here (measured 1600 == 1600 on 2026-08-20). A DIFFERENCE means the \
+        "sct2: ① sheds nothing here (measured 1600 == 1600 on 2026-08-20, 1800 == 1800 on \
+         2026-08-21). A DIFFERENCE means the \
          lever started firing again and this arm should move back to the firing set"
     );
     assert_eq!(
