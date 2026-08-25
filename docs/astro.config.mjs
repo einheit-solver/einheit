@@ -81,7 +81,7 @@ export default defineConfig({
           ],
         },
         {
-          label: 'einheit-MILP',
+          label: 'EINHEIT-MILP',
           slug: 'milp',
           badge: { text: 'coming soon', variant: 'default' },
         },
