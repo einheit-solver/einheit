@@ -20,10 +20,10 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     starlight({
-      title: 'Einheit',
+      title: 'einheit',
       description:
-        'Einheit — a racing mixed-integer programming solver. Guides for the CLI, the einheit-lp library, the Python bindings, and the complete configuration reference.',
-      tagline: 'A racing MIP solver. Many approaches, raced — the fastest path through the tree wins.',
+        'einheit — a linear-programming solver written in Rust. Guides for the CLI, the einheit-lp library, the Python bindings, and the complete configuration reference.',
+      tagline: 'A linear-programming solver written in Rust.',
       logo: {
         light: './src/assets/logo-light.svg',
         dark: './src/assets/logo-dark.svg',

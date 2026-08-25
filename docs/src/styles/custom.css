@@ -12,16 +12,30 @@
  * scannable at a glance; spending it on decoration would destroy that. The two read as bright-vs-dim
  * as well as by hue, so the split survives greyscale and most colour-vision deficiencies.
  *
- * TYPE: the IBM Plex superfamily, self-hosted. Plex was drawn for IBM's technical documentation, so
- * it carries the right provenance, and Plex Sans Condensed gives the labels a narrow instrument-panel
- * voice that a default UI sans cannot.
+ * TYPE: two faces, the same two the landing ships — Satoshi for everything read, IBM Plex Mono for
+ * anything measured. An earlier pass kept Plex Sans for body copy on the argument that it is the
+ * better long-form face. That argument is true and it was the wrong call: a docs site running four
+ * faces is not "close to" the landing, it is a different system wearing the same logo. Recognition
+ * across the two surfaces is worth more than a marginal reading gain on one.
  *
- * Dark is the default (a console). Light is a full design, not an inversion.
+ * COLOUR: none. See wiki/design/colour.md — einheit has no accent hue, so emphasis is weight, size
+ * and rule. The electric-cyan/steel duotone this file was built around is gone.
+ *
+ * Dark is the default. Light is a full design, not an inversion.
  */
 
-@import '@fontsource-variable/ibm-plex-sans';
-@import '@fontsource/ibm-plex-sans-condensed/400.css';
-@import '@fontsource/ibm-plex-sans-condensed/600.css';
+@font-face {
+  font-family: 'Satoshi';
+  src: url('../fonts/Satoshi-Variable.woff2') format('woff2-variations');
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Two faces, the same two the landing ships. Plex Sans and Plex Sans Condensed
+   are gone: the design language is Satoshi plus Plex Mono, and a docs site
+   running a third and fourth face is not "close to" that, it is a different
+   system that happens to share a logo. */
 @import '@fontsource/ibm-plex-mono/400.css';
 @import '@fontsource/ibm-plex-mono/500.css';
 @import '@fontsource/ibm-plex-mono/600.css';
@@ -29,85 +43,107 @@
 /* ---------------------------------------------------------------- tokens */
 
 :root {
-  --ein-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, sans-serif;
-  --ein-cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans Variable', system-ui, sans-serif;
+  --ein-sans: 'Satoshi', 'IBM Plex Sans', system-ui, sans-serif;
+  /* Kept as a name so the ~700 rules using it did not need rewriting; there is
+     no condensed cut any more, and labels get their narrowness from tracking. */
+  --ein-cond: 'Satoshi', 'IBM Plex Sans', system-ui, sans-serif;
   --ein-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --ein-r: 3px; /* one small radius everywhere — instruments are not pill-shaped */
+  --ein-brand: 'Satoshi', 'IBM Plex Sans Variable', system-ui, sans-serif;
+
+  /* SQUARE. The landing has no rounded container anywhere — the only radius in
+     the whole language is the mark's own frame. A 3px rounding on every panel is
+     the difference between "close to" and "the same". */
+  --ein-r: 0px;
 }
 
 /* Dark — the default. A blue-shifted near-black, not a neutral grey and not a warm cream. */
 :root,
 :root[data-theme='dark'] {
-  --ein-signal: #5ed3f3;
-  --ein-signal-dim: #24647d;
-  --ein-trace: #8098bd;
-  --ein-trace-dim: #3d5273;
-  --ein-ok: #4ade80;
+  /*
+   * MONOCHROME. The duotone this file was built around — electric cyan for "the
+   * value that runs", steel blue for structure — is gone, and the tokens are the
+   * ones in wiki/design/colour.md.
+   *
+   * The two-channel trace was a good idea for a console and the wrong idea for
+   * this product: einheit has NO accent hue, because on a maximum-contrast page
+   * an accent has nothing to be louder than. Emphasis is weight, size and rule.
+   *
+   * The token names are kept exactly as they were, so 700 lines of rules
+   * downstream did not have to be rewritten — which is the whole promise a
+   * semantic token block makes, and the first time it has been cashed in here.
+   */
+  --ein-signal: #ffffff;
+  --ein-signal-dim: #8d8d8d;
+  --ein-trace: #8d8d8d;
+  --ein-trace-dim: #2a2a2a;
+  /* Status colour is the one open question in colour.md — argued as an addition
+     when something genuinely needs it, not smuggled in as a leftover token. */
+  --ein-ok: #ffffff;
 
-  --sl-color-accent-low: #0d2734;
-  --sl-color-accent: var(--ein-signal);
-  --sl-color-accent-high: #9ce6fb;
+  --sl-color-accent-low: #2a2a2a;
+  --sl-color-accent: #ffffff;
+  --sl-color-accent-high: #ffffff;
 
-  --sl-color-white: #eef2f7;
-  --sl-color-gray-1: #d7dee8;
-  --sl-color-gray-2: #b3bdcb;
-  --sl-color-gray-3: #78849a;
-  --sl-color-gray-4: #4b5568;
-  --sl-color-gray-5: #2a3241;
-  --sl-color-gray-6: #161b25;
-  --sl-color-black: #0a0d13;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e6e6e6;
+  --sl-color-gray-2: #c4c4c4;
+  --sl-color-gray-3: #8d8d8d;
+  --sl-color-gray-4: #565656;
+  --sl-color-gray-5: #2a2a2a;
+  --sl-color-gray-6: #141414;
+  --sl-color-black: #000000;
 
-  --sl-color-bg: #0a0d13;
-  --sl-color-bg-nav: #0a0d13ee;
-  --sl-color-bg-sidebar: #0a0d13;
-  --sl-color-bg-inline-code: #161b25;
-  --sl-color-hairline-light: #1c2230;
-  --sl-color-hairline: #161b25;
-  --sl-color-hairline-shade: #12161f;
+  --sl-color-bg: #000000;
+  --sl-color-bg-nav: #000000ee;
+  --sl-color-bg-sidebar: #000000;
+  --sl-color-bg-inline-code: #141414;
+  --sl-color-hairline-light: #2a2a2a;
+  --sl-color-hairline: #2a2a2a;
+  --sl-color-hairline-shade: #1a1a1a;
 
-  --ein-panel: #0f131c;
-  --ein-panel-2: #141926;
-  --ein-rule: #1c2230;
-  --ein-dim: #78849a;
-  --ein-grid: #141926;
+  --ein-panel: #0a0a0a;
+  --ein-panel-2: #141414;
+  --ein-rule: #2a2a2a;
+  --ein-dim: #8d8d8d;
+  --ein-grid: #1a1a1a;
 }
 
-/* Light — paper, not a washed-out inversion. Both hues darken so they stay legible on white. */
+/* Light — paper. Pure white, and the same monochrome ramp inverted. */
 :root[data-theme='light'] {
-  --ein-signal: #0b7a99;
-  --ein-signal-dim: #9ed4e5;
-  --ein-trace: #5f7a9b;
-  --ein-trace-dim: #b9c5d6;
-  --ein-ok: #15803d;
+  --ein-signal: #000000;
+  --ein-signal-dim: #767676;
+  --ein-trace: #767676;
+  --ein-trace-dim: #d4d4d4;
+  --ein-ok: #000000;
 
-  --sl-color-accent-low: #dcf0f7;
-  --sl-color-accent: #0b6d89;
-  --sl-color-accent-high: #084f64;
+  --sl-color-accent-low: #ececec;
+  --sl-color-accent: #000000;
+  --sl-color-accent-high: #000000;
 
-  --sl-color-white: #12161e;
-  --sl-color-gray-1: #1c2230;
-  --sl-color-gray-2: #333d4d;
-  --sl-color-gray-3: #5b6678;
-  --sl-color-gray-4: #8b95a5;
-  --sl-color-gray-5: #d5dae1;
-  --sl-color-gray-6: #eceef2;
-  --sl-color-gray-7: #f5f6f8;
+  --sl-color-white: #000000;
+  --sl-color-gray-1: #1a1a1a;
+  --sl-color-gray-2: #333333;
+  --sl-color-gray-3: #767676;
+  --sl-color-gray-4: #9a9a9a;
+  --sl-color-gray-5: #d4d4d4;
+  --sl-color-gray-6: #ececec;
+  --sl-color-gray-7: #f6f6f6;
   --sl-color-black: #ffffff;
 
-  --sl-color-bg: #fbfbf9;
-  --sl-color-bg-nav: #fbfbf9ee;
-  --sl-color-bg-sidebar: #f6f6f3;
-  --sl-color-bg-inline-code: #eeefeb;
-  --sl-color-hairline-light: #e0e1dc;
-  --sl-color-hairline: #e8e9e4;
-  --sl-color-hairline-shade: #f0f1ed;
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-nav: #ffffffee;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-bg-inline-code: #f0f0f0;
+  --sl-color-hairline-light: #e0e0e0;
+  --sl-color-hairline: #e6e6e6;
+  --sl-color-hairline-shade: #f0f0f0;
 
-  --ein-panel: #f6f6f3;
-  --ein-panel-2: #eeefeb;
-  --ein-rule: #e0e1dc;
-  --ein-dim: #5b6678;
-  --ein-grid: #eceef2;
+  --ein-panel: #fafafa;
+  --ein-panel-2: #f2f2f2;
+  --ein-rule: #e0e0e0;
+  --ein-dim: #767676;
+  --ein-grid: #ececec;
 }
 
 /* ------------------------------------------------------------ typography */
@@ -807,4 +843,22 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   .r-to {
     transition: none;
   }
+}
+
+/* ---------------------------------------------------------- brand voice */
+
+/*
+ * Satoshi carries the name and the headings; Plex carries everything the reader
+ * is actually reading. See the note at the top of this file, and [[typefaces]].
+ *
+ * Only these. Body copy, labels, tables and code stay on Plex — a docs site set
+ * end-to-end in a display-weight geometric sans is harder to read for longer,
+ * and the point of the shared face is recognition, not uniformity.
+ */
+.site-title,
+:is(.sl-markdown-content h1, .sl-markdown-content h2, .sl-markdown-content h3),
+.content-panel h1 {
+  font-family: var(--ein-brand);
+  font-weight: 900;
+  letter-spacing: -0.02em;
 }
