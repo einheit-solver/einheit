@@ -18,7 +18,8 @@ einheit-lp = { path = "../einheit/crates/einheit-lp" }
 ```
 
 Both paths reach the same code. The examples here use `einheit_lp::…`; through the umbrella crate
-the same items are at `einheit::lp::…`.
+the same items are at `einheit::lp::…`. The umbrella crate also vendors the MILP engine, which is
+experimental and undocumented — see [MILP support](/einheit/milp/).
 
 ## The shape of the API
 
@@ -58,7 +59,7 @@ fn run(path: &str) -> std::io::Result<()> {
 }
 ```
 
-Two properties worth relying on:
+Two properties to rely on:
 
 - **`solve` returns no error type.** Every outcome is a `Status`. It does not panic on a well-formed
   model.
@@ -89,7 +90,7 @@ own `Default` is the *historical baseline* — the arm it was introduced against
 An `Options` built without the spread silently reverts the driver to primal, the edge weight to
 Dantzig, phase 1 to cost-shift, and presolve to the row-gated regime.
 
-See [How configuration works](/einheit/config/).
+See [How configuration works](/einheit/start/configuration/).
 :::
 
 ## Handling malformed input
@@ -107,23 +108,10 @@ match parse_mps(bad) {
 }
 ```
 
-## Solving a MIP
+## Integer models
 
-```rust
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
-
-let sol = solve_mip(&lp, &MipOptions::default());
-
-if sol.status == MipStatus::Optimal {
-    println!("proven optimum {} in {} nodes", sol.objective, sol.nodes);
-} else {
-    println!("{} — best {} , bound {}, gap {}",
-             sol.status.as_str(), sol.objective, sol.dual_bound, sol.gap);
-}
-```
-
-`MipOptions` wraps an LP `Options` in its `lp` field; the driver forces the dual driver and
-presolve-off on it at entry. See [MIP options](/einheit/config/mip/).
+Mixed-integer support is experimental and coming soon. `solve` always solves the relaxation of a
+model that carries integrality markers; see [MILP support](/einheit/milp/).
 
 ## Where to go next
 

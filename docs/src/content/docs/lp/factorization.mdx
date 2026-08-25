@@ -41,8 +41,7 @@ stats.lu_fill_sum=22
 
 ## Basis construction (setters & builders)
 
-These are configured on the `SparseLu` object, not on `Options`. That is a wrinkle worth knowing:
-they sit outside the `Options::default()` carry pin, and two of them have a **library default that
+These are configured on the `SparseLu` object, not on `Options`. They sit outside the `Options::default()` carry pin, and two of them have a **library default that
 differs from the CLI default**. Folding them into a construction config is tracked as `TODO(#910)`.
 
 ### Markowitz search <B k="carry">exact</B> · `--markowitz-limit N|exact`
@@ -104,7 +103,7 @@ SparseLu::new(m).invert_backend("bump").expect("known backend")
 There is also a process-wide `EINHEIT_FACTORIZE` environment selector, read **once per process**.
 The chainable setter exists because a matched-basis benchmark — find the basis under the carry, then
 time a challenger kernel at that same basis — cannot express both arms through a once-per-process
-env var. See [Environment variables](/einheit/config/env/).
+env var. See [Environment variables](/einheit/reference/env/).
 
 ### BTRAN cost model <B k="off">off</B> · `--btran-cost-model` <B k="path">path change</B>
 
@@ -121,10 +120,6 @@ tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and 
 the same kernel. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) restores
 the per-row carry.
 
-On the MIP side, `einheit mip --dse-reopt-per-row-below M` routes node **re-solves** below `M` rows
-back to the per-row kernel while cold solves keep the batched default — see
-[Node-LP DSE routing](/einheit/config/mip/#node-lp-dse-routing).
-
 ### Instance-adaptive DSE recompute <B k="off">off</B> · `--adaptive-dse-batch` <B k="path">path change</B>
 
 Choose the batched kernel or the per-row carry **per instance**, from the solve-time model dimensions
@@ -134,7 +129,7 @@ default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = 
 per-row). Outside the training corpus's covered density range the route ships the static default
 rather than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it decides.
 
-See [Adaptive knobs](/einheit/config/#adaptive-knobs--decided-from-your-model). The precedence,
+See [Adaptive routes](/einheit/lp/adaptive/). The precedence,
 strongest first:
 
 | You pass | Route | Why |

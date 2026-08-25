@@ -1,0 +1,80 @@
+---
+title: Primal simplex
+description: The secondary driver — what it does, when to reach for it, and its pricing and ratio-test approaches.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The primal simplex keeps the basis **primal-feasible** (all basic variables inside their bounds) and
+drives out dual infeasibility (wrong-signed reduced costs). It was the first driver built. Today it
+is the secondary driver: selectable, used as an independent cross-check of the
+[dual](/einheit/lp/dual-simplex/), as the cleanup path after a cost-shift phase 1 handoff, and as the
+lane the [structural crash basis](/einheit/lp/routing/) feeds.
+
+It runs two phases on a cold start: phase 1 reaches feasibility, phase 2 optimizes at unchanged
+costs.
+
+## When to use it
+
+The dual is the default and wins the measured standing; there is no general reason to prefer the
+primal on an ordinary solve. Reach for it when:
+
+- You want a **second implementation** to confirm an objective value — it solves the same model with
+  different code and must agree.
+- You are running the [crash-basis experiment lane](/einheit/lp/routing/), which is primal-only.
+- A model gives you a naturally feasible starting basis, where the primal's advantage over the dual
+  is largest.
+
+Select it with `--driver primal` or `Options.driver = Driver::Primal`.
+
+## Approaches in this driver
+
+| Page | Concern |
+| --- | --- |
+| [Pricing](/einheit/lp/primal-simplex/pricing/) | Devex vs Dantzig entering-column rules. |
+| [Ratio test](/einheit/lp/primal-simplex/ratio-test/) | Standard, Harris, and EXPAND leaving-variable rules. |
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp afiro.mps --driver primal --stats
+    Running einheit-lp 0.0.0
+    Model status: Optimal
+    Objective value: -464.753142857143
+    Simplex iterations: 13
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{mps::parse_mps, Driver};
+    use einheit_lp::simplex::{Options, solve};
+
+    let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
+    let opts = Options { driver: Driver::Primal, ..Options::default() };
+    let sol = solve(&lp, &opts);
+    assert_eq!(sol.objective, -464.753142857143);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("afiro.mps").read())
+    sol = einheit.solve(lp, driver="primal")
+    print(sol.status, sol.objective)
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- I. Maros, *Computational Techniques of the Simplex Method*, Kluwer, 2003 — the two-phase bounded
+  variable primal simplex this driver implements.
+- A. Koberstein, *The dual simplex method, techniques for a fast and stable implementation*, PhD
+  thesis, Universität Paderborn, 2005 — chapters comparing primal and dual drivers in one codebase.

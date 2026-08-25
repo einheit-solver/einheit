@@ -84,9 +84,8 @@ factor computation and nothing else.
 
 ## Did it actually fire?
 
-A declined scaling and a disabled scaling look identical in the result — which makes it easy to draw
-a vacuous conclusion from a `--scale` run that never scaled anything. `--fingerprint` exposes the
-signal:
+A declined scaling and a disabled scaling look identical in the result, so a `--scale` run whose
+gate declined proves nothing by itself. `--fingerprint` exposes the signal:
 
 ```console
 $ einheit lp model.mps --presolve off --fingerprint | grep scaling

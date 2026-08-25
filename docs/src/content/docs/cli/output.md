@@ -35,8 +35,8 @@ and the `stats.` prefix keep these distinct from the `Key: value` report lines, 
 for one never match the other.
 
 Every key is numeric **except `stats.composition` and `stats.node_shape_route`**; a
-`stats.<key>=<number>` regex simply skips those two, which is deliberate — they are there to be read,
-not aggregated.
+`stats.<key>=<number>` regex skips those two, which is deliberate — they are there to be read, not
+aggregated.
 
 ### Composition and routing
 
@@ -53,15 +53,15 @@ stats.adaptive.dse_batch=0        # only when an adaptive route actually ran
 ```
 
 `stats.composition` names the seven strategy positions that produced this answer — basis, primal
-pricer, primal ratio test, orchestrator, dual pricer, dual ratio test, dual phase 1. A racing solver
-runs several compositions over its life, so a result that does not name the one that produced it is
-half a measurement. Printed first, because it heads the block it describes.
+pricer, primal ratio test, orchestrator, dual pricer, dual ratio test, dual phase 1. It is printed
+first because it heads the block it describes. The library exposes the same string without running a
+solve as `carry_composition()`; see [Entry points](/einheit/library/entry-points/#reflection).
 
 `stats.adaptive.*` reports what each **adaptive route** decided for this model, and a line appears
 only when that route actually ran — `stats.adaptive.dse_batch` is `1` for the batched kernel and `0`
 for the per-row carry. That is how a solve's per-instance decisions stay readable off the artifact
 rather than reconstructed from the command line. See
-[Adaptive knobs](/einheit/config/#adaptive-knobs--decided-from-your-model).
+[Adaptive routes](/einheit/lp/adaptive/).
 
 ### Core counters
 
@@ -142,8 +142,8 @@ Which loop each bucket counts depends on the driver **and** the phase-1 mode:
   **`primal2` = the true-bounds dual phase 2** — a *dual* loop, not a primal one. The primal cleanup
   it can run afterwards is a no-op unless that dual loop reached optimal.
 
-So under the default, a stall showing all the work in `primal2` with `dual_loop=0` is the **dual**
-loop grinding, not a primal phase. This has caught people out.
+Under the default, a stall showing all the work in `primal2` with `dual_loop=0` is the **dual**
+loop grinding, not a primal phase.
 :::
 
 ### Presolve footprint
@@ -162,7 +162,7 @@ stats.presolve.fixed_columns=0     stats.presolve.passes=2
 
 A build with the `stats` Cargo feature adds more: validation-BTRAN density, the bound-flipping ratio
 test's breakpoint accounting, and CHUZR sweep timing. See
-[Cargo features](/einheit/config/features/#stats).
+[Cargo features](/einheit/reference/features/#stats).
 
 ## `--fingerprint`
 
@@ -192,9 +192,7 @@ correctness comparison wants for other reasons.
 conditioning gate declined would trivially "preserve the optimum" and make a same-optimum check
 meaningless. It is exact under `--presolve off` and a proxy otherwise.
 
-## The MIP contract
+## MILP
 
-`einheit mip` prints a different, equally pinned contract — see
-[einheit mip](/einheit/cli/mip/#the-output-contract). The two are deliberately **not** unified: the
-LP report is parsed with the same regexes as HiGHS's, and the MIP contract is parsed by an
-independent verification gate.
+Mixed-integer optimization support is experimental and coming soon; its output contract will be
+documented when it ships. See [MILP support](/einheit/milp/).

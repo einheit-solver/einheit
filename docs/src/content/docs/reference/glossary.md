@@ -11,10 +11,10 @@ throughout the configuration reference, and they are not standard LP terminology
 ## Project vocabulary
 
 **Carry**
-: The proven configuration that ships — the composition every challenger has to beat. "The carry
-runs the dual with steepest edge" means that is what `Options::default()` selects. Also used as a
-verb: a lever is *armed in the carry* when its default is on. The carry is **sacrosanct**: a
-challenger is built default-off beside it and replaces it only by winning a measured gate.
+: The configuration that ships — the composition every challenger has to beat. "The carry runs the
+dual with steepest edge" means that is what `Options::default()` selects. Also used as a verb: a
+lever is *armed in the carry* when its default is on. A challenger is built default-off beside the
+carry and replaces it only by winning a measured gate.
 
 **Lever**
 : A single change believed to buy performance — a pricing rule, a routing decision, a presolve
@@ -34,7 +34,7 @@ inside the incumbent's pipeline. It earns a build on a forward argument instead.
 
 **Approach**
 : A whole alternative configuration raced beside the carry, rather than a lever swapped into it. See
-`solve_with_approach` and [Start construction & routing](/einheit/config/routing/).
+`solve_with_approach` and [Start bases & method routing](/einheit/lp/routing/).
 
 **ABBA**
 : An A/B/B/A measurement order — run the baseline, then the lever, then the lever, then the baseline
@@ -111,8 +111,8 @@ original variable space afterwards. Every reduction has to record how to undo it
 
 **Warm start**
 : Re-solving after a small change (typically a bound change) starting from the previous basis instead
-of from scratch. It is what makes branch and bound affordable, and it is why the node driver is
-always the dual.
+of from scratch. Only the dual driver accepts a warm start, because a dual-feasible basis needs no
+phase 1.
 
 **Farkas ray**
 : A certificate of infeasibility — a vector `y` with `yᵀA ≤ 0 < yᵀb`, which proves no feasible point

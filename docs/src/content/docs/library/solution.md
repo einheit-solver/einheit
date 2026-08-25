@@ -64,7 +64,7 @@ if let Some(y) = &sol.farkas_ray {
 ## The warm-start state
 
 Three fields together form the complete state needed to restore this basis in a child solve — the
-LP↔branch-and-bound contract.
+state [`reoptimize`](/einheit/library/entry-points/#warm-start) consumes.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -81,8 +81,8 @@ pub enum BasisStatus {
 }
 ```
 
-`BasisStatus` is deliberately flat — no nested enums — so a MIP layer can store it densely, at
-roughly two bits per variable if it packs.
+`BasisStatus` is deliberately flat — no nested enums — so the state stores densely, at roughly two
+bits per variable if packed.
 
 ```rust
 use einheit_lp::simplex::{WarmStart, reoptimize};
@@ -106,8 +106,8 @@ The type name of the monomorphized `(Basis, Pricing, RatioTest, SolveOrchestrato
 DualRatioTest, DualPhase1)` tuple — the seven strategy choices this solve actually ran with. Empty
 when presolve concluded without a solve.
 
-This is the field behind `stats.composition`. A racing solver runs several compositions over its
-life, so a result that does not name the one that produced it is half a measurement.
+This is the field behind `stats.composition`: it names the composition that produced this answer,
+so a result can be traced to the code that produced it.
 
 ## Diagnostics
 
@@ -183,4 +183,4 @@ on [Output & statistics](/einheit/cli/output/#per-phase-breakdown).
 A build with the `stats` Cargo feature adds validation-BTRAN density fields, the bound-flipping
 ratio test's breakpoint accounting, and CHUZR sweep timing. They do not exist in a default build —
 the field, the increment, and the scan that feeds it all compile out. See
-[Cargo features](/einheit/config/features/#stats).
+[Cargo features](/einheit/reference/features/#stats).

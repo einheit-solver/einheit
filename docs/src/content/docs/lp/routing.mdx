@@ -1,33 +1,26 @@
 ---
-title: Start construction & routing
-description: The structural crash basis and the node-shape method selector — a second approach, raced beside the carry.
+title: Start bases & method routing
+description: The structural crash basis and the node-shape method selector.
 sidebar:
-  order: 9
+  order: 4
 ---
 
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
 
-Two `Options` fields that together form a *different approach* raced beside the dual carry, rather
-than a tuning knob on it. Both are **off** by default and the carry never reads them.
+## Why it exists
+
+On network-like models the dual driver is strong while einheit's own primal starts far from feasible
+(970 iterations on one measured root). A competitor's primal with a structural crash basis solves the
+same root in **zero** iterations — the gap is in the *starting basis*, not in either loop. These two
+options exist to race that idea against the shipped configuration. Both are **off** by default and
+the carry never reads them.
 
 <Aside type="caution" title="Currently parked">
-The node-shape flip was **refused** on held-out falsification and both fields remain default-off.
-They are documented because they are selectable and because the machinery is real — not because they
-are recommended. See [Limitations & roadmap](/einheit/reference/limitations/).
+The node-shape selector was **refused** on held-out falsification and both fields remain
+default-off. They are documented because they are selectable — not because they are recommended.
+See [Limitations & roadmap](/einheit/reference/limitations/).
 </Aside>
-
-## Why a second approach exists at all
-
-When an algorithm has climbed as far as its shape allows, the project grows a *different* one
-beside it and lets them race, rather than polishing a local optimum. A challenger joins by the
-lightest escalation that fits — first as a statically-selected variant inside the existing
-machinery, at no cost to the default.
-
-The observation that motivated this one: on network-like LP relaxations the dual carry is strong,
-our own **primal** is much weaker (970 iterations on one such root) — and a competitor's primal with
-a structural crash basis solves the same root in **zero** iterations. That gap is about the *starting
-basis*, not the loop.
 
 ## `start_crash` <B k="off">false</B> · `--start-crash` / `--no-start-crash`
 
@@ -37,7 +30,7 @@ Hellerman–Rarick / LTSF singleton cascade — before the first factorization. 
 far closer to feasible.
 
 **Primal driver only.** The dual carry ignores it entirely, and the no-crash primal is
-byte-identical (the branch is simply not taken).
+byte-identical (the branch is not taken).
 
 ```console
 $ einheit lp network-root.mps --driver primal --start-crash --stats

@@ -1,0 +1,129 @@
+---
+title: Dual simplex
+description: The default simplex driver — what one iteration does, when to use it, and the approaches it is built from.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The dual simplex keeps the basis **dual-feasible** (all reduced costs correctly signed) and drives
+out primal infeasibility (basic variables outside their bounds). It is the shipped default driver,
+and the only driver that [warm-starts](#warm-starting).
+
+## One iteration
+
+1. **CHUZR** — choose the leaving row. The default ranks candidates by dual steepest edge;
+   see [Steepest-edge pricing](/einheit/lp/dual-simplex/dse/).
+2. **Pivot row** — project the leaving row through the factorization (BTRAN).
+3. **CHUZC / ratio test** — choose the entering column. The default takes the bound-flipping long
+   step; see [Ratio test](/einheit/lp/dual-simplex/ratio-test/).
+4. **FTRAN** — solve for the entering column.
+5. **Update** — pivot, update the factorization, update the steepest-edge weights, run the drift
+   check.
+
+On a **cold** start the basis is not yet dual-feasible, so a phase 1 runs first:
+[Phase 1](/einheit/lp/dual-simplex/phase-1/).
+
+## When to use it
+
+Use the dual simplex unless you have a specific reason not to. It is the driver the shipped
+configuration selects, and the measured standing is taken with it. Two situations call for
+something else:
+
+- You are warm-starting from a previous basis. Only the dual driver accepts a
+  [`reoptimize` call](/einheit/library/entry-points/#warm-start).
+- You want an independent second implementation to cross-check an answer. The
+  [primal simplex](/einheit/lp/primal-simplex/) solves the same model with different code and must
+  agree on the objective.
+
+Select the driver explicitly with `--driver` (CLI) or `Options.driver` (library):
+
+| Variant | Flag value | Notes |
+| --- | --- | --- |
+| `Driver::Dual` <B k="carry">carry</B> | `--driver dual` | The default. Warm-start capable. |
+| `Driver::Primal` | `--driver primal` | The secondary driver. |
+
+<Aside type="caution" title="`Driver::default()` is `Primal`">
+Every strategy enum derives `Default` to the historical baseline it was introduced against.
+`Options::default().driver` — the value the binary runs — is `Dual`. See
+[How configuration works](/einheit/start/configuration/).
+</Aside>
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp afiro.mps --driver dual --stats
+    Running einheit-lp 0.0.0
+    Model status: Optimal
+    Objective value: -464.753142857143
+    Simplex iterations: 13
+    ```
+
+    `dual` is the default; passing it explicitly pins the arm you are measuring.
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{mps::parse_mps, Driver};
+    use einheit_lp::simplex::{Options, solve};
+
+    let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
+    let opts = Options { driver: Driver::Dual, ..Options::default() };
+    let sol = solve(&lp, &opts);
+    assert_eq!(sol.status, einheit_lp::solution::Status::Optimal);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("afiro.mps").read())
+    sol = einheit.solve(lp, driver="dual")
+    print(sol.status, sol.objective)
+    ```
+  </TabItem>
+</Tabs>
+
+## Warm-starting
+
+Any re-solve after a small bound change — a branch-and-bound child being the canonical case — calls
+[`reoptimize`](/einheit/library/entry-points/#warm-start) instead of `solve`. It restores the parent
+basis, applies the new bounds, and skips phase 1: the parent basis is already dual-feasible.
+
+## Approaches in this driver
+
+| Page | Concern |
+| --- | --- |
+| [Steepest-edge pricing](/einheit/lp/dual-simplex/dse/) | The leaving-row rule and its weight maintenance. |
+| [Phase 1](/einheit/lp/dual-simplex/phase-1/) | Reaching dual feasibility on a cold start. |
+| [Ratio test](/einheit/lp/dual-simplex/ratio-test/) | Choosing the entering column. |
+| [Positive edge](/einheit/lp/dual-simplex/positive-edge/) | A degeneracy filter over the leaving-row choice. |
+| [Cost perturbation](/einheit/lp/dual-simplex/perturbation/) | Anti-degeneracy perturbation of the costs. |
+
+## Which composition ran
+
+`--stats` prints the seven strategy positions that produced the answer as its first key:
+
+```text
+stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
+                   einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
+                   einheit_lp::dual_pricing::DualSteepestEdge,
+                   einheit_lp::dual_ratio_test::DualBfrtRatio,
+                   einheit_lp::dual_phase1::BoundFlipPhase1)
+```
+
+Positions five to seven are this driver's choices: dual pricer, dual ratio test, dual phase 1.
+
+## References
+
+- A. Koberstein, *The dual simplex method, techniques for a fast and stable implementation*, PhD
+  thesis, Universität Paderborn, 2005 — the engineering reference for the driver's shape: DSE
+  pricing, hyper-sparse solves, the LU update, BFRT, and dual phase 1, each measured.
+- I. Maros, *Computational Techniques of the Simplex Method*, Kluwer, 2003 — the implementation-level
+  recipes the driver follows.
+- Q. Huangfu, J. A. J. Hall, *A parallel dual simplex method and its applications*, 2018 — the serial
+  machinery their parallelism builds on matches this driver's structure.

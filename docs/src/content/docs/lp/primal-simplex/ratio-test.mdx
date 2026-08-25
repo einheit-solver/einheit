@@ -1,0 +1,73 @@
+---
+title: Ratio test
+description: The primal leaving-variable rules — Standard, Harris, and EXPAND.
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The primal ratio test picks the **leaving variable** once the entering column is fixed. It is a
+type-level seam: implementations are passed to `solve_with_ratio_test` rather than selected through
+an `Options` field.
+
+## The three approaches
+
+| Implementation | What it does |
+| --- | --- |
+| `Standard` <B k="carry">carry</B> | Smallest ratio with a largest-pivot tiebreak; falls back to Bland's anti-cycling rule when needed. |
+| `Harris` | The Harris two-pass scheme: admit candidates within a tolerance-relaxed band of the minimum ratio, then take the largest stable pivot among them. |
+| `Expand` | The EXPAND procedure — bounds relaxed by a shrinking tolerance so every iteration takes a positive step. |
+
+All three reach the same optimum on a well-posed model. They differ in pivot stability and
+anti-degeneracy behaviour.
+
+## When it matters
+
+`Standard` is what ships and what the standing is measured with. `Harris` trades a slightly relaxed
+feasibility band for larger pivots on numerically hard models. `Expand` is the anti-cycling choice:
+if a solve cycles (iteration count climbs with the objective frozen), it guarantees forward motion.
+
+These implementations are reachable from the library seam and are exercised by the correctness
+gates; the CLI's primal path runs the carry composition.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    The CLI runs the carry (`Standard`) composition. To compare arms, use the Rust entry point:
+
+    ```console
+    $ einheit lp model.mps --driver primal --stats | grep '^Simplex'
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{Devex, Harris, SparseLu};
+    use einheit_lp::simplex::{Options, solve_with_ratio_test};
+
+    let basis = SparseLu::new(lp.num_rows());
+    let sol = solve_with_ratio_test(&lp, &Options::default(), basis, Devex::new(), Harris::default());
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the Rust tab.
+  </TabItem>
+</Tabs>
+
+## Reference
+
+| Seam | Trait | Implementations |
+| --- | --- | --- |
+| Primal ratio test | `RatioTest` | `Standard`, `Harris`, `Expand` |
+
+## References
+
+- P. E. Gill, W. Murray, M. A. Saunders, M. H. Wright, *A practical anti-cycling procedure for
+  linearly constrained optimization*, Mathematical Programming 45 (1989),
+  doi:10.1007/BF01589114 — the EXPAND procedure.
+- P. M. J. Harris, *Pivot selection methods of the Devex LP code*, Mathematical Programming 5 (1973)
+  — the two-pass tolerance ratio test.
+- I. Maros, *Computational Techniques of the Simplex Method*, Kluwer, 2003 — ratio-test engineering,
+  including small-pivot handling.

@@ -1,0 +1,68 @@
+---
+title: Pricing
+description: The primal entering-column rule — Devex against Dantzig.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Pricing is the entering-variable (column) choice of the primal loop. This is a *type-level* choice,
+not an `Options` field: the CLI dispatches to `solve_with_pricing(…, Devex::new())` or
+`solve_with_pricing(…, Dantzig)`.
+
+## The two approaches
+
+| Rule | What it does |
+| --- | --- |
+| `Devex` <B k="carry">carry</B> | Approximate steepest-edge reference weights, updated per pivot. Fewer iterations than Dantzig for a small per-pivot cost. |
+| `Dantzig` | Most-negative reduced cost. Cheap per step, more steps. The oracle Devex is measured against. |
+
+### `--pricer devex|dantzig` <B k="carry">devex</B>
+
+<Aside type="note">
+`--pricer` has no effect under the dual driver, which prices on
+[`edge_weight`](/einheit/lp/dual-simplex/dse/#the-selector). Since the dual is the default,
+`--pricer` only matters when you also pass `--driver primal`.
+</Aside>
+
+## When it matters
+
+Devex is the right default; it dominates Dantzig on iteration count at negligible per-iteration cost.
+Dantzig's use is as a baseline: if a change claims an improvement over Devex, checking it against
+Dantzig shows how much of the gap is pricing at all.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp model.mps --driver primal --pricer devex --stats
+    $ einheit lp model.mps --driver primal --pricer dantzig --stats | grep '^Simplex'
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{Dantzig, Devex, SparseLu};
+    use einheit_lp::simplex::{Options, solve_with_pricing};
+
+    let basis = SparseLu::new(lp.num_rows());
+    let sol = solve_with_pricing(&lp, &Options::default(), basis, Devex::new());
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet — the bindings expose `driver` but not the primal
+    pricer. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## References
+
+- P. M. J. Harris, *Pivot selection methods of the Devex LP code*, Mathematical Programming 5 (1973),
+  doi:10.1007/BF01586584 — the original Devex reference-frame scheme.
+- J. J. Forrest, D. Goldfarb, *Steepest-edge simplex algorithms for linear programming*, Mathematical
+  Programming 57 (1992), doi:10.1007/BF01581089 — positions Devex among the steepest-edge family.
+- I. Maros, *A general pricing scheme for the simplex method*, Annals of Operations Research 124
+  (2003) — the standing result that no single pricing rule dominates across instances.

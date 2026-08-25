@@ -1,11 +1,11 @@
 ---
 title: The einheit command
-description: One binary, both engines — auto-detection, exit codes, and why the two subcommands keep separate flag namespaces.
+description: One binary — invocation, auto-detection, exit codes.
 sidebar:
   order: 1
 ---
 
-One binary drives both engines.
+One binary drives the LP solver.
 
 ```console
 $ einheit --help
@@ -18,29 +18,33 @@ usage: einheit [lp|mip] <instance.mps|instance.lp> [options]
 Flags are per-subcommand; run `einheit lp` or `einheit mip` with no instance for their options.
 ```
 
+The documented surface today is `einheit lp` and bare `einheit` on continuous models. The MILP
+engine behind `einheit mip` is an experimental work in progress and is not documented yet — see
+[MILP support](/einheit/milp/).
+
 ## Auto-detection
 
 With no subcommand, the mode is decided **on the parsed model**, never by sniffing the file text:
-a model is a MIP if any column is marked integer or binary, else an LP.
+a model is routed to the MILP engine if any column is marked integer or binary, else solved as an
+LP.
 
 ```console
 $ einheit afiro.mps     # no integer markers → LP
-$ einheit knap8.mps     # MARKER INTORG      → MIP
 ```
 
-Two consequences worth knowing:
+Two properties:
 
 - **It cannot be fooled by a comment.** Detection reads the parsed columns, so an `INTORG` string
   sitting in a comment does not change the routing.
 - **It costs exactly one parse.** The model is read once and handed to whichever engine it selects.
 
-An explicit subcommand always wins. `einheit lp` on an integer model is meaningful — it solves the
-**relaxation**.
+An explicit subcommand always wins. `einheit lp` on an integer model solves the **relaxation**,
+which is a well-defined solve of the same model.
 
 ### Finding the instance in a subcommand-less invocation
 
 Without a subcommand the parser has to work out which bare word is the file. It uses two guards,
-deliberately belt-and-braces, because a mis-identified path would silently solve the wrong thing:
+because a mis-identified path would silently solve the wrong thing:
 
 1. Skip any flag, and skip the **value** of a flag that takes one.
 2. Accept a bare word only when it **names an existing file** — so even the value of a flag nobody
@@ -57,22 +61,14 @@ with `einheit lp <file>` or `einheit mip <file>`.
 
 ## Input format
 
-Chosen by extension, identically for both engines: `.lp` is read as
-[CPLEX LP format](/einheit/formats/lp/), anything else (including `.mps`) as
-[MPS](/einheit/formats/mps/). Both readers produce the same model, so everything downstream is
-format-agnostic — and both honour integrality markers, which is what auto-detection routes on.
+Chosen by extension: `.lp` is read as [CPLEX LP format](/einheit/formats/lp/), anything else
+(including `.mps`) as [MPS](/einheit/formats/mps/). Both readers produce the same model, so
+everything downstream is format-agnostic.
 
-## Why the flag namespaces are separate
+## Why `einheit lp` keeps its own flag namespace
 
-`einheit lp` and `einheit mip` keep their own parsers. That is deliberate:
-
-- The LP surface is around sixty flags and growing; the MIP surface is its own. A merged namespace
-  would collide — `--presolve` means different things on each side — and would force every future LP
-  lever to justify itself against the MIP CLI.
-- **The output contracts are not unified.** LP prints a HiGHS-style report so a benchmark harness can
-  parse ours and HiGHS's with the *same* regexes. MIP prints a pinned `key=value` contract that an
-  independent verification gate parses. Both are load-bearing; unifying them would break tooling for
-  no gain.
+The LP surface is around sixty flags and grows with every promoted lever. It parses into its own
+namespace rather than a shared one, so a future MILP flag set cannot collide with it.
 
 ## Exit status
 
@@ -110,5 +106,4 @@ front-end's own path scan.
 | `-h`, `--help`, `help` | Print the usage above and exit `0`. |
 | `-V`, `--version` | Print `einheit <version>` and exit `0`. |
 
-Everything else is per-subcommand: [`einheit lp`](/einheit/cli/lp/) ·
-[`einheit mip`](/einheit/cli/mip/).
+Everything else is per-subcommand: [`einheit lp`](/einheit/cli/lp/).

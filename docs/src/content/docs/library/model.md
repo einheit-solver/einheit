@@ -138,8 +138,9 @@ pub enum VarType { Continuous, Integer, Binary }
 ```
 
 The LP engine reads it but does not act on it — `simplex::solve` solves the **relaxation**, treating
-an integer column as a bounded continuous one. `einheit_mip::solve_mip` is what branches on it, and
-`Lp::has_integer_vars()` is what CLI auto-detection reads.
+an integer column as a bounded continuous one. `Lp::has_integer_vars()` is what CLI auto-detection
+reads. Mixed-integer optimization itself is experimental and coming soon; see
+[MILP support](/einheit/milp/).
 
 A `Binary` column carries the declared box `[0, 1]` in `col_lower`/`col_upper`; the type is the
 declaration, the bounds are still where the box lives.

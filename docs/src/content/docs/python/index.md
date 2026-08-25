@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Einheit exposes its LP engine to Python through a thin [PyO3](https://pyo3.rs) extension module.
-The solver runs as compiled Rust with the GIL released; Python just drives it.
+The solver runs as compiled Rust with the GIL released; Python drives it.
 
 Three ways in:
 
@@ -30,8 +30,8 @@ The bindings cover the **LP engine**. A model containing integer or binary varia
 constraints, or quadratic terms is **rejected with a clear error** rather than silently relaxed —
 if you want the relaxation, drop the integrality in your model and ask for it explicitly.
 
-Branch and bound is not exposed to Python yet; use the [`einheit mip` CLI](/einheit/cli/mip/) or the
-Rust `einheit_mip` crate.
+Mixed-integer optimization is experimental and coming soon; the bindings will expose it when it
+ships. See [MILP support](/einheit/milp/).
 
 Dual variables and reduced costs are not surfaced by the bindings yet.
 
@@ -51,7 +51,7 @@ sol = einheit.solve(
 
 `None` **defers to the Rust `Options::default()`** — no Python-side value is hardcoded, so the
 Python surface tracks a future Rust default change automatically. That is the same discipline the
-CLI follows; see [How configuration works](/einheit/config/).
+CLI follows; see [How configuration works](/einheit/start/configuration/).
 
 The remaining ~80 options are not yet plumbed through the bindings. Use the CLI or the Rust library
 if you need one of them.

@@ -1,12 +1,11 @@
 ---
 title: Limitations & roadmap
-description: What ships today, what does not, and what is being raced — the honest picture.
+description: What ships today, what does not, and how a change becomes a default.
 sidebar:
-  order: 2
+  order: 4
 ---
 
-This page tracks the shipped code, not aspirations. "Benchmark-driven, or it didn't happen" applies
-to the documentation too.
+This page tracks the shipped code, not aspirations.
 
 ## What ships today
 
@@ -28,32 +27,18 @@ to the documentation too.
 - **Warm start** — `reoptimize` re-solves under changed bounds from a parent basis.
 - **Certificates** — a Farkas ray on a dual-driver infeasibility conclusion.
 
-### The MIP engine
-
-- **Single-racer branch and bound** — one worker, no concurrency fabric.
-- **Branching** — most-fractional (default) or pseudocost.
-- **Node selection** — best-bound with a local plunge.
-- **Heuristics** — a root feasibility pump and a rounding dive, both default-off.
-- **Budgets** — time, node, and relative-gap limits, each with its own honest status token.
-- **Never over-prune** — the one invariant: the search may fail to prune (extra work) but never cuts
-  the subtree holding the true optimum beyond the documented tolerance band.
-
 ### Interfaces
 
-A unified [CLI](/einheit/cli/) with auto-detection, a [Rust library](/einheit/library/embedding/),
-and [Python bindings](/einheit/python/) with PuLP and Pyomo backends.
+A [CLI](/einheit/cli/) with auto-detection, a [Rust library](/einheit/library/embedding/) (including
+a [`good_lp` backend](/einheit/library/good-lp/)), and [Python bindings](/einheit/python/) with PuLP
+and Pyomo backends.
 
 ## What does not ship
 
-### MIP
+### MILP
 
-- **No cuts.** No Gomory, no cover, no clique — nothing.
-- **No conflict analysis.**
-- **No MIP presolve.** The LP presolve is not MIP-sound (its column substitution eliminates
-  variables branch and bound must branch on), so the whole search runs on the original model. A
-  MIP-safe presolve with postsolve is a later, measurement-pulled ingredient.
-- **No racing fabric.** The concurrency that gives the project its name is not built yet. Today's
-  branch and bound is a clean correctness baseline for it.
+Mixed-integer optimization is an experimental work in progress and is
+[coming soon](/einheit/milp/). It is not documented yet.
 
 ### LP
 
@@ -73,20 +58,20 @@ and [Python bindings](/einheit/python/) with PuLP and Pyomo backends.
 **The node-shape method race.** A structural crash basis plus a network-likeness selector, built to
 race the dual carry on network-like models. The flip was **refused** on held-out falsification and
 both fields stay default-off. The machinery is real and selectable — see
-[Start construction & routing](/einheit/config/routing/) — but it is not a recommendation.
+[Start bases & method routing](/einheit/lp/routing/) — but it is not a recommendation.
 
-This is the intended lifecycle rather than a failure: an approach that does not win stays in tree as
+That is the intended lifecycle rather than a failure: an approach that does not win stays in tree as
 a deliberate investment, refined and re-raced, rather than being deleted or quietly shipped.
 
 ## How things get promoted
 
 A change becomes a default only by winning a measured gate against the shipped configuration —
-wall-clock, on a fixed cross-section, with the baseline being what actually ships rather than a
-local build. Until then it lives behind a selector, default-off, with an explicit off-switch
-reserved for the day it flips.
+wall-clock, on a fixed cross-section of instances, with the baseline being what actually ships. Until
+then it lives behind a selector, default-off, with an explicit off-switch reserved for the day it
+flips.
 
-That is why so much of the [configuration reference](/einheit/config/cheatsheet/) is `false`: those
-are not abandoned experiments, they are challengers mid-race.
+That is why much of the [configuration reference](/einheit/reference/cheatsheet/) reads `false`:
+those are challengers mid-race, not abandoned experiments.
 
 ## Interface stability
 
@@ -95,5 +80,5 @@ these changes. New strategies arrive as new selector variants and new `Options` 
 signature changes, and `Options::default()` composes them so existing callers keep tracking the
 shipped configuration for free.
 
-The two output contracts (the LP report and the MIP `key=value` block) are pinned, because external
-tooling parses them.
+The LP output contract ([the report](/einheit/cli/output/) and the `stats.*` / `fp.*` blocks) is
+pinned, because external tooling parses it.

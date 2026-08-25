@@ -5,8 +5,9 @@ sidebar:
   order: 2
 ---
 
-`solve` is the front door. The rest exist because every strategy is a swappable seam, and a caller
-sometimes needs to name the composition rather than accept the default.
+`solve` runs the shipped composition. The other entry points exist because every strategy is a
+swappable seam, and a caller sometimes needs to name the composition rather than accept the
+default.
 
 ## The map
 
@@ -25,7 +26,7 @@ sometimes needs to name the composition rather than accept the default.
 :::caution[Only `solve` reads `Options::presolve` and `Options::scale`]
 The `solve_with*` strategy entries run the model they are handed, raw. If you compose your own
 pipeline you own the presolve and scaling choke points — which is exactly what the CLI does. Those
-two fields are simply ignored on those paths.
+the two fields are ignored on those paths.
 :::
 
 ## `solve`
@@ -44,9 +45,9 @@ pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solut
 ```
 
 Registry dispatch over named **structural approaches** — whole alternative configurations raced
-beside the proven one, rather than a lever swapped into it. Today there is one arm, `Approach::Carry`,
-byte-identical to `solve`; new approaches are added as arms here as they land, default-off until each
-is measured a win.
+beside the shipped one, rather than a lever swapped into it. Today there is one arm,
+`Approach::Carry`, byte-identical to `solve`. New approaches are added as arms here as they land,
+default-off until each is measured a win against the carry.
 
 ## Choosing strategies
 
@@ -155,9 +156,9 @@ pub struct WarmStart<'a> {
 pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution
 ```
 
-Re-solve under changed column bounds by **dual warm-start** from a parent basis. This is the LP↔B&B
-contract: a branch-and-bound node is a bound-delta from its parent, and solving it is exactly this
-call — never a model copy, never a fresh phase 1.
+Re-solve under changed column bounds by **dual warm-start** from a parent basis. The caller owns the
+model; this call restores the basis, applies the new bounds, and skips phase 1. It is what a
+branch-and-bound engine calls at every node, and what you call when your own loop changes bounds.
 
 ```rust
 use einheit_lp::simplex::{Options, WarmStart, reoptimize, solve};

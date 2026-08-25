@@ -2,11 +2,12 @@
 title: Limits & tolerances
 description: Resource caps and numeric tolerances — the four options most users actually need.
 sidebar:
-  order: 3
+  order: 5
 ---
 
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Four fields on `Options`. If you only ever touch four knobs, these are them.
 
@@ -26,76 +27,74 @@ Both defaults match the reference solvers — HiGHS and SCIP both use `1e-7` for
 tolerances. There is no CLI flag for either; they are library-level and follow the project's
 no-invented-numbers rule (a numeric default has to come from somewhere defensible).
 
-```rust
-use einheit_lp::simplex::Options;
-
-let opts = Options {
-    feasibility_tol: 1e-9,
-    optimality_tol: 1e-9,
-    ..Options::default()
-};
-```
-
 <Aside type="caution">
 Tightening tolerances does not make a solve "more correct" for free. Below roughly `1e-9` you are
 inside the noise floor of the factorization on an ill-conditioned model, and the loop can start
-cycling on values it cannot resolve. Loosening past `1e-6` risks declaring an optimum the
-postsolve then cannot reproduce on the original model.
+cycling on values it cannot resolve. Loosening past `1e-6` risks declaring an optimum the postsolve
+then cannot reproduce on the original model.
 </Aside>
 
 ## Resource caps
 
 Both caps share one contract: **hitting a cap is reported as hitting a cap.** The solve exits with
-`Status::IterationLimit` (`Model status: Iteration limit` on the CLI) and never degrades into a
-false `Optimal`, `Infeasible`, or `Unbounded`.
+`Status::IterationLimit` (`Model status: Iteration limit` on the CLI) and never degrades into a false
+`Optimal`, `Infeasible`, or `Unbounded`.
 
 ### `max_iters` <B k="carry">1_000_000</B> · `--max-iters N`
 
 Hard cap on simplex iterations.
-
-```console
-$ einheit lp greenbea.mps --max-iters 5000
-Running einheit-lp 0.0.0
-Model status: Iteration limit
-Simplex iterations: 5000
-```
-
-Note that no `Objective value:` line is printed — there is no proven optimum to report.
 
 ### `time_limit` <B k="carry">None</B> · `--time-limit SECS`
 
 Wall-clock cap in seconds; `None` means no limit. It is checked at the top of every simplex loop,
 alongside the iteration cap.
 
-```console
-$ einheit lp hard.mps --time-limit 30
-```
-
 <Aside type="tip" title="Benchmark guard rails">
-These two exist so a non-converging arm **fails fast** instead of grinding toward the million-iteration
+These two exist so a non-converging arm fails fast instead of grinding toward the million-iteration
 cap. A benchmark harness should always pass both: the time limit bounds wall cost, and the iteration
 cap catches a pathological loop that is spinning cheaply.
 </Aside>
 
-## The MIP side
+## Examples
 
-Branch and bound has its own budgets, which are separate from the node LP's:
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp greenbea.mps --max-iters 5000
+    Running einheit-lp 0.0.0
+    Model status: Iteration limit
+    Simplex iterations: 5000
 
-| MIP budget | Flag | Status token on exit |
-| --- | --- | --- |
-| Wall time | `--time-limit SECS` | `status=timelimit` |
-| Node count | `--node-limit N` | `status=nodelimit` |
-| Relative gap | `--mip-gap FRAC` | `status=gaplimit` |
+    $ einheit lp hard.mps --time-limit 30
+    ```
 
-Each reports the best **verified** incumbent found so far and the honest residual gap. See
-[MIP options](/einheit/config/mip/).
+    No `Objective value:` line is printed when a cap stops the solve — there is no proven optimum to
+    report.
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::simplex::Options;
 
-<Aside type="note" title="Why a gap stop is not `optimal`">
-Most solvers in the field report a gap-limit stop as "optimal" under their own default gap
-parameter. Einheit does not: `optimal` is reserved for the exact proof, and a gap stop says
-`gaplimit` with the residual gap attached. If you are comparing solvers, this is a difference in
-reporting honesty, not in capability.
-</Aside>
+    let opts = Options {
+        feasibility_tol: 1e-9,
+        optimality_tol: 1e-9,
+        time_limit: Some(60.0),
+        max_iters: 250_000,
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("hard.mps").read())
+    sol = einheit.solve(lp, max_iters=100_000)
+    if sol.status == "iteration_limit":
+        print("hit the cap after", sol.iterations, "iterations")
+    ```
+  </TabItem>
+</Tabs>
 
 ## Reference
 

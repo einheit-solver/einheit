@@ -1,0 +1,97 @@
+---
+title: Positive edge
+description: The degeneracy-compatibility filter overlaid on the dual leaving-row choice.
+sidebar:
+  order: 5
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The positive-edge rule is a **degeneracy compatibility filter** overlaid on the base
+[steepest-edge](/einheit/lp/dual-simplex/dse/) leaving-row merit. Among the infeasible candidate rows
+the pricer scores within a band of the best, it prefers one whose pivot is **non-degenerate** — one
+that produces a positive-length step.
+
+## How it works
+
+Directly testing compatibility costs a full updated row per candidate, which is too expensive. The
+rule replaces the test with a random projection: form `w` as a random combination of the degenerate
+basic rows once per iteration, then a candidate is *compatible* when `wᵀA·(direction) ≈ 0` — one
+scalar product, no extra solve.
+
+The compatibility partition is rebuilt on a cadence so its FTRAN amortises. It does not replace the
+steepest-edge ranking; it breaks near-ties toward a productive step.
+
+### `enabled` <B k="carry">true</B> · `--dual-positive-edge`
+
+### `psi` <B k="carry">Some(0.5)</B> · `--dual-positive-edge-psi F`
+
+The band factor `psi ∈ (0, 1]`. A compatible row is preferred whenever its merit clears
+`psi · best_incompatible` — a gated preference, not a tie-break. Smaller `psi` is more aggressive;
+`psi ≥ 1` disables the preference entirely, making the run bit-identical to off (the control arm the
+correctness gate uses).
+
+Passing `--dual-positive-edge-psi` implies `--dual-positive-edge`.
+
+```text
+stats.positive_edge_overrides=1   # committed pivots where the filter overrode the DSE choice
+```
+
+A zero here on a run you expected to exercise the filter means it never fired — any "positive edge
+made no difference" conclusion drawn from such a run is vacuous.
+
+## When it matters
+
+Degenerate models. A degenerate LP can stall for many iterations without improving the objective;
+preferring non-degenerate pivots walks past those stalls. On models without significant degeneracy
+the filter rarely overrides and neither helps nor hurts measurably.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # Explicit default.
+    $ einheit lp model.mps --dual-positive-edge --dual-positive-edge-psi 0.5 --stats
+
+    # More aggressive preference.
+    $ einheit lp model.mps --dual-positive-edge-psi 0.25 --stats | grep positive_edge
+
+    # The control arm: psi = 1 disables the preference bit-for-bit.
+    $ einheit lp model.mps --dual-positive-edge-psi 1 --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::simplex::{Options, PositiveEdgeConfig, DualConfig};
+
+    let opts = Options {
+        dual: DualConfig {
+            positive_edge: PositiveEdgeConfig { enabled: true, psi: Some(0.25) },
+            ..Default::default()
+        },
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## Reference
+
+```rust
+pub struct PositiveEdgeConfig {
+    pub enabled: bool,      // true
+    pub psi: Option<f64>,   // Some(0.5)
+}
+```
+
+## References
+
+- J. Omer, M. Towhidi, F. Soumis, *The positive edge pricing rule for the dual simplex*, Computers &
+  Operations Research 61 (2015), doi:10.1016/j.cor.2015.03.001 — the compatible-variable
+  characterization and the randomized projection test this implementation follows.

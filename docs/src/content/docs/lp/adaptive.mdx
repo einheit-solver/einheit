@@ -1,0 +1,86 @@
+---
+title: Adaptive routes
+description: Knobs decided once per solve from the model's shape — the precedence rules and the routes that exist today.
+sidebar:
+  order: 6
+---
+
+import B from '../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Most of einheit-lp's knobs are hand-picked constants. Some are **adaptive**: decided from the input
+model rather than compiled in. The same model always gets the same decision, and every run says what
+it chose.
+
+An adaptive route is a small decision tree, fitted offline on a synthetic corpus and compiled in as
+generated Rust — zero dependencies, a handful of comparisons once per solve. Each route has its own
+flag and ships **off by default until it wins its benchmark gate**.
+
+## The two routes
+
+### `adaptive_dse_batch` <B k="off">None</B> · `--[no-]adaptive-dse-batch` <B k="path">path change</B>
+
+Chooses between the [batched DSE recompute kernel](/einheit/lp/dual-simplex/dse/#batched-recomputes)
+and the per-row carry **per instance**, from the model's shape (rows, columns, nonzeros, density).
+The decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` = per-row). Outside the
+training corpus's covered density range the route ships the static default rather than extrapolate.
+Only meaningful under `--edge-weight steepest`.
+
+Library: `Options::adaptive_dse_batch`, an `Option<bool>` — resolve it with
+`Options::adaptive_dse_batch_enabled()` rather than reading the field.
+
+### `adaptive_refactor_clock` <B k="off">None</B> · `--[no-]adaptive-refactor-clock` <B k="path">path change</B>
+
+Chooses the synthetic [refactorize clock](/einheit/lp/factorization/)'s α per
+instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as
+`stats.adaptive.refactor_clock`. A pin on `--refactor-clock A|off` outranks it.
+
+## Precedence
+
+An explicit setting wins in both directions, and a pin on the knob a route *decides* beats both.
+Strongest first:
+
+| You pass | Route | Why |
+| --- | --- | --- |
+| pin on the decided knob (`--[no-]dse-recompute-batched`) | off | You pinned the knob it decides — the pin wins outright |
+| explicit route setting (`--[no-]adaptive-dse-batch`) | as you asked | An explicit setting beats the compiled default, both directions |
+| nothing | off | The compiled default, today off |
+
+This is why a route's library option is `Option<bool>` rather than `bool`: `None` means *unset*, and
+only `None` takes the compiled default.
+
+## Reading the decision
+
+Every `--stats` run prints a `stats.adaptive.*` line for each route that actually ran, so what a
+solve decided is readable off the output rather than reconstructed from the command line.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp model.mps --adaptive-dse-batch --stats | grep adaptive
+    stats.adaptive.dse_batch=1        # 1 = batched kernel chosen for this model
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::simplex::Options;
+
+    let opts = Options {
+        // None = unset (the compiled default); Some(_) pins it.
+        adaptive_dse_batch: Some(true),
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+Iteration-adaptive behaviour — decisions made repeatedly *during* a solve, such as hyper-sparse
+routing on a running density estimate or drift-triggered refactorization — has no on/off switch of
+its own; it is how the engine works. See
+[Factorization](/einheit/lp/factorization/) and [Steepest-edge pricing](/einheit/lp/dual-simplex/dse/).

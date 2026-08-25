@@ -1,0 +1,174 @@
+---
+title: Steepest-edge pricing
+description: The dual leaving-row rule, its weight maintenance schedule, and the constant-override seams.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Steepest edge is the rule the dual loop uses to pick the **leaving row**. It ranks each candidate row
+by its infeasibility divided by an estimate of the squared edge norm `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, so a pivot makes
+the most progress per unit of dual step rather than merely addressing the largest infeasibility.
+
+## When it matters
+
+Against plain Dantzig selection (`|Δ|`, no weights) steepest edge needs materially fewer iterations
+on the instances that dominate benchmark aggregates. Its marginal cost is one extra FTRAN per
+iteration: the weight recurrence is `O(1)` per row, and the honest recompute of the whole weight
+vector is one pass over the factorization. On hyper-sparse models that recompute becomes the main
+cost of running DSE at all, which is what the maintenance knobs below manage.
+
+## The selector
+
+### `edge_weight` <B k="carry">DualSteepestEdge</B> · `--edge-weight steepest|dantzig`
+
+| Variant | What it does |
+| --- | --- |
+| `DualSteepestEdge` <B k="carry">carry</B> | Rank by `Δ² / wᵢ`, with `wᵢ` updated per pivot by the Forrest–Goldfarb recurrence and kept honest against exact recomputes. |
+| `DualDantzig` | Rank by raw `\|Δ\|`. No per-pivot weight state; this is the oracle DSE is measured against. |
+
+`--edge-weight` has no effect under the primal driver.
+
+## Weight maintenance
+
+The recurrence accumulates round-off ("rot"). These knobs decide how aggressively the solver spends
+BTRANs correcting it. All live on `Options::dual::dse` and are read only under
+`Driver::Dual` + `EdgeWeightMode::DualSteepestEdge`.
+
+### `smart_refresh` <B k="carry">true</B> · `--no-dse-smart-refresh`
+
+Recompute the whole weight vector exactly on a three-layer schedule: when a divergence ratio exceeds
+the bar, on a rare periodic floor, and once per from-scratch refactorize. The trigger fires mostly on
+real rot, so a well-behaved instance pays little.
+
+### `sustain` <B k="carry">true</B> · `--no-dse-sustain`
+
+Trust the recurrence across refactorizes. When on (and `m ≥ 600`), the schedule above is reshaped:
+the refactorize-tied recompute and the periodic floor are disabled, leaving only the divergence
+trigger as a safety net, and the per-pivot sweep is never skipped on a refactorized pivot.
+
+Write-back-on-select and the accept bar are untouched, so pricing quality stays exact per selection.
+<B k="path">path change</B> — weight drift can flip a tie-adjacent pivot. Same optimum, possibly a
+different vertex.
+
+### `recompute_interval` <B k="off">None</B> · `--dse-recompute-interval N`
+
+The superseded fixed-cadence probe: recompute exactly every `N` accepted pivots. Kept as a
+measurement seam; `smart_refresh` replaced it.
+
+### Constant overrides
+
+Four knobs override compiled constants. All default to `None`, meaning "use the constant".
+
+| Option | Flag | Constant | Value |
+| --- | --- | --- | --- |
+| `accept_ratio` | `--dse-accept-ratio F` | `DSE_ACCEPT_RATIO` | `0.25` |
+| `divergence_max` | `--dse-divergence-max F` | `DSE_DIVERGENCE_RATIO_MAX` | `9.0` |
+| `max_rechoose_per_m` | `--dse-max-rechoose-per-m N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
+| `sustain_min_rows` | `--dse-sustain-min-rows N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
+
+- **`accept_ratio`** — during CHUZR a cheap (recurrence) edge weight is accepted iff
+  `cheap ≥ ratio · exact`; otherwise the row is re-chosen against a freshly computed weight.
+- **`divergence_max`** — the worst per-CHUZR cheap/exact ratio that triggers a full recompute under
+  `smart_refresh`.
+- **`max_rechoose_per_m`** — a backstop on re-choices per CHUZR. It should not bind; lowering it
+  truncates corrections and has measurably inflated iteration counts.
+- **`sustain_min_rows`** — the row count below which `sustain` stays inactive and the unreshaped
+  schedule runs.
+
+## Batched recomputes
+
+The whole-vector recompute runs as a blocked `B⁻ᵀ` row-norms kernel (one factor stream per tile)
+instead of `m` separate per-row BTRANs. Both the library and the CLI default this **on**:
+
+- `set_dse_recompute_batched(false)` on the basis object, or `--no-dse-recompute-batched`, restores
+  the per-row kernel. <B k="path">path change</B>
+- `--dse-batch-tile N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
+  values fall back to the default `32`. The answer is tile-width-invariant.
+- An instance-adaptive route can make this choice per model — see
+  [Adaptive routes](/einheit/lp/adaptive/).
+
+## Reading the counters
+
+```text
+stats.dse_rechooses=0            # CHUZR re-choices forced by a rejected cheap weight
+stats.dse_recomputes=3           # exact whole-vector recomputes
+stats.dse_batched_recomputes=3   # of those, how many took the blocked kernel
+stats.dse_refactor_sweeps=0      # sustain sweeps across a rebuild
+```
+
+A large `dse_recomputes` relative to iterations is the "recompute storm" signature — the regime the
+constants above exist to tune.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    Sweep the accept threshold on a storm-prone instance:
+
+    ```console
+    $ einheit lp csched007.mps --dse-accept-ratio 0.1 --stats | grep dse_
+    ```
+
+    Run the Dantzig spine as the comparison arm:
+
+    ```console
+    $ einheit lp model.mps --edge-weight dantzig --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::simplex::{DseConfig, DualConfig, Options};
+
+    // Trust the recurrence further before paying for an exact recompute.
+    let opts = Options {
+        dual: DualConfig {
+            dse: DseConfig {
+                accept_ratio: Some(0.1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, edge_weight="steepest")   # the default
+    # "dantzig" selects the unweighted spine.
+    ```
+  </TabItem>
+</Tabs>
+
+The Python bindings expose only the selector, not the maintenance knobs. Use the CLI or Rust for
+those.
+
+## Reference
+
+```rust
+pub struct DseConfig {
+    pub recompute_interval: Option<u64>,    // None
+    pub smart_refresh: bool,                // true
+    pub sustain: bool,                      // true
+    pub accept_ratio: Option<f64>,          // None → 0.25
+    pub divergence_max: Option<f64>,        // None → 9.0
+    pub max_rechoose_per_m: Option<u32>,    // None → 2
+    pub sustain_min_rows: Option<usize>,    // None → 600
+}
+```
+
+## References
+
+- J. J. Forrest, D. Goldfarb, *Steepest-edge simplex algorithms for linear programming*,
+  Mathematical Programming 57 (1992), doi:10.1007/BF01581089 — defines the edge weights, the update
+  recurrence, and the reference-frame reset this implementation follows.
+- J. A. J. Hall, K. I. M. McKinnon, *Hyper-sparsity in the revised simplex method and how to exploit
+  it*, Comput. Optim. Appl. 32 (2005), doi:10.1007/s10589-005-4802-0 — why result-sparsity decides
+  whether triangular solves and whole-vector recomputes are cheap.

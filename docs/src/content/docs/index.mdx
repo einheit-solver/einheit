@@ -6,8 +6,8 @@ editUrl: false
 tableOfContents: false
 banner:
   content: |
-    einheit is an <strong>LP engine today</strong>, with a single-racer branch-and-bound core beside it.
-    <a href="/einheit/reference/limitations/">What ships and what doesn't →</a>
+    einheit is an <strong>LP engine today</strong>. Mixed-integer support is experimental and coming soon.
+    <a href="/einheit/milp/">Status →</a>
 ---
 
 import Spy from '../../components/Spy.astro';
@@ -23,12 +23,12 @@ import Spy from '../../components/Spy.astro';
       <span class="r-to">Run it from the command line</span>
       <span class="r-note">
         <code>einheit model.mps</code> picks LP or MIP off the model's own integrality markers.
-        <code>einheit lp</code> and <code>einheit mip</code> force the choice.
+        <code>einheit lp</code> forces the LP reading of any file — the relaxation.
       </span>
     </a>
   </li>
   <li>
-    <a href="/einheit/config/cheatsheet/">
+    <a href="/einheit/reference/cheatsheet/">
       <span class="r-have">a flag you can't place</span>
       <span class="r-to">Every option on one page</span>
       <span class="r-note">
@@ -58,7 +58,7 @@ import Spy from '../../components/Spy.astro';
     </a>
   </li>
   <li>
-    <a href="/einheit/start/anatomy/">
+    <a href="/einheit/lp/">
       <span class="r-have">a solve that's too slow</span>
       <span class="r-to">See where the time goes</span>
       <span class="r-note">
@@ -73,7 +73,7 @@ import Spy from '../../components/Spy.astro';
 
 An option becomes a default only after it wins a measured wall-clock comparison against the
 configuration that already ships. Options that have not won that comparison stay off by default,
-which is why much of the [configuration reference](/einheit/config/cheatsheet/) lists `false`.
+which is why much of the [configuration reference](/einheit/reference/cheatsheet/) lists `false`.
 
 <h2 class="lead-h2">What the result status means</h2>
 

@@ -35,13 +35,6 @@ $ einheit lp model.mps --presolve off
 strategy entry points run the model they are handed, raw.
 </Aside>
 
-<Aside type="note" title="Presolve is off for the whole MIP search">
-The LP presolve's column substitution eliminates variables branch and bound must branch on, so it
-is not MIP-sound. `einheit mip` forces `PresolveMode::Off` on the node LPs regardless of what you
-pass, and verifies every incumbent against the un-reduced original model. `--presolve` on the MIP
-subcommand is accepted for forward-compatibility and **ignored**.
-</Aside>
-
 ## How aggressive it is
 
 With no `--presolve-*` configuration flags, the CLI builds `DefaultPresolve::shipped()`:
@@ -147,10 +140,9 @@ Only consulted when the aggregator is on. `None` leaves it ungated.
 ### `revert_multi_sub` <B k="carry">multi</B> · `--presolve-revert-sub multi|single`
 
 Whether the gate's **revert arm** inherits the multi-substitution drain. With `single`, the revert
-arm re-runs a one-substitution-per-pass fixpoint — on branch-and-bound node shapes that is a drip:
-one root measured 201 passes and 98.7 ms to drain 200 substitutions the aggressive arm drained in 2
-passes. `multi` keeps the strict *fill* rules, so the revert arm's zero-fill-risk character is
-unchanged.
+arm re-runs a one-substitution-per-pass fixpoint — on one measured model that is a drip: 201 passes
+and 98.7 ms to drain 200 substitutions the aggressive arm drained in 2 passes. `multi` keeps the
+strict *fill* rules, so the revert arm's zero-fill-risk character is unchanged.
 
 ### `parallel_rows` <B k="carry">on</B> · `--presolve-parallel-rows on|off`
 
@@ -159,12 +151,12 @@ and proportional coefficients (`aᵢ = λ·aⱼ`) constrain the same linear form
 `j` by bound intersection (`[loⱼ, hiⱼ] ∩ [loᵢ, hiᵢ]/λ`, sides swapped for `λ < 0`); an empty
 intersection proves infeasibility.
 
-When on, this **replaces** the equality-only dependent-equation pass — equality pairs are its
+When on, this **replaces** the equality-only dependent-equation rule — equality pairs are its
 point-intersection special case. It deactivates after its first dry pass, so a model with no such
 pairs pays exactly one scan.
 
-The regime it was built for is B&B node roots: one measured root carries 523 duplicate *inequality*
-pairs that an equality-only rule cannot see.
+The regime it was built for is models with many duplicated rows: one measured instance carries 523
+duplicate *inequality* pairs that an equality-only rule cannot see.
 
 ### `implied_width_bar` <B k="off">None</B> · `--presolve-implied-width-bar W`
 
@@ -177,7 +169,7 @@ whichever bound the dual demands. On one instance the shipped presolve manufactu
 columns where the raw model has 290, and those far-bound seats dominate phase-2 entry load.
 
 Suppressing at *derivation* time keeps every downstream consumer consistent by construction: the
-bound simply never exists, so nothing can have used it. Singleton-row folds are unaffected — those
+bound never exists, so nothing can have used it. Singleton-row folds are unaffected — those
 are real constraints, not implications.
 
 ## Reading the footprint

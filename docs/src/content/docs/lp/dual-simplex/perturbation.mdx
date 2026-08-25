@@ -1,0 +1,61 @@
+---
+title: Cost perturbation
+description: Anti-degeneracy perturbation of the objective costs before the dual phase-2 loop.
+sidebar:
+  order: 6
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Cost perturbation is an anti-degeneracy measure for the dual loop. Before phase 2 — and only when
+the basis is not already near-optimal — the costs are perturbed toward each variable's dual-feasible
+bound to break ties and degeneracy that stall the loop on ill-conditioned models. The perturbation is
+removed at the cleanup boundary, so **the returned optimum is at the true costs**. It uses a fixed
+RNG seed, so it is reproducible.
+
+### `dual.perturb` <B k="off">false</B> · `--dual-perturb`
+
+<Aside type="caution" title="The default is misleading on its own">
+The field defaults to `false`, but the steepest-edge path turns perturbation on regardless of this
+flag. Under the shipped carry (dual driver + steepest edge) it is therefore **effectively armed**.
+`--dual-perturb` matters when you have selected `--edge-weight dantzig`.
+</Aside>
+
+## When it matters
+
+On models that stall in degeneracy under the unweighted spine, arming the flag gives the loop a way
+out without changing the answer. It pairs with [Positive edge](/einheit/lp/dual-simplex/positive-edge/),
+which attacks the same problem at pivot-selection level rather than by modifying costs.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # The unweighted spine with explicit perturbation.
+    $ einheit lp model.mps --edge-weight dantzig --dual-perturb --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{simplex::{DualConfig, Options}, EdgeWeightMode};
+
+    let opts = Options {
+        edge_weight: EdgeWeightMode::DualDantzig,
+        dual: DualConfig { perturb: true, ..Default::default() },
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## References
+
+- A. Koberstein, *The dual simplex method, techniques for a fast and stable implementation*, PhD
+  thesis, Universität Paderborn, 2005 — cost perturbation among the anti-degeneracy techniques for
+  the dual simplex.

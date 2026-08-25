@@ -1,0 +1,110 @@
+---
+title: Phase 1
+description: How the dual simplex reaches dual feasibility on a cold start — bound-flip phase 1, its cost-shift fallback, and the abandon window.
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+A cold dual solve starts from an all-logical basis that is not dual-feasible. Phase 1's job is to
+reach dual feasibility **at the true costs** before the phase-2 loop runs. It is skipped entirely on
+a warm-started solve, where the parent basis is already dual-feasible.
+
+## The two approaches
+
+### `dual_phase1` <B k="carry">BoundFlip</B> · `--dual-phase1 boundflip|costshift`
+
+| Variant | How it reaches dual feasibility |
+| --- | --- |
+| `BoundFlip` <B k="carry">carry</B> | Replace the primal bounds with a **synthetic box** chosen per the sign of each nonbasic cost, so the all-logical basis is dual-feasible for that subproblem at the true costs. Run the phase-2 spine to drive the synthetic primal infeasibility — which equals the sum of dual infeasibilities — to zero, then restore the true bounds. No shift to unwind, no handoff. |
+| `CostShift` | Shift the wrong-signed nonbasic costs to zero their reduced cost, reach the *shifted* optimum, then unshift and run a primal cleanup. Robust; still the fallback a degenerate bound-flip root drops to. |
+
+The cost-shift approach has a failure mode that motivated the bound-flip design: when a shifted
+column has gone basic, the unshift cascades. On one Netlib instance two shifts produced 1 147 dual
+violations and an 8 130-pivot primal cleanup — roughly 44% of that solve's wall time. Bound-flip
+removes the cascade structurally.
+
+### `phase1_strategy` <B k="carry">Adaptive</B> · `--phase1-strategy adaptive|conservative`
+
+When bound-flip phase 1 hands off to the true-bounds loop, a degenerate root can grind without
+converging. This selector sets the **abandon window** — how many post-handoff iterations are allowed
+before switching to the cost-shift fallback.
+
+The window is `max(ntot, floor)`. The `ntot` term keeps the budget proportional, so a genuinely large
+*converging* instance is never abandoned; the variants differ only in the small-instance floor:
+
+| Variant | Floor | Window |
+| --- | --- | --- |
+| `Adaptive` <B k="carry">carry</B> | 5 000 | `max(ntot, 5000)` |
+| `Conservative` | 20 000 | `max(ntot, 20000)` |
+
+Ignored unless `dual_phase1 == BoundFlip`.
+
+<Aside type="tip" title="Reading the handoff">
+```text
+stats.bound_flip_phase1_fell_back=false   # did the abandon window trip?
+stats.bound_flip_handoff_iters=13         # post-handoff iterations spent
+```
+
+If `fell_back=true`, the model hit a degenerate root and the cost-shift fallback finished the job.
+</Aside>
+
+## When it matters
+
+Phase 1 only runs on a from-scratch solve. If your workload warm-starts through repeated
+[`reoptimize`](/einheit/library/entry-points/#warm-start) calls, none of these knobs appear in a
+profile. For cold solves of models with
+many wrong-signed costs at the logical basis, bound-flip avoids the unshift cascade entirely; the
+cost-shift arm remains available as a comparison and as the automatic fallback.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # Explicit default.
+    $ einheit lp model.mps --dual-phase1 boundflip --phase1-strategy adaptive --stats
+
+    # The cost-shift arm, for comparison.
+    $ einheit lp model.mps --dual-phase1 costshift --stats
+
+    # Did the abandon window trip?
+    $ einheit lp model.mps --stats | grep bound_flip
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit_lp::{simplex::Options, DualPhase1Mode};
+
+    let opts = Options {
+        dual_phase1: DualPhase1Mode::CostShift,   // the fallback arm
+        ..Options::default()
+    };
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## Reference
+
+```rust
+pub enum DualPhase1Mode { CostShift, BoundFlip }   // Default::CostShift, carry BoundFlip
+pub enum Phase1Strategy { Adaptive, Conservative } // Default/carry Adaptive
+pub struct DebugSeams {
+    pub bound_flip_abandon_floor: Option<u64>,     // test-only override, see Debug seams
+    // …
+}
+```
+
+## References
+
+- A. Koberstein, *The dual simplex method, techniques for a fast and stable implementation*, PhD
+  thesis, Universität Paderborn, 2005 — covers dual phase-1 formulations, including bound-flipping
+  and shifting approaches, with measurements.
+- I. Maros, *Computational Techniques of the Simplex Method*, Kluwer, 2003 — the general
+  treatment of dual phase 1 the two variants descend from.

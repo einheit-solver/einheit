@@ -1,15 +1,15 @@
 ---
 title: Every option at a glance
-description: The complete Einheit configuration surface in one table — library field, CLI flag, and the value the shipped binary runs.
+description: The complete einheit configuration surface in one table — library field, CLI flag, and the value the shipped binary runs.
 sidebar:
-  order: 2
+  order: 1
 ---
 
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
 
 The whole surface, grouped by what it governs. The **Default** column is what the shipped binary
-runs, not what the type derives — see [How configuration works](/einheit/config/).
+runs, not what the type derives — see [How configuration works](/einheit/start/configuration/).
 
 <Aside type="tip">
 Use your browser's find-in-page on this one. Every option name, both Rust field and CLI flag, is on
@@ -29,17 +29,23 @@ this page exactly once.
 
 </div>
 
-[Full detail →](/einheit/config/limits/)
+[Full detail →](/einheit/lp/limits/)
 
-## Driver & pricing
+## Driver
 
 | Option | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
-| `driver` | `--driver primal\|dual` | <B k="carry">Dual</B> | Which simplex loop runs. The primal is a cross-check oracle and the dual's cleanup path. |
-| *(pricing type)* | `--pricer devex\|dantzig` | <B k="carry">devex</B> | The **primal** entering-variable rule. Ignored by the dual loop, which prices on `edge_weight`. |
-| `edge_weight` | `--edge-weight steepest\|dantzig` | <B k="carry">DualSteepestEdge</B> | The **dual** leaving-row rule. `dantzig` is the cheaper spine and the DSE oracle. |
+| `driver` | `--driver primal\|dual` | <B k="carry">Dual</B> | Which simplex loop runs. The primal is a cross-check driver and the dual's cleanup path. |
 
-[Full detail →](/einheit/config/driver/)
+[Full detail →](/einheit/lp/dual-simplex/) · [Primal simplex](/einheit/lp/primal-simplex/)
+
+## Primal pricing
+
+| Option | CLI flag | Default | What it does |
+| --- | --- | --- | --- |
+| *(pricing type)* | `--pricer devex\|dantzig` | <B k="carry">devex</B> | The **primal** entering-variable rule. Ignored by the dual loop, which prices on `edge_weight`. |
+
+[Full detail →](/einheit/lp/primal-simplex/pricing/)
 
 ## Dual phase 1
 
@@ -48,12 +54,13 @@ this page exactly once.
 | `dual_phase1` | `--dual-phase1 boundflip\|costshift` | <B k="carry">BoundFlip</B> | How the dual reaches dual feasibility from a cold start. `boundflip` solves a synthetic-bound subproblem at the true costs — no cost shift to unwind. |
 | `phase1_strategy` | `--phase1-strategy adaptive\|conservative` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
 
-[Full detail →](/einheit/config/dual/#phase-1)
+[Full detail →](/einheit/lp/dual-simplex/phase-1/)
 
 ## Dual steepest-edge tuning — `dual.dse`
 
 | Option | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
+| `edge_weight` | `--edge-weight steepest\|dantzig` | <B k="carry">DualSteepestEdge</B> | The **dual** leaving-row rule. `dantzig` is the cheaper spine and the DSE oracle. |
 | `smart_refresh` | `--no-dse-smart-refresh` | <B k="carry">true</B> | Recompute edge weights exactly when a divergence ratio, a rare periodic floor, or a from-scratch refactorize says they have rotted. |
 | `sustain` | `--no-dse-sustain` | <B k="carry">true</B> | Trust the update recurrence across refactorizes: drop the refactorize-tied recompute and the periodic floor, keeping only the divergence trigger. Active at `m ≥ 600`. |
 | `recompute_interval` | `--dse-recompute-interval N` | <B k="off">None</B> | Superseded probe: recompute every `N` pivots on a fixed cadence. |
@@ -62,7 +69,7 @@ this page exactly once.
 | `max_rechoose_per_m` | `--dse-max-rechoose-per-m N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
 | `sustain_min_rows` | `--dse-sustain-min-rows N` | <B k="off">None</B> → `600` | Override the row count below which `sustain` stays inactive. |
 
-[Full detail →](/einheit/config/dual/#steepest-edge-weight-maintenance)
+[Full detail →](/einheit/lp/dual-simplex/dse/)
 
 ## Dual ratio test — `dual.ratio`
 
@@ -71,7 +78,7 @@ this page exactly once.
 | `bound_flip` | `--no-bound-flip-ratio` | <B k="carry">true</B> | The bound-flipping (long-step) ratio test: extend the dual step through boxed breakpoints instead of stopping at the first. Inert on models with no boxed columns. |
 | `pivot_growth` | `--dual-pivot-growth F` | <B k="off">None</B> | Harris-style relaxation: admit every breakpoint within a relative band of the minimum and enter the largest pivot among them. Disabled under the long step and under Bland. |
 
-[Full detail →](/einheit/config/dual/#ratio-test)
+[Full detail →](/einheit/lp/dual-simplex/ratio-test/)
 
 ## Positive edge — `dual.positive_edge`
 
@@ -80,15 +87,15 @@ this page exactly once.
 | `enabled` | `--dual-positive-edge` | <B k="carry">true</B> | Overlay a degeneracy-compatibility filter on the DSE leaving-row merit, breaking near-ties toward a productive (non-degenerate) step. |
 | `psi` | `--dual-positive-edge-psi F` | <B k="carry">Some(0.5)</B> | The preference band. A compatible row wins when its merit clears `psi · best_incompatible`. Smaller is more aggressive; `psi ≥ 1` disables the preference. |
 
-[Full detail →](/einheit/config/dual/#positive-edge)
+[Full detail →](/einheit/lp/dual-simplex/positive-edge/)
 
-## Dual perturbation
+## Cost perturbation
 
 | Option | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
 | `dual.perturb` | `--dual-perturb` | <B k="off">false</B> | Anti-degeneracy cost perturbation before phase 2, stripped before the optimum is declared. Note: the DSE path enables it regardless, so it is effectively armed under the carry. |
 
-[Full detail →](/einheit/config/dual/#cost-perturbation)
+[Full detail →](/einheit/lp/dual-simplex/perturbation/)
 
 ## Factorization — `Options` fields
 
@@ -115,9 +122,9 @@ matching CLI flags).
 | INVERT backend | `--factorize-backend markowitz\|flat_csc\|bump` | <B k="carry">markowitz</B> | Which from-scratch factorization kernel runs. |
 | BTRAN cost model | `--btran-cost-model` | <B k="off">off</B> <B k="path">path change</B> | Route each BTRAN sparse-vs-dense by a per-call cost estimate instead of a fixed density threshold. |
 | Batched DSE recompute | `--no-dse-recompute-batched` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
-| DSE batch tile | `--dse-batch-tile N` | <B k="carry">32</B> | Unit-RHS lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
+| DSE batch tile | `--dse-batch-tile N` | <B k="carry">32</B> | Lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
 
-[Full detail →](/einheit/config/factorization/)
+[Full detail →](/einheit/lp/factorization/)
 
 ## Instance-adaptive routes
 
@@ -130,7 +137,7 @@ both directions, and a pin on the knob a route *decides* beats both.
 | `adaptive_dse_batch` | `--[no-]adaptive-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
 | `adaptive_refactor_clock` | `--[no-]adaptive-refactor-clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
 
-[Full detail →](/einheit/config/#adaptive-knobs--decided-from-your-model)
+[Full detail →](/einheit/lp/adaptive/)
 
 ## Presolve
 
@@ -149,7 +156,7 @@ both directions, and a pin on the knob a route *decides* beats both.
 | `parallel_rows` | `--presolve-parallel-rows on\|off` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
 | `implied_width_bar` | `--presolve-implied-width-bar W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
 
-[Full detail →](/einheit/config/presolve/)
+[Full detail →](/einheit/lp/presolve/)
 
 ## Scaling
 
@@ -157,16 +164,16 @@ both directions, and a pin on the knob a route *decides* beats both.
 | --- | --- | --- | --- |
 | `scale` | `--no-scale` | <B k="carry">true</B> <B k="path">path change</B> | Iterated geometric-mean row/column scaling before the first factorization, gated on whether the result is actually well-conditioned. Declines leave the solve byte-identical. |
 
-[Full detail →](/einheit/config/scaling/)
+[Full detail →](/einheit/lp/scaling/)
 
-## Start construction & routing
+## Start bases & method routing
 
 | Option | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
 | `start_crash` | `--start-crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
 | `node_shape_select` | `--node-shape-select` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the dual carry. When on it **overrides** `--driver` / `--start-crash` per instance. |
 
-[Full detail →](/einheit/config/routing/)
+[Full detail →](/einheit/lp/routing/)
 
 ## Debug seams — `debug`
 
@@ -178,24 +185,7 @@ All three are <B k="test">test-only</B>. Production leaves them `None`; there is
 | `bound_flip_abandon_floor` | `None` | Set the post-handoff abandon window to **exactly** `n` (not `max(ntot, n)`), so a gate can trip it on a tiny model. |
 | `drift_alpha_tol` | `None` → `1e-7` | Override the pivot cross-check tolerance. A negative value makes the check fire deterministically. |
 
-[Full detail →](/einheit/config/debug/)
-
-## MIP options
-
-| Option | CLI flag | Default | What it does |
-| --- | --- | --- | --- |
-| `time_limit` | `--time-limit SECS` | <B k="carry">None</B> | Wall budget for the whole search; reports `status=timelimit` with the best verified incumbent. |
-| `node_limit` | `--node-limit N` | <B k="carry">None</B> | Cap on branch-and-bound nodes; reports `status=nodelimit`. |
-| `mip_gap` | `--mip-gap FRAC` | <B k="carry">0.0</B> | Stop once the relative gap closes to `FRAC`, reporting `status=gaplimit` — deliberately **not** `optimal`. `0` solves to the exact proof. |
-| `heur_fp` | `--heur-fp` | <B k="off">false</B> | Run the root feasibility pump when the root LP is fractional and no incumbent exists. |
-| `dive` | `--dive` | <B k="off">false</B> | Run the inline rounding-dive primal heuristic. |
-| *(brancher)* | `--brancher most-fractional\|pseudocost` | <B k="carry">most-fractional</B> | The branching rule. `pseudocost` learns per-column LP-bound degradations and ranks by the product rule. |
-| *(reporter)* | `--output silent\|familiar\|fancy` | <B k="carry">silent</B> | The human solve log on **stderr**. `silent` costs nothing — the reporter seam is monomorphized out. |
-| `int_tol` | — | <B k="carry">1e-6</B> | Distance from an integer at which a value counts as integral. |
-| `feas_tol` | — | <B k="carry">1e-6</B> | Tolerance for verifying an incumbent against the original model. |
-| `lp` | *(LP flags)* | dual, presolve off | Node-LP options. The driver **forces** the dual driver and presolve-off at entry rather than trusting the caller. |
-
-[Full detail →](/einheit/config/mip/)
+[Full detail →](/einheit/lp/debug/)
 
 ## Compile-time features
 
@@ -215,7 +205,7 @@ Every one is measurement-only, off by default, and compiles out entirely.
 | `solve-fma-count` | Multiply-add counts per triangular-solve leg and path. |
 | `wide-bump-probe` | Bump-width histogram plus an env-tunable patch-guard override. |
 
-[Full detail →](/einheit/config/features/)
+[Full detail →](/einheit/reference/features/)
 
 ## Environment variables
 
@@ -228,4 +218,4 @@ Every one is measurement-only, off by default, and compiles out entirely.
 | `EINHEIT_LP_DRIVER` / `EINHEIT_LP_PRICER` | benchmarks | Force a driver / pricer for a harness arm. |
 | `EINHEIT_GATE_ALLOW_MISSING_INSTANCES` | tests | Waive the fail-on-missing-instance rule in the behaviour gate. |
 
-[Full detail →](/einheit/config/env/)
+[Full detail →](/einheit/reference/env/)

@@ -110,9 +110,8 @@ Binary
 
 :::note
 As with MPS, integrality is *captured* into the model's type vector but does not otherwise change
-the column's bounds — so `einheit lp` still solves the byte-identical relaxation, and branch and
-bound is the sole consumer. It is also what [auto-detection](/einheit/cli/#auto-detection) routes
-on.
+the column's bounds — so `einheit lp` still solves the byte-identical relaxation. It is also what
+[auto-detection](/einheit/cli/#auto-detection) routes on.
 :::
 
 ## Errors

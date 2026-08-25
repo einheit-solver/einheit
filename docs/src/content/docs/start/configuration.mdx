@@ -1,14 +1,14 @@
 ---
 title: How configuration works
-description: The three layers of Einheit's configuration, the one rule that makes them readable, and what the reference badges mean.
+description: The three layers of einheit's configuration, the one rule that makes them readable, and what the reference badges mean.
 sidebar:
-  order: 1
+  order: 4
 ---
 
 import B from '../../../components/B.astro';
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
 
-Einheit's option surface is large — around ninety knobs across five config structs, sixty-odd CLI
+einheit's option surface is large — around ninety knobs across five config structs, sixty-odd CLI
 flags, a dozen compile-time features, and a handful of environment variables. Read this page once
 and the rest of the reference becomes a lookup table.
 
@@ -42,42 +42,10 @@ The two are pinned separately and on purpose, by two tests that fail loudly if e
 `carry_identity_is_pinned` holds the `Options` **values**, and `carry_composition_pin` holds the
 strategy **identity** those values erase to. Neither can move silently.
 
-## Adaptive knobs — decided from your model
-
-There is **one einheit**: the best configuration we have proven, identified by its commit. Most of
-its knobs are hand-picked constants. Some are **adaptive** — decided from the input rather than
-compiled in — and that is not a second solver: the same model gets the same decision, and every run
-says what it chose.
-
-Einheit adapts at two cadences:
-
-- **Instance-adaptive** — decided once, before the solve, from your model's shape. A small decision
-  tree, fitted offline and compiled in as readable Rust. Each such route has its own flag, and each
-  ships **off by default until it wins its benchmark gate**; today both are off (the DSE-recompute
-  route is parked after its gate refused — see
-  [Factorization](/einheit/config/factorization/)), reachable through their own flags for
-  experiments.
-- **Iteration-adaptive** — decided repeatedly *during* the solve, from what the solve is doing:
-  hyper-sparse routing on a running density estimate, drift-triggered refactorization, EXPAND's
-  drifting feasibility tolerance. These have no on/off switch of their own; they are simply how the
-  engine works.
-
-<Aside type="tip" title="One solver, one standing">
-A mechanism becomes an einheit default by beating the shipped carry on the benchmarks — whether what
-it ships is a better constant, a per-instance route, or a per-iteration feedback loop. Nothing is
-held back because of what *kind* of mechanism it is, and there is no second configuration to compare
-against. See
-[ADR 0041](https://github.com/Dniskk/einheit/blob/main/wiki/decisions/0041-adaptiveness-is-einheit.md).
-</Aside>
-
-An explicit setting on a route **wins in both directions** — `--no-adaptive-dse-batch` disarms it,
-`--adaptive-dse-batch` arms it. A pin on the knob a route *decides* (here
-`--no-dse-recompute-batched`) outranks the route: if you pinned the knob, you pinned the knob. In the
-library this is why a route's option is `Option<bool>` rather than `bool` — `None` means *unset*, and
-only `None` takes the compiled default.
-
-Every `--stats` run prints a `stats.adaptive.*` line for each route that actually ran, so what a
-solve decided is readable off the output rather than reconstructed from the command line.
+A mechanism becomes part of `Options::default()` only after it wins a measured wall-clock comparison
+against the configuration that ships. Until then it stays behind its selector, default off. Some
+knobs are instead decided from the model at solve time — see
+[Adaptive routes](/einheit/lp/adaptive/).
 
 ## The three layers
 
@@ -86,13 +54,13 @@ solve decided is readable off the output rather than reconstructed from the comm
     Cargo features gate pure **measurement** instrumentation. Every one is off in a default release
     build and compiles out entirely — not "a cheap branch", zero cycles.
 
-    [Cargo features →](/einheit/config/features/)
+    [Cargo features →](/einheit/reference/features/)
   </Card>
   <Card title="2. Library" icon="document">
     The `Options` struct tree is the whole runtime surface: tolerances, resource caps, strategy
     selectors, and the nested per-strategy configs.
 
-    [Every option at a glance →](/einheit/config/cheatsheet/)
+    [Every option at a glance →](/einheit/reference/cheatsheet/)
   </Card>
   <Card title="3. Command line" icon="laptop">
     Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
@@ -164,7 +132,7 @@ If you are comparing two configurations, pass the switch explicitly on **both** 
 <tbody>
 <tr>
   <td><B k="carry">carry</B></td>
-  <td>The value the shipped binary runs. "Carry" is the project's word for the proven configuration a challenger has to beat.</td>
+  <td>The value the shipped binary runs.</td>
 </tr>
 <tr>
   <td><B k="off">opt-in</B></td>
@@ -172,15 +140,19 @@ If you are comparing two configurations, pass the switch explicitly on **both** 
 </tr>
 <tr>
   <td><B k="identical">byte-identical</B></td>
-  <td>Flipping it changes <em>how</em> the work is done but not a single float: same pivot sequence, same answer, bit for bit. Purely a performance question.</td>
+  <td>Flipping it changes <em>how</em> the work is done but not a single float: same pivot sequence,
+  same answer, bit for bit. Purely a performance question.</td>
 </tr>
 <tr>
   <td><B k="path">path change</B></td>
-  <td>Flipping it reassociates arithmetic or re-routes a decision, so the <em>pivot path</em> differs and you may land on a different — equally valid — optimal vertex. The objective value is the same to tolerance. Never a wrong answer.</td>
+  <td>Flipping it reassociates arithmetic or re-routes a decision, so the <em>pivot path</em> differs
+  and you may land on a different — equally valid — optimal vertex. The objective value is the same
+  to tolerance. Never a wrong answer.</td>
 </tr>
 <tr>
   <td><B k="test">test-only</B></td>
-  <td>A seam that exists so a correctness test can reach a fallback the production window makes unreachable. Production leaves it unset; there is no CLI flag.</td>
+  <td>A seam that exists so a correctness test can reach a fallback the production window makes
+  unreachable. Production leaves it unset; there is no CLI flag.</td>
 </tr>
 </tbody>
 </table>
@@ -202,24 +174,24 @@ Options are nested by the strategy that owns them, not piled into one flat bag:
 Options
 ├── feasibility_tol, optimality_tol            → Limits & tolerances
 ├── max_iters, time_limit                      → Limits & tolerances
-├── driver, edge_weight                        → Driver & pricing
-├── dual_phase1, phase1_strategy               → Dual simplex tuning
+├── driver, edge_weight                        → Dual simplex / Primal simplex
+├── dual_phase1, phase1_strategy               → Phase 1
 ├── dual: DualConfig
-│   ├── dse: DseConfig                         → Dual simplex tuning
-│   ├── ratio: DualRatioConfig                 → Dual simplex tuning
-│   ├── positive_edge: PositiveEdgeConfig      → Dual simplex tuning
-│   └── perturb                                → Dual simplex tuning
+│   ├── dse: DseConfig                         → Steepest-edge pricing
+│   ├── ratio: DualRatioConfig                 → Ratio test
+│   ├── positive_edge: PositiveEdgeConfig      → Positive edge
+│   └── perturb                                → Cost perturbation
 ├── u_back_colscatter, ft_scheme_append,
 │   ft_update_column_u, adj_guard_consumption,
 │   chuzr_set, ftran_col_routing,
 │   drift_check_alpha                          → Factorization
 ├── presolve                                   → Presolve
 ├── scale                                      → Scaling
-├── start_crash, node_shape_select             → Start construction & routing
+├── start_crash, node_shape_select             → Start bases & method routing
+├── adaptive_dse_batch, adaptive_refactor_clock → Adaptive routes
 └── debug: DebugSeams                          → Debug seams
 
 DefaultPresolve  (a separate presolver object)  → Presolve
-MipOptions       (wraps an Options in .lp)      → MIP options
 SparseLu         (runtime setters + builders)   → Factorization
 ```
 
@@ -229,7 +201,7 @@ you having to name a single field.
 ## Composing options in code
 
 ```rust
-use einheit_lp::simplex::{DualConfig, DseConfig, Options, PresolveMode, solve};
+use einheit_lp::simplex::{DseConfig, DualConfig, Options, PresolveMode, solve};
 
 // Start from the carry and override only what you mean to change.
 let opts = Options {
@@ -243,11 +215,11 @@ let opts = Options {
 };
 ```
 
-The `..Options::default()` tail is not optional style — it is how you avoid silently reverting
-every other lever to a historical baseline.
+The `..Options::default()` tail is not optional style — it is how you avoid silently reverting every
+other lever to a historical baseline.
 
 ## Start reading
 
-- [Every option at a glance](/einheit/config/cheatsheet/) — the whole surface in one table.
-- [Limits & tolerances](/einheit/config/limits/) — the knobs most users actually need.
-- [Presolve](/einheit/config/presolve/) — the biggest single lever on wall time.
+- [Every option at a glance](/einheit/reference/cheatsheet/) — the whole surface in one table.
+- [Limits & tolerances](/einheit/lp/limits/) — the knobs most users actually need.
+- [Presolve](/einheit/lp/presolve/) — the biggest single lever on wall time.

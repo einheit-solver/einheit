@@ -88,8 +88,7 @@ COLUMNS
 
 :::note[Capturing integrality does not change the LP]
 It fills the model's type vector and nothing else — the column's **bounds are unchanged**, so the
-relaxation the simplex solves is byte-identical to the same file without the markers. Branch and
-bound is the sole consumer of the type vector.
+relaxation the simplex solves is byte-identical to the same file without the markers.
 
 It is also what [CLI auto-detection](/einheit/cli/#auto-detection) routes on, and because detection
 reads the *parsed* columns, an `INTORG` string sitting in a comment cannot fool it.

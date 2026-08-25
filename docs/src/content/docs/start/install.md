@@ -19,20 +19,13 @@ cargo build --release -p einheit
 ```
 
 The optimised binary lands at `target/release/einheit`. A debug build (`cargo build -p einheit`)
-also works and is fine for small models — just far slower, because the hot loops rely on
-optimisation.
+also works and is fine for small models — far slower, because the hot loops rely on optimisation.
 
 You can run it without installing:
 
 ```sh
 cargo run --release -p einheit -- lp instance.mps
 ```
-
-:::caution[Building inside this repository]
-Contributors must route builds through [pueue](https://github.com/Nukesor/pueue) so parallel
-worktrees never compile at once — `pueue add -- just rust-build` rather than a bare `cargo build`.
-This does not apply to you if you are simply consuming the solver.
-:::
 
 ### Optional build features
 
@@ -43,7 +36,7 @@ no runtime cost for instrumentation you did not ask for. Turn one on only when y
 cargo build --release -p einheit --features stats
 ```
 
-See [Cargo features](/einheit/config/features/) for the full list.
+See [Cargo features](/einheit/reference/features/) for the full list.
 
 ## The Python bindings
 
