@@ -1,23 +1,21 @@
 ---
 /**
- * The hero: the **actual sparsity pattern of `afiro`** beside the solver's **actual readout**.
+ * The hero: the **actual sparsity pattern of `afiro`**.
  *
  * An LP *is* a sparse matrix, so that is what the front page shows — not an illustration of one.
  * The 83 coordinates below are the real structural nonzeros of the Netlib `afiro` constraint matrix
  * (27 rows × 32 columns), read out of `crates/einheit-lp/tests/fixtures/afiro.mps` and sorted into
  * **column-major (CSC) order** — the exact layout `Lp` stores and the simplex prices against.
  *
- * The two colours are a real property, not decoration: a column is drawn as an **edge** (trace) when
- * it holds exactly two nonzeros, and as a **coupling** column (signal) otherwise. That split is the
- * solver's own network-likeness signal — 21 of 32 columns here, `0.6562`, which is precisely what
- * `einheit lp afiro.mps --stats` prints as `stats.net_2entry_share`. The picture and the number are
- * the same fact.
+ * The two tones are a real property, not decoration: a column is drawn dim when it holds exactly
+ * two nonzeros (a network edge) and bright otherwise (a coupling column). That split is the
+ * solver's own network-likeness signal — 21 of 32 columns here, which is what
+ * `einheit lp afiro.mps --stats` prints as `stats.net_2entry_share=0.6562`. It is stated in the
+ * figure's accessible label rather than spelled out in the caption, which names the matrix and
+ * stops there.
  *
  * The load animation fills cells column by column in CSC order, so the motion states something true
  * about the data structure. `prefers-reduced-motion` renders it complete and still.
- *
- * Every figure in the readout is verbatim `einheit lp afiro.mps --stats` output. If the solver
- * changes, these are wrong and must be re-taken.
  */
 
 // [row, col] pairs, column-major. The objective row is excluded — this is A, not the tableau.
@@ -46,14 +44,6 @@ const PAD = 9; // breathing room inside the frame
 const colCount = new Map<number, number>();
 for (const [, c] of NNZ) colCount.set(c, (colCount.get(c) ?? 0) + 1);
 const twoEntry = [...colCount.values()].filter((k) => k === 2).length;
-
-/*
- * The share the solver itself prints, quoted verbatim rather than recomputed for display.
- * The value is the same — 21/32 = 0.65625 — but Rust's `{:.4}` rounds half-to-even (0.6562) where
- * JavaScript's `toFixed(4)` rounds half-away-from-zero (0.6563). Quoting the solver's own string
- * keeps the page honest against a copy-paste from `--stats`.
- */
-const SHARE = '0.6562';
 ---
 
 <section class="spy not-content" aria-label="Einheit">
@@ -85,43 +75,26 @@ const SHARE = '0.6562';
     </svg>
 
     <figcaption class="spy-caption">
-      <b>A</b> — the constraint matrix of <code>afiro</code>, in the column-major order the solver
-      stores it. {ROWS}&thinsp;&times;&thinsp;{COLS}, {NNZ.length} nonzeros.
-      <br />
-      <span class="k-edge">{twoEntry} of {COLS} columns</span>{' '}hold exactly two entries —{' '}
-      <span class="mono">stats.net_2entry_share={SHARE}</span>, the network-edge signal the{' '}
-      <a href="/einheit/config/routing/">shape selector</a>{' '}reads. The rest{' '}
-      <span class="k-couple">couple four rows at once</span>.
+      The constraint matrix of <code>afiro</code>, a problem from the Netlib LP test set.
+      {' '}{ROWS} rows, {COLS} columns, {NNZ.length} nonzeros.
     </figcaption>
   </figure>
 
-  <div class="spy-readout">
+  <div class="spy-intro">
     {/*
       Decorative: Starlight already emits the page's real `<h1>einheit</h1>` above this, hidden
-      visually in custom.css so the wordmark can live inside the readout. aria-hidden keeps exactly
-      one "einheit" heading in the accessibility tree.
+      visually in custom.css so the wordmark can live here. aria-hidden keeps exactly one
+      "einheit" heading in the accessibility tree.
     */}
     <p class="spy-wordmark" aria-hidden="true">einheit</p>
     <p class="spy-lede">
-      A linear-programming solver written in Rust. Branches run against each other and the first one
-      home feeds straight back into the race — the same mechanics on one core or across a fleet.
+      einheit is a linear-programming solver written in Rust. Use it from the command line, embed it
+      as a Rust library, or call it from Python.
     </p>
 
-    <dl class="readout" aria-label="Solve report for afiro.mps">
-      <div style="--r:0"><dt>model</dt><dd>afiro.mps</dd></div>
-      <div style="--r:1"><dt>rows</dt><dd class="num">27</dd></div>
-      <div style="--r:2"><dt>columns</dt><dd class="num">32</dd></div>
-      <div style="--r:3"><dt>nonzeros</dt><dd class="num">83</dd></div>
-      <div class="readout-rule" style="--r:4"></div>
-      <div style="--r:5"><dt>status</dt><dd class="ok">optimal</dd></div>
-      <div style="--r:6"><dt>objective</dt><dd class="num">&minus;464.753142857143</dd></div>
-      <div style="--r:7"><dt>iterations</dt><dd class="num">13</dd></div>
-      <div style="--r:8"><dt>wall</dt><dd class="num">0.000179 s</dd></div>
-    </dl>
-
     <div class="spy-actions">
-      <a class="act act-go" href="/einheit/start/quickstart/">Solve something</a>
-      <a class="act" href="/einheit/config/cheatsheet/">Every option, one page</a>
+      <a class="act act-go" href="/einheit/start/quickstart/">Quickstart</a>
+      <a class="act" href="/einheit/start/overview/">Docs</a>
     </div>
   </div>
 </section>

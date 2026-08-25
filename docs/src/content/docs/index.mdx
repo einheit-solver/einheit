@@ -14,7 +14,7 @@ import Spy from '../../components/Spy.astro';
 
 <Spy />
 
-<h2 class="lead-h2">Start from what you have</h2>
+<h2 class="lead-h2">Where to start</h2>
 
 <ul class="routes not-content">
   <li>
@@ -69,15 +69,14 @@ import Spy from '../../components/Spy.astro';
   </li>
 </ul>
 
-<h2 class="lead-h2">How the project decides things</h2>
+<h2 class="lead-h2">How defaults are chosen</h2>
 
-**Benchmark-driven, or it didn't happen.** A change becomes a default only by winning a measured
-wall-clock gate against the configuration that already ships. Everything still being raced stays
-default-off with an explicit switch — which is why so much of the
-[configuration reference](/einheit/config/cheatsheet/) reads `false`. Those are challengers
-mid-race, not abandoned experiments.
+An option becomes a default only after it wins a measured wall-clock comparison against the
+configuration that already ships. Options that have not won that comparison stay off by default,
+which is why much of the [configuration reference](/einheit/config/cheatsheet/) lists `false`.
 
-**Honest and exact.** Speed is never bought with a wrong answer. `optimal` means a proven optimum;
-a gap-limit stop says `gaplimit` and reports the residual gap, even though most of the field
-reports its own gap stops as optimal. Hitting a time or node budget is reported as hitting a
-budget — never as a proof.
+<h2 class="lead-h2">What the result status means</h2>
+
+`optimal` means einheit proved the optimum. A solve that stops at a gap limit reports `gaplimit`
+and the remaining gap. A solve that stops at a time limit or a node limit reports that limit.
+einheit does not report a limited stop as `optimal`.

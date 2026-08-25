@@ -79,7 +79,6 @@
   --ein-trace-dim: #2a2a2a;
   /* Status colour is the one open question in colour.md — argued as an addition
      when something genuinely needs it, not smuggled in as a leftover token. */
-  --ein-ok: #ffffff;
 
   --sl-color-accent-low: #2a2a2a;
   --sl-color-accent: #ffffff;
@@ -115,7 +114,6 @@
   --ein-signal-dim: #767676;
   --ein-trace: #767676;
   --ein-trace-dim: #d4d4d4;
-  --ein-ok: #000000;
 
   --sl-color-accent-low: #ececec;
   --sl-color-accent: #000000;
@@ -315,9 +313,9 @@ header.header {
   font-size: 0.82rem;
 }
 
-/* ---------------------------------------------------------- the readout
+/* -------------------------------------------------------------- the hero
  *
- * The landing page: the real sparsity pattern of `afiro` beside the real solve report.
+ * The landing page: the real sparsity pattern of `afiro` beside the name and the two ways in.
  */
 
 .spy {
@@ -397,40 +395,16 @@ header.header {
   color: var(--ein-dim);
 }
 
-.spy-caption b {
-  color: var(--sl-color-gray-2);
-  font-weight: 600;
-}
-
-.spy-caption code,
-.spy-caption .mono {
+.spy-caption code {
   color: var(--sl-color-gray-2);
   background: none;
   border: 0;
   padding: 0;
 }
 
-.spy-caption a {
-  color: inherit;
-  text-decoration-color: var(--ein-rule);
-}
-
-.spy-caption a:hover {
-  color: var(--sl-color-gray-1);
-}
-
-/* The two keys are coloured to match the cells they name — the caption IS the legend. */
-.spy-caption .k-edge {
-  color: var(--ein-trace);
-}
-
-.spy-caption .k-couple {
-  color: var(--ein-signal);
-}
-
 /*
  * The landing page's real <h1> is Starlight's, emitted above the hero. The wordmark belongs inside
- * the readout, so hide the template's heading VISUALLY (never `display:none`) — it stays the
+ * the hero's own column, so hide the template's heading VISUALLY (never `display:none`) — it stays the
  * document's one h1 for assistive tech while the panel it sits in collapses out of the layout.
  */
 main:has(.spy) h1#_top {
@@ -464,84 +438,18 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 }
 
 .spy-lede {
-  margin: 1.1rem 0 2rem;
+  margin: 1.1rem 0 0;
   max-width: 34rem;
   font-size: 1.02rem;
   line-height: 1.62;
   color: var(--sl-color-gray-2);
 }
 
-/* The solve report. Reveals in the order the CLI prints it. */
-.readout {
-  margin: 0;
-  padding: 1.1rem 1.25rem;
-  border: 1px solid var(--ein-rule);
-  border-radius: var(--ein-r);
-  background: var(--ein-panel);
-  font-family: var(--ein-font-mono);
-  font-size: 0.83rem;
-  line-height: 1.9;
-}
-
-.readout > div {
-  display: grid;
-  grid-template-columns: 6.5rem minmax(0, 1fr);
-  gap: 0.75rem;
-  opacity: 0;
-  animation: row-in 0.3s ease forwards;
-  animation-delay: calc(var(--r) * 70ms + 400ms);
-}
-
-.readout dt {
-  color: var(--ein-dim);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-size: 0.72rem;
-  align-self: center;
-}
-
-.readout dd {
-  margin: 0;
-  color: var(--sl-color-gray-1);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.readout dd.num {
-  color: var(--ein-signal);
-  font-weight: 500;
-}
-
-.readout dd.ok {
-  color: var(--ein-ok);
-  font-weight: 600;
-}
-
-.readout dd.ok::before {
-  content: '●';
-  margin-right: 0.4rem;
-  font-size: 0.7em;
-  vertical-align: 0.15em;
-}
-
-.readout-rule {
-  height: 1px;
-  background: var(--ein-rule);
-  margin: 0.5rem 0;
-  display: block !important;
-}
-
-@keyframes row-in {
-  to {
-    opacity: 1;
-  }
-}
-
 .spy-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
-  margin-top: 1.6rem;
+  margin-top: 2rem;
 }
 
 .act {
@@ -568,20 +476,19 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   color: var(--sl-color-white);
 }
 
+/* Ink on ground, both ways round — see [[colour]]. The near-black and near-white
+   these carried are cyan-era leftovers, and a near-black on a pure white button
+   is exactly the off-ground the palette refuses. */
 .act-go {
   background: var(--ein-signal);
   border-color: var(--ein-signal);
-  color: #04141a;
+  color: var(--sl-color-bg);
 }
 
 .act-go:hover {
   background: var(--sl-color-accent-high);
   border-color: var(--sl-color-accent-high);
-  color: #04141a;
-}
-
-:root[data-theme='light'] .act-go {
-  color: #f2fbff;
+  color: var(--sl-color-bg);
 }
 
 /* Landing-page section headings, below the fold. */
@@ -746,12 +653,8 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 
 .mk--carry {
   background: var(--ein-signal);
-  color: #04141a;
+  color: var(--sl-color-bg);
   font-weight: 600;
-}
-
-:root[data-theme='light'] .mk--carry {
-  color: #f2fbff;
 }
 
 .mk--off {
@@ -829,8 +732,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 /* ------------------------------------------------------------ motion off */
 
 @media (prefers-reduced-motion: reduce) {
-  .spy-plot .nz,
-  .readout > div {
+  .spy-plot .nz {
     animation: none;
     opacity: 1;
     transform: none;
