@@ -824,6 +824,24 @@ pub struct Options {
     /// until it wins the ship-gate; the bar is a forge-fitting question. Firing observable
     /// [`Solution::phase1_routed_costshift`].
     pub phase1_route_shift_share: Option<f64>,
+    /// **#1649 dual-side strip on the cost-shift phase-1 path.** When `true`, everything the
+    /// cost-shift path's dual loop optimized that is not the true cost — the phase-1 shift, the
+    /// #223 perturbation, the #1704 in-loop shifts — is removed by bounded strip → repair →
+    /// re-solve rounds on the dual itself (boxed wrong signs flip to their other bound;
+    /// one-sided/free ones re-shift by `−d̄_k` and the dual re-runs with the residual shrinking)
+    /// instead of handing the whole stripped basis to the Devex primal cleanup. That one-shot
+    /// strip's exposed wrong-sign set grinds degenerately on massively degenerate cells — mcsched
+    /// shifts ONE phase-1 column yet ran 296 988 primal-cleanup pivots to the cap (the
+    /// perturbation strip's tail, the #1659 census), reporting a MISMATCH on the very cell the
+    /// bound-flip carry's #721 fall-back has no safety net on. The grind is a property of the
+    /// **scaled** solve — the shipped CLI composition (#682 geometric-mean scaling); the unscaled
+    /// library `solve()` converges the same cell either way, which mid-diagnosis masqueraded as
+    /// the incident having self-resolved under #1704/#1677. **Default `true`.** Touches only
+    /// the cost-shift path (`--dual-phase1 costshift`, the #1659 census route, and the #721
+    /// fall-back retry) — the bound-flip carry returns before this seam, so the default solve
+    /// path is byte-identical either way. `--no-costshift-dual-strip` is the pre-#1649 one-shot
+    /// strip, the A arm of any re-race. Firing observable [`Solution::dual_strip_rounds`].
+    pub costshift_dual_strip: bool,
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -1210,6 +1228,10 @@ impl Default for Options {
             phase1_pace_peak_arming: true,
             // #1659 census route — off in the carry until it wins the ship-gate.
             phase1_route_shift_share: None,
+            // #1649: the cost-shift path strips its shift dual-side. Cost-shift-path-only — the
+            // bound-flip carry never shifts phase-1 costs. `--no-costshift-dual-strip` is the
+            // pre-#1649 one-shot strip.
+            costshift_dual_strip: true,
             // #1144 / ADR 0019: the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-#1145 re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1363,6 +1385,7 @@ mod tests {
             phase1_pace_check,
             phase1_pace_peak_arming,
             phase1_route_shift_share,
+            costshift_dual_strip,
             ftran_col_routing,
             drift_check_alpha,
             pivot_threshold_escalation,
@@ -1477,6 +1500,9 @@ mod tests {
         assert!(phase1_pace_peak_arming);
         // #1659 census route — off in the carry until it wins the ship-gate.
         assert_eq!(phase1_route_shift_share, None);
+        // #1649 — the cost-shift path's dual-side strip is on (cost-shift-path-only; the bound-flip
+        // carry never shifts phase-1 costs). `--no-costshift-dual-strip` is the pre-#1649 arm.
+        assert!(costshift_dual_strip);
         assert!(slipstream_route);
         // #1144 / ADR 0019 — the class-routed entering-column FTRAN is armed (post-#1145 re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).

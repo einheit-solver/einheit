@@ -168,7 +168,7 @@ impl<
                 }
             }
             let snap = self.phase_snap();
-            let shift = self.dual_phase1();
+            let mut shift = self.dual_phase1();
             self.core.phases.phase1 = self.phase_delta(snap);
             // #223: perturb the (shifted) costs toward dual feasibility to break degeneracy — only when
             // the basis is not near-optimal. The maintained reduced costs (if any) are recomputed at the
@@ -178,7 +178,22 @@ impl<
                 self.dual.dual_d_valid = false;
             }
             let snap = self.phase_snap();
-            let status = self.dual_phase2();
+            let mut status = self.dual_phase2();
+            let had_shift = shift.iter().any(|&s| s != 0.0);
+            // #1649: remove the phase-1 cost shift AND the perturbation/in-loop shifts on the
+            // dual's own terms — bounded strip → repair (flip boxed wrong signs, re-shift
+            // one-sided/free) → re-solve rounds, so the primal cleanup below inherits at most a
+            // small residual instead of the whole stripped basis. The grind this kills is mostly
+            // the PERTURBATION strip's tail, not the phase-1 shift's (the #1659 census: mcsched
+            // shifts one column and ground 296 988 primal pivots to the cap). The rounds leave
+            // `shift` all-zero and `perturb` empty, so the one-shot strips below are then no-ops;
+            // with the off-switch (`--no-costshift-dual-strip`) they are the whole strip, unchanged.
+            if status == Status::Optimal
+                && (had_shift || !self.dual.perturb.is_empty())
+                && self.core.opts.costshift_dual_strip
+            {
+                status = self.dual_strip_shift_rounds(&mut shift);
+            }
             self.core.phases.dual_loop = self.phase_delta(snap);
             // A conclusive non-optimal status (infeasible / iteration limit) stands — but the
             // perturbation MUST be stripped first (declaring on a perturbed basis is a false status,
@@ -193,7 +208,6 @@ impl<
             // no-op handoff; otherwise the primal finishes in a few cleanup pivots (the basis is already
             // primal-feasible — for perturbation the cleanup removes the small directed dual
             // infeasibilities the strip exposes, mirroring HiGHS `cleanup()`).
-            let had_shift = shift.iter().any(|&s| s != 0.0);
             if had_shift {
                 for (c, s) in self.core.cost.iter_mut().zip(&shift) {
                     *c -= s;
@@ -301,6 +315,9 @@ impl<
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
+            dual_strip_rounds: 0,
+            dual_strip_flips: 0,
+            dual_strip_reshifts: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,
@@ -424,6 +441,9 @@ impl<
             dual_entering_cost_shifts: self.dual.entering_cost_shifts,
             dual_recompute_flips: self.dual.recompute_dual_flips,
             dual_recompute_shifts: self.dual.recompute_dual_shifts,
+            dual_strip_rounds: self.dual.strip_rounds,
+            dual_strip_flips: self.dual.strip_flips,
+            dual_strip_reshifts: self.dual.strip_reshifts,
             devex_iters: self.dual.devex_iters,
             devex_resets: self.dual.devex_resets,
             dse_abandoned: self.dual.dse_abandoned,
@@ -1548,6 +1568,9 @@ impl<
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
+                    dual_strip_rounds: self.dual.strip_rounds,
+                    dual_strip_flips: self.dual.strip_flips,
+                    dual_strip_reshifts: self.dual.strip_reshifts,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
                     dse_abandoned: self.dual.dse_abandoned,
@@ -1672,6 +1695,9 @@ impl<
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
+                    dual_strip_rounds: self.dual.strip_rounds,
+                    dual_strip_flips: self.dual.strip_flips,
+                    dual_strip_reshifts: self.dual.strip_reshifts,
                     devex_iters: self.dual.devex_iters,
                     devex_resets: self.dual.devex_resets,
                     dse_abandoned: self.dual.dse_abandoned,

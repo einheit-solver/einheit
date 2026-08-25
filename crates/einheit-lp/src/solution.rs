@@ -364,6 +364,16 @@ pub struct Solution {
     pub dual_entering_cost_shifts: u64,
     pub dual_recompute_flips: u64,
     pub dual_recompute_shifts: u64,
+    /// **#1649 dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
+    /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
+    /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
+    /// one-sided/free nonbasics re-shifted by the rounds. Guard-only observables: all zero under
+    /// the bound-flip carry (phase-1 costs are never shifted there), under
+    /// `--no-costshift-dual-strip`, and on a cost-shift solve whose strip exposed nothing — the
+    /// same-optimum gate's non-vacuity arm. Diagnostics only.
+    pub dual_strip_rounds: u64,
+    pub dual_strip_flips: u64,
+    pub dual_strip_reshifts: u64,
     /// **#1545 dual Devex — weight updates taken.** How many pivots ran the reference-framework
     /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
     /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
@@ -780,6 +790,9 @@ impl Solution {
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
+            dual_strip_rounds: 0,
+            dual_strip_flips: 0,
+            dual_strip_reshifts: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,

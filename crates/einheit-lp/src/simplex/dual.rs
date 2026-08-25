@@ -32,6 +32,13 @@ const PACE_CHECK_WINDOW: u64 = 1000;
 /// ≥ 2× the remaining budget from pivot 2000 to the cap); a transient rise heals within a sample
 /// or two.
 const PACE_CHECK_STREAK: u32 = 3;
+/// **#1649 dual-side strip** ([`Solver::dual_strip_shift_rounds`]) — how many strip → repair →
+/// re-solve rounds the cost-shift path may take before conceding the residual to the primal
+/// cleanup. Each round re-enters the dual from the basis the previous round left (warm — the
+/// re-solves are short), and the residual shrinks fast in practice (the one-shot strip ground
+/// mcsched 296 988 primal pivots to the cap; the rounds converge it). A residual that persists
+/// past the budget is exactly the pre-#1649 case and takes the pre-#1649 path.
+const MAX_STRIP_ROUNDS: u32 = 6;
 /// **#1659 peak-armed window** (`Options::phase1_pace_peak_arming`, default off): instead of the
 /// fixed `PACE_CHECK_WARMUP`, the judged region opens once the census peak has not risen for
 /// `PACE_CHECK_WINDOW_PEAK` pivots — the bound-restore injection's END is an observable event, so
@@ -193,6 +200,141 @@ impl<
         // `A x − I s = 0` before phase 2 reads them.
         self.core.recompute_basic_values();
         shift
+    }
+
+    /// **#1649 dual-side strip** — remove everything the cost-shift path's dual loop optimized
+    /// that is not the true cost — the [`dual_phase1`](Self::dual_phase1) shift, the #223
+    /// perturbation, and the #1704 in-loop shifts (all of [`perturb`](DualSimplex::perturb)) — on
+    /// the dual's own terms instead of handing the stripped basis to the primal cleanup wholesale.
+    ///
+    /// The one-shot strip re-prices every nonbasic at the true costs at once, and on a massively
+    /// degenerate cell the exposed wrong-sign set is huge even when the *phase-1 shift* was tiny:
+    /// the #1659 census measured mcsched shifting **one** column yet grinding 296 988 primal
+    /// pivots to the cap — the cleanup is the *perturbation* strip's tail
+    /// ([[2026-08-18-phase1-shift-share-route]]), a degenerate Devex primal walk with no
+    /// anti-degeneracy story. The repair mirrors the recompute-time `correctDualInfeasibilities`
+    /// split, one bounded round at a time:
+    ///
+    /// 1. strip the current shift **and** perturbation from the costs;
+    /// 2. re-price the nonbasics: a **boxed** wrong-signed column is *flipped* to its other bound
+    ///    (dual feasibility restored at zero cost — the primal infeasibility this creates is the
+    ///    dual loop's own job), a **one-sided/free** one is *re-shifted* by exactly `−d̄_k`;
+    /// 3. re-run the dual phase-2 spine, which drives out the flip-created primal infeasibility and
+    ///    re-optimizes under the (much smaller) residual shifts; iterate — a re-run may land new
+    ///    in-loop shifts in [`perturb`](DualSimplex::perturb), which the next round strips.
+    ///
+    /// The rounds terminate at [`MAX_STRIP_ROUNDS`] — a residual that will not shrink is stripped
+    /// and left to the primal cleanup exactly as before, so the pre-#1649 path is the unbounded
+    /// fall-back, never lost. A non-`Optimal` round exit strips the remaining shift first
+    /// (declaring on shifted costs is a false objective — the #241/#267 strip-before-declare rule).
+    /// Every successful exit leaves `shift` all-zero and `perturb` empty. Observables:
+    /// [`strip_rounds`](DualSimplex::strip_rounds) / [`strip_flips`](DualSimplex::strip_flips) /
+    /// [`strip_reshifts`](DualSimplex::strip_reshifts).
+    pub(super) fn dual_strip_shift_rounds(&mut self, shift: &mut [f64]) -> Status {
+        let opt = self.core.opts.optimality_tol;
+        for _ in 0..MAX_STRIP_ROUNDS {
+            // 1. Strip whatever shift and perturbation are currently applied.
+            let mut had = false;
+            for (c, s) in self.core.cost.iter_mut().zip(shift.iter_mut()) {
+                if *s != 0.0 {
+                    *c -= *s;
+                    *s = 0.0;
+                    had = true;
+                }
+            }
+            if !self.dual.perturb.is_empty() {
+                self.dual_strip_perturbation();
+                had = true;
+            }
+            if !had {
+                return Status::Optimal;
+            }
+            // 2. Re-price at the stripped costs: flip boxed wrong signs, re-shift the rest.
+            let y = self.core.btran(&self.core.cost.clone());
+            let mut flipped = false;
+            let mut reshifted = false;
+            // Indexes several parallel per-variable arrays (`status`, `cost`, `x`, `lo`/`hi`) plus
+            // `shift` by `k` — the loop is over variables, not over one collection.
+            #[allow(clippy::needless_range_loop)]
+            for k in 0..self.core.ntot {
+                let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                    continue;
+                };
+                let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+                if lo == hi {
+                    continue; // fixed: no sign condition (HiGHS `nonbasicMove == 0`)
+                }
+                let d = self.reduced_cost(k, &self.core.cost, &y);
+                let bad = match at {
+                    NonbasicAt::Lower => d < -opt,
+                    NonbasicAt::Upper => d > opt,
+                    NonbasicAt::Zero => d.abs() > opt,
+                };
+                if !bad {
+                    continue;
+                }
+                let boxed = lo.is_finite() && hi.is_finite();
+                let flip_to = match at {
+                    NonbasicAt::Lower if boxed => Some(NonbasicAt::Upper),
+                    NonbasicAt::Upper if boxed => Some(NonbasicAt::Lower),
+                    _ => None,
+                };
+                if let Some(new_at) = flip_to {
+                    self.core.status[k] = VarStatus::Nonbasic(new_at);
+                    self.core.x[k] = self.core.nonbasic_value(k, new_at);
+                    flipped = true;
+                    self.dual.strip_flips += 1;
+                } else {
+                    shift[k] = -d;
+                    self.core.cost[k] -= d;
+                    reshifted = true;
+                    self.dual.strip_reshifts += 1;
+                }
+            }
+            if !flipped && !reshifted {
+                // The strip exposed nothing past the tolerance: dual-feasible at the true costs.
+                return Status::Optimal;
+            }
+            if flipped {
+                // Flips moved nonbasic values; rebuild `x_B` before the loop reads it.
+                self.core.recompute_basic_values();
+            }
+            self.dual.strip_rounds += 1;
+            self.dual.dual_d_valid = false;
+            // 3. Re-run the dual: it drives out the flips' primal infeasibility and re-optimizes
+            //    under the shrunken shifts.
+            let iters_before = self.core.iters;
+            let status = self.dual_phase2();
+            if status == Status::Optimal && !flipped && self.core.iters == iters_before {
+                // A reshift-only round whose re-solve took zero pivots changed nothing — the next
+                // strip re-exposes the identical set (a genuinely unbounded-direction shift, e.g. a
+                // wrong-signed free column no pivot can seat). Concede it to the primal cleanup now
+                // instead of spinning the round budget on it.
+                break;
+            }
+            if status != Status::Optimal {
+                // Strip-before-declare: never conclude on shifted costs.
+                self.strip_shift_and_perturbation(shift);
+                return status;
+            }
+        }
+        // Round budget spent with shifts still landing: strip and let the primal cleanup take the
+        // residual — the pre-#1649 behaviour, now on a far smaller set of wrong signs.
+        self.strip_shift_and_perturbation(shift);
+        Status::Optimal
+    }
+
+    /// Remove any still-applied phase-1 shift and the whole [`perturb`](DualSimplex::perturb)
+    /// record from the costs — the [`dual_strip_shift_rounds`](Self::dual_strip_shift_rounds)
+    /// exit invariant (`shift` all-zero, `perturb` empty).
+    fn strip_shift_and_perturbation(&mut self, shift: &mut [f64]) {
+        for (c, s) in self.core.cost.iter_mut().zip(shift.iter_mut()) {
+            if *s != 0.0 {
+                *c -= *s;
+                *s = 0.0;
+            }
+        }
+        self.dual_strip_perturbation();
     }
 
     // --- #223 anti-degeneracy cost perturbation -------------------------------------------------

@@ -419,6 +419,13 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) entering_cost_shifts: u64,
     pub(super) recompute_dual_flips: u64,
     pub(super) recompute_dual_shifts: u64,
+    /// #1649 dual-side strip observables — strip → repair → re-solve rounds taken after the
+    /// cost-shift phase 1's shifted optimum, and the boxed flips / one-sided re-shifts the rounds
+    /// applied. All zero on the bound-flip carry (which never shifts costs in phase 1) and on a
+    /// cost-shift solve whose strip exposed nothing.
+    pub(super) strip_rounds: u64,
+    pub(super) strip_flips: u64,
+    pub(super) strip_reshifts: u64,
 
     /// **Per-row edge weights**, one per basis **row** `i` (length `m`) — what the weighted leaving
     /// rules divide `Δᵢ²` by. Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig

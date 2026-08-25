@@ -1633,6 +1633,9 @@ impl<
                 entering_cost_shifts: 0,
                 recompute_dual_flips: 0,
                 recompute_dual_shifts: 0,
+                strip_rounds: 0,
+                strip_flips: 0,
+                strip_reshifts: 0,
                 // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
                 // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
                 dse_weight: if weights_enabled {
