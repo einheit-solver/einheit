@@ -24,6 +24,17 @@
  * Dark is the default. Light is a full design, not an inversion.
  */
 
+/* Two faces, the same two the landing ships. Plex Sans and Plex Sans Condensed
+   are gone: the design language is Satoshi plus Plex Mono, and a docs site
+   running a third and fourth face is not "close to" that, it is a different
+   system that happens to share a logo.
+
+   Must stay above @font-face and every other rule: CSS requires every @import
+   to precede all other statements. */
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
 @font-face {
   font-family: 'Satoshi';
   src: url('../fonts/Satoshi-Variable.woff2') format('woff2-variations');
@@ -31,14 +42,6 @@
   font-style: normal;
   font-display: swap;
 }
-
-/* Two faces, the same two the landing ships. Plex Sans and Plex Sans Condensed
-   are gone: the design language is Satoshi plus Plex Mono, and a docs site
-   running a third and fourth face is not "close to" that, it is a different
-   system that happens to share a logo. */
-@import '@fontsource/ibm-plex-mono/400.css';
-@import '@fontsource/ibm-plex-mono/500.css';
-@import '@fontsource/ibm-plex-mono/600.css';
 
 /* ---------------------------------------------------------------- tokens */
 
