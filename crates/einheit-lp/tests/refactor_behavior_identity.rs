@@ -458,7 +458,8 @@ fn bv_hash(bv: &[usize]) -> u64 {
 enum Source {
     /// Committed under `tests/fixtures/` — always present.
     Fixture(PathBuf),
-    /// Only in the gitignored `labs/cache/instances/` — may be absent in a clean checkout.
+    /// Only in the gitignored test instance cache (`tests/cache/instances/`) — may be absent in
+    /// a clean checkout until `fetch_test_instances` has run.
     Cache(PathBuf),
     /// Neither path exists (a cache-only instance in a checkout without the cache).
     Missing,
@@ -563,14 +564,14 @@ fn coverage_is_demanded_unless_explicitly_waived() {
     );
 }
 
-/// The probe order is load-bearing: an explicit `EINHEIT_BENCH_CACHE` must win, and the repo's
-/// own `labs/cache/instances` must always be a candidate.
+/// The probe order is load-bearing: an explicit `EINHEIT_TEST_CACHE` must win, and the crate's
+/// own `tests/cache/instances` must always be a candidate.
 #[test]
 fn cache_dirs_always_offers_the_repo_cache() {
     let dirs = cache_dirs("instances");
     assert!(
-        dirs.iter().any(|d| d.ends_with("labs/cache/instances")),
-        "cache_dirs must probe the repo's labs/cache/instances; got {dirs:?}",
+        dirs.iter().any(|d| d.ends_with("tests/cache/instances")),
+        "cache_dirs must probe the crate's own tests/cache/instances; got {dirs:?}",
     );
 }
 
@@ -671,9 +672,10 @@ fn check_with(name: &str, require_instances: bool) {
         Source::Missing => {
             // The known fingerprint still exists; we just can't reproduce it without the cache.
             let note = format!(
-                "{name} — not a fixture and benchmark cache absent (looked in: {}). Point \
-                 {CACHE_DIR_ENV} at a labs/cache/instances dir, run from the main \
-                 checkout, or vendor it as a fixture, to cover this instance",
+                "{name} — not a fixture and the test instance cache is absent (looked in: {}). \
+                 Run `cargo run -p einheit-lp --example fetch_test_instances`, point \
+                 {CACHE_DIR_ENV} at a populated cache, run from the main checkout, or vendor it \
+                 as a fixture, to cover this instance",
                 cache_dirs("instances")
                     .iter()
                     .map(|p| p.display().to_string())

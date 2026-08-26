@@ -37,7 +37,8 @@ use einheit_lp::solution::Status;
 fn dano3mip_presolved_shape_converges() {
     let Some(path) = find_in_cache("meszaros/misc", "dano3mip.mps") else {
         panic!(
-            "dano3mip.mps not found in any labs/cache/meszaros/misc — fetch the Circuit's Mészáros suite"
+            "dano3mip.mps not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
         );
     };
     let text = std::fs::read_to_string(&path).expect("read dano3mip");

@@ -17,7 +17,7 @@
 //! of `+1.3e-8` for a column branched to an upper bound of `0`, and a `1.3e-8` crossing was called
 //! a proof.
 //!
-//! **Why this gate is synthetic.** Those five node LPs live under `labs/cache/`, which is
+//! **Why this gate is synthetic.** Those five node LPs live in a gitignored benchmark cache, which is
 //! gitignored and built by `just bench-prep-node`. A test that skips when they are absent is a test
 //! that passes vacuously in CI, so the reproducer is reconstructed in-code at the exact magnitudes
 //! that bit — and it is checked to FAIL against the pre-fix tolerance, which is what the

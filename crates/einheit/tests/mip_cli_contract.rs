@@ -1,5 +1,5 @@
 //! The pinned `einheit mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
-//! same surface QA's independent gate (`labs/src/benchmark/mip_gate.py`) parses: `status=`/`objective=`
+//! same surface QA's independent gate (the benchmark harness's MIP gate) parses: `status=`/`objective=`
 //! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
 //! `sol.<var>=` lines in original-model space.
 //!

@@ -1,0 +1,132 @@
+//! The fixed, small manifest of instances the `einheit-lp` / `einheit` test suite needs from the
+//! gitignored cache — a **fixture list**, not a benchmark suite (suite *membership* manifests
+//! stay private; this is the opposite — the minimum set a specific named test reads).
+//!
+//! Every entry names the exact test(s) that read it so a future re-audit can tell what still
+//! needs it. Sources are the public archives the instances have always come from: a GitHub
+//! mirror of the classic Netlib LP set (already decoded from Netlib's packed `emps` format), the
+//! Mészáros collection (still `emps`-packed after gunzip — [`crate::emps`] decodes it), and
+//! MIPLIB 2017 (whose raw `.mps.gz` is used unmodified: `einheit-lp`'s simplex never reads
+//! `col_type`, so an LP-only test gets the identical numbers whether or not integrality markers
+//! are stripped first — stripping is a MIP-tooling nicety, not a numeric difference).
+
+/// How to turn the downloaded bytes into the `.mps` text written to the cache.
+#[derive(Clone, Copy)]
+pub(crate) enum Transform {
+    /// The download is already plain MPS.
+    Plain,
+    /// Gunzip the download.
+    Gunzip,
+    /// Gunzip, then decode the Netlib `emps` packed format.
+    GunzipEmps,
+}
+
+pub(crate) struct InstanceSpec {
+    /// Human-readable name, for progress output only.
+    pub name: &'static str,
+    /// Destination path relative to the cache root.
+    pub dest: &'static str,
+    pub url: &'static str,
+    /// sha256 of the bytes as downloaded (the compressed file, when compressed) — matches the
+    /// convention the project's own research fetcher uses, so the two manifests stay cross-checkable by eye.
+    pub sha256: &'static str,
+    pub transform: Transform,
+    /// Which test(s) this instance exists for.
+    pub used_by: &'static str,
+}
+
+pub(crate) const INSTANCES: &[InstanceSpec] = &[
+    // --- Netlib, extended broad-9 tier: refactor_behavior_identity.rs + presolve_drain_gate.rs
+    InstanceSpec {
+        name: "scfxm2",
+        dest: "instances/scfxm2.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/scfxm2.mps",
+        sha256: "06b9348c72e963b62bca7f0d48566d8472255b671266c7f84c878c5dd0c8af25",
+        transform: Transform::Plain,
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier)",
+    },
+    InstanceSpec {
+        name: "sctap2",
+        dest: "instances/sctap2.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/sctap2.mps",
+        sha256: "1a0b1e57cbbe3e8b101b27531002709a25f122dbb533f8621fcaeb41bc7cabd3",
+        transform: Transform::Plain,
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier)",
+    },
+    InstanceSpec {
+        name: "ganges",
+        dest: "instances/ganges.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/ganges.mps",
+        sha256: "a9f686e6ddd618b0d80a8231e0a08c73b3512a5df7a2869dce47b81472876e37",
+        transform: Transform::Plain,
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier); presolve_drain_gate.rs (ganges_arms_diverge_in_order_but_agree_in_outcome)",
+    },
+    InstanceSpec {
+        name: "czprob",
+        dest: "instances/czprob.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/czprob.mps",
+        sha256: "0fe601cb47e6af3d3b037ba5d142229ca0ab2b944e56085d45a1421140f029fe",
+        transform: Transform::Plain,
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier)",
+    },
+    InstanceSpec {
+        name: "ship08l",
+        dest: "instances/ship08l.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/ship08l.mps",
+        sha256: "d19dbc8e416a777618b247fe0b52a3d06cc84568712de54dec93bc7094f991aa",
+        transform: Transform::Plain,
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier)",
+    },
+    // --- Netlib, large/ill-conditioned: cannot be synthesized (scale IS the mechanism) ---------
+    InstanceSpec {
+        name: "pilot87",
+        dest: "netlib/pilot87.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/pilot87.mps",
+        sha256: "88f84ca1ffae4a0b604cea5b6aa29dbe9512e9a32d4d6c70431d55fa14f25e01",
+        transform: Transform::Plain,
+        used_by: "farkas_certificate_gate.rs, dual_tolerance_reach_gate.rs, presolve_activity_cancellation_gate.rs, optimal_point_audit_gate.rs",
+    },
+    InstanceSpec {
+        name: "sierra",
+        dest: "netlib/sierra.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/sierra.mps",
+        sha256: "c0ae5d1f31061ec8f7419107ec312ad63d90b4aa9b1ec4e360f796b295d95f0e",
+        transform: Transform::Plain,
+        used_by: "optimal_point_audit_gate.rs (sierra_reaches_the_published_optimum_on_a_feasible_point)",
+    },
+    // --- Meszaros: the ONLY instance still packed after gunzip, hence emps.rs -------------------
+    InstanceSpec {
+        name: "dano3mip",
+        dest: "meszaros/misc/dano3mip.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/misc/dano3mip.gz",
+        sha256: "5ab64f6ab3e7edf49ed8a84641b8fc577687c06ee4522a66930712afb1a0bf93",
+        transform: Transform::GunzipEmps,
+        used_by: "dual_infeasibility_repair_gate.rs, optimal_point_audit_gate.rs",
+    },
+    // --- MIPLIB: root relaxations. einheit-lp's simplex never reads col_type, so the raw MIP
+    // MPS *is* the root LP relaxation the crash-safety gate needs — no dive/stripping step. -----
+    InstanceSpec {
+        name: "seymour",
+        dest: "node-lp-work/seymour_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/seymour.mps.gz",
+        sha256: "654f87c1a97da00ef6a894972463c99d08090c3912e99335c2c7062254b13285",
+        transform: Transform::Gunzip,
+        used_by: "crash_safety_1226_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
+    },
+    InstanceSpec {
+        name: "uct-subprob",
+        dest: "node-lp-work/uct-subprob_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/uct-subprob.mps.gz",
+        sha256: "509d9d593796d1234e4f831bbab22c7f289e45a145b24c58e310c9d3faa23216",
+        transform: Transform::Gunzip,
+        used_by: "crash_safety_1226_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
+    },
+    InstanceSpec {
+        name: "csched007",
+        dest: "thicket-stripped/csched007.mps",
+        url: "https://miplib.zib.de/WebData/instances/csched007.mps.gz",
+        sha256: "7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973",
+        transform: Transform::Gunzip,
+        used_by: "phase1_adaptive_same_optimum_gate_782.rs (csched007_adaptive_fires_earlier)",
+    },
+];

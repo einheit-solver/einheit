@@ -43,7 +43,8 @@ fn dano3mip_never_returns_optimal_on_an_infeasible_point() {
         .find(|p| p.exists());
     let Some(path) = path else {
         panic!(
-            "misc/dano3mip.mps not found in labs/cache/meszaros — fetch the Circuit's meszaros suite"
+            "misc/dano3mip.mps not found in the test instance cache — run `cargo run -p \
+             einheit-lp --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
         );
     };
     let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
@@ -93,7 +94,10 @@ fn pilot87_returns_the_point_the_audit_certified() {
         .map(|d| d.join("pilot87.mps"))
         .find(|p| p.exists());
     let Some(path) = path else {
-        panic!("pilot87.mps not found in labs/cache/netlib — fetch the Circuit's netlib suite");
+        panic!(
+            "pilot87.mps not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
+        );
     };
     let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     let sol = solve(
@@ -133,7 +137,10 @@ fn sierra_reaches_the_published_optimum_on_a_feasible_point() {
         .map(|d| d.join("sierra.mps"))
         .find(|p| p.exists());
     let Some(path) = path else {
-        panic!("sierra.mps not found in labs/cache/netlib — fetch the Circuit's netlib suite");
+        panic!(
+            "sierra.mps not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
+        );
     };
     let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     let sol = solve(

@@ -266,10 +266,18 @@ fn the_pool_exercises_both_compounds() {
     );
 }
 
-/// Locate a benchmark-cache model. Worktrees do not carry the gitignored `labs/cache/`, so
+/// Locate a benchmark-cache model. Worktrees do not carry the gitignored test instance cache, so
 /// the main checkout is probed too — `<main>/.claude/worktrees/<branch>` puts it three levels up.
+///
+/// The fixtures this reads (`fastxgemm-n2r6s0t2`, `CMS750_4`, `kakapo`, `qap10` node-LP dives) are
+/// not in `einheit-lp`'s public `fetch_test_instances` manifest — they are node-LP dive artifacts,
+/// not raw public-archive downloads, and the one test that reads them is independently `#[ignore]`d
+/// for a routing reason unrelated to cache availability (`known-failure(#1594)` below). Repointed
+/// to the shared `EINHEIT_TEST_CACHE` convention (public-mirror phase 4, #1829) for consistency
+/// with every other cache-resolution site, even though nothing currently populates this specific
+/// subdirectory publicly.
 fn cache_model(rel: &str) -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("EINHEIT_BENCH_CACHE") {
+    if let Ok(dir) = std::env::var("EINHEIT_TEST_CACHE") {
         let p = PathBuf::from(dir).join(rel);
         if p.exists() {
             return Some(p);
@@ -279,8 +287,10 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
     repo.pop();
     repo.pop();
     let candidates = [
-        repo.join("labs/cache").join(rel),
-        repo.join("../../..").join("labs/cache").join(rel),
+        repo.join("crates/einheit-lp/tests/cache").join(rel),
+        repo.join("../../..")
+            .join("crates/einheit-lp/tests/cache")
+            .join(rel),
     ];
     candidates.into_iter().find(|p| p.exists())
 }
@@ -344,6 +354,6 @@ fn the_five_increment_5_cells_route_as_measured() {
         checked,
         CELLS.len(),
         "the acceptance cells were not all reachable — populate the benchmark cache or set \
-         EINHEIT_BENCH_CACHE; a partial run is not the acceptance test"
+         EINHEIT_TEST_CACHE; a partial run is not the acceptance test"
     );
 }

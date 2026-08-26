@@ -2,7 +2,7 @@
 //!
 //! The input format is chosen by extension — `.lp` is read as [CPLEX LP format](einheit_lp::lp_format),
 //! anything else (incl. `.mps`) as [MPS](einheit_lp::mps). Output is line-oriented and intentionally
-//! mirrors HiGHS so the benchmark harness (`labs/src/benchmark/solvers.py`) can parse it with the
+//! mirrors HiGHS so the benchmark harness's solver adapters can parse it with the
 //! same regexes:
 //!
 //! ```text
@@ -261,7 +261,7 @@
 //! - `--fingerprint`: after the solve, append the full **#563 behavior fingerprint** — the objective
 //!   pinned to the bit plus FNV-1a hashes of the vertex and basis — as a `fp.*=value` block on
 //!   **stdout** (independent of `--stats`), so the cross-binary campaign gate
-//!   (`labs/src/benchmark/campaign_gate.py`, #818) can compare a carry binary against a lever binary
+//!   (the benchmark harness's campaign gate, #818) can compare a carry binary against a lever binary
 //!   field-for-field. Keys: `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`,
 //!   `fp.bv_len`. Intended for `--presolve off` (the ABBA engine config): under presolve the
 //!   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
@@ -639,7 +639,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut refactor_clock: Option<Option<f64>> = None;
     let mut stats = false;
     // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
-    // FNV hashes of the vertex/basis) on stdout so `labs/src/benchmark/campaign_gate.py` can compare a carry
+    // FNV hashes of the vertex/basis) on stdout so the benchmark harness's campaign gate can compare a carry
     // binary against a lever binary field-for-field. Independent of --stats. Intended for
     // `--presolve off` (the campaign ABBA engine config); see the flag doc at the top of the file.
     let mut fingerprint = false;
@@ -2018,7 +2018,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     println!("Simplex iterations: {}", sol.iters);
 
     // --fingerprint (#818): the full #563 behavior fingerprint on stdout, so a cross-binary gate
-    // (labs/src/benchmark/campaign_gate.py) can compare a carry binary against a lever binary field-for-
+    // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-
     // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
     // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
     // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
@@ -2160,7 +2160,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.adj_guard_relaxed_patches={}",
             sol.adj_guard_relaxed_patches
         );
-        // #1156: append Forrest-Tomlin-update scheme firings (0 under the carry) — the labs harness's
+        // #1156: append Forrest-Tomlin-update scheme firings (0 under the carry) — the benchmark harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
         println!("stats.anchor_updates={}", sol.anchor_updates);

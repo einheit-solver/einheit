@@ -17,14 +17,16 @@ math fix flips GREEN.
 Each is the MIP's **continuous relaxation** with **all integrality stripped** (a pure LP) and
 **no branching bound-changes** (the depth-0 *root* node) — exactly the LP the node-LP gate
 solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator
-(`labs/src/benchmark/node_lp_gen.py`, design [[node-lp-benchmark]] §3): the model is loaded,
-every column's integrality is relaxed to continuous, and the relaxed model is written back out —
-HiGHS as the single canonical, solver-independent generator.
+(design [[node-lp-benchmark]] §3): `passModel` → `changeColsIntegrality → kContinuous` →
+`writeModel`, HiGHS as the single canonical, solver-independent generator. `einheit-lp`'s own
+simplex never reads integrality markers, so for this crate's tests the stripping step is a
+no-op — the raw MIPLIB MPS *is* the root relaxation (see `examples/fetch_test_instances`, which
+downloads `seymour`/`uct-subprob` this same way for the #1226 crash-safety gate).
 
 ## Known optima (the GREEN ground truth)
 
-Cross-checked **2026-06-24**, presolve-off, with the suite's own verbatim adapters
-(`labs/src/benchmark/cross_solver_suite.py` `_highs_run` / `_ortools_run`):
+Cross-checked **2026-06-24**, presolve-off, with the benchmark harness's own verbatim
+cross-solver-suite adapters (`_highs_run` / `_ortools_run`):
 
 ```
 neos-5107597-kakapo : HiGHS 0.0           GLOP 0.0              CBC 0.0
@@ -38,12 +40,11 @@ value asserted here: these are the **LP-relaxation** optima of the root node.
 
 ## Regeneration (deterministic)
 
-From the MIPLIB-2017 cache (`labs/cache/miplib/<inst>.mps`):
+From a local MIPLIB-2017 cache holding `<inst>.mps` for each instance, the benchmark harness's
+node-LP generator can regenerate these:
 
 ```bash
-labs/.venv/bin/python labs/src/benchmark/node_lp_gen.py \
-  --mip-dir  labs/cache/miplib \
-  --out-dir  <out> \
+node_lp_gen --mip-dir <miplib-cache> --out-dir <out> \
   --instances neos-5107597-kakapo,qap10,sct2 \
   --depth 1 --seeds 1
 # then take each <out>/<inst>/s0_d0.mps (the depth-0 root) as the fixture.
@@ -51,4 +52,6 @@ labs/.venv/bin/python labs/src/benchmark/node_lp_gen.py \
 
 `s0_d0.mps` is byte-identical across `--seeds`/`--depth` (the root carries no bound-changes), so
 `--depth 1 --seeds 1` is the minimal regeneration. The committed copies were lifted from the
-gate's working cache (`labs/cache/node-lp-work/<inst>_root.mps`, pueue 747).
+gate's own working cache (pueue 747) — equivalently, they are just the raw MIPLIB `.mps` with
+integrality markers stripped (a no-op for this crate's solver — see above), so a fresh copy of
+`neos-5107597-kakapo.mps` / `qap10.mps` / `sct2.mps` from MIPLIB works too.

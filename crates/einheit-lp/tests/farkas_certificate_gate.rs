@@ -173,7 +173,10 @@ fn pilot87_is_never_declared_infeasible() {
         .map(|d| d.join("pilot87.mps"))
         .find(|p| p.exists());
     let Some(path) = path else {
-        panic!("pilot87.mps not found in any labs/cache/netlib — fetch the Circuit's netlib suite");
+        panic!(
+            "pilot87.mps not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
+        );
     };
     let text = std::fs::read_to_string(&path).expect("read pilot87");
     let lp = parse_mps(&text).expect("pilot87 must parse");

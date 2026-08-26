@@ -163,7 +163,7 @@ pub(crate) const K_HYPER_COL_INPUT: f64 = 0.05;
 /// `col_aq`-class **result**-density ceiling (#1144), the class-EWMA half of the two-signal gate
 /// (the same class-EWMA gate HiGHS applies): more permissive than the τ-class [`K_HYPER_FTRAN`] because
 /// the strict per-call input gate above carries half the protection. The #1144 offline gate
-/// simulation (labs `ftran-class-routing-1144`) measured this pair at ≤0.1% regret across the
+/// simulation (`ftran-class-routing-1144`) measured this pair at ≤0.1% regret across the
 /// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
 pub(crate) const K_HYPER_COL_CLASS: f64 = 0.15;
 

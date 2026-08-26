@@ -107,7 +107,10 @@ fn a_wide_reach_column_is_priced_at_its_scaled_tolerance() {
 fn pilot87_reaches_the_reference() {
     const REFERENCE: f64 = 301.710_347_333_107_45;
     let Some(path) = find_in_cache("netlib", "pilot87.mps") else {
-        panic!("pilot87.mps not found in any labs/cache/netlib — fetch the Circuit's netlib suite");
+        panic!(
+            "pilot87.mps not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
+        );
     };
     let lp = parse_mps(&std::fs::read_to_string(&path).expect("read pilot87")).expect("parse");
     for presolve in [PresolveMode::On, PresolveMode::Off] {

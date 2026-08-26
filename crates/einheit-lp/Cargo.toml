@@ -88,3 +88,10 @@ wide-bump-probe = []
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = [
+  "rust_backend",
+] }
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
