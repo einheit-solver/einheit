@@ -69,7 +69,8 @@ ustruct-probe = []
 # Measurement-only (#830 degen3 FMA-gap): count the multiply-adds each triangular solve executes,
 # split by leg (L/U/eta) and path (dense/sparse), so `basis_probe` can quantify how many FMAs the
 # DENSE sweep does over the hyper-sparse REACHABLE minimum on a given basis — the #830 "6× more FMAs"
-# question (over-processing structural zeros HiGHS's HVector skips vs. per-FMA speed). A per-outer-step
+# question (over-processing structural zeros that hyper-sparse result-vector handling — Hall &
+# McKinnon 2005 — skips vs. per-FMA speed). A per-outer-step
 # `+= row.len()` (not a per-FMA increment), so it exactly counts the inner multiply-adds. Gated here so
 # the default release build is byte-for-byte unaffected (the field, the `+=`, and the accessor all
 # compile out entirely, like `ftran-profile`).

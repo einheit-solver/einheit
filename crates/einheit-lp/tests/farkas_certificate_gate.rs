@@ -5,10 +5,10 @@
 //! [`farkas_ray_is_valid`] on fresh factors (the #14 safeguard). That proof used to drop every
 //! projected coefficient `|z_j| ≤ feas_tol` absolutely — including coefficients pointing at an
 //! **infinite** bound, whose presence is exactly what makes the reachable interval unbounded and
-//! the proof impossible (FC-1 is the 1×1 LP it certified). HiGHS's `proofOfPrimalInfeasibility`
-//! accumulates the infinite-side coefficients and refuses the proof once their sum passes
-//! `small_matrix_value` (1e-9), refines the ray by relative contribution, and sums in quad
-//! precision; the certificate now does the same (compensated sums).
+//! the proof impossible (FC-1 is the 1×1 LP it certified). The fix follows HiGHS's approach: accumulate
+//! the infinite-side coefficients and refuse the proof once their sum passes a small-value threshold
+//! (1e-9), refine the ray by relative contribution, and sum in quad precision; the certificate now does
+//! the same (compensated sums).
 //!
 //! **What this gate does NOT cover — pilot87.** The rewrite was prompted by pilot87 returning
 //! `Infeasible` under `--dual-perturb-bound-flip`; that status was **not** a certificate error.
