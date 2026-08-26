@@ -11,12 +11,21 @@ import starlight from '@astrojs/starlight';
  *    before the build (and staged as-is by `just docs-dev`) so Astro emits it verbatim at
  *    `/api/`. It is build output — gitignored, never committed (see docs/.gitignore).
  *
- * `base` matches the GitHub Pages project path, so the dev server also serves under
- * `/einheit/` and every link is exercised exactly as it ships.
+ * The site is served from the ROOT of its own hostname, so there is deliberately no `base` path.
+ * An earlier GitHub Pages target needed `base: '/einheit'`, because a project page is served
+ * under /<repo>/; serving from a dedicated hostname removes that prefix, and removing it is what
+ * makes the dev server, the preview server and production agree on one set of URLs.
+ *
+ * In-page links are therefore root-relative — `/lp/`, never `/einheit/lp/`.
+ *
+ * `site` is the canonical origin, and it is load-bearing rather than cosmetic: Starlight's
+ * canonical link tags, `Astro.site`, and the sitemap all read it. Starlight bundles
+ * `@astrojs/sitemap`, so every build emits `sitemap-index.xml` listing every page — with a wrong
+ * `site` that sitemap advertises the wrong host, and nothing fails to build. It must match the
+ * hostname the site is actually served from.
  */
 export default defineConfig({
-  site: 'https://dniskk.github.io',
-  base: '/einheit',
+  site: 'https://docs.einheit.tech',
   trailingSlash: 'always',
   integrations: [
     starlight({
@@ -127,7 +136,11 @@ export default defineConfig({
             { label: 'good_lp backend', slug: 'library/good-lp' },
             {
               label: 'API reference (rustdoc)',
-              link: '/einheit/api/einheit/index.html',
+              // The DIRECTORY, not `/index.html`. `trailingSlash: 'always'` rewrites a sidebar
+              // link ending in `.html` to `/api/einheit/index/`, which resolves to nothing —
+              // the file is `index.html`. Pointing at the directory leaves the path untouched
+              // and Cloudflare's `auto-trailing-slash` serves the index from it.
+              link: '/api/einheit/',
               attrs: { target: '_blank', rel: 'noopener' },
               badge: { text: 'rustdoc', variant: 'note' },
             },

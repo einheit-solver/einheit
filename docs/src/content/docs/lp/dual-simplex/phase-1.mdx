@@ -55,7 +55,7 @@ If `fell_back=true`, the model hit a degenerate root and the cost-shift fallback
 ## When it matters
 
 Phase 1 only runs on a from-scratch solve. If your workload warm-starts through repeated
-[`reoptimize`](/einheit/library/entry-points/#warm-start) calls, none of these knobs appear in a
+[`reoptimize`](/library/entry-points/#warm-start) calls, none of these knobs appear in a
 profile. For cold solves of models with
 many wrong-signed costs at the logical basis, bound-flip avoids the unshift cascade entirely; the
 cost-shift arm remains available as a comparison and as the automatic fallback.

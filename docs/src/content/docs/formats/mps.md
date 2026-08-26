@@ -90,7 +90,7 @@ COLUMNS
 It fills the model's type vector and nothing else — the column's **bounds are unchanged**, so the
 relaxation the simplex solves is byte-identical to the same file without the markers.
 
-It is also what [CLI auto-detection](/einheit/cli/#auto-detection) routes on, and because detection
+It is also what [CLI auto-detection](/cli/#auto-detection) routes on, and because detection
 reads the *parsed* columns, an `INTORG` string sitting in a comment cannot fool it.
 :::
 
@@ -139,4 +139,4 @@ match parse_mps(text) {
 - **SOS sets** and **quadratic objective sections** — not read.
 - **Comment conventions beyond the standard `*` line** — not interpreted.
 
-The [CPLEX LP format](/einheit/formats/lp/) is read too, and both readers produce the same model.
+The [CPLEX LP format](/formats/lp/) is read too, and both readers produce the same model.

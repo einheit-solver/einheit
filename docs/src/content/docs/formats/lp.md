@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-LP format is the human-readable algebraic sibling of [MPS](/einheit/formats/mps/): an objective and
+LP format is the human-readable algebraic sibling of [MPS](/formats/mps/): an objective and
 constraints written as linear expressions rather than tables of coefficients.
 
 Einheit reads the common CPLEX / Gurobi subset and produces the **same** canonical model
@@ -111,7 +111,7 @@ Binary
 :::note
 As with MPS, integrality is *captured* into the model's type vector but does not otherwise change
 the column's bounds — so `einheit lp` still solves the byte-identical relaxation. It is also what
-[auto-detection](/einheit/cli/#auto-detection) routes on.
+[auto-detection](/cli/#auto-detection) routes on.
 :::
 
 ## Errors

@@ -33,10 +33,10 @@ The same solver, three ways in. Pick one.
     Simplex iterations: 1
     ```
 
-    The format is chosen by file extension: `.lp` is read as [CPLEX LP](/einheit/formats/lp/),
-    anything else (including `.mps`) as [MPS](/einheit/formats/mps/).
+    The format is chosen by file extension: `.lp` is read as [CPLEX LP](/formats/lp/),
+    anything else (including `.mps`) as [MPS](/formats/mps/).
 
-    Next: [the `einheit` command](/einheit/cli/) and [`einheit lp` flags](/einheit/cli/lp/).
+    Next: [the `einheit` command](/cli/) and [`einheit lp` flags](/cli/lp/).
   </TabItem>
   <TabItem label="Rust">
     ```rust
@@ -60,9 +60,9 @@ The same solver, three ways in. Pick one.
 
     `solve` returns no error type and does not panic on a well-formed model: every outcome is a
     `Status`. `Options::default()` **is** the shipped configuration — see
-    [How configuration works](/einheit/start/configuration/).
+    [How configuration works](/start/configuration/).
 
-    Next: [Embedding einheit-lp](/einheit/library/embedding/).
+    Next: [Embedding einheit-lp](/library/embedding/).
   </TabItem>
   <TabItem label="Python">
     ```python
@@ -96,13 +96,13 @@ The same solver, three ways in. Pick one.
     prob.solve(EinheitSolver(msg=False))
     ```
 
-    Next: [Python bindings](/einheit/python/).
+    Next: [Python bindings](/python/).
   </TabItem>
 </Tabs>
 
 ## Then what?
 
 For anyone past their first solve, the most useful page is
-[How configuration works](/einheit/start/configuration/) — it explains the one rule that makes the
+[How configuration works](/start/configuration/) — it explains the one rule that makes the
 rest of the option surface readable: **`Options::default()` is the shipped configuration, and an
 individual type's `Default` almost never is.**

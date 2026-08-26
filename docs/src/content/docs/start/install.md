@@ -36,7 +36,7 @@ no runtime cost for instrumentation you did not ask for. Turn one on only when y
 cargo build --release -p einheit --features stats
 ```
 
-See [Cargo features](/einheit/reference/features/) for the full list.
+See [Cargo features](/reference/features/) for the full list.
 
 ## The Python bindings
 
@@ -58,7 +58,7 @@ pip install "einheit[pulp,pyomo]"
 ```
 
 Full detail, including building from source with maturin, is on
-[Install the Python bindings](/einheit/python/install/).
+[Install the Python bindings](/python/install/).
 
 ## The Rust library
 
@@ -76,7 +76,7 @@ Or depend on the engine crate directly if you do not want the CLI:
 einheit-lp = { path = "../einheit/crates/einheit-lp" }
 ```
 
-See [Embedding einheit-lp](/einheit/library/embedding/).
+See [Embedding einheit-lp](/library/embedding/).
 
 ## Verify the install
 

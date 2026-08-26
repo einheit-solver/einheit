@@ -7,15 +7,15 @@ sidebar:
 
 Einheit is a linear-programming solver written in Rust. It solves an LP to a proven optimum, or
 proves it infeasible or unbounded. Mixed-integer support is
-[experimental and coming soon](/einheit/milp/).
+[experimental and coming soon](/milp/).
 
 ## The engine
 
 `einheit-lp` is a sparse **dual simplex** with steepest-edge pricing, bound-flipping phase 1, a
 bound-flipping ratio test, a Markowitz threshold-pivoting sparse LU with Forrest–Tomlin-style
 updates and hyper-sparse triangular solves, an aggressive presolve, and residual-gated
-geometric-mean scaling. A [primal simplex](/einheit/lp/primal-simplex/) is available as a second
-driver. See [The LP solver](/einheit/lp/) for the full pipeline.
+geometric-mean scaling. A [primal simplex](/lp/primal-simplex/) is available as a second
+driver. See [The LP solver](/lp/) for the full pipeline.
 
 ## Three interfaces
 
@@ -54,7 +54,7 @@ The solver is deliberately conservative about its own status tokens:
 
 ## Where to go next
 
-- [Install](/einheit/start/install/) — build the binary or the Python wheel.
-- [Quick start](/einheit/start/quickstart/) — solve something in under a minute.
-- [The LP solver](/einheit/lp/) — the pipeline every option plugs into.
-- [How configuration works](/einheit/start/configuration/) — read this before touching any flag.
+- [Install](/start/install/) — build the binary or the Python wheel.
+- [Quick start](/start/quickstart/) — solve something in under a minute.
+- [The LP solver](/lp/) — the pipeline every option plugs into.
+- [How configuration works](/start/configuration/) — read this before touching any flag.

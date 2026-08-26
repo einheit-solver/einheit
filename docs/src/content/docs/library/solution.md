@@ -64,7 +64,7 @@ if let Some(y) = &sol.farkas_ray {
 ## The warm-start state
 
 Three fields together form the complete state needed to restore this basis in a child solve — the
-state [`reoptimize`](/einheit/library/entry-points/#warm-start) consumes.
+state [`reoptimize`](/library/entry-points/#warm-start) consumes.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ let child = reoptimize(
 );
 ```
 
-See [Entry points](/einheit/library/entry-points/#warm-start).
+See [Entry points](/library/entry-points/#warm-start).
 
 ## Which composition ran
 
@@ -176,11 +176,11 @@ pub struct PhaseBreakdown { pub phase1: PhaseStats, pub dual_loop: PhaseStats, p
 
 The counter-to-loop mapping depends on the driver **and** the phase-1 mode, and the names are not
 literal under the default configuration — `primal2` counts a *dual* loop there. The full mapping is
-on [Output & statistics](/einheit/cli/output/#per-phase-breakdown).
+on [Output & statistics](/cli/output/#per-phase-breakdown).
 
 ### Feature-gated counters
 
 A build with the `stats` Cargo feature adds validation-BTRAN density fields, the bound-flipping
 ratio test's breakpoint accounting, and CHUZR sweep timing. They do not exist in a default build —
 the field, the increment, and the scan that feeds it all compile out. See
-[Cargo features](/einheit/reference/features/#stats).
+[Cargo features](/reference/features/#stats).

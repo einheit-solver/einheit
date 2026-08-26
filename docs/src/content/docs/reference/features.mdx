@@ -132,7 +132,7 @@ aggregates dumped in `Drop`.
 
 | Feature | Crate | What it is |
 | --- | --- | --- |
-| `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration — see [good_lp backend](/einheit/library/good-lp/). Off by default so a plain build does not pull good_lp's and lp-solvers' transitive dependencies. |
+| `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration — see [good_lp backend](/library/good-lp/). Off by default so a plain build does not pull good_lp's and lp-solvers' transitive dependencies. |
 | `extension-module` | `einheit-py` | Tells PyO3 to leave the CPython symbols unresolved for the host interpreter to supply. Correct for a maturin wheel build; it makes a standalone `cargo build`/`test` **fail to link**. Off by default; maturin turns it on for the wheel. |
 
 <Aside type="caution" title="Why `--all-features` is not used here">

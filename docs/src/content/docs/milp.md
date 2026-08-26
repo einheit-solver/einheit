@@ -15,7 +15,7 @@ contract.
 
 - **Solve the LP relaxation.** `einheit lp model.mps` ignores integrality markers and solves the
   continuous relaxation of any MPS or LP file. The relaxation is a well-defined solve of the same
-  model; see [The LP solver](/einheit/lp/).
+  model; see [The LP solver](/lp/).
 - **Read integer models faithfully.** Both input readers capture integer, binary, and bound-derived
-  integrality markers into the model. See [MPS](/einheit/formats/mps/#integrality) and
-  [CPLEX LP](/einheit/formats/lp/#integrality).
+  integrality markers into the model. See [MPS](/formats/mps/#integrality) and
+  [CPLEX LP](/formats/lp/#integrality).

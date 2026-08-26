@@ -55,13 +55,13 @@ stats.adaptive.dse_batch=0        # only when an adaptive route actually ran
 `stats.composition` names the seven strategy positions that produced this answer — basis, primal
 pricer, primal ratio test, orchestrator, dual pricer, dual ratio test, dual phase 1. It is printed
 first because it heads the block it describes. The library exposes the same string without running a
-solve as `carry_composition()`; see [Entry points](/einheit/library/entry-points/#reflection).
+solve as `carry_composition()`; see [Entry points](/library/entry-points/#reflection).
 
 `stats.adaptive.*` reports what each **adaptive route** decided for this model, and a line appears
 only when that route actually ran — `stats.adaptive.dse_batch` is `1` for the batched kernel and `0`
 for the per-row carry. That is how a solve's per-instance decisions stay readable off the artifact
 rather than reconstructed from the command line. See
-[Adaptive routes](/einheit/lp/adaptive/).
+[Adaptive routes](/lp/adaptive/).
 
 ### Core counters
 
@@ -162,7 +162,7 @@ stats.presolve.fixed_columns=0     stats.presolve.passes=2
 
 A build with the `stats` Cargo feature adds more: validation-BTRAN density, the bound-flipping ratio
 test's breakpoint accounting, and CHUZR sweep timing. See
-[Cargo features](/einheit/reference/features/#stats).
+[Cargo features](/reference/features/#stats).
 
 ## `--fingerprint`
 
@@ -195,4 +195,4 @@ meaningless. It is exact under `--presolve off` and a proxy otherwise.
 ## MILP
 
 Mixed-integer optimization support is experimental and coming soon; its output contract will be
-documented when it ships. See [MILP support](/einheit/milp/).
+documented when it ships. See [MILP support](/milp/).

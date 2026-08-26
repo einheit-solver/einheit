@@ -140,7 +140,7 @@ pub enum VarType { Continuous, Integer, Binary }
 The LP engine reads it but does not act on it — `simplex::solve` solves the **relaxation**, treating
 an integer column as a bounded continuous one. `Lp::has_integer_vars()` is what CLI auto-detection
 reads. Mixed-integer optimization itself is experimental and coming soon; see
-[MILP support](/einheit/milp/).
+[MILP support](/milp/).
 
 A `Binary` column carries the declared box `[0, 1]` in `col_lower`/`col_upper`; the type is the
 declaration, the bounds are still where the box lives.
@@ -156,4 +156,4 @@ let lp = parse_lp(&std::fs::read_to_string("model.lp")?)?;
 ```
 
 Both produce the same `Lp`, so nothing downstream needs to know which reader ran. See
-[Input formats](/einheit/formats/mps/).
+[Input formats](/formats/mps/).

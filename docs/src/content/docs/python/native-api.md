@@ -31,11 +31,11 @@ else:
 
 ### `parse_mps(text: str) -> Lp`
 
-Parse an [MPS](/einheit/formats/mps/) model. Raises `ValueError` on a bad model.
+Parse an [MPS](/formats/mps/) model. Raises `ValueError` on a bad model.
 
 ### `parse_lp(text: str) -> Lp`
 
-Parse a [CPLEX / Gurobi LP-format](/einheit/formats/lp/) model. Raises `ValueError` on a bad model.
+Parse a [CPLEX / Gurobi LP-format](/formats/lp/) model. Raises `ValueError` on a bad model.
 
 Both produce the same `Lp` — the two readers are interchangeable, so nothing downstream needs to
 know which one ran.
@@ -141,7 +141,7 @@ assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
 ## What is not exposed
 
 - **Integer variables.** A model with integrality is rejected rather than silently relaxed.
-  Mixed-integer optimization is experimental and coming soon; see [MILP support](/einheit/milp/).
+  Mixed-integer optimization is experimental and coming soon; see [MILP support](/milp/).
 - **Duals and reduced costs.**
-- **The other ~80 solver options.** Use the [CLI](/einheit/cli/lp/) or the
-  [Rust library](/einheit/library/embedding/).
+- **The other ~80 solver options.** Use the [CLI](/cli/lp/) or the
+  [Rust library](/library/embedding/).

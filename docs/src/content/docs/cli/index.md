@@ -20,7 +20,7 @@ Flags are per-subcommand; run `einheit lp` or `einheit mip` with no instance for
 
 The documented surface today is `einheit lp` and bare `einheit` on continuous models. The MILP
 engine behind `einheit mip` is an experimental work in progress and is not documented yet — see
-[MILP support](/einheit/milp/).
+[MILP support](/milp/).
 
 ## Auto-detection
 
@@ -61,8 +61,8 @@ with `einheit lp <file>` or `einheit mip <file>`.
 
 ## Input format
 
-Chosen by extension: `.lp` is read as [CPLEX LP format](/einheit/formats/lp/), anything else
-(including `.mps`) as [MPS](/einheit/formats/mps/). Both readers produce the same model, so
+Chosen by extension: `.lp` is read as [CPLEX LP format](/formats/lp/), anything else
+(including `.mps`) as [MPS](/formats/mps/). Both readers produce the same model, so
 everything downstream is format-agnostic.
 
 ## Why `einheit lp` keeps its own flag namespace
@@ -106,4 +106,4 @@ front-end's own path scan.
 | `-h`, `--help`, `help` | Print the usage above and exit `0`. |
 | `-V`, `--version` | Print `einheit <version>` and exit `0`. |
 
-Everything else is per-subcommand: [`einheit lp`](/einheit/cli/lp/).
+Everything else is per-subcommand: [`einheit lp`](/cli/lp/).

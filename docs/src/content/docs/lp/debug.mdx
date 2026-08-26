@@ -51,7 +51,7 @@ let opts = Options {
 
 Overrides the bound-flip post-handoff early-abandon window.
 
-`None` defers to the [`phase1_strategy`](/einheit/lp/dual-simplex/phase-1/#phase1_strategy--adaptive----phase1-strategy-adaptiveconservative)
+`None` defers to the [`phase1_strategy`](/lp/dual-simplex/phase-1/#phase1_strategy--adaptive----phase1-strategy-adaptiveconservative)
 policy, which computes `max(ntot, floor)`. `Some(n)` sets the window to **exactly `n`** — not
 `max(ntot, n)`.
 
@@ -62,7 +62,7 @@ form could never set the window below `ntot`, so it could never trip.
 ## `drift_alpha_tol` <B k="off">None</B> → `1e-7`
 
 Overrides the tolerance in the pivot cross-check that drives
-[`drift_check_alpha`](/einheit/lp/factorization/#drift_check_alpha--true----no-drift-check-alpha-path-change).
+[`drift_check_alpha`](/lp/factorization/#drift_check_alpha--true----no-drift-check-alpha-path-change).
 
 The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form predicate
 

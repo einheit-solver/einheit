@@ -24,7 +24,7 @@ objective is minimised or maximised per the model's `OBJSENSE`, and results are 
 in the model's **original** sense.
 
 Integer and binary columns are read faithfully from the input. `einheit lp` solves the
-**relaxation** — integrality is recorded but not enforced. See [MILP](/einheit/milp/) for the status
+**relaxation** — integrality is recorded but not enforced. See [MILP](/milp/) for the status
 of integer optimization support.
 
 ## The pipeline
@@ -41,7 +41,7 @@ of integer optimization support.
 An MPS or CPLEX LP file becomes an `Lp`: ranged rows, bounded columns, column-major `A`.
 Integrality markers are recorded but not acted on by the LP engine.
 
-→ [Input formats](/einheit/formats/mps/)
+→ [Input formats](/formats/mps/)
 
 ### 2. Presolve
 
@@ -54,7 +54,7 @@ Presolve is **on** by default and runs an aggressive configuration with a per-in
 if the aggressive pass does not shrink the model enough, the result reverts to a conservative
 doubleton-only reduction.
 
-→ [Presolve](/einheit/lp/presolve/)
+→ [Presolve](/lp/presolve/)
 
 ### 3. Scale
 
@@ -63,7 +63,7 @@ but gated: the scaler computes the factors, checks whether the result is actuall
 and declines when it is not — leaving those solves byte-for-byte identical to an unscaled run.
 Factors are powers of two, so scaling adds no round-off, and the solution is unscaled on return.
 
-→ [Scaling](/einheit/lp/scaling/)
+→ [Scaling](/lp/scaling/)
 
 ### 4. Factorize
 
@@ -71,15 +71,15 @@ The starting basis is factorized with a Markowitz threshold-pivoting sparse LU. 
 factorization is *updated* per pivot rather than rebuilt, and a rebuild is triggered by whichever
 comes first: a drift signal, a synthetic work clock on accumulated eta fill, or a hard count budget.
 
-→ [Factorization](/einheit/lp/factorization/)
+→ [Factorization](/lp/factorization/)
 
 ### 5. The simplex loop
 
-The default driver is the [dual simplex](/einheit/lp/dual-simplex/). A
-[primal simplex](/einheit/lp/primal-simplex/) is available as a second driver. Both sit on the same
+The default driver is the [dual simplex](/lp/dual-simplex/). A
+[primal simplex](/lp/primal-simplex/) is available as a second driver. Both sit on the same
 factorization and pivot machinery; only the per-iteration choice of leaving and entering variable
 differs. An optional selector can route network-like models to the primal with a crash basis — off
-by default ([Start bases & method routing](/einheit/lp/routing/)).
+by default ([Start bases & method routing](/lp/routing/)).
 
 ### 6. Postsolve
 
@@ -94,18 +94,18 @@ objective, and the reported status are always in the model's original space and 
 - `IterationLimit` covers both resource caps (`max_iters`, `time_limit`). It reports that no answer
   was reached within the budget; it makes no claim about the model.
 
-See [Limits & tolerances](/einheit/lp/limits/) for the caps and tolerances.
+See [Limits & tolerances](/lp/limits/) for the caps and tolerances.
 
 ## Where each configuration group lives
 
 | Stage | Page |
 | --- | --- |
-| Resource caps, tolerances | [Limits & tolerances](/einheit/lp/limits/) |
-| Dual driver and its approaches | [Dual simplex](/einheit/lp/dual-simplex/) |
-| Primal driver and its approaches | [Primal simplex](/einheit/lp/primal-simplex/) |
-| LU kernel, updates, refactorize triggers, solve routing | [Factorization](/einheit/lp/factorization/) |
-| Reductions, fill discipline, the per-instance gate | [Presolve](/einheit/lp/presolve/) |
-| Geometric-mean scaling and its conditioning gate | [Scaling](/einheit/lp/scaling/) |
-| Crash basis, structural method selection | [Start bases & method routing](/einheit/lp/routing/) |
-| Per-instance decisions from model shape | [Adaptive routes](/einheit/lp/adaptive/) |
-| Instrumentation that compiles out | [Cargo features](/einheit/reference/features/) |
+| Resource caps, tolerances | [Limits & tolerances](/lp/limits/) |
+| Dual driver and its approaches | [Dual simplex](/lp/dual-simplex/) |
+| Primal driver and its approaches | [Primal simplex](/lp/primal-simplex/) |
+| LU kernel, updates, refactorize triggers, solve routing | [Factorization](/lp/factorization/) |
+| Reductions, fill discipline, the per-instance gate | [Presolve](/lp/presolve/) |
+| Geometric-mean scaling and its conditioning gate | [Scaling](/lp/scaling/) |
+| Crash basis, structural method selection | [Start bases & method routing](/lp/routing/) |
+| Per-instance decisions from model shape | [Adaptive routes](/lp/adaptive/) |
+| Instrumentation that compiles out | [Cargo features](/reference/features/) |

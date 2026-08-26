@@ -21,7 +21,7 @@ subcommand always beats auto-detection.
 The CLI seeds its defaults from `Options::default()` before parsing a single argument, so
 `einheit lp model.mps` with no flags runs exactly the compiled configuration. A flag only ever
 *overrides* it. Never read a type's `#[derive(Default)]` to learn what runs — see
-[How configuration works](/einheit/start/configuration/).
+[How configuration works](/start/configuration/).
 </Aside>
 
 ## Method selection
@@ -34,7 +34,7 @@ The CLI seeds its defaults from `Options::default()` before parsing a single arg
 | `--dual-phase1 boundflip\|costshift` | <B k="carry">boundflip</B> | How the dual reaches dual feasibility from a cold root. `cost-shift` / `bound-flip` are accepted too. |
 | `--phase1-strategy adaptive\|conservative` | <B k="carry">adaptive</B> | The bound-flip abandon window. Ignored unless `--dual-phase1 boundflip`. |
 
-[Dual simplex →](/einheit/lp/dual-simplex/) · [Primal simplex →](/einheit/lp/primal-simplex/)
+[Dual simplex →](/lp/dual-simplex/) · [Primal simplex →](/lp/primal-simplex/)
 
 ## Resource caps
 
@@ -45,7 +45,7 @@ The CLI seeds its defaults from `Options::default()` before parsing a single arg
 
 A benchmark harness should pass both, so a non-converging arm fails fast rather than grinding.
 
-[Limits & tolerances →](/einheit/lp/limits/)
+[Limits & tolerances →](/lp/limits/)
 
 ## Presolve
 
@@ -64,7 +64,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | `--presolve-parallel-rows on\|off` | <B k="carry">on</B> | Generalised parallel-row merge. |
 | `--presolve-implied-width-bar W` | off | Suppress wide implied bounds at derivation time. Positive, finite. |
 
-[Presolve →](/einheit/lp/presolve/)
+[Presolve →](/lp/presolve/)
 
 ## Scaling
 
@@ -72,7 +72,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | --- | --- | --- |
 | `--scale` / `--no-scale` | <B k="carry">on</B> | Residual-gated geometric-mean scaling. |
 
-[Scaling →](/einheit/lp/scaling/)
+[Scaling →](/lp/scaling/)
 
 ## Steepest-edge pricing
 
@@ -88,7 +88,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | `--dse-recompute-batched` / `--no-dse-recompute-batched` | <B k="carry">on</B> | Blocked row-norms recompute kernel. |
 | `--dse-batch-tile N` | `32` | Lanes per blocked pass; dispatched over {4, 8, 16, 32, 64}. |
 
-[Steepest-edge pricing →](/einheit/lp/dual-simplex/dse/)
+[Steepest-edge pricing →](/lp/dual-simplex/dse/)
 
 ## Ratio test & positive edge
 
@@ -100,7 +100,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | `--dual-positive-edge-psi F` | <B k="carry">0.5</B> | Band factor in `(0, 1]`. Implies `--dual-positive-edge`. |
 | `--dual-perturb` | off* | Anti-degeneracy cost perturbation. *The DSE path enables it regardless. |
 
-[Ratio test →](/einheit/lp/dual-simplex/ratio-test/) · [Positive edge →](/einheit/lp/dual-simplex/positive-edge/) · [Cost perturbation →](/einheit/lp/dual-simplex/perturbation/)
+[Ratio test →](/lp/dual-simplex/ratio-test/) · [Positive edge →](/lp/dual-simplex/positive-edge/) · [Cost perturbation →](/lp/dual-simplex/perturbation/)
 
 ## Factorization
 
@@ -119,7 +119,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | `--u-back-colscatter` / `--no-u-back-colscatter` | off | Column-scatter dense U back-solve. |
 | `--btran-cost-model` | off | Per-call BTRAN routing cost model. |
 
-[Factorization →](/einheit/lp/factorization/)
+[Factorization →](/lp/factorization/)
 
 <Aside type="danger" title="One combination is rejected">
 ```console
@@ -137,7 +137,7 @@ accepting it would let a benchmark pin the guard alone and measure the default a
 | `--start-crash` / `--no-start-crash` | off | Structural crash basis. Primal driver only. |
 | `--node-shape-select` / `--no-node-shape-select` | off | Route by network-likeness. **Overrides** `--driver` / `--start-crash` per instance. |
 
-[Start bases & method routing →](/einheit/lp/routing/)
+[Start bases & method routing →](/lp/routing/)
 
 ## Instance-adaptive routes
 
@@ -146,7 +146,7 @@ accepting it would let a benchmark pin the guard alone and measure the default a
 | `--adaptive-dse-batch` / `--no-adaptive-dse-batch` | off | Decide the DSE-recompute kernel per instance from the model's shape. An explicit setting beats the compiled default in **both** directions; `--[no-]dse-recompute-batched` beats both. |
 | `--adaptive-refactor-clock` / `--no-adaptive-refactor-clock` | off | Decide the synthetic refactorize clock's α per instance. `--refactor-clock A\|off` beats it. |
 
-[Adaptive routes →](/einheit/lp/adaptive/)
+[Adaptive routes →](/lp/adaptive/)
 
 ## Reporting
 
@@ -155,7 +155,7 @@ accepting it would let a benchmark pin the guard alone and measure the default a
 | `--stats` | A `stats.*=value` block on **stdout**, one key per line, after the standard report. |
 | `--fingerprint` | An `fp.*=value` behaviour fingerprint on stdout — objective pinned to the bit plus FNV hashes of the vertex and basis. Independent of `--stats`. |
 
-[Output & statistics →](/einheit/cli/output/)
+[Output & statistics →](/cli/output/)
 
 ## Recipes
 

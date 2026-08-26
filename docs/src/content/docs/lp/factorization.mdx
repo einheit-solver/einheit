@@ -103,7 +103,7 @@ SparseLu::new(m).invert_backend("bump").expect("known backend")
 There is also a process-wide `EINHEIT_FACTORIZE` environment selector, read **once per process**.
 The chainable setter exists because a matched-basis benchmark — find the basis under the carry, then
 time a challenger kernel at that same basis — cannot express both arms through a once-per-process
-env var. See [Environment variables](/einheit/reference/env/).
+env var. See [Environment variables](/reference/env/).
 
 ### BTRAN cost model <B k="off">off</B> · `--btran-cost-model` <B k="path">path change</B>
 
@@ -129,7 +129,7 @@ default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = 
 per-row). Outside the training corpus's covered density range the route ships the static default
 rather than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it decides.
 
-See [Adaptive routes](/einheit/lp/adaptive/). The precedence,
+See [Adaptive routes](/lp/adaptive/). The precedence,
 strongest first:
 
 | You pass | Route | Why |

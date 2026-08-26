@@ -16,16 +16,16 @@ and the only driver that [warm-starts](#warm-starting).
 ## One iteration
 
 1. **CHUZR** — choose the leaving row. The default ranks candidates by dual steepest edge;
-   see [Steepest-edge pricing](/einheit/lp/dual-simplex/dse/).
+   see [Steepest-edge pricing](/lp/dual-simplex/dse/).
 2. **Pivot row** — project the leaving row through the factorization (BTRAN).
 3. **CHUZC / ratio test** — choose the entering column. The default takes the bound-flipping long
-   step; see [Ratio test](/einheit/lp/dual-simplex/ratio-test/).
+   step; see [Ratio test](/lp/dual-simplex/ratio-test/).
 4. **FTRAN** — solve for the entering column.
 5. **Update** — pivot, update the factorization, update the steepest-edge weights, run the drift
    check.
 
 On a **cold** start the basis is not yet dual-feasible, so a phase 1 runs first:
-[Phase 1](/einheit/lp/dual-simplex/phase-1/).
+[Phase 1](/lp/dual-simplex/phase-1/).
 
 ## When to use it
 
@@ -34,9 +34,9 @@ configuration selects, and the measured standing is taken with it. Two situation
 something else:
 
 - You are warm-starting from a previous basis. Only the dual driver accepts a
-  [`reoptimize` call](/einheit/library/entry-points/#warm-start).
+  [`reoptimize` call](/library/entry-points/#warm-start).
 - You want an independent second implementation to cross-check an answer. The
-  [primal simplex](/einheit/lp/primal-simplex/) solves the same model with different code and must
+  [primal simplex](/lp/primal-simplex/) solves the same model with different code and must
   agree on the objective.
 
 Select the driver explicitly with `--driver` (CLI) or `Options.driver` (library):
@@ -49,7 +49,7 @@ Select the driver explicitly with `--driver` (CLI) or `Options.driver` (library)
 <Aside type="caution" title="`Driver::default()` is `Primal`">
 Every strategy enum derives `Default` to the historical baseline it was introduced against.
 `Options::default().driver` — the value the binary runs — is `Dual`. See
-[How configuration works](/einheit/start/configuration/).
+[How configuration works](/start/configuration/).
 </Aside>
 
 ## Examples
@@ -91,18 +91,18 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
 ## Warm-starting
 
 Any re-solve after a small bound change — a branch-and-bound child being the canonical case — calls
-[`reoptimize`](/einheit/library/entry-points/#warm-start) instead of `solve`. It restores the parent
+[`reoptimize`](/library/entry-points/#warm-start) instead of `solve`. It restores the parent
 basis, applies the new bounds, and skips phase 1: the parent basis is already dual-feasible.
 
 ## Approaches in this driver
 
 | Page | Concern |
 | --- | --- |
-| [Steepest-edge pricing](/einheit/lp/dual-simplex/dse/) | The leaving-row rule and its weight maintenance. |
-| [Phase 1](/einheit/lp/dual-simplex/phase-1/) | Reaching dual feasibility on a cold start. |
-| [Ratio test](/einheit/lp/dual-simplex/ratio-test/) | Choosing the entering column. |
-| [Positive edge](/einheit/lp/dual-simplex/positive-edge/) | A degeneracy filter over the leaving-row choice. |
-| [Cost perturbation](/einheit/lp/dual-simplex/perturbation/) | Anti-degeneracy perturbation of the costs. |
+| [Steepest-edge pricing](/lp/dual-simplex/dse/) | The leaving-row rule and its weight maintenance. |
+| [Phase 1](/lp/dual-simplex/phase-1/) | Reaching dual feasibility on a cold start. |
+| [Ratio test](/lp/dual-simplex/ratio-test/) | Choosing the entering column. |
+| [Positive edge](/lp/dual-simplex/positive-edge/) | A degeneracy filter over the leaving-row choice. |
+| [Cost perturbation](/lp/dual-simplex/perturbation/) | Anti-degeneracy perturbation of the costs. |
 
 ## Which composition ran
 

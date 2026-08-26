@@ -46,7 +46,7 @@ The full `good_lp` modelling API works — variables, objective, constraints, eq
 
 `good_lp` keeps its internal model fields `pub(crate)`, so an external crate cannot read them
 directly. The bridge uses `good_lp`'s `lp-solvers` integration instead: the model is serialized to
-LP-format text, which einheit's [LP-format reader](/einheit/formats/lp/) parses, and the solve runs
+LP-format text, which einheit's [LP-format reader](/formats/lp/) parses, and the solve runs
 on the parsed model. This is the same text-bridge pattern the Python PuLP and Pyomo backends use
 over MPS. Solutions are mapped back to `good_lp` variables by column name.
 
@@ -57,7 +57,7 @@ statuses; hitting the iteration cap returns an error rather than a partial answe
 
 - **LP only.** Integer variables are relaxed — bounds are honored, integrality is dropped. This
   matches the LP readers' behaviour everywhere else in einheit.
-- **Default options.** The solve runs with [`Options::default()`](/einheit/start/configuration/) —
+- **Default options.** The solve runs with [`Options::default()`](/start/configuration/) —
   there is no option surface yet.
 - **Values are `f32`.** The `lp-solvers` solution type stores results as single-precision floats.
 

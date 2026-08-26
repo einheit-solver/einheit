@@ -31,7 +31,7 @@ constraints, or quadratic terms is **rejected with a clear error** rather than s
 if you want the relaxation, drop the integrality in your model and ask for it explicitly.
 
 Mixed-integer optimization is experimental and coming soon; the bindings will expose it when it
-ships. See [MILP support](/einheit/milp/).
+ships. See [MILP support](/milp/).
 
 Dual variables and reduced costs are not surfaced by the bindings yet.
 
@@ -51,14 +51,14 @@ sol = einheit.solve(
 
 `None` **defers to the Rust `Options::default()`** — no Python-side value is hardcoded, so the
 Python surface tracks a future Rust default change automatically. That is the same discipline the
-CLI follows; see [How configuration works](/einheit/start/configuration/).
+CLI follows; see [How configuration works](/start/configuration/).
 
 The remaining ~80 options are not yet plumbed through the bindings. Use the CLI or the Rust library
 if you need one of them.
 
 ## Next
 
-- [Install](/einheit/python/install/)
-- [Native API](/einheit/python/native-api/)
-- [PuLP backend](/einheit/python/pulp/)
-- [Pyomo backend](/einheit/python/pyomo/)
+- [Install](/python/install/)
+- [Native API](/python/native-api/)
+- [PuLP backend](/python/pulp/)
+- [Pyomo backend](/python/pyomo/)

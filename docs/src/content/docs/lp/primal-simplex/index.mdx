@@ -12,8 +12,8 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 The primal simplex keeps the basis **primal-feasible** (all basic variables inside their bounds) and
 drives out dual infeasibility (wrong-signed reduced costs). It was the first driver built. Today it
 is the secondary driver: selectable, used as an independent cross-check of the
-[dual](/einheit/lp/dual-simplex/), as the cleanup path after a cost-shift phase 1 handoff, and as the
-lane the [structural crash basis](/einheit/lp/routing/) feeds.
+[dual](/lp/dual-simplex/), as the cleanup path after a cost-shift phase 1 handoff, and as the
+lane the [structural crash basis](/lp/routing/) feeds.
 
 It runs two phases on a cold start: phase 1 reaches feasibility, phase 2 optimizes at unchanged
 costs.
@@ -25,7 +25,7 @@ primal on an ordinary solve. Reach for it when:
 
 - You want a **second implementation** to confirm an objective value — it solves the same model with
   different code and must agree.
-- You are running the [crash-basis experiment lane](/einheit/lp/routing/), which is primal-only.
+- You are running the [crash-basis experiment lane](/lp/routing/), which is primal-only.
 - A model gives you a naturally feasible starting basis, where the primal's advantage over the dual
   is largest.
 
@@ -35,8 +35,8 @@ Select it with `--driver primal` or `Options.driver = Driver::Primal`.
 
 | Page | Concern |
 | --- | --- |
-| [Pricing](/einheit/lp/primal-simplex/pricing/) | Devex vs Dantzig entering-column rules. |
-| [Ratio test](/einheit/lp/primal-simplex/ratio-test/) | Standard, Harris, and EXPAND leaving-variable rules. |
+| [Pricing](/lp/primal-simplex/pricing/) | Devex vs Dantzig entering-column rules. |
+| [Ratio test](/lp/primal-simplex/ratio-test/) | Standard, Harris, and EXPAND leaving-variable rules. |
 
 ## Examples
 

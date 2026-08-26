@@ -45,7 +45,7 @@ strategy **identity** those values erase to. Neither can move silently.
 A mechanism becomes part of `Options::default()` only after it wins a measured wall-clock comparison
 against the configuration that ships. Until then it stays behind its selector, default off. Some
 knobs are instead decided from the model at solve time — see
-[Adaptive routes](/einheit/lp/adaptive/).
+[Adaptive routes](/lp/adaptive/).
 
 ## The three layers
 
@@ -54,19 +54,19 @@ knobs are instead decided from the model at solve time — see
     Cargo features gate pure **measurement** instrumentation. Every one is off in a default release
     build and compiles out entirely — not "a cheap branch", zero cycles.
 
-    [Cargo features →](/einheit/reference/features/)
+    [Cargo features →](/reference/features/)
   </Card>
   <Card title="2. Library" icon="document">
     The `Options` struct tree is the whole runtime surface: tolerances, resource caps, strategy
     selectors, and the nested per-strategy configs.
 
-    [Every option at a glance →](/einheit/reference/cheatsheet/)
+    [Every option at a glance →](/reference/cheatsheet/)
   </Card>
   <Card title="3. Command line" icon="laptop">
     Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
     on.
 
-    [`einheit lp` →](/einheit/cli/lp/)
+    [`einheit lp` →](/cli/lp/)
   </Card>
 </CardGrid>
 
@@ -220,6 +220,6 @@ other lever to a historical baseline.
 
 ## Start reading
 
-- [Every option at a glance](/einheit/reference/cheatsheet/) — the whole surface in one table.
-- [Limits & tolerances](/einheit/lp/limits/) — the knobs most users actually need.
-- [Presolve](/einheit/lp/presolve/) — the biggest single lever on wall time.
+- [Every option at a glance](/reference/cheatsheet/) — the whole surface in one table.
+- [Limits & tolerances](/lp/limits/) — the knobs most users actually need.
+- [Presolve](/lp/presolve/) — the biggest single lever on wall time.

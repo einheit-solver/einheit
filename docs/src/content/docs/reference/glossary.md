@@ -34,7 +34,7 @@ inside the incumbent's pipeline. It earns a build on a forward argument instead.
 
 **Approach**
 : A whole alternative configuration raced beside the carry, rather than a lever swapped into it. See
-`solve_with_approach` and [Start bases & method routing](/einheit/lp/routing/).
+`solve_with_approach` and [Start bases & method routing](/lp/routing/).
 
 **ABBA**
 : An A/B/B/A measurement order — run the baseline, then the lever, then the lever, then the baseline
@@ -66,7 +66,7 @@ non-vacuity observable", that is what it is for.
 **Fingerprint**
 : A compact behaviour signature of a solve — the objective pinned to the **bit** plus hashes of the
 vertex and basis — so two binaries can be compared field-for-field. See
-[`--fingerprint`](/einheit/cli/output/#--fingerprint).
+[`--fingerprint`](/cli/output/#--fingerprint).
 
 ## Solver terminology
 

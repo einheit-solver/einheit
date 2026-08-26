@@ -19,7 +19,7 @@ einheit-lp = { path = "../einheit/crates/einheit-lp" }
 
 Both paths reach the same code. The examples here use `einheit_lp::…`; through the umbrella crate
 the same items are at `einheit::lp::…`. The umbrella crate also vendors the MILP engine, which is
-experimental and undocumented — see [MILP support](/einheit/milp/).
+experimental and undocumented — see [MILP support](/milp/).
 
 ## The shape of the API
 
@@ -90,7 +90,7 @@ own `Default` is the *historical baseline* — the arm it was introduced against
 An `Options` built without the spread silently reverts the driver to primal, the edge weight to
 Dantzig, phase 1 to cost-shift, and presolve to the row-gated regime.
 
-See [How configuration works](/einheit/start/configuration/).
+See [How configuration works](/start/configuration/).
 :::
 
 ## Handling malformed input
@@ -111,12 +111,12 @@ match parse_mps(bad) {
 ## Integer models
 
 Mixed-integer support is experimental and coming soon. `solve` always solves the relaxation of a
-model that carries integrality markers; see [MILP support](/einheit/milp/).
+model that carries integrality markers; see [MILP support](/milp/).
 
 ## Where to go next
 
-- [Entry points](/einheit/library/entry-points/) — `solve` is one of nine; the others let you swap a
+- [Entry points](/library/entry-points/) — `solve` is one of nine; the others let you swap a
   strategy or warm-start.
-- [Building a model](/einheit/library/model/) — construct an `Lp` directly, without a file.
-- [Reading a Solution](/einheit/library/solution/) — every field, including the diagnostics.
-- [rustdoc](/einheit/api/einheit/index.html) — the full type-level reference.
+- [Building a model](/library/model/) — construct an `Lp` directly, without a file.
+- [Reading a Solution](/library/solution/) — every field, including the diagnostics.
+- [rustdoc](/api/einheit/) — the full type-level reference.

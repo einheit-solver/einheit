@@ -12,7 +12,7 @@ This page tracks the shipped code, not aspirations.
 ### The LP engine
 
 - **Model** — linear programs in two-sided ranged-row / bounded-column form, stored column-major.
-- **Readers** — [MPS](/einheit/formats/mps/) and [CPLEX LP](/einheit/formats/lp/), both capturing
+- **Readers** — [MPS](/formats/mps/) and [CPLEX LP](/formats/lp/), both capturing
   integrality.
 - **Dual simplex** — the default driver: bound-flipping phase 1, dual steepest-edge pricing with a
   divergence-triggered weight refresh and a sustain schedule, a bound-flipping (long-step) ratio
@@ -29,8 +29,8 @@ This page tracks the shipped code, not aspirations.
 
 ### Interfaces
 
-A [CLI](/einheit/cli/) with auto-detection, a [Rust library](/einheit/library/embedding/) (including
-a [`good_lp` backend](/einheit/library/good-lp/)), and [Python bindings](/einheit/python/) with PuLP
+A [CLI](/cli/) with auto-detection, a [Rust library](/library/embedding/) (including
+a [`good_lp` backend](/library/good-lp/)), and [Python bindings](/python/) with PuLP
 and Pyomo backends.
 
 ## What does not ship
@@ -38,7 +38,7 @@ and Pyomo backends.
 ### MILP
 
 Mixed-integer optimization is an experimental work in progress and is
-[coming soon](/einheit/milp/). It is not documented yet.
+[coming soon](/milp/). It is not documented yet.
 
 ### LP
 
@@ -58,7 +58,7 @@ Mixed-integer optimization is an experimental work in progress and is
 **The node-shape method race.** A structural crash basis plus a network-likeness selector, built to
 race the dual carry on network-like models. The flip was **refused** on held-out falsification and
 both fields stay default-off. The machinery is real and selectable — see
-[Start bases & method routing](/einheit/lp/routing/) — but it is not a recommendation.
+[Start bases & method routing](/lp/routing/) — but it is not a recommendation.
 
 That is the intended lifecycle rather than a failure: an approach that does not win stays in tree as
 a deliberate investment, refined and re-raced, rather than being deleted or quietly shipped.
@@ -70,7 +70,7 @@ wall-clock, on a fixed cross-section of instances, with the baseline being what 
 then it lives behind a selector, default-off, with an explicit off-switch reserved for the day it
 flips.
 
-That is why much of the [configuration reference](/einheit/reference/cheatsheet/) reads `false`:
+That is why much of the [configuration reference](/reference/cheatsheet/) reads `false`:
 those are challengers mid-race, not abandoned experiments.
 
 ## Interface stability
@@ -80,5 +80,5 @@ these changes. New strategies arrive as new selector variants and new `Options` 
 signature changes, and `Options::default()` composes them so existing callers keep tracking the
 shipped configuration for free.
 
-The LP output contract ([the report](/einheit/cli/output/) and the `stats.*` / `fp.*` blocks) is
+The LP output contract ([the report](/cli/output/) and the `stats.*` / `fp.*` blocks) is
 pinned, because external tooling parses it.
