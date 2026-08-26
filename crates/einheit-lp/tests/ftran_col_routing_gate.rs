@@ -1,7 +1,7 @@
 //! **#1144 class-routed entering-column FTRAN — correctness gate.** With
 //! [`Options::ftran_col_routing`] on, `ftran_col` solves through [`Basis::ftran_sparse_col`]: the
 //! entering column seeded sparse and routed hyper-sparse/dense on the `col_aq` class's **own**
-//! result-density estimate (HiGHS `col_aq_density` parity — the τ-class estimator is never
+//! result-density estimate (the same per-class density estimate HiGHS keeps — the τ-class estimator is never
 //! shared). The reachability solve reorders the triangular arithmetic, so the lever is a
 //! same-optimum path change (REQ-CORRECT-05) — never byte-identity. Default **on** (ADR 0019,
 //! promoted on the post-#1145 re-race): the no-flag carry is the class-routed arm, pinned

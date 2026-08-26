@@ -71,7 +71,7 @@ fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
 /// FTRAN/BTRAN on **HiGHS's** `B` and separate the two.
 ///
 /// Format: `# Columns n` then `n` `<name> <status>` lines, `# Rows m` then `m` more. Status `1` is
-/// basic (`HighsBasisStatus::kBasic`); 0/2 are at-lower/at-upper.
+/// basic; 0/2 are at-lower/at-upper.
 ///
 /// **Positional, not by name.** HiGHS writes columns and rows in model order and we parse the same
 /// MPS, so index *i* here is index *i* there. The counts are asserted against `n`/`m` precisely

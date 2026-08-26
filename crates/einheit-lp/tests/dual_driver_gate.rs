@@ -645,8 +645,8 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
 
 /// **Gate 3d (#14) — an Infeasible dual declaration must follow a forced rebuild.** The #14 safeguard's
 /// core is "never declare on drifted data": before concluding `Infeasible`, the dual must
-/// `refactorize_basis()` and re-validate on the fresh basis (mirrors HiGHS's
-/// `assessPossiblyDualUnbounded` guarded by `has_fresh_rebuild`). The observable, deterministic proof
+/// `refactorize_basis()` and re-validate on the fresh basis (mirrors HiGHS's own
+/// dual-unboundedness assessment, guarded by `has_fresh_rebuild`). The observable, deterministic proof
 /// that path executes is the **refactorize count**: a dual `Infeasible` solve does **two**
 /// refactorizes (the startup factorization **plus** the safeguard's forced rebuild-before-declare),
 /// whereas a clean **feasible** dual solve does **one** (startup only — the safeguard never fires).

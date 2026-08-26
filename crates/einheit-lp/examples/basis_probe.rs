@@ -57,7 +57,7 @@ fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
 }
 
 /// Parse a HiGHS `v2` `.bas` file into the set of basic variables (in OUR index space), matching by
-/// name. `status == 1` (`kBasic`) selects a variable: a basic column → structural `j`, a basic row →
+/// name. `status == 1` (basic) selects a variable: a basic column → structural `j`, a basic row →
 /// logical `n + i`.
 fn parse_highs_basis(text: &str, lp: &Lp) -> Vec<usize> {
     let n = lp.num_cols();
@@ -108,7 +108,7 @@ fn parse_highs_basis(text: &str, lp: &Lp) -> Vec<usize> {
             continue;
         };
         if status != 1 {
-            continue; // not kBasic
+            continue; // not basic
         }
         match sec {
             Sec::Cols => {

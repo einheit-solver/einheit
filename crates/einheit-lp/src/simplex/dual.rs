@@ -1,6 +1,6 @@
 //! The **dual simplex driver** carved out of the `Solver` loop (issue #563): phase-1
 //! (cost-shift / bound-flip to dual feasibility), the phase-2 spine, CHUZR (choose-leaving +
-//! the DSE-validated re-choose), the dual ratio test (smallest-ratio, the #359 largeAlpha
+//! the DSE-validated re-choose), the dual ratio test (smallest-ratio, the #359 large-alpha
 //! band, and the #140/#582 BFRT long step), and the bound-flip primitives. Additional
 //! `impl Solver` methods, moved verbatim; the loop in [`super`] calls them unchanged.
 //! See [[dual-driver-design]], [[dual-phase-1]], [[dual-bfrt]].
@@ -212,7 +212,8 @@ impl<
     /// the #1659 census measured mcsched shifting **one** column yet grinding 296 988 primal
     /// pivots to the cap — the cleanup is the *perturbation* strip's tail
     /// ([[2026-08-18-phase1-shift-share-route]]), a degenerate Devex primal walk with no
-    /// anti-degeneracy story. The repair mirrors the recompute-time `correctDualInfeasibilities`
+    /// anti-degeneracy story. The repair mirrors the recompute-time dual-infeasibility correction
+    /// ([`dual_correct_infeasibilities_at_recompute`](Self::dual_correct_infeasibilities_at_recompute))
     /// split, one bounded round at a time:
     ///
     /// 1. strip the current shift **and** perturbation from the costs;
@@ -466,7 +467,8 @@ impl<
     /// reduced costs after this (the maintained `dual_d` is now stale) and re-optimize from the
     /// primal-feasible basis — declaring any status on a still-perturbed basis is a false status
     /// (`#241`/`#267` strip-before-declare).
-    /// **#1704 phase-2 cost shift** — HiGHS `shiftCost`. Add `amount` to variable `k`'s working cost
+    /// **#1704 phase-2 cost shift** — the cost-shifting dual-feasibility repair (Koberstein 2005).
+    /// Add `amount` to variable `k`'s working cost
     /// and record it beside the perturbation so [`dual_strip_perturbation`](Self::dual_strip_perturbation)
     /// takes it back off at the cleanup boundary. Allocates the record on first use (the
     /// unperturbed paths never touch it otherwise).
@@ -478,8 +480,9 @@ impl<
         self.core.cost[k] += amount;
     }
 
-    /// **#1704 — a wrong-signed entering variable takes a zero dual step and a cost shift** (HiGHS
-    /// `updateDual`: `theta_dual == 0 ⇒ shiftCost(variable_in, −workDual[variable_in])`). The ratio
+    /// **#1704 — a wrong-signed entering variable takes a zero dual step and a cost shift**
+    /// (the same dual-update handling as HiGHS: a zero dual step pairs with shifting the entering
+    /// variable's cost by minus its reduced cost). The ratio
     /// test prices a dual-infeasible candidate at breakpoint 0 ([`dual_breakpoint_ratio`]), so it
     /// enters first; but folding its wrong-signed `d̄_q` through `delta = d̄_q / α_pq` would move
     /// every other dual *backwards* by `delta·α_pj` — a negative dual step that undoes progress and
@@ -501,14 +504,16 @@ impl<
         }
     }
 
-    /// **#1704 — correct the dual infeasibilities a from-scratch recompute exposes** (HiGHS
-    /// `correctDualInfeasibilities`, run at every rebuild). The maintained duals drift between
+    /// **#1704 — correct the dual infeasibilities a from-scratch recompute exposes**, the same
+    /// repair HiGHS runs at every rebuild. The maintained duals drift between
     /// refactorizes, and the Harris band / BFRT group members the last steps overshot sit a hair
     /// past their sign; left alone they are amplified by every step that passes them. A **boxed**
     /// nonbasic (both bounds finite) is repaired by **flipping** it to the bound whose sign its
     /// `d̄` already satisfies — a primal move the dual loop then drives out, the same
-    /// `correctDualInfeasibilities` flip bound-flip phase 1 is built on; a **fixed** one has no
-    /// sign condition at all (HiGHS its fixed-variable exclusion) and is left alone; a **one-sided or
+    /// bound-flip [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)
+    /// phase 1 is built on; a **fixed** one has no
+    /// sign condition at all (same exclusion as HiGHS: a fixed variable can never carry a dual
+    /// infeasibility) and is left alone; a **one-sided or
     /// free** nonbasic has no opposite bound and is **shifted**
     /// (`c_k −= d̄_k`, recorded for the strip). Judged at the optimality tolerance — a `d̄` inside it
     /// is not an infeasibility. Returns whether any flip moved a nonbasic value (the caller owes
@@ -577,7 +582,7 @@ impl<
     /// [[2026-06-12-bound-flip-phase1-greenbea-win]]). The bound swap **alone** does nothing — at the raw
     /// synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
     /// no leaving row (afiro → 0, [[2026-06-12-dual-handoff-cleanup-rootcause|banked dead-end]]); the
-    /// load-bearing step is the `correctDualInfeasibilities` flip (see
+    /// load-bearing step is the bound-flip dual-infeasibility correction (see
     /// [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)) that
     /// injects each nonbasic dual infeasibility into `x_B`.
     ///
@@ -650,9 +655,9 @@ impl<
             self.core.recompute_basic_values();
         }
 
-        // Phase 1 driven by the **`correctDualInfeasibilities` flip** (#13 trace — the load-bearing
-        // step), wrapped in a **correct-and-resolve loop** that mirrors HiGHS running
-        // `correctDualInfeasibilities` at every rebuild. With every nonbasic seated at synthetic value
+        // Phase 1 driven by the **bound-flip dual-infeasibility correction** (#13 trace — the
+        // load-bearing step), wrapped in a **correct-and-resolve loop** that mirrors HiGHS running
+        // the same correction at every rebuild. With every nonbasic seated at synthetic value
         // 0, `x_B = 0` lies inside every synthetic basic box, so the primal-infeasibility CHUZR finds
         // nothing and phase 1 does zero work. The flip bridges dual→primal infeasibility: for each
         // nonbasic whose true-cost reduced cost `d̄` is wrong-signed for its synthetic side (a dual
@@ -979,10 +984,12 @@ impl<
         self.dual.pace_peak = 0;
         self.dual.pace_peak_at = 0;
         // #14 LANE-1 probe: the handoff-basis quality — the objective `c·x` at true-bounds phase-2
-        // entry (HiGHS's `DuPh2` start objective is the comparable), plus phase-2 dynamics.
+        // entry (comparable to HiGHS's own dual phase-2 start objective, as printed in its own
+        // iteration log), plus phase-2 dynamics.
         #[cfg(feature = "phase1-probe")]
         {
-            // Primal infeasibility census at handoff (HiGHS's `Pr: num(sum)` comparable) + the
+            // Primal infeasibility census at handoff (comparable to HiGHS's own iteration-log
+            // primal-infeasibility summary) + the
             // largest |c·x| objective contributors (who blew the entry objective).
             let mut pinf_n = 0usize;
             let mut pinf_sum = 0.0f64;
@@ -1121,7 +1128,7 @@ impl<
         status
     }
 
-    /// **The `correctDualInfeasibilities` flip** (#267 bound-flip phase 1, #13 trace). For each nonbasic
+    /// **The bound-flip dual-infeasibility correction** (#267 bound-flip phase 1, #13 trace). For each nonbasic
     /// variable whose reduced cost `d̄_k = c_k − yᵀa_k` is **dual-infeasible** for the synthetic side it
     /// sits at, flip it to the **opposite synthetic bound**. The flip turns each dual infeasibility (on
     /// the nonbasic reduced cost) into a **nonzero** nonbasic value, so the resulting `x_B` carries the
@@ -1261,7 +1268,7 @@ impl<
             if !self.dual.dual_d_valid {
                 self.recompute_dual_reduced_costs();
                 // #1704: repair what the recompute exposed — flips for boxed, shifts for the rest
-                // (HiGHS `correctDualInfeasibilities` at every rebuild). A flip moves a nonbasic
+                // (the same correction HiGHS runs at every rebuild). A flip moves a nonbasic
                 // value, so `x_B` is rebuilt before CHUZR reads it.
                 if self.dual_correct_infeasibilities_at_recompute() {
                     self.core.recompute_basic_values();
@@ -1297,7 +1304,7 @@ impl<
                 .set(self.dual.ip_chuzr_nanos.get() + ip_t.elapsed().as_nanos() as u64);
             let Some((p, leave_at, infeas)) = chosen else {
                 // No leaving candidate. On exact (fresh) data with no taboo masking, that means primal
-                // feasible ⇒ optimal (HiGHS's `row_out == kNoRowChosen ⇒ cleanup ⇒ OPTIMAL`). But if a
+                // feasible ⇒ optimal (the same conclusion HiGHS draws from an empty CHUZR). But if a
                 // taboo masked the only infeasible row(s), or the data may be drifted, we must NOT
                 // conclude Optimal on a still-infeasible point (#14). Resolve against exact data.
                 match self.dual_recheck_feasibility() {
@@ -1408,8 +1415,8 @@ impl<
             // leaving column out and the entering column in (a real basis change — this phase-2 spine
             // takes no bound flips, so every committed step is exactly this swap). If that prospective
             // basis was already visited *and* the previous revisit was on the immediately preceding
-            // iteration, we are in a live cycle (HiGHS's `previous_iteration_cycling_detected + 1`
-            // discriminator — a lone revisit can be a benign degenerate touch and is tolerated). Break
+            // iteration, we are in a live cycle (the same back-to-back-revisit discriminator HiGHS
+            // uses — a lone revisit can be a benign degenerate touch and is tolerated). Break
             // it deterministically: taboo the leaving row so CHUZR must pick a different one, and force a
             // fresh refactorize so the next pass prices on exact factors. The taboo is set *after* the
             // refactorize (which clears the #14 mask) so it survives, and is a one-iteration mask cleared
@@ -1427,7 +1434,8 @@ impl<
                     // taboo must never manufacture a termination the un-tabooed solve wouldn't reach. A
                     // confirmed cycle whose only escape row is the one we are leaving cannot be broken
                     // by row-masking anyway; fall through and let the pivot commit (the iteration cap /
-                    // Bland are the backstop there). HiGHS's `applyTabooRowOut` zeros one row's
+                    // Bland are the backstop there). The same row-taboo anti-cycling device HiGHS
+                    // runs (Gill, Murray, Saunders & Wright 1989) zeros one row's
                     // infeasibility but its CHUZR still has the rest of the infeasible set to choose
                     // from; this guards the degenerate case where it does not.
                     if consecutive && self.has_alternative_infeasible_row(p) {
@@ -1473,7 +1481,7 @@ impl<
             }
             // LANE-2 (#15/#581): direct per-pivot entering-column FTRAN wall — the genuine `col = B⁻¹ a_q`
             // solve the greenbea ON decomposition put at ~13% of wall. Sized here to compare per-op vs
-            // HiGHS's `kSimplexNlaFtran` clock.
+            // HiGHS's own per-solve FTRAN timing counter.
             #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
             let ent_t0 = std::time::Instant::now();
             let col = self.core.ftran_col(q);
@@ -1685,7 +1693,8 @@ impl<
                     self.dual.last_dse_recompute_iter = it;
                 }
                 // #1545 DSE abandonment. Asked once per pivot, and asked HERE — after the pivot's own
-                // steepest-edge update has completed, the way HiGHS asks it in `iterationAnalysis`.
+                // steepest-edge update has completed, the same point HiGHS's own per-iteration
+                // bookkeeping asks it.
                 // The pivot that detects an unaffordable DSE is still a DSE pivot; the framework is
                 // built at the end of it, so the *next* pivot is cleanly a Devex pivot with nothing
                 // half-applied across the boundary. `dse_abandon_armed` is only ever true under
@@ -1708,7 +1717,7 @@ impl<
             // already re-derived the hash from the new `self.core.basis` — skip the incremental update;
             // otherwise XOR the leaving column out and the entering column in (the swap `apply_step`
             // just made). Then insert the new hash into the visited set and clear the one-iteration
-            // cycle-taboo mask (HiGHS's `clearBadBasisChangeTabooFlag` after the basis change commits).
+            // cycle-taboo mask, the same point HiGHS clears its own after the basis change commits.
             if !self.dual.dual_cycle_taboo.is_empty() {
                 let refactorized = self.core.refactorizes != refac_before;
                 if !refactorized {
@@ -1993,7 +2002,7 @@ impl<
     ///
     /// **#14 safeguard:** rows in [`dual_taboo_rows`](DualSimplex::dual_taboo_rows) are skipped — a row whose
     /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
-    /// (HiGHS's `kFailedInfeasibilityProof` taboo), so the solve continues on a different infeasible row.
+    /// (the same taboo HiGHS keeps for a failed proof), so the solve continues on a different infeasible row.
     ///
     /// **#343.** Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
     /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
@@ -2330,7 +2339,8 @@ impl<
     /// weight and **re-choose**. Each write-back strictly raises that row's weight to its exact value,
     /// so a row is rejected at most once and the loop terminates in `≤ m` re-choices ([`DSE_MAX_RECHOOSE`]
     /// caps it as a paranoia backstop). **On accept the exact weight is written too** (ADR 0052,
-    /// [`DseConfig::exact_on_accept`] — HiGHS `chooseRow` writes `edge_weight[row_out] = row_ep.norm2()`
+    /// [`DseConfig::exact_on_accept`] — the same choice HiGHS makes in its own row-choice step: the
+    /// accepted row's weight is set to the exact `ρᵀρ` from its BTRAN
     /// before the test on every candidate), so the recurrence downstream forms `γ_new` from the exact
     /// value rather than an approximation the one-sided test bounds only from below. The accepted
     /// row's `ρ` is the one left in `rho_buf`.
@@ -2425,7 +2435,8 @@ impl<
                         self.dual.validation_btran_sparse_routable += 1;
                     }
                 }
-                // #1515/#1545: this same ρ = B⁻ᵀe_p is HiGHS's `row_ep` — a denominator term of the
+                // #1515/#1545: this same ρ = B⁻ᵀe_p is the vector HiGHS tracks as its own DSE row
+                // solve — a denominator term of the
                 // DSE-affordability measure, because pivoting needs it regardless of pricing. Split
                 // out of the `stats` block above because the switch reads it: under the arm this is
                 // decision input, not a readout. `index.len()` is O(1).
@@ -2489,7 +2500,8 @@ impl<
                 self.dual.dse_rechooses += 1; // #334 storm diagnostic (total across the solve)
                 continue;
             }
-            // HiGHS `chooseRow`: the accepted row's weight is overwritten with the exact `ρᵀρ`
+            // The same choice HiGHS makes in its own row-choice step: the accepted row's weight is
+            // overwritten with the exact `ρᵀρ`
             // BEFORE the recurrence forms `γ_new = w[p]/α_p²`. The carry consumes the stored
             // approximation here — bounded from below by the accept test, unbounded above — and
             // every row the sweep touches inherits that error (`DseConfig::exact_on_accept`).

@@ -147,21 +147,21 @@ impl SparseVec {
 /// dense oracle and the sparse path agree on what "nonzero" means.
 pub(crate) const SPARSE_ZERO_TOL: f64 = 1e-12;
 
-// Density-switch thresholds, mirrored from HiGHS its factorization constants (hyper-sparsity). Take the
+// Density-switch thresholds, mirrored from HiGHS's own factorization constants (hyper-sparsity). Take the
 // hyper-sparse (reachability) path only when the *expected* result density is below the threshold;
 // above it the dense `0..m` sweep wins and the bookkeeping of the sparse path is pure overhead
 // (`25fv47`'s ~77 % BTRAN density takes the dense path, `80bau3b`/`greenbea`'s ~0–2 % the sparse).
 
-/// FTRAN hyper-sparse density threshold (HiGHS `kHyperFtranU`).
+/// FTRAN hyper-sparse density threshold (the same threshold HiGHS holds its own FTRAN to).
 pub(crate) const K_HYPER_FTRAN: f64 = 0.10;
-/// BTRAN hyper-sparse density threshold (HiGHS `kHyperBtranU`).
+/// BTRAN hyper-sparse density threshold (the same threshold HiGHS holds its own BTRAN to).
 pub(crate) const K_HYPER_BTRAN: f64 = 0.15;
 /// Per-call **input**-density gate for the entering-column (`col_aq`) FTRAN class (#1144): the
-/// reachability path is offered only when the seed itself is this sparse (the HiGHS `kHyperCancel`
-/// analog — the strict half of the class's two-signal gate).
+/// reachability path is offered only when the seed itself is this sparse (the same input-density
+/// gate HiGHS applies — the strict half of the class's two-signal gate).
 pub(crate) const K_HYPER_COL_INPUT: f64 = 0.05;
 /// `col_aq`-class **result**-density ceiling (#1144), the class-EWMA half of the two-signal gate
-/// (the HiGHS `kHyperFtranL` analog): more permissive than the τ-class [`K_HYPER_FTRAN`] because
+/// (the same class-EWMA gate HiGHS applies): more permissive than the τ-class [`K_HYPER_FTRAN`] because
 /// the strict per-call input gate above carries half the protection. The #1144 offline gate
 /// simulation (labs `ftran-class-routing-1144`) measured this pair at ≤0.1% regret across the
 /// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
@@ -311,7 +311,7 @@ pub trait Basis {
 
     /// Class-routed FTRAN for the **entering-column** (`col_aq`) solve class (#1144): same contract
     /// as [`ftran_sparse`](Basis::ftran_sparse), but an implementation that keeps per-class
-    /// result-density estimates (HiGHS `col_aq_density` parity) routes this call on the col class's
+    /// result-density estimates (the same per-class density estimate HiGHS keeps) routes this call on the col class's
     /// **own** estimate instead of the shared/τ-class one — class mixing in a single estimator is
     /// the measured misroute mechanism the per-class split removes. The default forwards to
     /// `ftran_sparse`.
@@ -354,7 +354,7 @@ pub trait Basis {
 
     /// [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
     /// caller has it (#1156, the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
-    /// free). The append scheme (the HiGHS the FT update port) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
+    /// free). The append scheme (the same Forrest-Tomlin update HiGHS runs) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
     /// while the carry's bump-retriangularization scheme ignores ρ; a factorization that
     /// implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
     /// routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
@@ -400,7 +400,7 @@ pub trait Basis {
         0
     }
 
-    /// **#663** Opt into the column-scatter dense FTRAN U-back-solve (HiGHS `ftranU` shape) instead of
+    /// **#663** Opt into the column-scatter dense FTRAN U-back-solve (the same shape HiGHS's own FTRAN U-solve uses) instead of
     /// the shipped row dot-product. Default no-op (only [`SparseLu`] has the two forms); the driver
     /// calls it once from [`Options`](crate::simplex::Options) at construction. NOT bit-identical when
     /// on (reassociates the FP sum → can flip a ratio-test tie — math-gated, oracle-gated).
@@ -408,7 +408,7 @@ pub trait Basis {
         let _ = on;
     }
 
-    /// **#1156** Opt into the append FT-update scheme (the HiGHS the FT update port: sequence-end delete/append +
+    /// **#1156** Opt into the append FT-update scheme (the same Forrest-Tomlin update HiGHS runs: sequence-end delete/append +
     /// product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
     /// retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
     /// (a whole-configuration race arm, ADR 0009). Default no-op (only [`SparseLu`] carries both

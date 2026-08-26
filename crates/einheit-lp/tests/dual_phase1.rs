@@ -233,7 +233,7 @@ fn dual_bf(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
 /// **Bound-flip phase 1, cold real LPs.** The structural #267 fix must reach the SAME optima the
 /// cost-shift dual and the primal oracle do — value is existential here (a wrong-optimum bug passes
 /// every status gate, so we assert the objective). Covers afiro/adlittle (cold Netlib). Passes with
-/// the `correctDualInfeasibilities` flip in place: the bound swap alone leaves `x_B = 0` inside every
+/// the bound-flip dual-infeasibility correction in place: the bound swap alone leaves `x_B = 0` inside every
 /// synthetic box (CHUZR finds nothing — afiro → 0), so the flip injects each nonbasic dual
 /// infeasibility into `x_B` as the synthetic primal infeasibility the dual loop drives out. (The hard
 /// tier, `#[ignore]`d below, still hits a phase-2 dual-drift wrong-optimum on the longer handoff.)

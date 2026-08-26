@@ -84,7 +84,7 @@
 //!   `2026-08-12-dse-abandonment-switch-increment-5` holds the numbers.
 //! - `--dse-exact-on-accept` / `--no-dse-exact-on-accept`: **ADR 0052 — the accepted leaving row's
 //!   DSE weight is replaced by its exact `ρᵀρ` before the Forrest–Goldfarb recurrence consumes it**
-//!   (HiGHS `chooseRow` writes `edge_weight[row_out] = row_ep.norm2()` on every candidate; the
+//!   (the same choice HiGHS makes in its own row-choice step: the exact weight is written on every candidate; the
 //!   pre-flip carry wrote it back only on a reject, so the recurrence consumed an approximation the
 //!   one-sided accept test bounds only from below and propagated its error to every touched row).
 //!   **Default ON** (Cruise ship-gate 0.8670, Sprint 0.8095, 22/22 same optimum); `--no-…` is the
@@ -92,9 +92,9 @@
 //!   accepted DSE CHUZR; 0 under `--no-…`); mechanism readout `stats.dse_rechooses` /
 //!   `stats.dse_recomputes`, which fall to 0 on the large-m cells (seymour 415/19 → 0/0).
 //! - `--price-accumulate` / `--no-price-accumulate`: **ADR 0055 — row-wise PRICE by plain
-//!   accumulation** (HiGHS `priceByRow` shape): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
+//!   accumulation** (the same row-wise PRICE shape HiGHS runs): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
 //!   into the dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up
-//!   to 0.75 ρ density (HiGHS's `density_for_column_price_switch`), the column sweep above. The
+//!   to 0.75 ρ density (HiGHS's own switch point), the column sweep above. The
 //!   pre-flip carry's row-wise arm was a rank-ordered scatter kept bit-identical to the sweep, and
 //!   switched to the sweep at 12.5%. **Default ON** (Cruise 0.9241, Sprint 0.9456, 22/22 same
 //!   optimum; PRICE 249 → 30 µs/iter on neos-662469); `--no-…` is the pre-flip carry. Firing
@@ -153,13 +153,14 @@
 //!   bit-identical (re-routing changes ‖ρ‖² → pivot order), so math-gated; only bites under
 //!   `--edge-weight steepest` (the DSE validation-BTRAN storm).
 //! - `--ftran-col-routing`: route the entering-column FTRAN through the hyper-sparse machinery on
-//!   the col_aq class's own result-density estimate (#1144, HiGHS `col_aq_density` parity) instead
+//!   the entering-column class's own result-density estimate (#1144, the same per-class density
+//!   estimate HiGHS keeps) instead
 //!   of the always-dense sweep; **the carry default since ADR 0019** (promoted on the post-#1145
 //!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
 //!   the triangular arithmetic → same-optimum path change), so math-gated.
 //!   `--no-ftran-col-routing` reaches the pre-flip always-dense A-arm (A-arm discipline).
-//! - `--drift-check-alpha`: the dual spine's per-pivot drift signal is the HiGHS `updateVerify`
-//!   scalar alpha cross-check (#1151 — compare the pivot element row-wise vs column-wise,
+//! - `--drift-check-alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
+//!   cross-check HiGHS runs (#1151 — compare the pivot element row-wise vs column-wise,
 //!   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
 //!   **the carry default since ADR 0020** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
 //!   bit-identical on instances where either signal fires (refactorize timing moves →
@@ -167,7 +168,7 @@
 //!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
 //! - `--markowitz-limit N|exact`: cap the bucketed Markowitz pivot-candidate scan to `N` entries;
 //!   `exact` pins the exhaustive-equivalent order. **The default is the cap at
-//!   `DEFAULT_SEARCH_LIMIT = 8`** (HiGHS's `min(nwork, 8)`; promoted 2026-08-20 — Cruise 0.9401
+//!   `DEFAULT_SEARCH_LIMIT = 8`** (the same cap HiGHS applies to its own candidate count; promoted 2026-08-20 — Cruise 0.9401
 //!   same-binary ABBA, the exact search is fill-adverse on dense bumps: maros-r7 fill 219,810
 //!   exact vs 139,581 capped, wall 1.49×) — `SparseLu::new` sets `search_limit: Some(8)`, so
 //!   no-flag and `--markowitz-limit 8` are the same run and `--markowitz-limit exact` reaches the
@@ -497,7 +498,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut start_crash = defaults.start_crash; // #1203 primal start-construction crash (default-off, --start-crash)
     let mut node_shape_select = defaults.node_shape_select; // #1203 inc2 node-shape selector (default-off)
     let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
-    let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append updateFT scheme
+    let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append Forrest-Tomlin-update scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
     let mut adj_guard_consumption = defaults.adj_guard_consumption; // #1215 consumption-aware guard
     let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
@@ -522,7 +523,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
     let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
     let mut pivot_threshold_escalation = defaults.pivot_threshold_escalation; // LU τ escalation on trouble
-    let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 largeAlpha Harris band
+    let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 large-alpha Harris band
     let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // #22 probe
     let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // #22 productized smart trigger
     let mut dual_dse_sustain = defaults.dual.dse.sustain; // #844 trust-the-recurrence schedule
@@ -916,12 +917,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-dse-exact-on-accept" => dse_exact_on_accept = false,
             "--drift-check-alpha" => drift_check_alpha = true,
             "--no-drift-check-alpha" => drift_check_alpha = false,
-            // HiGHS reinvertOnNumericalTrouble: escalate the LU's τ (0.1 -> 0.5) when the α
+            // The same threshold-pivoting escalation HiGHS runs: escalate the LU's τ (0.1 -> 0.5) when the α
             // cross-check fires within 10 etas of a rebuild.
             "--pivot-threshold-escalation" => pivot_threshold_escalation = true,
             "--no-pivot-threshold-escalation" => pivot_threshold_escalation = false,
             "--dual-pivot-growth" => {
-                // #359 largeAlpha Harris band tolerance (e.g. 1e-2). Off when absent.
+                // #359 large-alpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dual-pivot-growth needs a value (e.g. 1e-2)");
                     return ExitCode::FAILURE;
@@ -1169,8 +1170,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1409: keep propagation-derived column bounds in a separate layer (HiGHS's
-            // implColLower/Upper) instead of materializing them into the model's own bounds;
+            // #1409: keep propagation-derived column bounds in a separate layer (the same
+            // layered structure HiGHS keeps) instead of materializing them into the model's own bounds;
             // `admit` is the shipped default since ADR 0057, `off` the pre-flip arm. Subsumes
             // --presolve-implied-width-bar when on.
             "--presolve-implied-layer" => {
@@ -1298,8 +1299,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 eta_budget = Some(k);
             }
-            // Hyper-sparse routing thresholds. Mirrored from HiGHS `kHyperFtranU`/`kHyperBtranU`,
-            // but #1145 measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
+            // Hyper-sparse routing thresholds, at the same shape as HiGHS's own FTRAN/BTRAN
+            // switch points, but #1145 measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
             // cost, so a break-even copied from their implementation may sit too high for ours.
             "--hyper-ftran" | "--hyper-btran" => {
                 let flag = arg;
@@ -1386,7 +1387,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-dse-sweep-sparse" => {
                 dse_sweep_sparse = false;
             }
-            // Row-wise accumulate PRICE (HiGHS priceByRow shape; column sweep only above 0.75).
+            // Row-wise accumulate PRICE (the same row-wise PRICE shape HiGHS runs; column sweep only above 0.75).
             "--price-accumulate" => price_accumulate = true,
             "--no-price-accumulate" => price_accumulate = false,
             // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
@@ -2159,7 +2160,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.adj_guard_relaxed_patches={}",
             sol.adj_guard_relaxed_patches
         );
-        // #1156: append updateFT scheme firings (0 under the carry) — the labs harness's
+        // #1156: append Forrest-Tomlin-update scheme firings (0 under the carry) — the labs harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
         println!("stats.anchor_updates={}", sol.anchor_updates);
@@ -2268,8 +2269,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 "stats.validation_btran_sparse_routable={}",
                 sol.validation_btran_sparse_routable
             );
-            // #1515 DSE-affordability sensor: HiGHS's `costly_DSE_measure` inputs and the
-            // "would `switchToDevex` have fired?" counters, evaluated on our solves. The ratio
+            // #1515 DSE-affordability sensor: the same affordability-ratio inputs HiGHS measures and the
+            // "would HiGHS's own switch to Devex pricing have fired?" counters, evaluated on our solves. The ratio
             // `dse_cost_costly_iters / dse_cost_eval_iters` is the 5% bar; `dse_cost_measure_max`
             // says how far a non-firing cell was from the 1000 limit, which a bare zero cannot.
             println!("stats.dse_cost_tau_density={}", sol.dse_cost_tau_density);

@@ -2,7 +2,7 @@
 //!
 //! `DualConfig::perturb_bound_flip` applies the #223 cost perturbation at the bound-flip
 //! phase-1→2 handoff — the default path every dual solve takes end to end — the way HiGHS perturbs
-//! every dual solve at start (`initialiseCost`), and strips it before any status is declared and
+//! every dual solve at its own start, and strips it before any status is declared and
 //! before the primal cleanup. The carry ran the bound-flip path at exact costs; the cost-shift
 //! path was already perturbed.
 //!

@@ -9,7 +9,7 @@
 //! more breakpoints per row, more passes per seed) 1e-7 seeds amplified to `0.17` across
 //! thousands of columns, the working objective stopped being monotone, and the solve ran to the
 //! 1,000,000-iteration cap where HiGHS's dual walks the same model in 66k pivots. The repair is
-//! HiGHS's (`choosePossible` / `updateDual` / `correctDualInfeasibilities`): a wrong-signed
+//! the same one HiGHS runs: a wrong-signed
 //! reduced cost is a **zero** breakpoint (it blocks at once and enters first —
 //! `dual_breakpoint_tests` in `simplex/mod.rs` pins that in-code); a wrong-signed *entering*
 //! variable takes a zero dual step and a cost shift; every from-scratch recompute flips boxed

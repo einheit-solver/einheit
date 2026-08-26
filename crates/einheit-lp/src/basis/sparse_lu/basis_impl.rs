@@ -111,11 +111,11 @@ impl Basis for SparseLu {
         if m == 0 {
             return;
         }
-        // #1144 per-class routing (HiGHS `col_aq_density` parity): the entering-column class is
+        // #1144 per-class routing (the same per-class density estimate HiGHS keeps): the entering-column class is
         // routed on its OWN result-density estimate — never the τ-class EWMA (class mixing is the
         // measured misroute mechanism) — through the two-signal gate the offline simulation chose:
-        // a strict per-call input-density gate (`K_HYPER_COL_INPUT`, the HiGHS `kHyperCancel`
-        // analog) AND a permissive class ceiling (`K_HYPER_COL_CLASS`, the `kHyperFtranL` analog).
+        // a strict per-call input-density gate (`K_HYPER_COL_INPUT`, the same gate HiGHS applies)
+        // AND a permissive class ceiling (`K_HYPER_COL_CLASS`, the same class-EWMA gate HiGHS applies).
         // Unlike the τ router, `predicted_dense` is not conditioned on a live FT chain: the strict
         // input gate already bounds the no-chain case, and the class EWMA parks the path whenever
         // col results run dense — the per-call density gate the #430 verdict said the router

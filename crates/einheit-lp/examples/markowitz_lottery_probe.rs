@@ -48,7 +48,7 @@ use einheit_lp::{SparseLu, mps};
 /// the residual-triggered refactorize is the sole drift control.
 const BUDGETS: &[usize] = &[50, 60, 80, 100, 150, 100_000];
 
-/// `None` is the shipped exact bucketed search; the caps bracket HiGHS's `min(nwork, 8)`.
+/// `None` is the shipped exact bucketed search; the caps bracket the same cap of 8 HiGHS applies to its own candidate count.
 const MODES: &[(&str, Option<usize>)] = &[
     ("exact", None),
     ("cap4", Some(4)),

@@ -66,11 +66,12 @@ const RESIDUAL_CHECK_EVERY: u64 = 1;
 /// keeps the common case (short chains right after a refactorize) free.
 const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 
-/// **#1151 alpha cross-check tolerance** — HiGHS `kNumericalTroubleTolerance` (1e-7), the relative
+/// **#1151 alpha cross-check tolerance** — 1e-7, the relative
 /// disagreement between the pivot element computed row-wise (`α_row = ρᵀa_q` from the pivot-row
 /// projection) and column-wise (`α_col = (B⁻¹a_q)_p` from the entering FTRAN) past which the eta
 /// chain is declared drifted and the basis refactorized (its update-verify check →
-/// its reinvert-on-numerical-trouble rule). Applied in the division-free multiply form
+/// its reinvert-on-numerical-trouble rule, the same threshold-pivoting escalation HiGHS runs).
+/// Applied in the division-free multiply form
 /// `||α_col| − |α_row|| > tol · min(|α_col|, |α_row|)`, which matches HiGHS's `diff / min > tol`
 /// on every edge: both-zero → no trouble (NaN compare in HiGHS, `0 > 0` here — the zero pivot is
 /// refused downstream by `ZERO_PIVOT` anyway); one-zero → trouble (∞ in HiGHS, `diff > 0` here).
@@ -78,32 +79,33 @@ const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 /// [`SimplexCore::ftran_residual`] sweep.
 const NUMERICAL_TROUBLE_TOL: f64 = 1e-7;
 
-/// **Threshold-pivoting escalation window** (`Options::pivot_threshold_escalation`, HiGHS
-/// `reinvertOnNumericalTrouble`: `update_count < 10`). The α cross-check firing with fewer than this
+/// **Threshold-pivoting escalation window** (`Options::pivot_threshold_escalation`). HiGHS runs
+/// the same escalation, gated on fewer than 10 basis updates since the last rebuild. The α
+/// cross-check firing with fewer than this
 /// many etas since the last rebuild is read as an unstable *factor* rather than eta drift, and the
 /// LU's τ is escalated for the rebuild that follows. **Provisional**: HiGHS's constant, adopted
 /// unfitted.
 const PIVOT_ESCALATION_UPDATE_WINDOW: usize = 10;
 
-/// **Dual steepest-edge** weight floor (`kMinDualSteepestEdgeWeight`): the rank-1 update can drive a
+/// **Dual steepest-edge** weight floor: the rank-1 update can drive a
 /// reference weight `wᵢ` arbitrarily small, and dividing the infeasibility by a near-zero norm would
 /// over-prefer a numerically fragile leaving row. Clamp every updated weight to this tiny positive
-/// floor — HiGHS's `kMinDualSteepestEdgeWeight`. (`dual-driver-design`, the DSE recurrence.)
+/// floor — the same floor HiGHS holds its own weights to. (`dual-driver-design`, the DSE recurrence.)
 const DSE_MIN_WEIGHT: f64 = 1e-4;
 
-/// **Dual steepest-edge** weight-acceptance ratio for the CHUZR **write-back-on-select** drift control
-/// (HiGHS `kAcceptDseWeightThreshold`). When a candidate leaving row `p` is chosen, its cheap weight is
+/// **Dual steepest-edge** weight-acceptance ratio for the CHUZR **write-back-on-select** drift control,
+/// the same ratio HiGHS accepts a candidate row's cheap weight at. When a candidate leaving row `p` is chosen, its cheap weight is
 /// validated against the **exact** `‖B⁻ᵀeₚ‖² = ρᵀρ` formed from the selection BTRAN (already computed —
 /// free): accept iff `cheap ≥ DSE_ACCEPT_RATIO · exact`; otherwise the cheap weight had rotted
 /// *too small* (so the row looked over-attractive), so write back the exact weight and **re-choose**.
-/// This is HiGHS's *entire* DSE drift control — there is **no** weight recompute anywhere (the
-/// `assessDSEWeightError` stat is diagnostic-only, never read in the solve path; the two reinvert
+/// This is HiGHS's *entire* DSE drift control — there is **no** whole-vector weight recompute anywhere (HiGHS keeps
+/// a weight-error diagnostic stat, but it is never read in its own solve path either; the two reinvert
 /// triggers are non-DSE). Rotted non-pivotal weights self-correct because a collapsed weight wins
 /// selection, gets validated, and is overwritten. (`dual-driver-design`, the DSE drift-control.)
 const DSE_ACCEPT_RATIO: f64 = 0.25;
 
-/// **#22 DSE weight-rot guard — divergence trigger** (HiGHS `kMaxAllowedDualSteepestEdgeWeightRatio`,
-/// the steepest-edge analogue of Devex's `kMaxAllowedDevexWeightRatio = 3`). HiGHS triggers an exact
+/// **#22 DSE weight-rot guard — divergence trigger**, the steepest-edge analogue of HiGHS's own
+/// Devex weight-rot ratio bound (`= 3`). HiGHS triggers an exact
 /// whole-vector weight recompute when the *worst* per-CHUZR ratio between the cheap (updated) weight and
 /// its exact `ρᵀρ` exceeds this. Our reference weights are **norms-squared**, so the linear ratio bound
 /// `3` is squared here: `max(updated/exact, exact/updated) > 9`. The accept-threshold
@@ -144,7 +146,7 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// The divergence trigger ([`DSE_DIVERGENCE_RATIO_MAX`]) is the responsive layer; this periodic floor is
 /// only the backstop against slow, broad rot that never spikes any single candidate past the ratio.
 ///
-/// **Why this is far larger than HiGHS's `kMinAbsNumberDevexIterations = 25` (#396).** HiGHS's layer-2
+/// **Why this is far larger than HiGHS's own periodic-reset floor of 25 iterations (#396).** HiGHS's layer-2
 /// periodic reset rebuilds the *Devex reference framework* — a cheap reset-reference-weights-to-`1` memset.
 /// Our recompute is an **exact** `‖B⁻ᵀeᵢ‖²` pass: `m` BTRANs ([`recompute_dse_weights`](Self::recompute_dse_weights)),
 /// orders of magnitude more expensive. Firing *that* every 25 pivots is what made smart-#22 wall-NEGATIVE
@@ -369,7 +371,7 @@ mod primal;
 /// of the `Solver` loop (issue #563). Byte-identical move.
 mod dual;
 
-/// The dual ratio test — smallest-ratio + #359 largeAlpha band + #140/#582 BFRT long step and its
+/// The dual ratio test — smallest-ratio + #359 large-alpha band + #140/#582 BFRT long step and its
 /// boxed-flip helpers — carved out of the dual driver (issue #563). Byte-identical move.
 mod dual_ratio;
 
@@ -917,8 +919,8 @@ fn column_hash(col: usize) -> u64 {
 /// re-associated path):
 ///
 /// - A ray entry `y_i` is dropped only when its **contribution** is negligible — `|y_i| · max_k
-///   |A_ik| ≤ FARKAS_SMALL_VALUE` (HiGHS zeroes `row_ep` entries by `|row_ep_i| · max|A_i·| ≤
-///   small_matrix_value`), never by an absolute bar on `y_i` alone.
+///   |A_ik| ≤ FARKAS_SMALL_VALUE`, the same row-scaled test HiGHS applies to its own pivotal-row
+///   dual ray, never by an absolute bar on `y_i` alone.
 /// - A projected coefficient `z_j` that points at an **infinite** bound is not silently ignored:
 ///   its magnitude is accumulated (`sum_inf`) and once that sum exceeds FARKAS_SMALL_VALUE the
 ///   reachable interval is genuinely unbounded on that side and **no proof exists**. The former
@@ -927,7 +929,8 @@ fn column_hash(col: usize) -> u64 {
 ///   one-sided columns were dropped and a bounded "interval" was manufactured (pilot87 →
 ///   `Infeasible` after 3975 pivots under `--dual-perturb-bound-flip`; a feasible LP).
 /// - Every sum — `z = Aᵀy`, the two interval ends — is **compensated** (Neumaier), the f64
-///   analogue of HiGHS's `HighsCDouble` / `productTransposeQuad`: the gap test is absolute in
+///   analogue of the compensated-arithmetic type HiGHS uses for the same `Aᵀy` product: the gap
+///   test is absolute in
 ///   `feas_tol`, so the accumulation error must sit well below it.
 ///
 /// The crate-private `farkas_ray_certifies` threads its own bounds; both are `false` for a ray of
@@ -945,7 +948,8 @@ pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
     )
 }
 
-/// **The certificate's small-value bar** (HiGHS `small_matrix_value = 1e-9`): a ray entry whose
+/// **The certificate's small-value bar** — the same noise floor HiGHS holds its own ray entries
+/// to (1e-9): a ray entry whose
 /// contribution `|y_i| · max|A_i·|` is below it is noise and is dropped; the accumulated magnitude
 /// of projected coefficients pointing at infinite bounds must stay below it for the reachable
 /// interval to count as bounded. **Provisional**: HiGHS's constant, adopted unfitted — it is a
@@ -976,7 +980,8 @@ pub(crate) fn farkas_ray_certifies(
     if y.len() != m {
         return false;
     }
-    // Row-side refinement (HiGHS: zero `row_ep` entries by contribution): an entry whose product
+    // Row-side refinement (the same row-scaled zeroing HiGHS applies to its own pivotal-row dual
+    // ray): an entry whose product
     // with the largest coefficient in its row is below the small-value bar cannot move the proof
     // and only adds noise to `z`. Refined ONCE, and both sides read the refined ray — a term
     // dropped from `yᵀs` is dropped from `Aᵀy` too, so the certificate stays an identity of one
@@ -1261,8 +1266,8 @@ impl<
         // #663: thread the opt-in column-scatter U-back-solve into the factorization (no-op for any
         // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
         basis_fact.set_u_back_colscatter(opts.u_back_colscatter);
-        // #1156: thread the opt-in append updateFT scheme the same way (default off — the carry's
-        // bump retriangularization ships; the scheme is the raced challenger).
+        // #1156: thread the opt-in append Forrest-Tomlin-update scheme the same way (default off —
+        // the carry's bump retriangularization ships; the scheme is the raced challenger).
         basis_fact.set_ft_scheme_append(opts.ft_scheme_append);
         // #1136 Commit B: arm the column-driven FT-update delete bookkeeping (default off — the
         // row-driven carry ships; byte-identical when on).
@@ -1797,8 +1802,8 @@ impl<
 ///
 /// A **wrong-signed** `d̄_j` beyond the dual-feasibility tolerance is a dual infeasibility: it has
 /// *already* crossed zero, so its breakpoint is **0** — it blocks the step at once and is the first
-/// candidate to enter, which is what repairs it (HiGHS its candidate-admission step: `relax = dual·move + Td`,
-/// negative ⇒ `workTheta ≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
+/// candidate to enter, which is what repairs it (the same admission test HiGHS runs: `relax = dual·move + Td`,
+/// negative ⇒ the candidate's breakpoint is `≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
 /// instead, reading a dual-infeasible candidate as a feasible one the same distance on the
 /// *other* side: the step could pass it, and each pass **doubled** its infeasibility
 /// (`−ε → −ε − θ|α| ≥ −2ε`). On dano3mip's presolved shape that amplified 1e-7 seeds to `0.17`
@@ -1837,7 +1842,7 @@ fn dual_breakpoint_ratio(at: NonbasicAt, dj: f64, sa: f64, tol: f64) -> f64 {
 /// infeasibilities the #1704 repairs then had to flip or force out (traininstance2's node: 1484
 /// recompute flips and 924 zero-step entries in 2294 pivots). Each window is now capped at
 /// `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
-/// at most `feas` (HiGHS `chooseFinalWorkGroupQuad`'s `Td`-bounded groups, in our tie form).
+/// at most `feas` (the same `Td`-bounded tie-group idea from HiGHS's own long-step ratio test, in our tie form).
 #[inline(always)]
 fn dual_tie_windows(best_ratio: f64, best_pivot: f64, pivot: f64, feas: f64) -> (f64, f64) {
     let band = feas * (1.0 + best_ratio);

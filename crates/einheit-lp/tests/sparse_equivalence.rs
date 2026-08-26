@@ -29,8 +29,8 @@
 //! ## Both paths are covered
 //!
 //! [`SparseLu`] switches internally between the reachability solve and a dense
-//! sweep on the input density ([`is_sparse`][isparse], `kHyperFtranU ≈ 0.10` /
-//! `kHyperBtranU ≈ 0.15`). The gate exercises **both** for FTRAN and BTRAN:
+//! sweep on the input density ([`is_sparse`][isparse], `K_HYPER_FTRAN ≈ 0.10` /
+//! `K_HYPER_BTRAN ≈ 0.15`, the same switch points HiGHS holds its own FTRAN/BTRAN to). The gate exercises **both** for FTRAN and BTRAN:
 //!
 //! * a **sparse RHS** (1–3 nonzeros) → `is_sparse` true → the Gilbert–Peierls path;
 //! * a **near-dense RHS** (every position filled) → `is_sparse` false → the dense

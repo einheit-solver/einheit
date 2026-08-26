@@ -1072,11 +1072,11 @@ impl InvertKernel for MarkowitzInvert {
     }
 }
 
-/// The **#1124 peel + bump INVERT** — the the same two-phase build shape as a challenger [`InvertKernel`]
+/// The **#1124 peel + bump INVERT** — the same two-phase build shape as a challenger [`InvertKernel`]
 /// arm (Phase 2 of the #1027 charter, default-off behind `EINHEIT_FACTORIZE=bump`).
 ///
-/// HiGHS's INVERT is two-phase: `buildSimple` peels the **triangular part** of the basis —
-/// column singletons and row singletons, eliminated **arithmetic-free** — and `buildKernel` runs
+/// HiGHS's own INVERT is two-phase: one pass peels the **triangular part** of the basis —
+/// column singletons and row singletons, eliminated **arithmetic-free** — and a second runs
 /// Markowitz only on the small remaining *bump*. Our incumbent runs the full Markowitz machinery
 /// (stats maintenance, bucketed search, dense spread) for **all** `m` steps; on LP bases the
 /// triangular part is typically the large majority, so the peel removes most steps' bookkeeping

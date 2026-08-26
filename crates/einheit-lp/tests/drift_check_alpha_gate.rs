@@ -1,6 +1,6 @@
 //! **#1151 alpha cross-check drift signal — correctness gate.** With
-//! [`Options::drift_check_alpha`] on, the dual spine's per-pivot drift guard is the HiGHS
-//! `updateVerify` scalar cross-check (pivot element row-wise vs column-wise,
+//! [`Options::drift_check_alpha`] on, the dual spine's per-pivot drift guard is the same scalar
+//! cross-check HiGHS runs (pivot element row-wise vs column-wise,
 //! `||α_col|−|α_row|| > 1e-7·min(|α_col|,|α_row|)` after ≥1 eta) instead of the carry's
 //! O(nnz B) FTRAN-residual sweep. Refactorize timing may move on instances where either signal
 //! fires, so the lever is a same-optimum path change (REQ-CORRECT-05) — never byte-identity in

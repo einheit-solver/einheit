@@ -135,7 +135,7 @@ fn dual_solve(lp: &Lp, on: bool) -> Solution {
     )
 }
 
-/// Solve `lp` with the **dual** driver, presolve off, **BFRT off**, and the **#359 largeAlpha**
+/// Solve `lp` with the **dual** driver, presolve off, **BFRT off**, and the **#359 large-alpha**
 /// pivot-quality band armed (`pivot_growth = Some(tau)`). BFRT-off is required — `pivot_growth` is
 /// disabled under BFRT — so this is the *only* configuration that routes CHUZC through
 /// `dual_choose_entering_large_alpha`. `dual_ratio_test` calls that function every CHUZC while the
@@ -295,7 +295,7 @@ fn bfrt_boxed_flip_reaches_same_optimum() {
 }
 
 // =================================================================================================
-// #359/#1023 — the largeAlpha pivot-quality path (BFRT-off + pivot_growth) reaches the same optimum
+// #359/#1023 — the large-alpha pivot-quality path (BFRT-off + pivot_growth) reaches the same optimum
 // AND covers its converted `iget` sites (the coverage fixture the ratio-test iget batch requires).
 // =================================================================================================
 
@@ -316,25 +316,25 @@ fn large_alpha_pivot_growth_reaches_same_optimum() {
     assert_eq!(
         large_alpha.status,
         Status::Optimal,
-        "largeAlpha (pivot_growth) path must reach Optimal",
+        "large-alpha (pivot_growth) path must reach Optimal",
     );
     assert_close(
         large_alpha.objective,
         opt,
         OPT_TOL,
-        "largeAlpha optimum vs known",
+        "large-alpha optimum vs known",
     );
     assert_close(
         large_alpha.objective,
         standard.objective,
         OPT_TOL,
-        "largeAlpha is a pivot-quality relaxation — same optimum as the exact standard test",
+        "large-alpha is a pivot-quality relaxation — same optimum as the exact standard test",
     );
     assert_close(
         large_alpha.objective,
         primal.objective,
         OPT_TOL,
-        "largeAlpha optimum vs primal oracle (cross-check)",
+        "large-alpha optimum vs primal oracle (cross-check)",
     );
     assert_feasible_and_consistent(&lp, &large_alpha);
 }

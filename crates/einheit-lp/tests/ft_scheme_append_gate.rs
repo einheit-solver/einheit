@@ -1,10 +1,10 @@
-//! **#1156 append `updateFT` scheme — the cert-each-arm correctness gate** (the #1027 pattern:
+//! **#1156 append Forrest-Tomlin-update scheme — the cert-each-arm correctness gate** (the #1027 pattern:
 //! the challenger scheme is certified against the `DenseInverse` oracle through genuine update
 //! chains, beside the carry whose own certification is the existing `sparse_equivalence` /
 //! `uleg_diagonal_structure` suites).
 //!
 //! The scheme ([`Options::ft_scheme_append`]) replaces the carry's bump-retriangularization FT
-//! update with the HiGHS `updateFT` port — sequence-end delete/append, `pivot·α` as the new
+//! update with the same Forrest-Tomlin update HiGHS runs — sequence-end delete/append, `pivot·α` as the new
 //! pivot, the pivotal row's partial BTRAN as a product-form eta — AND swaps the four solves' U
 //! legs to sequence-order scatters. NOT bit-identical to the carry even at a fresh factor (the
 //! scatter U legs reassociate the FP sums), so the gate is the two-arm same-optimum +

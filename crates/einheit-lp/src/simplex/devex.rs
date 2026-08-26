@@ -72,16 +72,16 @@ use crate::unchecked::IndexUnchecked;
 /// the comparison uses the **square** of this bound — a 3× error in the edge length, 9× in the weight.
 const DEVEX_MAX_WEIGHT_RATIO: f64 = 3.0;
 
-/// **Devex framework age bound, absolute floor** (HiGHS `kMinAbsNumberDevexIterations`,
-/// HiGHS's source). A framework always gets at least this many pivots before age alone can
+/// **Devex framework age bound, absolute floor** — the same floor HiGHS holds its own Devex
+/// framework to. A framework always gets at least this many pivots before age alone can
 /// restart it, so a small model is not restarting continuously.
 const DEVEX_MIN_FRAMEWORK_ITERS: u64 = 25;
 
-/// **Devex framework age bound, relative to the row count** (HiGHS `kMinRlvNumberDevexIterations`,
-/// HiGHS's source): the bound is `m / 1e-2`, i.e. `100·m` pivots. At any realistic `m` this is far
+/// **Devex framework age bound, relative to the row count** — the same bound HiGHS holds its own
+/// Devex framework to: `m / 1e-2`, i.e. `100·m` pivots. At any realistic `m` this is far
 /// out of reach, which is the point — HiGHS's live restart trigger is the accuracy ratio above, and the
 /// age bound is a backstop for degenerate cases where the ratio never fires. Kept at HiGHS's value so
-/// the two triggers stay in the same relation they have in the source we traced.
+/// the two triggers stay in the same relation HiGHS holds them in.
 const DEVEX_RLV_FRAMEWORK_ITERS: f64 = 1e-2;
 
 impl<
@@ -152,7 +152,7 @@ impl<
     ///
     /// The sparse projection path already omits basic columns (#1483), so walking `alpha_touched` needs
     /// no status test; the dense path computes every column and applies the same test HiGHS's
-    /// `nonbasicFlag_` guard does. Floored at `1` exactly as HiGHS floors `computed_edge_weight`: a row
+    /// own nonbasic-flag guard does. Floored at `1` exactly as HiGHS floors its own weight: a row
     /// with no reference-set support would otherwise score `Δ²/0`.
     pub(super) fn devex_capture_pivotal_weight(&mut self) {
         if self.dual.devex_reference.is_empty() {

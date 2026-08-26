@@ -1,7 +1,7 @@
 //! **The dual pin — correctness gate (#1410).**
 //!
 //! [`DefaultPresolve::dual_pin`] / `--presolve-dual-pin on|off` maintains the implied
-//! **row-dual** bound layer (HiGHS `implRowDualLower`/`implRowDualUpper`) and rewrites a row whose
+//! **row-dual** bound layer (the same layered structure HiGHS keeps) and rewrites a row whose
 //! dual is provably one-signed into an equation **in place**: if the implied lower bound on a row's
 //! dual is strictly positive then complementary slackness makes that row tight at its lower bound
 //! in every optimal solution, so `row_upper := row_lower` preserves the optimal set.
@@ -401,7 +401,8 @@ fn default_is_off_and_off_arm_matches_the_carry() {
 /// `minimize −s  s.t.  s + x1 ≥ 2,  s ≥ 0,  x1 ∈ [0, 10]` is unbounded (`s → ∞`). The derivation
 /// does fire — `s` has no upper bound so its dual row is `y_2 ≤ −1`, which contradicts the `≥`
 /// row's own `y_2 ≥ 0` — and the guard that saves us is the finiteness test on the side being
-/// rewritten, HiGHS's `assert(!isUbndNegative || row_upper != kHighsInf)` carried over as control
+/// rewritten, the same guard HiGHS keeps: a negative implied bound only converts a **finite**
+/// side, carried over as control
 /// flow: the row has no upper bound to convert AT, so nothing is rewritten.
 #[test]
 fn an_unbounded_model_is_not_converted_into_an_infeasible_one() {
@@ -745,7 +746,7 @@ fn a_maximize_model_whose_row_is_slack_must_not_be_pinned() {
 
 /// **The derived bounds are a function of the model, not of column order.**
 ///
-/// This is the property that dropping HiGHS's `1000 × dual_feasibility_tolerance` margin bought.
+/// This is the property that dropping the `1000 ×` dual-feasibility-tolerance margin HiGHS applies here bought.
 /// With a margin the bound update is *not idempotent under reordering* — a later, strictly stronger
 /// witness is rejected for failing to beat the incumbent by `1e-4` even when it would cross the
 /// `1e-7` pin threshold — so the recorded bound, the recorded witness, and hence the admitted pin

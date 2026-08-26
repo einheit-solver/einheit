@@ -94,8 +94,8 @@ pub struct MipOptions {
     /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
     /// [`MipStatus::GapLimit`] with the honest residual gap (#979). `0.0` (the default) means
     /// solve to the **exact** proof — the search behaves exactly as without the parameter. A
-    /// native solver config, mirroring the field's (HiGHS `mip_rel_gap`, SCIP `limits/gap`, CBC
-    /// `RELATIVE_MIP_GAP`), never an external kill (#952). The stop is a *global* check beside
+    /// native solver config, mirroring the field's own relative-gap stop condition (HiGHS, SCIP,
+    /// and CBC each expose one under their own name), never an external kill (#952). The stop is a *global* check beside
     /// the time/node budgets; pruning (never-over-prune) is untouched.
     pub mip_gap: f64,
     /// Run the root **feasibility pump** ([`fp`], #998) when the root LP is fractional and no

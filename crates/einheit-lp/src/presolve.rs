@@ -635,7 +635,7 @@ pub struct DefaultPresolve {
     absorb_slack_cols: bool,
     /// **#1409 implied column-bound layer** (`false` — the byte-identical carry). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
-    /// HiGHS's `implColLower`/`implColUpper`) instead of materializing them into the model's own
+    /// the same layered structure HiGHS keeps) instead of materializing them into the model's own
     /// bounds, and consumes that layer in the implied-free pivot test — HiGHS's per-side form
     /// (`explicit side infinite` OR `implied side at least as tight`), which sees bounds implied
     /// by **every** row a column appears in rather than the pivot row's own deps. Two things
@@ -661,7 +661,7 @@ pub struct DefaultPresolve {
     /// einheit. Tests pin `Some(0)` to reach the rule on small fixtures.
     dup_cols_min_rows: Option<usize>,
     /// **#1410 the dual pin** (`false` — the byte-identical carry). Maintains the implied
-    /// **row-dual** bound layer (HiGHS `implRowDualLower`/`implRowDualUpper`) and rewrites a row
+    /// **row-dual** bound layer (the same layered structure HiGHS keeps) and rewrites a row
     /// whose dual is provably one-signed into an equation in place, per
     /// `convert_dual_pin` (private). Nothing is removed, so postsolve is untouched; what changes
     /// is that the equality-gated doubleton and aggregator rules acquire candidates on a model
@@ -1169,12 +1169,12 @@ const EQ_TOL: f64 = 1e-10;
 const PIVOT_TOL: f64 = 1e-10;
 /// Coefficients smaller than this after fill-in are dropped as cancellation.
 const FILL_TOL: f64 = 1e-14;
-/// Dual-feasibility tolerance for the implied row-dual layer — HiGHS's shipped
-/// `dual_feasibility_tolerance`. Every sign test in [`convert_dual_pin`] is taken against
-/// it, full-form per HiGHS's source; the layer decides whether a row is an **equation**,
+/// Dual-feasibility tolerance for the implied row-dual layer — the same value HiGHS holds its
+/// own dual-feasibility tolerance to. Every sign test in [`convert_dual_pin`] is taken against
+/// it, full-form the same way HiGHS applies its own; the layer decides whether a row is an **equation**,
 /// so a sloppy tolerance here is a wrong answer, not a slow one.
 const DUAL_FEAS_TOL: f64 = 1e-7;
-// **HiGHS's `threshold = 1000 * dual_feasibility_tolerance` is DELIBERATELY NOT ADOPTED**, which
+// **HiGHS's `1000×` margin on this tolerance is DELIBERATELY NOT ADOPTED**, which
 // is a divergence from taking HiGHS's tolerance discipline whole and so carries its argument here.
 //
 // That margin exists in HiGHS because its implied bounds **feed back** into further derivations, so
@@ -1258,7 +1258,7 @@ struct Working {
     /// Accumulated objective offset from fixed and substituted columns.
     obj_offset: f64,
     /// **#1409 implied-bound layer.** When `true`, propagation-derived column bounds are kept
-    /// BESIDE the model's own bounds (HiGHS `implColLower`/`implColUpper`) instead of being
+    /// BESIDE the model's own bounds (the same layered structure HiGHS keeps) instead of being
     /// materialized into them. `false` leaves the four arrays below empty and every path
     /// byte-identical to the carry.
     impl_layer: bool,
@@ -3045,8 +3045,8 @@ fn pivot_is_implied_free(
         return true; // genuinely free
     }
 
-    // #1409 — HiGHS's per-side form (its implied-free test = `isLowerImplied &&
-    // isUpperImplied`): a side is implied when the explicit bound is infinite (nothing to lose)
+    // #1409 — HiGHS's per-side form (its implied-free test checks each side's implied bound
+    // separately): a side is implied when the explicit bound is infinite (nothing to lose)
     // OR the separately-maintained implied bound is at least as tight (the explicit bound is
     // redundant). The implied bounds are the best over **every** row the column appears in, not
     // just the pivot row — which is the admissibility our row-local derivation below cannot
@@ -3149,14 +3149,14 @@ fn pivot_is_implied_free_rowlocal(
 /// empty — and never touched — when the lever is off.
 #[derive(Default)]
 struct DualPinScratch {
-    /// The row dual's **model** box, from the row type alone (HiGHS `rowDualLower`/`rowDualUpper`,
-    /// HiGHS's source): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
+    /// The row dual's **model** box, from the row type alone (the same sign-restriction structure
+    /// HiGHS keeps): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
     /// equality's or a ranged row's unrestricted. This is the sign restriction the conversion
     /// proves is *already implied*.
     y_lo: Vec<f64>,
     y_hi: Vec<f64>,
-    /// The **implied** row-dual bounds propagated from the dual rows (HiGHS `implRowDualLower`/
-    /// `implRowDualUpper`). `±inf` = nothing derived.
+    /// The **implied** row-dual bounds propagated from the dual rows (the same layer HiGHS keeps).
+    /// `±inf` = nothing derived.
     impl_lo: Vec<f64>,
     impl_hi: Vec<f64>,
     /// The column whose dual row produced each side's current implied bound — that row's
@@ -3171,9 +3171,8 @@ struct DualPinScratch {
     taken_wit: Vec<bool>,
 }
 
-/// **Implied equations** — HiGHS's `isImpliedEquationAtLower` / `isImpliedEquationAtUpper`
-///, applied as the in-place row rewrite at HiGHS's source. Returns how
-/// many rows were converted.
+/// **Implied equations** — the same test HiGHS runs, applied as an in-place row rewrite. Returns
+/// how many rows were converted.
 ///
 /// If the implied lower bound on a row's dual is **strictly** positive then, by complementary
 /// slackness, that row is tight at its lower bound in every optimal solution — it *is* an equation,
@@ -3196,7 +3195,7 @@ struct DualPinScratch {
 ///
 /// **Conservative by construction.** The dual row is formed only from a column side that is
 /// literally infinite in the working model. HiGHS also admits a side whose *implied* bound is
-/// strictly tighter than the model's (`isUpperStrictlyImplied`), which it can do because it never
+/// strictly tighter than the model's, which it can do because it never
 /// materializes; we do, so that form would need the separate implied-column layer (`ImpliedLayer`,
 /// #1409) and its source-retirement to stay non-circular. Admitting fewer dual rows only ever
 /// derives fewer bounds — it cannot make a conversion wrong.
@@ -3307,8 +3306,8 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
         // **Anti-circularity — and it covers exactly ONE of the two feedback channels here.**
         //
         // *Bound channel (closed).* These sums read `y_lo`/`y_hi` — the row-type box — and NEVER
-        // the derived `impl_lo`/`impl_hi`. That is HiGHS's `…Orig` channel
-        // (its residual-sum bookkeeping) reproduced by construction: no derived
+        // the derived `impl_lo`/`impl_hi`. That gives the same closure HiGHS's own
+        // original-value residual-sum bookkeeping holds: no derived
         // bound is ever an input to deriving another, within a sweep or across them (the arrays
         // are cleared at every sweep and have a single consumer, and the accumulation is a
         // monotone max/min per side). So a bound cannot end up justified by itself through a
@@ -3368,7 +3367,7 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
         // bounds that are neither 0 nor infinite), so the anti-circularity rule above is not only
         // about circularity — it is what keeps the unbounded guard's proof valid.
         //
-        // HiGHS's `checkUpdateRowDualImpliedBounds`: a side is usable only when the dual row is
+        // The same usability test HiGHS applies: a side is usable only when the dual row is
         // bounded on it and at most ONE contribution to the opposing activity is infinite.
         let use_hi = dr_hi.is_finite() && n_inf_min <= 1;
         let use_lo = dr_lo.is_finite() && n_inf_max <= 1;
@@ -3512,7 +3511,7 @@ fn pins_are_independent(w: &Working, s: &DualPinScratch, row: usize, wit: usize)
 ///
 /// One guard, as in HiGHS: a bound so large that `|b|·DUAL_BOUND_TINY` exceeds the dual
 /// tolerance is round-off rather than information — exactly the shape that would fake a strict sign.
-/// HiGHS's *second* guard, its `1000 × dual_feasibility_tolerance` margin, is deliberately not
+/// HiGHS's *second* guard, its `1000×` margin on its own dual-feasibility tolerance, is deliberately not
 /// adopted; the argument sits with the constant it replaced.
 fn record_row_dual_bound(s: &mut DualPinScratch, r: usize, j: usize, bound: f64, upper: bool) {
     if !bound.is_finite() || bound.abs() * DUAL_BOUND_TINY > DUAL_FEAS_TOL {
@@ -3606,7 +3605,8 @@ const FORCING_TOL: f64 = 1e-9;
 /// be stale if processed against a pre-fold snapshot in the same sweep.
 ///
 /// For a row `lo ≤ Σ aⱼ·xⱼ ≤ hi` with activity interval `[act_min, act_max]`
-/// computed from the *current* column boxes (HiGHS rule 6 — `Forcing-row`, the
+/// computed from the *current* column boxes (the standard **forcing-row** presolve
+/// reduction HiGHS runs too, the
 /// #1 missing greenbea reduction at −308 rows,
 /// `wiki/experiments/2026-06-11-highs-presolve-rule-attribution.md`):
 ///

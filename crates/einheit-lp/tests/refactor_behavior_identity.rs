@@ -132,7 +132,7 @@ struct Golden {
 /// dual feasibility, which is a bug, not a lever.
 /// (Prior: **re-captured wholesale at the
 /// DSE exact-on-accept default flip** (ADR 0052): the accepted leaving row's exact `ρᵀρ` now feeds
-/// the Forrest–Goldfarb recurrence (HiGHS `chooseRow`'s write), so every DSE solve that used to rot
+/// the Forrest–Goldfarb recurrence, the same write HiGHS makes in its own row-choice step, so every DSE solve that used to rot
 /// takes a different pivot path — **6 of 11 goldens move**: greenbea (iters 2530 → 2645, rechooses
 /// 4 → 0, recomputes 5 → 0), degen3 (2118 → 2007, 2 → 0, 6 → 0), 25fv47 (2677 → 2695, 13 → 1,
 /// 13 → 1), 80bau3b (3282 → 3274, 3 → 0, 3 → 0), sctap2 (366 → 356, 1 → 0, 1 → 0), ganges

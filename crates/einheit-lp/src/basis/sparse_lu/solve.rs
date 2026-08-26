@@ -158,7 +158,7 @@ impl SparseLu {
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
         if self.u_back_colscatter {
-            // #663 COLUMN-SCATTER form (HiGHS `ftranU` shape). The shipped loop below is a row
+            // #663 COLUMN-SCATTER form (the same shape HiGHS's own FTRAN U-solve uses). The shipped loop below is a row
             // DOT-PRODUCT (`acc = out[k] - Σ val·out[step]`) whose `acc` reduction is a serial
             // loop-carried dependency (no ILP). This form instead processes column `k` descending,
             // finalizes `xk = out[k]/diag[k]` (all contributions from columns `>k` have already been

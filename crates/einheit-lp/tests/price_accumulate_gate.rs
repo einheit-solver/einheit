@@ -1,7 +1,7 @@
 //! **The row-wise accumulate PRICE correctness gate.**
 //!
 //! `Options::price_accumulate` forms the pivot row `α = ρᵀ[A | −I]` row-wise by plain
-//! accumulation (HiGHS `priceByRow` shape): a touched-bitset arm while `ρ` is hyper-sparse, an
+//! accumulation (the same row-wise PRICE shape HiGHS runs): a touched-bitset arm while `ρ` is hyper-sparse, an
 //! untracked dense-α fold up to `PRICE_COL_DENSITY` (0.75), the column sweep above. Each `α_j` is
 //! summed in row order rather than the column's storage order, so the arm is **not
 //! bit-identical** to the carry's rank-ordered scatter — tie-adjacent ratio-test picks may flip

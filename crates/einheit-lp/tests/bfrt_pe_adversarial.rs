@@ -13,7 +13,7 @@
 //! * **PE1 — BFRT picks the STABLE pivot inside the long step** ([`bfrt_long_step_prefers_stable_pivot`]).
 //!   A boxed LP whose pivotal row offers a **tiny-`α`** smallest breakpoint *and* a stable larger-`α`
 //!   one. The standard ratio test's literal smallest ratio would pick the unstable tiny pivot; BFRT's
-//!   `chooseFinal` largest-`|α|` pick at the chosen breakpoint group (`dual-bfrt.md` sub-step 3 — the
+//!   own largest-`|α|` pick at the chosen breakpoint group (`dual-bfrt.md` sub-step 3 — the
 //!   dual analog of the Markowitz largest-pivot tiebreak) must reach the **published optimum** without
 //!   an unstable-pivot blow-up. Guards the pivot-stability pass under the new default.
 //! * **PE2 — BFRT composes with PE on a degenerate boxed LP** ([`bfrt_composes_with_pe_on_degenerate_boxed_lp`]).

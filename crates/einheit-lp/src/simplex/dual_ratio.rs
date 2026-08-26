@@ -1,5 +1,5 @@
 //! The **dual ratio test** carved out of the dual driver (issue #563): the smallest-ratio test
-//! with the #359 largeAlpha pivot-quality band and the #140/#582 bound-flipping (BFRT) long
+//! with the #359 large-alpha pivot-quality band and the #140/#582 bound-flipping (BFRT) long
 //! step, plus the boxed-flip helpers the BFRT drives. Additional `impl Solver` methods, moved
 //! verbatim; the dual driver in [`super::dual`] calls the ratio tests through `pub(super)`.
 //! See [[ratio-test]], [[dual-bfrt]].
@@ -100,7 +100,7 @@ impl<
         // that, with the lowest-index leaving row, guarantees termination (#185).
         let bland = self.dual_bland_active();
 
-        // #359 largeAlpha: a wider Harris pivot-quality band, off the Bland path (Bland's lowest-index
+        // #359 large-alpha: a wider Harris pivot-quality band, off the Bland path (Bland's lowest-index
         // rule must stand). Two passes over the same candidate set — find `t_min`/`maxα`, then enter the
         // largest-pivot candidate within the relative band `τ·(1+t_min)` that clears the stable-pivot
         // floor `min(0.1·maxα, 1)`. Falls through to the exact single-pass test when no such candidate
@@ -181,7 +181,7 @@ impl<
         Some((q, dir, t))
     }
 
-    /// **#359 largeAlpha entering selection — HiGHS's Harris pivot-quality pass.** Returns the entering
+    /// **#359 large-alpha entering selection — HiGHS's Harris pivot-quality pass.** Returns the entering
     /// `q` chosen by the *relaxed* rule, or `None` to defer to the exact smallest-ratio test (no candidate
     /// improves on it). Two passes over the eligible nonbasics in the pivotal row (same eligibility/sign
     /// as [`dual_consider_entering`]):
@@ -191,7 +191,7 @@ impl<
     /// 2. **Pick the largest pivot inside the Harris band.** Among candidates whose ratio is within
     ///    `tau·(1 + t_min)` of `t_min` (a *bounded* dual-infeasibility, Harris's relaxation), enter the
     ///    one with the largest `|α_pj|` **provided** it clears the stable-pivot floor `min(0.1·maxα, 1)`
-    ///    (HiGHS `chooseFinalLargeAlpha`). A near-zero pivot is never chosen even if it has the smallest
+    ///    (the same stability floor HiGHS applies in its own Harris band). A near-zero pivot is never chosen even if it has the smallest
     ///    ratio — exactly the trade the lever exists to make on degenerate rows.
     ///
     /// Returns `None` when the band's best pivot is the same column the exact test would pick (the floor
@@ -478,13 +478,12 @@ impl<
 
         // **HiGHS-band counterfactual (measurement only).** Replay HiGHS's group-0 band on this
         // very breakpoint list, so the flip-step count ratio can be attributed to the band shape
-        // rather than guessed at. its candidate-admission step (HiGHS's source) sets
-        // `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` and `chooseFinalWorkGroupQuad` (:317–374) admits
-        // `{j : rⱼ ≤ workTheta}` into group 0; if that group alone already carries the leaving
-        // variable's whole primal motion (`totalChange ≥ totalDelta`) — or holds a non-boxed member,
-        // whose `workRange` is `kHighsInf` and so forces the same break — `chooseFinal` ends with a
-        // single group, `breakGroup = 0`, and an EMPTY flip range `[0, workGroup[0])` (:290–300).
-        // The scan is O(k) and compiles out with the feature.
+        // rather than guessed at. HiGHS's own candidate-admission step sets
+        // `work_theta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` and admits
+        // `{j : rⱼ ≤ work_theta}` into group 0; if that group alone already carries the leaving
+        // variable's whole primal motion — or holds a non-boxed member, whose range is unbounded
+        // and so forces the same break — HiGHS's own long-step selection ends with a
+        // single group and an EMPTY flip range. The scan is O(k) and compiles out with the feature.
         #[cfg(feature = "iter-profile")]
         let (hb_g0_stop, hb_g0_nonboxed, hb_g0_size, ours_g0_size) = {
             let mut work_theta = f64::INFINITY;
@@ -604,7 +603,7 @@ impl<
         let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
         let mut absorbed = 0.0_f64;
         let mut entering: Option<usize> = None;
-        // #1704 pivot-quality backoff (HiGHS `chooseFinalLargeAlpha`): the walk's flipped groups,
+        // #1704 pivot-quality backoff (the same group backoff HiGHS runs): the walk's flipped groups,
         // as `(ordered range, flips index where the group's flips begin)`, so the stopping group
         // can be backed off to an earlier one whose largest pivot clears the stability floor.
         let mut groups: Vec<((usize, usize), usize)> = Vec::new();
@@ -658,8 +657,8 @@ impl<
                     .position(|bp| bp.1 > group_ratio + band)
                     .map_or(ordered.len(), |off| idx + off)
             };
-            // #1704: tighten the band group to its `Td`-bounded reach (HiGHS
-            // `chooseFinalWorkGroupQuad`): the group's bound is the least `ratio_k + feas/|α_k|`
+            // #1704: tighten the band group to its `Td`-bounded reach (the same tie-group
+            // tightening HiGHS runs): the group's bound is the least `ratio_k + feas/|α_k|`
             // over the band members, so every member the entering passes crosses its sign by at
             // most `feas` on the reduced-cost axis — the relative band alone let a member overshoot
             // by `feas·(1 + ratio)·|α|`, which on traininstance2's node was 1484 manufactured
@@ -795,7 +794,7 @@ impl<
             entering = Some(last_j);
         }
 
-        // #1704 pivot-quality backoff — HiGHS `chooseFinalLargeAlpha`. A near-zero pivot is never
+        // #1704 pivot-quality backoff — the same backoff HiGHS runs. A near-zero pivot is never
         // chosen even where it is the smallest ratio: the entering group must hold a pivot that
         // clears `min(0.1·max|α|, 1)` over the walked candidates, else the step backs off to the
         // previous group — un-flipping it and entering its largest-|α| member — until one does
@@ -873,7 +872,7 @@ impl<
             #[cfg(feature = "iter-profile")]
             let ip_t2 = std::time::Instant::now();
             // #1176: under the default config the deferral is the incumbent the collect already
-            // maintained — no re-scan. A non-default largeAlpha config (`pivot_growth`) keeps the
+            // maintained — no re-scan. A non-default large-alpha config (`pivot_growth`) keeps the
             // full re-test: its Harris band is not replayed by the inline incumbent.
             let q = if self.core.opts.dual.ratio.pivot_growth.is_none() {
                 // The collect's incumbent replays `dual_consider_entering` bit-for-bit over the
@@ -947,7 +946,7 @@ impl<
     /// primal-value change on a variable that stays **nonbasic**, so the basis matrix `B` is unchanged
     /// (no factor update, no eta) — the only work is `col_BFRT = B⁻¹·Σⱼ(Δxⱼ·aⱼ)` and `x_B −= col_BFRT`.
     /// The maintained reduced costs `d̄` are **not** touched: they depend on `y = B⁻ᵀc_B`, which a flip
-    /// does not change. HiGHS's `updateFlip` + single `updateFtranBFRT` (`k` flips → one solve).
+    /// does not change. The same batching HiGHS applies to its own flip set: `k` flips, one solve.
     ///
     /// Returns `false` if any flip would target a non-finite bound (a guard that should never fire —
     /// `dual_ratio_test_bfrt` only emits flips for finitely-boxed vars — so the caller treats it as a
@@ -1018,7 +1017,7 @@ impl<
         //
         // **#1387 sparse arm.** The aggregate of a handful of flipped columns is typically very
         // sparse, yet the carry forces a DENSE `O(m)` solve plus a dense `O(m)` fold — which is why
-        // this stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`, where an a reusable sparse workspace carries the
+        // this stage measures 3.5-12.9x HiGHS's own BFRT-solve count, where a reusable sparse workspace carries the
         // sparsity. Route it the way `ftran_col` already routes the entering column, and fold over
         // the support instead of `0..m`. Falls back to the dense path when the routing declines, so
         // the carry shape is reachable and unchanged.

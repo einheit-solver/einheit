@@ -24,14 +24,14 @@
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
-/// **#1545 cost criterion, ratio term — the bar** (HiGHS `kCostlyDseMeasureLimit`,
-/// HiGHS's source). `(τ density / densest unavoidable solve density)²` above this declares DSE
+/// **#1545 cost criterion, ratio term — the bar** (the same bar HiGHS holds its own affordability
+/// ratio to). `(τ density / densest unavoidable solve density)²` above this declares DSE
 /// disproportionate: its extra solve is ~31× denser than the solves pivoting forces anyway.
 /// **Provisional** — HiGHS's constant, adopted unfitted (their fallback and ours differ, so their
 /// bar carries their assumptions). Fitting is a forge step, not a suite step.
 const DSE_ABANDON_MEASURE_LIMIT: f64 = 1000.0;
 
-/// **#1545 cost criterion, ratio term — the density floor** (HiGHS `kCostlyDseMinimumDensity`). Stops
+/// **#1545 cost criterion, ratio term — the density floor** (the same floor HiGHS holds its own ratio to). Stops
 /// a hyper-sparse `τ` from tripping the bar purely because the denominator is smaller still: a ratio
 /// between two tiny numbers says nothing about cost. **Provisional**, HiGHS's value.
 const DSE_ABANDON_MIN_TAU_DENSITY: f64 = 0.01;
@@ -93,7 +93,7 @@ impl<
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
         );
-        // #1515/#1545 affordability sensor: τ's OWN result density (HiGHS `row_DSE_density`).
+        // #1515/#1545 affordability sensor: τ's OWN result density (the same density HiGHS tracks for its own DSE row solve).
         // `index.len()` is an O(1) read, not a scan.
         if self.dse_cost_sensor_live() {
             let support = self.dual.dse_tau.index.len();
@@ -119,8 +119,8 @@ impl<
         cfg!(feature = "stats") || (self.dual.dse_abandon_armed && !self.dual.dse_abandoned)
     }
 
-    /// **#1515** HiGHS's `updateOperationResultDensity` — a symmetric EWMA at
-    /// a running-average multiplier of `0.05` (HiGHS's source).
+    /// **#1515** the same symmetric EWMA HiGHS uses for its own result-density tracking, at
+    /// a running-average multiplier of `0.05`.
     ///
     /// Deliberately **not** our [`observe_density`] rule, which ramps up fast (`0.5·(d+obs)` when
     /// rising) because it drives a *routing* decision that must react within a pivot or two. This
@@ -150,8 +150,8 @@ impl<
     /// ratio scoring fastxgemm at 3.5 against a bar of 1000 while dropping DSE there wins 2.02×,
     /// because a ratio asks "is this disproportionate?" and can never ask "is this expensive?".
     ///
-    /// **Our denominator is a SUBSET of HiGHS's.** Theirs is
-    /// `max(row_ep_density, col_aq_density, row_ap_density)`; we omit `row_ap` (the PRICE row),
+    /// **Our denominator is a SUBSET of HiGHS's.** Theirs is the max of the pivotal-row, entering-column,
+    /// and PRICE-row densities it tracks for itself; we omit the PRICE-row term,
     /// whose result is indexed over columns rather than rows and so is not comparable to the other
     /// two without a separate convention. A smaller denominator makes the ratio LARGER, so the ratio
     /// term is an **upper bound** on HiGHS's — it can over-report "costly", never under-report it.
@@ -245,7 +245,7 @@ impl<
     /// **Input weight is the exact `ρᵀρ` (ADR 0052).** Under the carry's `exact_on_accept`,
     /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) overwrites the leaving
     /// row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
-    /// alike, HiGHS's `chooseRow` write — so `γ_new = w[p]/α_p²` is formed from the exact value every
+    /// alike, the same write HiGHS makes in its own row-choice step — so `γ_new = w[p]/α_p²` is formed from the exact value every
     /// pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
     /// `--no-dse-exact-on-accept` the pre-flip behaviour returns: the value is written back only on
     /// a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
@@ -261,7 +261,8 @@ impl<
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
-        // #1515/#1545: `col` is â_q = B⁻¹a_q — HiGHS's `col_aq`, the other denominator term (work
+        // #1515/#1545: `col` is â_q = B⁻¹a_q — the same entering-column solve HiGHS tracks as its
+        // own other denominator term (work
         // pivoting performs anyway). The support count is an O(m) scan, so the SCAN sits inside the
         // predicate — not merely the accumulate. With `stats` off and the arm down, `cfg!` folds to
         // `false` and what is left is one never-taken branch on a flag that is `false` for the whole
@@ -300,7 +301,7 @@ impl<
         // reads only `alpha_i`, `tau[i]`, `w[i]`), so there is no accumulator and no reassociation:
         // visiting the same rows in a different order is **bit-identical**. The carry scanned all
         // `m` and tested `alpha_i == 0.0` — skipping the body but not the scan, which is the whole
-        // 2.8-40x gap against HiGHS's `updateDualSteepestEdgeWeights`. Measured: 80bau3b touches
+        // 2.8-40x gap against HiGHS's own per-pivot weight update. Measured: 80bau3b touches
         // 2021 entries for 33 updates. Falls back to the scan whenever no support is armed.
         let use_support = self.core.opts.dse_sweep_sparse && self.core.col_support_valid;
         if use_support {
@@ -349,7 +350,7 @@ impl<
                 continue; // p is set below; skip dead rows (hyper-sparse-friendly)
             }
             // The Forrest–Goldfarb additive update `β̄ᵢ = wᵢ − 2(αᵢ/αₚ)τᵢ + (αᵢ/αₚ)²·wₚ`, floored at the
-            // hard minimum — exactly HiGHS's `updateDualSteepestEdgeWeights` (floor-only, no max-cap and
+            // hard minimum — exactly HiGHS's own update (floor-only, no max-cap and
             // no `(αᵢ/αₚ)²·wₚ` lower-bound clamp). The quadratic term `gamma_new·αᵢ²` IS a valid
             // same-basis lower bound in exact arithmetic, but clamping *up to* it (#221, the
             // [[2026-06-10-dse-greenbea-ceiling]] "beyond HiGHS" clamp) is **actively harmful**: when the

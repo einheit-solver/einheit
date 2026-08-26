@@ -247,8 +247,8 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
     /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
-    /// numerical trouble (`Options::pivot_threshold_escalation`, HiGHS
-    /// `reinvertOnNumericalTrouble`): the α cross-check fired within
+    /// numerical trouble (`Options::pivot_threshold_escalation`, the same escalation HiGHS
+    /// runs): the α cross-check fired within
     /// `PIVOT_ESCALATION_UPDATE_WINDOW` etas of a rebuild, and the next rebuild was built at a
     /// larger τ. Guard-only: `0` under the carry. Surfaced on
     /// [`Solution::pivot_threshold_escalations`].
@@ -318,7 +318,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
     /// per-pivot solve the [[greenbea-on-wall-decomposition]] samply attributed ~13% of greenbea's ON
     /// wall to — direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
-    /// HiGHS's `kSimplexNlaFtran` clock to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
+    /// HiGHS's own per-solve FTRAN timing counter to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) entering_ftran_nanos: u64,
     /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
@@ -326,7 +326,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) entering_ftran_calls: u64,
     /// **#1144 col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
     /// entering-column FTRAN's result density `support/m` in 20 buckets of width 0.05 — the sizing
-    /// probe for per-class hyper-sparse routing (HiGHS `col_aq_density` parity): `ftran_col` is
+    /// probe for per-class hyper-sparse routing (the same per-class density estimate HiGHS keeps): `ftran_col` is
     /// always-dense in the carry, so this measures how often its result was hyper-sparse enough
     /// (`< K_HYPER_FTRAN`) for the reachability path the router never offered it. Printed at solve
     /// end alongside the τ-class `ftran-profile` histogram.
@@ -348,7 +348,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
     /// [[greenbea-on-wall-decomposition]] samply attributed ~21% of greenbea's ON wall to this fresh,
     /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
-    /// [`refactorizes`]) to compare to HiGHS's `INVERT` clock. Printed at solve end with the sum and the
+    /// [`refactorizes`]) to compare to HiGHS's own refactorization timing counter. Printed at solve end with the sum and the
     /// per-rebuild distribution ([`factorize_samples`]).
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) factorize_nanos: u64,
@@ -774,7 +774,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// **Routing (#1144):** with [`Options::ftran_col_routing`] on, the solve goes through the
     /// basis's class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from
     /// `a_q`'s `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own
-    /// result-density estimate (HiGHS `col_aq_density` parity). The returned image is the
+    /// result-density estimate (the same per-class density estimate HiGHS keeps). The returned image is the
     /// dual-form dense `values`, so the callers' dense consumption (the pivot read, the DSE
     /// Forrest–Goldfarb sweep) is unchanged. Default-off: the carry is the always-dense solve
     /// below, byte-identical when the flag is off.

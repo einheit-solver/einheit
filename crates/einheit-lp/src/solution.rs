@@ -201,7 +201,7 @@ pub struct Solution {
     pub residual_refactorizes: u64,
     /// **`Options::pivot_threshold_escalation` firing observable** — how many times the LU's
     /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
-    /// within a few updates of a rebuild; HiGHS `reinvertOnNumericalTrouble`). `0` under the carry
+    /// within a few updates of a rebuild; the same escalation HiGHS runs). `0` under the carry
     /// (the tolerance is the fixed 0.1). Diagnostics only.
     pub pivot_threshold_escalations: u64,
     /// How many **eta-budget / singular-update** refactorizes fired — a from-scratch rebuild forced
@@ -341,8 +341,8 @@ pub struct Solution {
     /// `--dse-sustain` is armed. Diagnostics only.
     pub dse_refactor_sweeps: u64,
     /// **Exact-on-accept — accepted leaving rows whose stored DSE weight was replaced by the exact
-    /// `ρᵀρ` before the recurrence consumed it** (`DseConfig::exact_on_accept`, HiGHS `chooseRow`'s
-    /// write). A guard-only observable: `0` under the carry (which writes back only on a reject),
+    /// `ρᵀρ` before the recurrence consumed it** (`DseConfig::exact_on_accept`, the same write HiGHS makes in its own row-choice step).
+    /// A guard-only observable: `0` under the carry (which writes back only on a reject),
     /// one per accepted DSE CHUZR when the lever is armed — the same-optimum gate's non-vacuity arm.
     /// Diagnostics only.
     pub dse_exact_writes: u64,
@@ -357,9 +357,9 @@ pub struct Solution {
     /// observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
     pub perturb_bound_flip_applied: u64,
     /// **#1704 dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
-    /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (HiGHS
-    /// `shiftCost`); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
-    /// one-sided/free nonbasics shifted by the from-scratch recompute's `correctDualInfeasibilities`
+    /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
+    /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
+    /// one-sided/free nonbasics shifted by the from-scratch recompute's dual-infeasibility correction
     /// pass. All zero on a solve whose maintained duals never drifted wrong-signed. Diagnostics only.
     pub dual_entering_cost_shifts: u64,
     pub dual_recompute_flips: u64,
@@ -481,20 +481,20 @@ pub struct Solution {
     /// Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
-    /// **#1515 DSE-affordability sensor** — final EWMA of the τ-FTRAN's own result density (HiGHS
-    /// `row_DSE_density`), the numerator of its `costly_DSE_measure`. Cannot be read off the shared
+    /// **#1515 DSE-affordability sensor** — final EWMA of the τ-FTRAN's own result density (the
+    /// same density HiGHS tracks for its own DSE row solve), the numerator of its own affordability ratio. Cannot be read off the shared
     /// `ftran_density`, which blends τ with the BFRT flip-fold solve. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_tau_density: f64,
-    /// **#1515** final EWMA of the pivotal-row BTRAN density (HiGHS `row_ep_density`) — a denominator
+    /// **#1515** final EWMA of the pivotal-row BTRAN density (the same density HiGHS tracks for its own row) — a denominator
     /// term: work the iteration performs anyway. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_ep_density: f64,
-    /// **#1515** final EWMA of the entering-column FTRAN density (HiGHS `col_aq_density`) — the other
+    /// **#1515** final EWMA of the entering-column FTRAN density (the same density HiGHS tracks for its own column) — the other
     /// denominator term. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_aq_density: f64,
-    /// **#1515** iterations whose `costly_DSE_measure` cleared HiGHS's bar (`> 1000` with τ density
+    /// **#1515** iterations whose affordability ratio cleared HiGHS's own bar (`> 1000` with τ density
     /// `> 0.01`). HiGHS switches DSE→Devex once this exceeds 5% of the iterations, after at least
     /// `0.1·(n+m)` of them — so `dse_cost_costly_iters / dse_cost_eval_iters` is the "would the field
     /// winner have abandoned DSE here?" ratio. Diagnostics only.

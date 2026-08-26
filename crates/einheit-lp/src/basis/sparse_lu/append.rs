@@ -17,7 +17,7 @@
 //!    column at the **end of the pivot sequence**, pivot value `d_p·α`, off-pivot entries `s_j`
 //!    (`j ≠ r`; `s_r` is absorbed by the eta below).
 //! 3. **Externalize** the pivotal row as a product-form eta: with `ρ̂ = U⁻ᵀe_r` (the *partial*
-//!    BTRAN — after the `Uᵀ` leg only, HiGHS's mid-`btranCall` pack), append the eta
+//!    BTRAN — after the `Uᵀ` leg only, the same partial-BTRAN pack HiGHS forms mid-solve), append the eta
 //!    `target = r`, multipliers `f_j = −ρ̂_j·d_p` to the shared [`FtEtaFile`]. Its application
 //!    loops are **identical** to the carry's (HiGHS's FT apply loops ≡ our forward / reversed-
 //!    transposed eta loops); only what fills the eta differs.
@@ -41,9 +41,9 @@
 //! (base column `s` has pivot row `s`, so the base entries are already in that vocabulary — the
 //! live-column bijection keeps the id space unambiguous).
 //!
-//! ## ρ̂ is computed at update time (a deliberate port deviation)
+//! ## ρ̂ is computed at update time (a deliberate design deviation from HiGHS's own approach)
 //!
-//! HiGHS records ρ̂ as a pack **inside** `btranCall` (between `btranU` and `btranFT`) and consumes
+//! HiGHS records ρ̂ as a pack **inside** its own BTRAN call (between the `Uᵀ` and eta-file legs) and consumes
 //! it at the update — zero extra work, but the pack is *factorization-level* state: a mid-iteration
 //! refactorize (the drift guard's recovery) invalidates it even though the full `ρ = B⁻ᵀe_p`
 //! stays valid. Increment 2 instead computes ρ̂ inside the update with a hyper-sparse `Uᵀ`-leg
@@ -390,7 +390,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.ft_eta_nanos
             .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
-        // U back-solve in **descending sequence order** (HiGHS `ftranU` shape): finalize
+        // U back-solve in **descending sequence order** (the same shape HiGHS's own FTRAN U-solve uses): finalize
         // `x_r = out[r]/d_pos`, scatter down the column — every off-pivot row of a column is
         // pivotal earlier, so descending positions finalize each row before anything reads it,
         // and the fused original-column scatter (`work[piv_col[r]]`) rides the finalization.
@@ -457,7 +457,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         self.seed_nanos
             .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
-        // `Uᵀ` forward solve in **ascending sequence order** (HiGHS `btranU` shape): finalize
+        // `Uᵀ` forward solve in **ascending sequence order** (the same shape HiGHS's own BTRAN U-solve uses): finalize
         // `s_r = out[r]/d_pos`, scatter along the row view — the scatter targets (column pivot-row
         // ids) are all pivotal later, so ascending positions finalize before anything reads.
         #[cfg(feature = "ftran-profile")]

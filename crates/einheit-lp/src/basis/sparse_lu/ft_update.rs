@@ -349,7 +349,7 @@ impl SparseLu {
             }
             // #1136: the spike stays in the **base** frame (no base→U gather) — the FT row etas below are
             // base-indexed and `u_rows` entries are base column ids, so the whole update works in base.
-            // --- spike = R⁻¹ spike₀ = ftranFT(spike₀): push through the existing FT row etas (forward),
+            // --- spike = R⁻¹ spike₀: push through the existing FT row etas (forward),
             //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
             for e in 0..self.ft_etas.len() {
                 let target = self.ft_etas.target[e] as usize;

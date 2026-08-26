@@ -207,7 +207,7 @@ impl<
             // costs from the now primal-feasible basis. With neither shift nor perturbation this is a
             // no-op handoff; otherwise the primal finishes in a few cleanup pivots (the basis is already
             // primal-feasible — for perturbation the cleanup removes the small directed dual
-            // infeasibilities the strip exposes, mirroring HiGHS `cleanup()`).
+            // infeasibilities the strip exposes, mirroring HiGHS's own post-strip cleanup).
             if had_shift {
                 for (c, s) in self.core.cost.iter_mut().zip(&shift) {
                     *c -= s;
@@ -682,7 +682,7 @@ impl<
             .iter_mut()
             .for_each(|t| *t = false);
         // #343 visited-basis taboo: the eta chain that produced the visited bases is gone, so the
-        // visited set is wiped (HiGHS `clearBadBasisChange` on refactorize), bounding its size. A plain
+        // visited set is wiped, the same point HiGHS clears its own on refactorize, bounding its size. A plain
         // refactorize keeps the same basis *set* (only the factor is rebuilt), but a #322 singular
         // repair above *does* substitute logicals — either way `rehash_basis` re-derives the hash from
         // the (possibly repaired) `self.core.basis`, keeping it trivially in lock-step and absorbing both the
@@ -1050,12 +1050,12 @@ impl<
     }
 
     /// **#1151 dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
-    /// sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the HiGHS
-    /// `updateVerify` scalar alpha cross-check. The cross-check compares the pivot element
+    /// sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the same scalar alpha
+    /// cross-check HiGHS runs. The cross-check compares the pivot element
     /// computed two independent ways — `α_row = alpha[q]` from the pivot-row projection
     /// (`ρᵀa_q`, read back from `alpha_buf`) and `α_col = col[p]` from the entering FTRAN — and
     /// declares eta-chain drift when they disagree past [`NUMERICAL_TROUBLE_TOL`] (relative,
-    /// multiply form; ≥1 eta since the last rebuild, HiGHS's `update_count > 0`). Zero extra
+    /// multiply form; ≥1 eta since the last rebuild, the same precondition HiGHS guards its own check with). Zero extra
     /// linear algebra vs the residual sweep's O(nnz B) `B·col` product per pivot. Dual-only:
     /// the primal loops FTRAN before the leaving row exists, so they call
     /// `refactorize_if_drifted` directly.
@@ -1064,7 +1064,7 @@ impl<
             return self.refactorize_if_drifted(q, col);
         }
         // A freshly rebuilt factorization is exact — a mismatch there cannot be eta drift, and
-        // reinverting again would loop (HiGHS's `update_count > 0` guard).
+        // reinverting again would loop (the same guard HiGHS keeps).
         if self.core.basis_fact.eta_count() == 0 {
             return col;
         }
@@ -1254,7 +1254,7 @@ impl<
             );
         }
         // LANE-2 (#15/#581): entering-column FTRAN wall + per-op cost (÷ calls). The ~13%-of-wall
-        // genuine per-pivot solve — direct-timed so it can be compared per-op to HiGHS `kSimplexNlaFtran`.
+        // genuine per-pivot solve — direct-timed so it can be compared per-op to HiGHS's own per-solve FTRAN timing counter.
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         {
             let calls = self.core.entering_ftran_calls;
@@ -1391,7 +1391,7 @@ impl<
         }
         // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
         // hyper-sparse enough (`< K_HYPER_FTRAN`) for the reachability path the router never
-        // offered it? Sizes the per-class routing lever (HiGHS `col_aq_density` parity).
+        // offered it? Sizes the per-class routing lever (the same per-class density estimate HiGHS keeps).
         #[cfg(feature = "ftran-profile")]
         {
             let total: u64 = self.core.col_ftran_result_hist.iter().sum();

@@ -57,8 +57,9 @@ mod append;
 /// `≤ 1/τ = 10` (numerical-stability, lp-numerics).
 const PIVOT_THRESHOLD: f64 = 0.1;
 
-/// **Escalation of `τ` on numerical trouble** (HiGHS its factorization constants: its pivot-threshold change factor (`
-/// = 5`, `kMaxPivotThreshold = 0.5`, `kDefaultPivotThreshold = 0.1`). Each firing of the driver's
+/// **Escalation of `τ` on numerical trouble** (the same escalation shape HiGHS's own factorization
+/// holds its threshold constants to: a change factor of 5, a max of 0.5, a default of 0.1). Each
+/// firing of the driver's
 /// α cross-check within a few updates of a rebuild multiplies `τ` by the factor, capped at the max:
 /// 0.1 → 0.5 in one step. **Provisional**: HiGHS's constants, adopted unfitted.
 const PIVOT_THRESHOLD_CHANGE_FACTOR: f64 = 5.0;
@@ -210,8 +211,8 @@ struct FlatRows {
     /// arena accumulates `O(k²)` garbage over `k` appends. `≥ 2` reserves geometric headroom, so
     /// relocations fall to `O(log k)` and both the copying and the garbage become linear.
     ///
-    /// HiGHS's `ur_space` does the latter (relocate with doubled space), and the FT update is
-    /// where it shows: our `pivot_ftupd` measures 11–42× its `UPDATE_FACTOR` per call
+    /// HiGHS's own row-space relocation does the latter (relocate with doubled space), and the FT update is
+    /// where it shows: our `pivot_ftupd` measures 11–42× its own per-call growth budget
     /// ([[2026-08-02-ft-update-field-anchor]], [[2026-08-02-highs-updateft-never-rotates]]).
     ///
     /// **The default is `2` — geometric headroom, the shipped carry since ADR 0031.** Purely a
@@ -620,7 +621,7 @@ impl FlatLists {
 enum FtScheme {
     /// The shipped bump-retriangularization Forrest–Tomlin update (the carry).
     Carry,
-    /// The append scheme (HiGHS the FT update port): sequence-end delete/append + product-form
+    /// The append scheme (the same Forrest-Tomlin update HiGHS runs): sequence-end delete/append + product-form
     /// pivotal-row etas.
     Append,
 }
@@ -694,7 +695,7 @@ pub struct SparseLu {
     /// unconditionally), so the commit patches only a hot structure and invalidates otherwise.
     u_col_adj_hot: std::cell::Cell<bool>,
     /// **#663** opt-in: run the dense FTRAN U-back-solve as a column-scatter instead of the
-    /// shipped row dot-product over `u_rows` — HiGHS's `ftranU` shape, which pipelines
+    /// shipped row dot-product over `u_rows` — the same shape HiGHS's own FTRAN U-solve uses, which pipelines
     /// (independent stores) instead of fighting the dot-product's serial reduction chain (#657
     /// spike: 2.2–3.9× the dot-product). Since #1155 (dual-store phase 2) the column source is
     /// the **maintained** [`FlatAdj`] value lane (`u_col_adj`, #1154) — exact across FT updates
@@ -774,7 +775,7 @@ pub struct SparseLu {
     /// colscatter U back-solve scatters to distinct rows (order-independent), and the sparse U
     /// reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
     /// Default `false`; the incumbent sorted U-position store stays the shipped carry.
-    /// See [[2026-08-02-highs-updateft-never-rotates]] (provenance: HiGHS's `u_pivot_lookup` indirection).
+    /// See [[2026-08-02-highs-updateft-never-rotates]] (provenance: the same U-position lookup indirection HiGHS keeps).
     u_anchor: bool,
     /// Cumulative count of FT updates that committed under the anchored discipline — the lever's
     /// **public non-vacuity observable**, present in a default release build (`> 0` only when
@@ -847,7 +848,7 @@ pub struct SparseLu {
     eta_budget: usize,
     /// **Hyper-sparse routing thresholds** — the result-density above which a solve takes the dense
     /// `0..m` sweep instead of the reachability path. Compiled defaults are `K_HYPER_FTRAN` /
-    /// `K_HYPER_BTRAN`, mirrored from HiGHS `kHyperFtranU` / `kHyperBtranU`.
+    /// `K_HYPER_BTRAN`, mirrored from HiGHS's own FTRAN/BTRAN switch points.
     ///
     /// They are a **sweep seam** because the mirror is not obviously sound: HiGHS maintains the
     /// result count *through* the solve (a reusable sparse workspace, no separate scatter/sort passes), while #1145
@@ -1080,7 +1081,7 @@ pub struct SparseLu {
     /// estimator behind [`Basis::ftran_sparse_col`], fed by every col-class solve regardless of
     /// path and never shared with the τ-class [`ftran_density`](Self::ftran_density): mixing the
     /// two classes in one estimator is the measured misroute mechanism (the dense-running class
-    /// blanket-forces the sparse-running one dense). HiGHS `col_aq_density` parity.
+    /// blanket-forces the sparse-running one dense). The same per-class density estimate HiGHS keeps.
     ///
     /// [`Basis::ftran_sparse_col`]: crate::basis::Basis::ftran_sparse_col
     col_density: std::cell::Cell<f64>,
@@ -2143,7 +2144,7 @@ impl SparseLu {
     /// ceiling on the eta chain (memory + a hard stop if the residual check somehow lags).
     ///
     /// The Markowitz pivot search runs in **capped bucketed** mode (`search_limit =
-    /// Some(DEFAULT_SEARCH_LIMIT)` = 8, HiGHS's own `min(nwork, 8)` constant) — promoted
+    /// Some(DEFAULT_SEARCH_LIMIT)` = 8, the same cap HiGHS applies to its own candidate count) — promoted
     /// 2026-08-20 after winning the Cruise gate 0.9401 as a same-binary ABBA: on dense bumps the
     /// exact search is fill-ADVERSE (maros-r7: fill peak 219,810 exact vs 139,581 capped, wall
     /// 1.49×), and the June-2026 counter-evidence (25fv47 3.6× fill explosion, PR #183) died with

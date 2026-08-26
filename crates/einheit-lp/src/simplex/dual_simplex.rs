@@ -190,15 +190,15 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// written, and the maintenance sites cost one predictable, never-taken branch — the
     /// `chuzr_set_enabled` runtime-flag pattern, not an always-on counter.
     pub(super) dse_cost_tau_density: f64,
-    /// **#1515** the pivotal-row BTRAN's result density (HiGHS `row_ep_density`) — one of the
+    /// **#1515** the pivotal-row BTRAN's result density (the same density HiGHS tracks for its own row) — one of the
     /// denominator terms: work the iteration performs *anyway*. Same EWMA rule as
     /// [`dse_cost_tau_density`](Self::dse_cost_tau_density).
     pub(super) dse_cost_ep_density: f64,
-    /// **#1515** the entering-column FTRAN's result density (HiGHS `col_aq_density`) — the other
+    /// **#1515** the entering-column FTRAN's result density (the same density HiGHS tracks for its own column) — the other
     /// denominator term, also work the iteration performs anyway.
     pub(super) dse_cost_aq_density: f64,
-    /// **#1515** iterations whose `costly_DSE_measure` cleared **HiGHS's** bar — the numerator of the
-    /// "would `switchToDevex` have fired?" test. Deliberately kept to HiGHS's ratio-only criterion so
+    /// **#1515** iterations whose costly-DSE measure cleared **HiGHS's** bar — the numerator of the
+    /// "would HiGHS's own switch to Devex pricing have fired?" test. Deliberately kept to HiGHS's ratio-only criterion so
     /// it stays comparable with the 2026-08-11 sensor readings; our own criterion, which carries an
     /// absolute term besides, counts on
     /// [`dse_abandon_costly_iters`](Self::dse_abandon_costly_iters).
@@ -349,13 +349,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_periodic_nanos: std::cell::Cell<u64>,
     /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
-    /// `bound_flip_steps` runs 2–8× HiGHS's `FTRAN_BFRT` call count on the Cruise heavies. The
+    /// `bound_flip_steps` runs 2–8× HiGHS's own BFRT-solve count on the Cruise heavies. The
     /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: its candidate-admission step
-    /// (HiGHS's source) sets `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
+    /// sets `work_theta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
     /// whose slack is the tolerance divided by *each candidate's own pivot* — and
-    /// `chooseFinalWorkGroupQuad` (:317–374) makes group 0 `{j : rⱼ ≤ workTheta}`. A `chooseFinal`
-    /// that forms only one group leaves `breakGroup = 0`, so its flip range `[0, workGroup[0])` is
-    /// **empty** (:290–300) — no `FTRAN_BFRT`. Our band is in *ratio* space (`rⱼ ≤ t_min +
+    /// forms group 0 as `{j : rⱼ ≤ work_theta}`. HiGHS's own long-step selection
+    /// forming only one group leaves the flip range **empty** — no BFRT solve. Our band is in *ratio* space (`rⱼ ≤ t_min +
     /// feas·(1+t_min)`), i.e. `|αⱼ|` times narrower. `hb_g0_stop` counts the calls HiGHS's band
     /// alone would have ended; `flip_hb_stop` is the overlap with our own non-empty flip sets — the
     /// removable flip-step excess. Every field is a pure counter behind the feature gate, and the
@@ -407,9 +406,9 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// false status — `#241`/`#267` cleanup family).
     ///
     /// **#1704: the phase-2 cost shifts live here too.** When the entering variable's reduced cost is
-    /// wrong-signed the dual step is zero and its cost is shifted so `d̄_q = 0` exactly (HiGHS
-    /// `updateDual` → `shiftCost`); when a from-scratch recompute finds a one-sided or free nonbasic
-    /// wrong-signed it is shifted to zero the same way (HiGHS `correctDualInfeasibilities`). Both
+    /// wrong-signed the dual step is zero and its cost is shifted so `d̄_q = 0` exactly, the same
+    /// zero-step-plus-shift handling HiGHS applies to its own dual update; when a from-scratch recompute finds a one-sided or free nonbasic
+    /// wrong-signed it is shifted to zero the same way, mirroring HiGHS's own recompute-time correction. Both
     /// are recorded here (allocated on demand), so the one strip removes perturbation and shifts
     /// alike and the primal cleanup that follows a non-empty strip re-optimizes at the true costs.
     pub(super) perturb: Vec<f64>,
@@ -701,8 +700,8 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// Cleared by any successful pivot (an `apply_step` adds an eta, so the basis is no longer fresh).
     pub(super) dual_fresh_factors: bool,
     /// **#14 safeguard.** Leaving rows whose reconstructed Farkas ray **failed** the
-    /// [`farkas_ray_is_valid`] infeasibility proof on the current fresh basis (HiGHS's
-    /// `kFailedInfeasibilityProof` taboo). The dual leaving-row chooser skips these so a spurious
+    /// [`farkas_ray_is_valid`] infeasibility proof on the current fresh basis (the same taboo
+    /// HiGHS keeps for a failed proof). The dual leaving-row chooser skips these so a spurious
     /// no-entering can't be re-picked, and the solve continues on a different infeasible row. Length
     /// `m`, all `false` off the dual path; cleared on any successful pivot (the basis changed, so a
     /// prior pass's proof no longer applies).
@@ -719,7 +718,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// argmax tie-break, so the set arm is **byte-identical** to the sweep. Empty off the dual
     /// path / when disabled.
     pub(super) chuzr_bits: Vec<u64>,
-    /// **#1163 v3 (the fused violation cache — the full HiGHS `work_infeasibility` form, #1167).**
+    /// **#1163 v3 (the fused violation cache — the same full signed-gap form HiGHS keeps of its own infeasibility measure, #1167).**
     /// One **signed bound gap** per row, refreshed at every x_B/frame write site with the sweep's
     /// exact expressions: `d = lo[b]−x` when `below > feas` (the sweep's priority), else
     /// `d = hi[b]−x` when `above > feas`, else `0.0`. CHUZR derives the sweep's exact triple from
@@ -745,16 +744,17 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// refactorize ([`rehash_basis`](Solver::rehash_basis)) so it can never drift from `basis`. `0` and
     /// unused off the dual path.
     pub(super) dual_basis_hash: u64,
-    /// **#343.** The set of basis-set hashes the dual loop has **visited** since the last clear
-    /// (HiGHS `visited_basis_`). A prospective basis whose hash is already present has been seen
+    /// **#343.** The set of basis-set hashes the dual loop has **visited** since the last clear,
+    /// the same visited-basis anti-cycling device HiGHS keeps (Gill, Murray, Saunders & Wright 1989).
+    /// A prospective basis whose hash is already present has been seen
     /// before — a candidate cycle. Wiped on every from-scratch refactorize / phase change (the eta
-    /// chain that produced those bases is gone), bounding its size and matching HiGHS's
-    /// `clearBadBasisChange`. Empty and unused off the dual path.
+    /// chain that produced those bases is gone), bounding its size the same way HiGHS bounds its own.
+    /// Empty and unused off the dual path.
     pub(super) dual_visited_bases: std::collections::HashSet<u64>,
     /// **#343.** The iteration at which the dual loop last *detected a revisited basis*. A lone
     /// revisit is tolerated (it can be a benign degenerate touch); only a revisit on the **immediately
     /// following** iteration (`iters == dual_last_cycle_iter + 1`) is treated as a live cycle and trips
-    /// the taboo — HiGHS's `previous_iteration_cycling_detected + 1` discriminator that separates a
+    /// the taboo — the same back-to-back-revisit discriminator HiGHS uses that separates a
     /// converging degenerate solve (occasional revisits) from a storming one (back-to-back revisits).
     /// `None` until the first revisit.
     pub(super) dual_last_cycle_iter: Option<u64>,
@@ -764,7 +764,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// re-selected — forcing the pricer onto a different row and breaking the cycle. Distinct from the
     /// #14 mask (which tracks spurious Farkas rays and is cleared on refactorize): the cycle taboo is
     /// set *after* the forced refactorize so it survives it, then cleared on the next committed pivot
-    /// (a one-iteration mask, HiGHS's `clearBadBasisChangeTabooFlag`). Length `m`, all `false` off the
+    /// (a one-iteration mask, the same point HiGHS clears its own). Length `m`, all `false` off the
     /// dual path.
     pub(super) dual_cycle_taboo: Vec<bool>,
     /// **#343 diagnostic.** How many times the visited-basis detector tripped (a live cycle detected

@@ -8,7 +8,7 @@
 //!
 //! Two rules ship, matching the two the CHUZC call site selects between today via
 //! [`DualRatioConfig::bound_flip`](crate::simplex::DualRatioConfig):
-//! - [`DualTextbookRatio`] — the exact smallest-ratio test (with the #359 largeAlpha stabilization
+//! - [`DualTextbookRatio`] — the exact smallest-ratio test (with the #359 large-alpha stabilization
 //!   band). A single pivot per iteration; the #137 spine baseline and the BFRT oracle. No config.
 //! - [`DualBfrtRatio`] — the #140/#582 **bound-flipping ratio test**: the dual *long step* that flips
 //!   boxed nonbasics across their range in one iteration, plus the #359 pivot-growth guard. The
@@ -75,7 +75,7 @@ pub trait DualRatioTest {
     const SCREENS_FIXED: bool = false;
 }
 
-/// The exact smallest-ratio dual ratio test (with the #359 largeAlpha band): one pivot per iteration,
+/// The exact smallest-ratio dual ratio test (with the #359 large-alpha band): one pivot per iteration,
 /// no bound flips. The #137 spine baseline and the BFRT oracle.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DualTextbookRatio;

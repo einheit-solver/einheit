@@ -105,8 +105,8 @@ impl SolveOrchestrator for Serial {}
 /// **SWARM** (ADR 0007): the execution substrate a parallel [`SolveOrchestrator`] draws worker
 /// threads from. It carries **no algorithm and no numerics** — it only decides *where* work runs.
 ///
-/// The single primitive is [`join`](Runtime::join) (the `rayon::join` / HiGHS `spawn`+`sync`
-/// shape): run two closures, possibly in parallel, and collect both results. A parallel
+/// The single primitive is [`join`](Runtime::join) (the `rayon::join` shape, and the same
+/// fork-join shape HiGHS uses for its own parallel FTRAN/BTRAN pair): run two closures, possibly in parallel, and collect both results. A parallel
 /// orchestrator (HYDRA) will own a `Runtime` and `join` the independent FTRANs of the trio; the
 /// carry [`Serial`] owns none.
 ///

@@ -17,8 +17,9 @@ math fix flips GREEN.
 Each is the MIP's **continuous relaxation** with **all integrality stripped** (a pure LP) and
 **no branching bound-changes** (the depth-0 *root* node) — exactly the LP the node-LP gate
 solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator
-(`labs/src/benchmark/node_lp_gen.py`, design [[node-lp-benchmark]] §3): `passModel` → `changeColsIntegrality
-→ kContinuous` → `writeModel`, HiGHS as the single canonical, solver-independent generator.
+(`labs/src/benchmark/node_lp_gen.py`, design [[node-lp-benchmark]] §3): the model is loaded,
+every column's integrality is relaxed to continuous, and the relaxed model is written back out —
+HiGHS as the single canonical, solver-independent generator.
 
 ## Known optima (the GREEN ground truth)
 

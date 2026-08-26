@@ -287,7 +287,7 @@ pub struct DseConfig {
     /// no more `τ = B⁻¹ρ` FTRAN, no Forrest–Goldfarb sweep, no write-back-on-select, no `m`-BTRAN
     /// recompute.
     ///
-    /// The criterion carries **both** a ratio term (HiGHS's `costly_DSE_measure`) and an **absolute**
+    /// The criterion carries **both** a ratio term (the same affordability ratio HiGHS measures) and an **absolute**
     /// term, because a ratio alone cannot see a uniformly dense instance
     /// ([[2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance]]). **Its constants
     /// are provisional** — order-of-magnitude starting points read off the measured cells, awaiting a
@@ -299,9 +299,10 @@ pub struct DseConfig {
     /// [`Solution::dse_abandoned`] and [`Solution::dse_abandon_iter`].
     pub abandon: bool,
     /// **ADR 0052 — the accepted leaving row's weight is replaced by its exact norm before the
-    /// recurrence consumes it** (HiGHS its CHUZR: `edge_weight[row_out] = row_ep.norm2()`
-    /// is written *before* the accept test, so `updateDual`'s `new_pivotal_edge_weight =
-    /// edge_weight[row_out]/α²` is always formed from the exact weight). The pre-flip carry wrote the
+    /// recurrence consumes it**, the same choice HiGHS makes in its own row-choice step: the exact
+    /// `ρᵀρ` from the row's BTRAN
+    /// is written *before* the accept test, so the dual-update recurrence's new pivotal edge weight
+    /// is always formed from the exact weight. The pre-flip carry wrote the
     /// exact value back only on a **reject**; on an accept the recurrence consumed the stored
     /// approximation, which the one-sided accept test bounds only from below (`≥ 0.25·exact`) and
     /// never from above. Every touched row then inherited that error through `γ_new·αᵢ²`, and the new
@@ -329,14 +330,15 @@ impl Default for DseConfig {
             // #1545 slipstream member 3: the DSE→Devex abandonment switch — off in the carry,
             // raced inside the slipstream configuration only.
             abandon: false,
-            // ADR 0052: the accepted row's exact weight feeds the recurrence (HiGHS `chooseRow`).
+            // ADR 0052: the accepted row's exact weight feeds the recurrence, the same choice HiGHS
+            // makes in its own row-choice step.
             exact_on_accept: true,
         }
     }
 }
 
 /// The **dual ratio-test** (leaving-step) config — the #140 bound-flipping long-step (BFRT) and the
-/// #359 largeAlpha pivot-growth band. Pluggability Phase 1 (#848): was `bound_flip_ratio` +
+/// #359 large-alpha pivot-growth band. Pluggability Phase 1 (#848): was `bound_flip_ratio` +
 /// `dual_pivot_growth` on the [`Options`] bag; reached via [`DualConfig::ratio`]. Read only by the
 /// [`Driver::Dual`] loop (ignored by the primal driver). [`Default`] is the shipped carry arm.
 #[derive(Debug, Clone)]
@@ -347,14 +349,14 @@ pub struct DualRatioConfig {
     /// accumulated primal motion covers the leaving variable's full bound-to-bound delta — far fewer
     /// pivots on boxed LPs; inert on 0 %-boxed instances (`degen3`/`25fv47`). Result value (not vertex)
     /// matches the standard smallest-ratio test. **Armed in the carry** (`true`, #582 promotion —
-    /// ~5.9% broad-9 wall win); shares the `flipBound` primitive with [`DualPhase1Mode::BoundFlip`].
+    /// ~5.9% broad-9 wall win); shares the bound-flip primitive with [`DualPhase1Mode::BoundFlip`].
     pub bound_flip: bool,
-    /// **#359 largeAlpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
-    /// default) keeps the exact smallest-ratio test. When `Some(τ)`, the ratio test runs HiGHS's
-    /// **largeAlpha** two-pass: admit every breakpoint within a relative Harris band `τ·(1 + t_min)` of
+    /// **#359 large-alpha pivot-quality band — the dual ratio test's Harris relaxation.** `None` (the
+    /// default) keeps the exact smallest-ratio test. When `Some(τ)`, the ratio test runs the same
+    /// **large-alpha** two-pass HiGHS runs: admit every breakpoint within a relative Harris band `τ·(1 + t_min)` of
     /// the minimum, then enter the one with the **largest pivot** among those (if it clears HiGHS's
     /// stable-pivot floor). Fewer, more stable pivots on degenerate rows. **Default `None`** (opt-in,
-    /// ADR 0002). Disabled under Bland and under BFRT. HiGHS `dual_simplex_pivot_growth_tolerance`.
+    /// ADR 0002). Disabled under Bland and under BFRT. The same pivot-growth tolerance HiGHS exposes for its own dual simplex.
     pub pivot_growth: Option<f64>,
     /// **#1432 — the movability screen.** Refuse ratio-test candidacy to **fixed** nonbasics
     /// (`lo == hi`). A variable that cannot move imposes no dual sign condition — its reduced cost
@@ -379,7 +381,7 @@ pub struct DualRatioConfig {
 
 impl Default for DualRatioConfig {
     fn default() -> Self {
-        // The carry: BFRT armed (#582); the largeAlpha band off (exact smallest-ratio test); the
+        // The carry: BFRT armed (#582); the large-alpha band off (exact smallest-ratio test); the
         // #1432 movability screen off (fixed nonbasics still admitted, as before).
         Self {
             bound_flip: true,
@@ -498,7 +500,8 @@ pub struct DebugSeams {
     pub bound_flip_abandon_floor: Option<u64>,
     /// **#1151 alpha cross-check tolerance override** (test seam, same shape as
     /// [`dual_bland_iters`](Self::dual_bland_iters)). `None` (the default) uses
-    /// `NUMERICAL_TROUBLE_TOL` (HiGHS `kNumericalTroubleTolerance`, 1e-7). The non-vacuity gate
+    /// `NUMERICAL_TROUBLE_TOL` (the same relative tolerance HiGHS holds its own alpha cross-check to,
+    /// 1e-7). The non-vacuity gate
     /// sets a **negative** tolerance, which makes the multiply-form predicate
     /// `||α_col|−|α_row|| > tol·min` fire on every post-eta pivot deterministically (no
     /// round-off lottery on a tiny fixture) — proving the cross-check is wired without waiting
@@ -575,7 +578,7 @@ pub struct Options {
     /// [`Driver::Dual`] loop. Defaults to the shipped carry arm ([`DualConfig::default`]).
     pub dual: DualConfig,
     /// **#663 column-scatter U-back-solve.** When `true`, the dense FTRAN U-back-solve runs as a
-    /// column-elimination scatter (HiGHS `ftranU` shape) instead of the shipped row dot-product.
+    /// column-elimination scatter (the same shape HiGHS's own FTRAN U-solve uses) instead of the shipped row dot-product.
     /// **Default `false`** (opt-in, ADR 0002): NOT bit-identical — the column-major accumulation
     /// reassociates the U-solve sum (≤1ulp/step) and can flip a ratio-test tie (a different-but-valid
     /// vertex, same optimum; REQ-CORRECT-05), so it stays a measure-first, oracle-gated lever until
@@ -583,8 +586,8 @@ pub struct Options {
     /// follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
     /// not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
     pub u_back_colscatter: bool,
-    /// **#1156 append FT-update scheme** (the HiGHS the FT update port; dual-store phase 3, the #27 charter's solve
-    /// half). When `true`, [`SparseLu`] races the HiGHS the FT update port in place of the carry's
+    /// **#1156 append FT-update scheme** (the same Forrest-Tomlin update HiGHS runs; dual-store phase 3, the #27 charter's solve
+    /// half). When `true`, [`SparseLu`] races this scheme in place of the carry's
     /// bump retriangularization: per pivot, delete the pivotal row/column from the U stores,
     /// append the spike column at the end of the pivot sequence (`pivot·α` as the new pivot), and
     /// externalize the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` as a product-form eta — **zero U
@@ -610,7 +613,7 @@ pub struct Options {
     /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
     /// **#1387 — route the BFRT bound-flip FTRAN sparsely.** The aggregate of a few flipped columns
     /// is typically very sparse, yet the exact-fit carry forced a dense `O(m)` solve and a dense
-    /// `O(m)` fold; the stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`.
+    /// `O(m)` fold; the stage measures 3.5-12.9x HiGHS's own BFRT-solve count.
     ///
     /// **Default `true` — the shipped carry since ADR 0031** (Sprint 0.9972 / Cruise 0.9902). Unlike
     /// the paired `u_row_growth` flip this is **not** bit-identical: folding over the support
@@ -620,7 +623,7 @@ pub struct Options {
     pub bfrt_flip_sparse: bool,
     /// **#1394 — visit the entering column's SUPPORT in the DSE weight sweep instead of scanning
     /// `0..m`.** The carry scans every row and tests `alpha_i == 0.0`, skipping the body but not
-    /// the scan; HiGHS's `updateDualSteepestEdgeWeights` rides the support. Measured dead scan:
+    /// the scan; HiGHS's own per-pivot DSE weight update rides the support. Measured dead scan:
     /// 80bau3b touches 2021 entries for 33 updates (mean support/m = 0.016) and routes 98.6% of
     /// its entering FTRANs sparse, so the support is already computed and was being discarded.
     ///
@@ -632,13 +635,14 @@ pub struct Options {
     /// four legs winning, Cruise 0.9933; 94-98% of the scan removed. The scanning route stays
     /// reachable as an A arm via `--no-dse-sweep-sparse`.
     pub dse_sweep_sparse: bool,
-    /// **Row-wise PRICE by plain accumulation** (HiGHS `priceByRow` / `priceByRowWithSwitch`
-    /// shape). The pivot row `α = ρᵀ[A | −I]` is formed by walking `ρ`'s support against the CSR
+    /// **Row-wise PRICE by plain accumulation** (the same row-wise PRICE shape HiGHS runs, with
+    /// or without its density-based switch to column-wise).
+    /// The pivot row `α = ρᵀ[A | −I]` is formed by walking `ρ`'s support against the CSR
     /// row view and accumulating `α_j += ρ_r·a_rj` straight into the dense `α` buffer — no
     /// `(column, rank)` scatter, no per-column rank sort — with a touched bitset that yields the
     /// ascending candidate list the ratio test walks. Column-wise PRICE (every nonzero of `A`)
-    /// runs only once `ρ` is denser than `PRICE_COL_DENSITY` (HiGHS's
-    /// `density_for_column_price_switch = 0.75`); the carry switches to it at 12.5%
+    /// runs only once `ρ` is denser than `PRICE_COL_DENSITY` (HiGHS's own switch point is 0.75);
+    /// the carry switches to it at 12.5%
     /// (`DENSITY_DEN = 8`) because its rank-ordered scatter costs ~8× a column-sweep visit per
     /// product, which is why that switch was measured well-set for *that* arm
     /// ([[2026-08-06-cbc-gap-routing/2026-08-06-density-den-sweep]]). Measured (`iter-profile`,
@@ -845,7 +849,7 @@ pub struct Options {
     /// **#1144 class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
-    /// `col_aq` class's **own** result-density estimate (HiGHS `col_aq_density` parity; the τ-class
+    /// `col_aq` class's **own** result-density estimate (the same per-class density estimate HiGHS keeps; the τ-class
     /// estimator is never shared). **Default `true`** (ADR 0019): the re-race after the #1145
     /// rebuild elimination won the Sprint ship-gate twice (B/A 0.9955 / 0.9945, the node leg at
     /// 0.876 both runs — the first race read 1.0078 only because every fired solve dragged an
@@ -854,7 +858,7 @@ pub struct Options {
     /// `--no-ftran-col-routing` is the A-arm off-switch (the default-flip drift-trap discipline).
     pub ftran_col_routing: bool,
     /// **#1151 alpha cross-check drift signal (dual spine).** When `true`, the dual loop's
-    /// per-pivot drift guard is the HiGHS `updateVerify` scalar cross-check — compare the pivot
+    /// per-pivot drift guard is the same scalar cross-check HiGHS runs — compare the pivot
     /// element computed row-wise (`α_row = alpha[q]` from the pivot-row projection) and
     /// column-wise (`α_col = col[p]` from the entering FTRAN):
     /// `||α_col| − |α_row|| > NUMERICAL_TROUBLE_TOL · min(|α_col|, |α_row|)` with ≥1 eta since
@@ -1168,7 +1172,7 @@ impl Default for Options {
             dual: DualConfig::default(),
             // #663: opt-in (default off) — NOT bit-identical, measure-first oracle-gated lever.
             u_back_colscatter: false,
-            // #1156: the append updateFT scheme is a default-off race arm — the carry's bump
+            // #1156: the append Forrest-Tomlin-update scheme is a default-off race arm — the carry's bump
             // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
             // otherwise.
             ft_scheme_append: false,
@@ -1188,8 +1192,8 @@ impl Default for Options {
             // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
             // unchanged. Old carry: `--no-dse-sweep-sparse`.
             dse_sweep_sparse: true,
-            // ADR 0055: row-wise accumulate PRICE, column sweep only above 0.75 (HiGHS's
-            // choosePriceTechnique). Old carry: `--no-price-accumulate`.
+            // ADR 0055: row-wise accumulate PRICE, column sweep only above 0.75 (the same density
+            // switch HiGHS uses to pick its own PRICE technique). Old carry: `--no-price-accumulate`.
             price_accumulate: true,
             // #1545 slipstream member 2: the sparse x_B fold — its own default stays `false`, which
             // is what "routed out" restores. The route below is what turns it on, per solve.
@@ -1435,10 +1439,10 @@ mod tests {
         // #1545 slipstream member 3 — the DSE abandonment switch, off in the carry (raced in the arm).
         assert!(!abandon);
         // ADR 0052 exact-on-accept — the accepted row's weight replaced by its exact norm before
-        // the recurrence consumes it (HiGHS's `chooseRow` write). PROMOTED on the Cruise ship-gate
+        // the recurrence consumes it (the same write HiGHS makes in its own row-choice step). PROMOTED on the Cruise ship-gate
         // (0.8670, 22/22 same optimum); `--no-dse-exact-on-accept` selects the pre-flip carry.
         assert!(exact_on_accept);
-        // Dual ratio test — BFRT armed (#582), largeAlpha band off.
+        // Dual ratio test — BFRT armed (#582), large-alpha band off.
         assert!(bound_flip); // #140/#582 BFRT armed
         assert_eq!(pivot_growth, None);
         // #1432 movability screen — PROMOTED to the carry (ADR 0039). Ship-gate ABBA won both tiers
@@ -1458,7 +1462,7 @@ mod tests {
         assert!(perturb_bound_flip);
         // #663 factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
-        // #1156 append updateFT scheme — a default-off race arm; the carry ships.
+        // #1156 append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
         // #1136 Commit B + #1215 consumption-aware guard — PROMOTED to the default as one
         // configuration (ADR 0023, won the ship-gate two-binary ABBA). The old carry is
