@@ -6,14 +6,14 @@ sidebar:
 ---
 
 Einheit is not yet published to crates.io or PyPI. Everything is built from the
-[repository](https://github.com/Dniskk/einheit).
+[repository](https://github.com/einheit-solver/einheit).
 
 ## The CLI
 
 You need a recent Rust toolchain (edition 2024).
 
 ```sh
-git clone https://github.com/Dniskk/einheit
+git clone https://github.com/einheit-solver/einheit
 cd einheit
 cargo build --release -p einheit
 ```
@@ -40,13 +40,13 @@ See [Cargo features](/einheit/reference/features/) for the full list.
 
 ## The Python bindings
 
-Pre-built wheels attach to every [GitHub Release](https://github.com/Dniskk/einheit/releases) — no
+Pre-built wheels attach to every [GitHub Release](https://github.com/einheit-solver/einheit/releases) — no
 Rust toolchain required, the compiled solver is bundled in the wheel.
 
 ```sh
 # Replace <tag> with a release tag, e.g. v0.1.0.
 pip install einheit \
-  --find-links https://github.com/Dniskk/einheit/releases/expanded_assets/<tag>
+  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
 ```
 
 The PuLP and Pyomo backends ship inside the wheel but need their own libraries:

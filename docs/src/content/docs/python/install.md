@@ -8,13 +8,13 @@ sidebar:
 ## Pre-built wheels
 
 Wheels for Linux x86-64, macOS arm64, and Windows x86-64 attach to every
-[GitHub Release](https://github.com/Dniskk/einheit/releases). No Rust toolchain required — the
+[GitHub Release](https://github.com/einheit-solver/einheit/releases). No Rust toolchain required — the
 compiled solver core is bundled inside the wheel.
 
 ```sh
 # Replace <tag> with the release tag, e.g. v0.1.0.
 pip install einheit \
-  --find-links https://github.com/Dniskk/einheit/releases/expanded_assets/<tag>
+  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
 ```
 
 ### Modelling-library extras
@@ -33,7 +33,7 @@ pip install "einheit[pulp,pyomo]"
 Needs a Rust toolchain (edition 2024) and [maturin](https://www.maturin.rs).
 
 ```sh
-git clone https://github.com/Dniskk/einheit
+git clone https://github.com/einheit-solver/einheit
 cd einheit/crates/einheit-py
 uv run maturin develop   # compile + editable-install into the uv env
 uv run pytest            # run the binding test suite

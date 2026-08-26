@@ -34,11 +34,11 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/Dniskk/einheit',
+          href: 'https://github.com/einheit-solver/einheit',
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/Dniskk/einheit/edit/main/docs/',
+        baseUrl: 'https://github.com/einheit-solver/einheit/edit/main/docs/',
       },
       lastUpdated: true,
       customCss: ['./src/styles/custom.css'],

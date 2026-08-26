@@ -64,4 +64,4 @@ statuses; hitting the iteration cap returns an error rather than a partial answe
 ## References
 
 - [good_lp on crates.io](https://crates.io/crates/good_lp) — the modelling API.
-- [`einheit-good-lp` source](https://github.com/Dniskk/einheit/tree/main/crates/einheit-good-lp).
+- [`einheit-good-lp` source](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-good-lp).

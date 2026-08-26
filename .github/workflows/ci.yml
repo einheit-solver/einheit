@@ -1,0 +1,220 @@
+name: CI
+
+# Public-mirror CI. Hand-picked, NOT a filtered copy of the private development repo's own
+# hygiene workflow — do not resurrect that intent here.
+#
+# CRITICAL: every job runs on `ubuntu-latest`, a GitHub-HOSTED runner. NEVER change this to a
+# self-hosted runner — a fork PR on a public repo runs arbitrary workflow-defined code, and a
+# self-hosted runner would execute it on our own box.
+#
+# This workflow covers exactly what a filtered public checkout can build and test standalone:
+# rust-formatting, rust-linting, rust-testing (default nextest profile — the private repo's
+# extended nightly profile depends on a private instance cache that is not part of this mirror),
+# rust-gated-features, rust-dependencies, and the einheit-py lint/type jobs. It does not run the
+# private benchmark harness or any documentation-hygiene gate — those stay private. See
+# CONTRIBUTING.md: this is "clean enough to review," the private repo's fuller pipeline is the
+# real gate.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+  pull-requests: read # dorny/paths-filter reads the PR's changed-files list
+
+jobs:
+  # Detect which kinds of files changed, so each check only runs when relevant — same convention
+  # as the private repo's Code hygiene pipeline, scaled down to the public tree's smaller surface.
+  changes:
+    name: detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      gated: ${{ steps.filter.outputs.gated }}
+      deps: ${{ steps.filter.outputs.deps }}
+      pybind: ${{ steps.filter.outputs.pybind }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - '.github/workflows/ci.yml'
+            gated:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'scripts/gated-features.sh'
+              - '.github/workflows/ci.yml'
+            deps:
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'deny.toml'
+              - '.github/workflows/ci.yml'
+            pybind:
+              - 'crates/einheit-py/**/*.py'
+              - 'crates/einheit-py/**/*.pyi'
+              - 'crates/einheit-py/pyproject.toml'
+              - 'crates/einheit-py/uv.lock'
+              - '.github/workflows/ci.yml'
+
+  rust-formatting:
+    name: rust-formatting
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+          components: rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: taplo-cli
+      - run: cargo fmt --all --check
+      - run: taplo fmt --check
+
+  rust-linting:
+    name: rust-linting
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      # `--all-features` omitted: einheit-py's `extension-module` feature leaves
+      # libpython unresolved in a bare cargo build (only correct under maturin).
+      # Enumerate the one non-default workspace feature that matters instead.
+      - run: cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings
+      - run: cargo machete
+      - name: rustdoc
+        run: cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+  rust-testing:
+    name: rust-testing
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # Default nextest profile only — never the private repo's `nightly` profile, which depends
+      # on a private instance cache that is not part of this mirror.
+      - run: cargo nextest run --workspace -F einheit-good-lp/good_lp
+      - run: cargo test --doc --workspace -F einheit-good-lp/good_lp
+
+  # Compiles every gated measurement feature on its own, then proves the gates actually gate: each
+  # feature's output marker present in an all-features binary and ABSENT from a default one.
+  rust-gated-features:
+    name: rust-gated-features
+    needs: changes
+    if: ${{ needs.changes.outputs.gated == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+      - run: scripts/gated-features.sh
+
+  rust-dependencies:
+    name: rust-dependencies
+    needs: changes
+    if: ${{ needs.changes.outputs.deps == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo-deny check
+
+  # The PyO3 bindings package (crates/einheit-py): ruff + basedpyright, path-gated to its own
+  # files. Source + .pyi stubs only — no Rust build needed (basedpyright resolves the native
+  # `einheit._einheit` module via the bundled `_einheit.pyi`).
+  einheit-py-linting:
+    name: einheit-py-linting
+    needs: changes
+    if: ${{ needs.changes.outputs.pybind == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/einheit-py
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.2.0
+        with:
+          enable-cache: true
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  einheit-py-typing:
+    name: einheit-py-typing
+    needs: changes
+    if: ${{ needs.changes.outputs.pybind == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/einheit-py
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.2.0
+        with:
+          enable-cache: true
+      - run: uv run basedpyright
+
+  # Single aggregate check — green iff every job above succeeded or was skipped.
+  # Make THIS the required status check in branch protection (path-gated jobs may skip,
+  # and a skipped *required* check would otherwise block merges).
+  ci:
+    name: CI
+    if: always()
+    needs:
+      - changes
+      - rust-formatting
+      - rust-linting
+      - rust-testing
+      - rust-gated-features
+      - rust-dependencies
+      - einheit-py-linting
+      - einheit-py-typing
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify no job failed
+        run: |
+          results='${{ join(needs.*.result, ' ') }}'
+          echo "job results: $results"
+          for r in $results; do
+            case "$r" in
+              failure | cancelled)
+                echo "::error::a CI job did not pass ($r)"
+                exit 1
+                ;;
+            esac
+          done
