@@ -1,0 +1,19 @@
+# The docs site is a single package, not a multi-package workspace. This file exists only to
+# carry the settings below: pnpm 10 no longer reads either of them from package.json, and warns
+# that it is ignoring them ("The 'pnpm' field in package.json is no longer read by pnpm").
+
+# Supply-chain hardening: refuse dependency versions published less than 14 days ago, narrowing
+# the window in which a typo-squatted or compromised release can be pulled into a build.
+#
+# A dependency bump that trips this should pick a version that has already matured. It must NOT
+# add an entry to minimumReleaseAgeExclude — that trades the protection away for a version
+# number, and the newest release is never worth that.
+minimumReleaseAge: 20160
+minimumReleaseAgeExclude: []
+
+# pnpm 10 blocks postinstall scripts unless a package is listed here. Both of these are needed
+# at build time — esbuild for the bundler, sharp for image processing — and the site does not
+# build without them.
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
