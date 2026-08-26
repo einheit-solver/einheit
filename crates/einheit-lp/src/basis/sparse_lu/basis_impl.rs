@@ -263,9 +263,9 @@ impl Basis for SparseLu {
         leaving: usize,
         ftran_col: &[f64],
         entering_col: &[(usize, f64)],
-        row_ep: &super::SparseVec,
+        pivotal_row: &super::SparseVec,
     ) -> bool {
-        // seam contract (debug builds): `row_ep` must be the pivotal row of `B⁻¹` for the
+        // seam contract (debug builds): `pivotal_row` must be the pivotal row of `B⁻¹` for the
         // basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise,
         // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 (the alpha cross-check is the dual spine's drift signal) cross-check
         // identity; the drift guard has already bounded their disagreement at 1e-7 relative
@@ -274,7 +274,7 @@ impl Basis for SparseLu {
         {
             let alpha_row: f64 = entering_col
                 .iter()
-                .map(|&(r, v)| row_ep.values[r] * v)
+                .map(|&(r, v)| pivotal_row.values[r] * v)
                 .sum();
             let alpha_col = ftran_col[leaving];
             // No agreement is promised at a numerically degenerate pivot: both readings are
@@ -290,7 +290,7 @@ impl Basis for SparseLu {
             }
         }
         // The carry scheme ignores ρ (the append scheme,, is its consumer).
-        let _ = row_ep;
+        let _ = pivotal_row;
         self.update(leaving, ftran_col, entering_col)
     }
 

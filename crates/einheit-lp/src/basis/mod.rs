@@ -365,7 +365,7 @@ pub trait Basis {
         leaving: usize,
         ftran_col: &[f64],
         entering_col: &[(usize, f64)],
-        _row_ep: &SparseVec,
+        _pivotal_row: &SparseVec,
     ) -> bool {
         self.update(leaving, ftran_col, entering_col)
     }
