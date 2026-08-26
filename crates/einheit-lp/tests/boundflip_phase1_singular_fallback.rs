@@ -1,16 +1,16 @@
-//! **#16 regression — bound-flip phase-1 singular-synthetic fallback.**
+//! **regression — bound-flip phase-1 singular-synthetic fallback.**
 //!
-//! Bound-flip phase 1 (#267) builds a synthetic-bound subproblem whose box table collapses a *boxed*
+//! Bound-flip phase 1 builds a synthetic-bound subproblem whose box table collapses a *boxed*
 //! variable (both true bounds finite) to a degenerate `[0,0]` point box. On a small degenerate LP —
 //! a 2-col × 1-row Maximize with one boxed structural and a single *range* row — that synthetic basis
 //! stalls before any pivot, and pre-fix the dual+bound-flip solve surfaced a **false `IterationLimit`
 //! with a `NaN` objective** on a feasible bounded LP. (Latent while bound-flip was opt-in; surfaced by
-//! the #16 promotion of bound-flip to the default carry, caught by `presolve_property`'s fuzz at trial
+//! the promotion of bound-flip to the default carry, caught by `presolve_property`'s fuzz at trial
 //! 306.) The fix is a pure robustness fallback: when bound-flip phase 1 cannot reach a dual-feasible
-//! handoff, the solve retries via the robust cost-shifting phase 1 (#141), which solves this LP in one
+//! handoff, the solve retries via the robust cost-shifting phase 1, which solves this LP in one
 //! pivot. This pins that the *exact* failing instance now reaches the published optimum under
 //! bound-flip phase 1 — and that the bound-flip and cost-shift arms agree (the fallback lands the right
-//! answer, REQ-CORRECT-01).
+//! answer, REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)).
 
 mod common;
 
@@ -73,7 +73,7 @@ fn boundflip_phase1_solves_singular_synthetic_via_fallback() {
     assert_eq!(
         boundflip.status,
         Status::Optimal,
-        "bound-flip phase 1 must reach Optimal via the #16 fallback, not a false IterationLimit \
+        "bound-flip phase 1 must reach Optimal via the fallback, not a false IterationLimit \
          (got {:?})",
         boundflip.status
     );

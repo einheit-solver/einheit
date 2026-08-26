@@ -1,19 +1,19 @@
 //! Solve orchestration — **Seam O** of the structural-approach framework
-//! (ADR 0007, `wiki/decisions/0007-structural-approach-seam.md`).
+//! (ADR 0007, `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: Accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every...`).
 //!
 //! Every simplex pivot solves several linear systems against the basis factorization (the
-//! [`Basis`] seam, ADR 0002): the BTRAN `B⁻ᵀ e_p` that forms the pivot row, the PRICE projection
+//! [`Basis`] seam, ADR 0002 (Pluggable strategies)): the BTRAN `B⁻ᵀ e_p` that forms the pivot row, the PRICE projection
 //! that follows it, and the **FTRAN trio** — the entering column `B⁻¹ a_q`, the bound-flip
 //! (BFRT) pivotal-column FTRAN, and the DSE-τ FTRAN. *Which* factorization performs a solve is the
 //! [`Basis`] seam (Seam F); ***how* the per-pivot solves are dispatched** — serially, overlapped,
 //! or in parallel — is this seam, **Seam O**.
 //!
 //! The driver is generic over a [`SolveOrchestrator`] and **statically dispatches** through it on
-//! the hot path (ADR 0002: zero-cost), exactly as it already does over [`Pricing`] and
+//! the hot path (ADR 0002 (Pluggable strategies): zero-cost), exactly as it already does over [`Pricing`] and
 //! [`RatioTest`]. The **shipped carry** is [`Serial`]: a zero-sized, pass-through orchestrator whose
 //! methods forward straight to the [`Basis`], so the default composition `{Serial + SparseLu}`
 //! monomorphizes to **byte-identical** code — the per-pivot path is the same calls in the same
-//! order it has always made (proven by the #563 `refactor-gate` fingerprint). This module ships
+//! order it has always made (proven by the `refactor-gate` fingerprint). This module ships
 //! **only** that serial carry: it is the seam the structural approaches (HYDRA, CLEAVER) build into,
 //! not an approach itself.
 //!
@@ -24,7 +24,7 @@
 //!   precondition: a [`SparseLu`](crate::basis::SparseLu) carries interior-mutable per-solve scratch
 //!   behind `RefCell`, so it is `!Sync` and the trio cannot be spawned against one factorization
 //!   today. The **scratch-hoist** (move the scratch into a per-thread `SolveContext` the orchestrator
-//!   owns N-of) must land first, byte-identical to the serial carry. See ADR 0007 §5.
+//!   owns N-of) must land first, byte-identical to the serial carry. See ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)) §5.
 //! - **CLEAVER** runs the PRICE projection in parallel over column slices of `A` — a Seam-F
 //!   layout change plus a parallel-PRICE dispatch here.
 //!
@@ -38,7 +38,7 @@
 
 use crate::basis::{Basis, SparseVec};
 
-/// The per-pivot **solve-orchestration** strategy (ADR 0007, Seam O): how the linear systems of a
+/// The per-pivot **solve-orchestration** strategy (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the linear systems of a
 /// pivot are dispatched against the [`Basis`] factorization.
 ///
 /// Each method performs one solve *through* the orchestrator instead of calling the [`Basis`]
@@ -70,7 +70,7 @@ pub trait SolveOrchestrator {
         basis.ftran_sparse(rhs, out);
     }
 
-    /// Class-routed entering-column FTRAN (#1144) — the `col_aq` solve class, routed on its own
+    /// Class-routed entering-column FTRAN — the `col_aq` solve class, routed on its own
     /// result-density estimate by a class-aware [`Basis`]. Serial pass-through by default.
     #[inline]
     fn ftran_sparse_col<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
@@ -84,7 +84,7 @@ pub trait SolveOrchestrator {
     }
 }
 
-/// The **shipped carry** orchestrator (ADR 0007): a zero-sized, serial pass-through. Every method
+/// The **shipped carry** orchestrator (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds))): a zero-sized, serial pass-through. Every method
 /// is the trait default — it forwards each solve straight to the [`Basis`], so the default
 /// composition `{Serial + SparseLu}` is **byte-identical** to calling the factorization directly.
 /// This is the zero-overhead default the structural approaches must provably beat before any of
@@ -97,12 +97,12 @@ pub struct Serial;
 impl SolveOrchestrator for Serial {}
 
 // ---------------------------------------------------------------------------------------------
-// SWARM — the runtime-resource seam (ADR 0007). A *resource*, not an algorithm: the worker pool a
+// SWARM — the runtime-resource seam (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds))). A *resource*, not an algorithm: the worker pool a
 // parallel orchestrator draws its threads from. Defined here as the seam shape; the carry needs
 // none, and no `rayon` dependency is taken until a parallel orchestrator consumes it.
 // ---------------------------------------------------------------------------------------------
 
-/// **SWARM** (ADR 0007): the execution substrate a parallel [`SolveOrchestrator`] draws worker
+/// **SWARM** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds))): the execution substrate a parallel [`SolveOrchestrator`] draws worker
 /// threads from. It carries **no algorithm and no numerics** — it only decides *where* work runs.
 ///
 /// The single primitive is [`join`](Runtime::join) (the `rayon::join` shape, and the same
@@ -122,7 +122,7 @@ pub trait Runtime {
     /// Run `a` and `b` — possibly concurrently — and return both results. The serial runtime runs
     /// them in order; a parallel runtime may overlap them. Intended for the independent FTRANs of a
     /// pivot, which read the same immutable factors and write disjoint outputs (so the overlap is
-    /// bit-identical — *given the per-thread scratch-hoist precondition*, ADR 0007 §5).
+    /// bit-identical — *given the per-thread scratch-hoist precondition*, ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)) §5).
     fn join<A, B, RA, RB>(&self, a: A, b: B) -> (RA, RB)
     where
         A: FnOnce() -> RA,

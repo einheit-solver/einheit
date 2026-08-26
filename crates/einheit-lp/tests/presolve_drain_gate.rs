@@ -1,4 +1,4 @@
-//! **#1137 drain-cursor — correctness gate.** The multi-substitution drain's resume cursor
+//! **drain-cursor — correctness gate.** The multi-substitution drain's resume cursor
 //! ([`DefaultPresolve::drain_cursor`] / `--presolve-drain cursor|rescan`) removes the
 //! rescan-from-0-per-acceptance accidental quadratic (26.6% of greenbea's post-flip wall). The
 //! cursor defers a behind-the-cursor re-eligibility to the next outer fixpoint pass, so the
@@ -12,7 +12,7 @@
 //!   if the seam were silently dead both arms would be byte-identical there) while dimensions
 //!   and optimum still agree.
 //! * **Default pinning** — the no-flag `shipped()` config equals the rescan arm bit-for-bit (the
-//!   pre-#1137 carry) until the deliberate flip changes it.
+//!   pre-carry) until the deliberate flip changes it.
 
 use einheit_lp::model::Lp;
 use einheit_lp::mps::parse_mps;
@@ -69,7 +69,7 @@ fn drain_arms_reduce_identically_and_reach_the_same_optimum() {
     }
 }
 
-/// **Default pinning (ADR 0018).** The no-flag shipped config IS the cursor drain: identical
+/// **Default pinning (ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0))).** The no-flag shipped config IS the cursor drain: identical
 /// reduced matrices bit-for-bit vs an explicit `drain_cursor(true)` — a silent re-default cannot
 /// make the ABBA's arms the same lever. Updated deliberately at any future flip, never silently.
 #[test]
@@ -120,7 +120,7 @@ fn ganges_arms_diverge_in_order_but_agree_in_outcome() {
     let (r_rows, _r_cols, r_obj) = arm(&lp, false);
     let (c_rows, _c_cols, c_obj) = arm(&lp, true);
     // Exact dimension parity is NOT the contract here — order changes fill-cap admissibility, so
-    // the arms may legitimately settle a few reductions apart (the #31 precedent: "the reduced LP
+    // the arms may legitimately settle a few reductions apart (the precedent: "the reduced LP
     // may differ by a reduction or two"; measured: rescan 728 rows vs cursor 721 — the cursor
     // reduces slightly FURTHER). Guard only against a catastrophic reduction-power loss.
     assert!(

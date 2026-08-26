@@ -1,12 +1,12 @@
 //! Solve-to-known-optimum tests for [`einheit_lp::simplex::solve`].
 //!
-//! Two layers, both checking *correctness*, never a specific run (REQ-CORRECT-05
+//! Two layers, both checking *correctness*, never a specific run (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)
 //! — no determinism is assumed; we never assert *which* optimal vertex came
 //! back, only that the reported objective is the instance's true optimum and the
 //! returned point is feasible and objective-consistent):
 //!
 //! * **Hand-computed LPs** — tiny problems whose optimum is worked out by hand,
-//!   checked to 1e-6 (REQ-CORRECT-01). Each also passes the feasibility /
+//!   checked to 1e-6 (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)). Each also passes the feasibility /
 //!   objective-consistency oracle.
 //! * **Netlib regression** — afiro (`-464.7531428571`) and adlittle
 //!   (`225494.96316238036`), the published optima, guard against numeric drift:
@@ -241,15 +241,15 @@ fn objsense_maximize_is_solved_as_a_maximize() {
 // the published value). These pin the **carry** (the shipped solve) to each instance's
 // published optimum, so a numeric drift on the hardest, worst-conditioned instances surfaces
 // as a *correctness* failure rather than slipping through. They are `#[ignore]`'d (each is a
-// slow large solve) and run by the nightly `cargo nextest --run-ignored all` job (#521/#522);
+// slow large solve) and run by the nightly `cargo nextest --run-ignored all` job;
 // invoke locally with `--run-ignored all` (or `--ignored`).
 //
-// The optimum is a property of the instance (REQ-CORRECT-01), invariant to the driver, so the
+// The optimum is a property of the instance (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)), invariant to the driver, so the
 // default `solve` spine is the right check — we assert only the objective + feasibility, never
-// a vertex or iteration count (REQ-CORRECT-05). Big-magnitude optima use a *relative* band
+// a vertex or iteration count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Big-magnitude optima use a *relative* band
 // (`assert_close_rel`/`assert_feasible_and_consistent_rel`): a flat 1e-6 absolute band is the
 // wrong tool when the objective runs to ~1e7 and row activities to ~1e4 (it would falsely
-// reject a point correct to ~1e-12 relative — the #33 pitfall).
+// reject a point correct to ~1e-12 relative — the pitfall).
 //
 // **Anchored to the published high-accuracy optimum, NOT our own solve** — otherwise this test
 // just re-asserts our current output and cannot catch drift toward a *wrong* answer. The values
@@ -264,7 +264,7 @@ fn objsense_maximize_is_solved_as_a_maximize() {
 /// worst-conditioned broad-9 instance. Relative band (large magnitude). The Netlib `readme`
 /// value (-7.2462405908e7) is the known-wrong MINOS one — see the section header. Numeric-drift guard.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn greenbea_known_optimum() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     let sol = solve(&lp, &Options::default());
@@ -285,7 +285,7 @@ fn greenbea_known_optimum() {
 /// 25fv47 (Netlib) — published optimum 5.501_845_888_29e3 (Hager LP-DASA, 10^-12; the Netlib
 /// `readme` agrees here). Relative band (large row activities). Numeric-drift guard.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn fv47_known_optimum() {
     let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
     let sol = solve(&lp, &Options::default());
@@ -302,7 +302,7 @@ fn fv47_known_optimum() {
 /// (large magnitude). The Netlib `readme` value (9.8723216072e5) is stale — see the section
 /// header. Numeric-drift guard.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn bau3b_known_optimum() {
     let lp = parse_mps(&fixture("80bau3b.mps")).expect("80bau3b.mps must parse");
     let sol = solve(&lp, &Options::default());
@@ -318,7 +318,7 @@ fn bau3b_known_optimum() {
 /// degen3 (Netlib) — published optimum ≈ −987.294, a heavily *degenerate* LP (the anti-cycling
 /// stress case). Small magnitude → absolute band. Numeric-drift guard.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn degen3_known_optimum() {
     let lp = parse_mps(&fixture("degen3.mps")).expect("degen3.mps must parse");
     let sol = solve(&lp, &Options::default());

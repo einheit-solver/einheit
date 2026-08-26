@@ -1,14 +1,14 @@
-//! **Presolve must never be stricter than the simplex it feeds (#1492).**
+//! **Presolve must never be stricter than the simplex it feeds.**
 //!
 //! Presolve judged box emptiness at `FIX_TOL = 1e-9` while `Options::feasibility_tol` ships at
 //! `1e-7`, i.e. **100× stricter than the engine downstream of it**. A box crossing by less than the
 //! simplex's own primal-feasibility tolerance is numerical slop in the data, not a proof — the
 //! simplex would accept such a point — so reporting `Infeasible` there is a *wrong answer*, and in
 //! branch and bound a wrong answer that **prunes a subtree which may contain the optimum**
-//! ([[soul]]: "when Einheit claims optimal, it is optimal").
+//! (Einheit is a racing MIP solver — the project's north star and values page.: "when Einheit claims optimal, it is optimal").
 //!
 //! **Where it came from.** The first presolve-on Marathon standing
-//! ([[2026-08-10-marathon-first-standing]]) recorded five einheit FAILs, all on node LPs of
+//! (2026-08-10-marathon-first-standing (Where does the carry stand on the full Marathon cross-section, and if it is worse, why?)) recorded five einheit FAILs, all on node LPs of
 //! `neos-4387871-tavua` at dive depths 8-10. Each reported `Infeasible` with **zero simplex
 //! iterations**; each solves to HiGHS's objective with `--presolve off`. The instrumented cause:
 //! an equality row whose sides are exactly `13` carries a column bound of `12.999999987` — node
@@ -54,7 +54,7 @@ const _: () = assert!(REAL_CONTRADICTION > SHIPPED_FEAS_TOL);
 /// `x0 + x1 = rhs` with `x0` branched shut at `[0, 0]` and `x1` capped just below `rhs`.
 ///
 /// Propagation derives `imp_lo(x0) = rhs - upper(x1) > 0 = upper(x0)`, so the box crosses by
-/// exactly `slop`. This is the #1492 shape reduced to two columns; `slop` selects whether the
+/// exactly `slop`. This is the shape reduced to two columns; `slop` selects whether the
 /// crossing is below the engine's feasibility tolerance (noise) or above it (a real proof).
 fn crossing_by(slop: f64) -> Lp {
     let rhs = 13.0;
@@ -91,7 +91,7 @@ fn crossing_within_the_engines_feasibility_tolerance_is_not_a_proof() {
         presolve_status(&lp),
         PresolveStatus::Infeasible,
         "presolve declared Infeasible on a box crossing by 1.3e-8, which is 7.7x INSIDE the \
-         simplex's own feasibility tolerance — the engine would accept such a point (#1492)"
+         simplex's own feasibility tolerance — the engine would accept such a point "
     );
 
     // ...and the production path agrees with the no-presolve oracle, which is the contract that
@@ -114,7 +114,7 @@ fn crossing_within_the_engines_feasibility_tolerance_is_not_a_proof() {
     assert_eq!(
         with_presolve.status,
         Status::Optimal,
-        "presolve-on disagreed with the presolve-off oracle on a solvable LP (#1492)"
+        "presolve-on disagreed with the presolve-off oracle on a solvable LP "
     );
     assert_close(
         with_presolve.objective,
@@ -133,7 +133,7 @@ fn beyond_tolerance_is_still_proved_infeasible() {
     assert_eq!(
         presolve_status(&lp),
         PresolveStatus::Infeasible,
-        "presolve stopped proving a REAL infeasibility — the #1492 fix must narrow the conclusion, \
+        "presolve stopped proving a REAL infeasibility — the fix must narrow the conclusion, \
          not remove it"
     );
 }

@@ -9,18 +9,18 @@
 //! forward — the rot the mid-solve `m`-BTRAN recompute exists to reset.
 //!
 //! Changing the weights changes the pivot sequence (Category-B) — the correctness contract is
-//! **same optimum**, never iteration/wall counts (REQ-CORRECT-05). Every assertion here is
+//! **same optimum**, never iteration/wall counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Every assertion here is
 //! observable: status, objective, feasibility, and the public `dse_exact_writes` /
 //! `dse_rechooses` / `dse_recomputes` diagnostics.
 //!
 //! ## What each gate proves
 //!
 //! * **EOA-1 — the compiled default** ([`exact_on_accept_default_is_pinned`]): pins
-//!   `Options::default().dual.dse.exact_on_accept == true` (ADR 0052 — promoted on the Cruise
+//!   `Options::default().dual.dse.exact_on_accept == true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — promoted on the Cruise
 //!   ship-gate 0.8670), loudly, so a careless flip back fails here rather than silently changing
 //!   what the carry does. `--no-dse-exact-on-accept` stays selectable as the pre-flip carry.
 //! * **EOA-2 — same optimum + fires** ([`exact_on_accept_fires_and_reaches_same_optimum`]): on
-//!   25fv47 (`m = 821`, a #396 storm instance) the lever engages — `dse_exact_writes > 0` with it
+//!   25fv47 (`m = 821`, a storm instance) the lever engages — `dse_exact_writes > 0` with it
 //!   on, `== 0` under the carry (guard-only, the strongest non-vacuity proof) — and reaches the same
 //!   optimum, point feasible. Also pins the mechanism the lever exists for: with the exact weight
 //!   fed to the recurrence the CHUZR rejections do not rise (`rechooses_on ≤ rechooses_off`) — a
@@ -29,7 +29,7 @@
 //!   ([`exact_on_accept_holds_optimum_at_scale`]): greenbea, the m-BTRAN recompute storm cell —
 //!   fires, same optimum, feasible. `--run-ignored` lane.
 //!
-//! Presolve is pinned **off** on every solve here (#27), so the gate measures the pricing change
+//! Presolve is pinned **off** on every solve here, so the gate measures the pricing change
 //! alone.
 
 mod common;
@@ -42,7 +42,7 @@ use einheit_lp::simplex::{
 };
 use einheit_lp::solution::Solution;
 
-/// Solve `lp` with the dual + DSE carry, presolve pinned off (#27), toggling only
+/// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only
 /// `exact_on_accept`. Everything else is `Options::default()`, so the pair isolates the one write.
 fn dual_dse(lp: &Lp, exact_on_accept: bool) -> Solution {
     solve(
@@ -95,14 +95,14 @@ fn gate(name: &str, band: FeasBand) {
 // EOA-1 — the compiled default, pinned.
 // =================================================================================================
 
-/// **EOA-1.** The shipped default is `true` (ADR 0052 — the Cruise ship-gate 0.8670, Sprint
+/// **EOA-1.** The shipped default is `true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the Cruise ship-gate 0.8670, Sprint
 /// 0.8095, 22/22 same optimum). A flip back lands here deliberately, with the ABBA that justifies
 /// it, never by accident; the pre-flip carry stays selectable as `--no-dse-exact-on-accept`.
 #[test]
 fn exact_on_accept_default_is_pinned() {
     assert!(
         Options::default().dual.dse.exact_on_accept,
-        "exact_on_accept is part of the compiled carry since ADR 0052 — it must be ON by default \
+        "exact_on_accept is part of the compiled carry since ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — it must be ON by default \
          (the verified Cruise ship-gate win); the pre-flip schedule stays selectable"
     );
 }
@@ -111,7 +111,7 @@ fn exact_on_accept_default_is_pinned() {
 // EOA-2 — fires (non-vacuity) + same optimum, on the storm fixture.
 // =================================================================================================
 
-/// **EOA-2.** 25fv47 (`m = 821`, the #396 storm instance): the lever writes on every accepted
+/// **EOA-2.** 25fv47 (`m = 821`, the storm instance): the lever writes on every accepted
 /// DSE row (guard-only counter, `0` under the carry), reaches the same optimum, feasible, and does
 /// not raise the CHUZR rejection count.
 #[test]

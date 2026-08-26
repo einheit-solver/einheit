@@ -89,7 +89,7 @@ def test_infeasible_model_reports_proven_infeasible() -> None:
 
 
 def test_integer_variable_is_rejected() -> None:
-    # einheit is LP-only (issue #23) — integrality must error, never be silently relaxed.
+    # einheit is LP-only  — integrality must error, never be silently relaxed.
     m = pyo.ConcreteModel()
     m.x = pyo.Var(domain=pyo.NonNegativeIntegers)
     m.obj = pyo.Objective(expr=m.x, sense=pyo.minimize)

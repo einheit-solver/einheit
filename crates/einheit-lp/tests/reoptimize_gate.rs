@@ -1,4 +1,4 @@
-//! **The #925/#142 reoptimize gate** — dual warm-start from a parent basis must (1) reach the
+//! **The/reoptimize gate** — dual warm-start from a parent basis must (1) reach the
 //! **same optimum** as a cold solve of the identical node bounds, (2) do it in **fewer pivots**,
 //! and (3) **provably skip phase 1** on a dual-feasible parent basis, on public observables:
 //! `phases.phase1.iters == 0` (cost-shift phase 1 is pivot-free) **and** `phases.primal2.iters == 0`
@@ -205,7 +205,7 @@ fn rank_deficient_restore_is_logical_patched() {
     // A statement whose "basic" set cannot span: make the SAME structural column basic twice…
     // impossible per-variable; instead pick two structurals whose columns are linearly dependent.
     // Duplicate-column model: two identical columns both marked basic on a 2-row model — B is
-    // singular; the #322 repair must logical-patch and the solve must still conclude Optimal.
+    // singular; the repair must logical-patch and the solve must still conclude Optimal.
     let mut b = LpBuilder::new().named("REOPT_SINGULAR");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 5.0);
@@ -237,7 +237,7 @@ fn rank_deficient_restore_is_logical_patched() {
     );
     assert!(
         sol.singular_repairs > 0,
-        "the #322 logical patch must be observable on the warm path"
+        "the logical patch must be observable on the warm path"
     );
     let cold = solve(&lp, &opts);
     assert!((sol.objective - cold.objective).abs() < 1e-9);

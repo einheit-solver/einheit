@@ -1,4 +1,4 @@
-//! Inline rounding dive — the first primal heuristic (#1002; [[bnb-search]] "heuristics — diving
+//! Inline rounding dive — the first primal heuristic (; Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. "heuristics — diving
 //! inline").
 //!
 //! The v1 search finds incumbents only at integral LP leaves, so on instances whose relaxation
@@ -16,7 +16,7 @@
 //! * A dive is a **probe, not search**: its fixings never enter the tree, its LP solves are
 //!   accounted separately (`dive_solves` — the non-vacuity observable), and it can only ever
 //!   *offer* a candidate — the candidate goes through the same [`incumbent::verify`]
-//!   original-model gate as any leaf, so never-over-prune ([[milp-methodology]]) is untouched by
+//!   original-model gate as any leaf, so never-over-prune (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.) is untouched by
 //!   construction.
 //! * Termination is structural: each step tightens one integer column's domain past its
 //!   fractional value (branching-style, one side — binaries this is a fixing), so a column's

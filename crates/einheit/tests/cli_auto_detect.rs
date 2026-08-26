@@ -1,4 +1,4 @@
-//! **#1083 — the unified `einheit` entrypoint, exercised on the real binary.**
+//! **— the unified `einheit` entrypoint, exercised on the real binary.**
 //!
 //! The acceptance surface, all on `CARGO_BIN_EXE_einheit`:
 //!

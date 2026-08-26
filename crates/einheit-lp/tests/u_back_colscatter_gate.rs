@@ -1,9 +1,9 @@
-//! **#663/#1155 column-scatter U back-solve — correctness gate.** With
+//! **/column-scatter U back-solve — correctness gate.** With
 //! [`Options::u_back_colscatter`] on, the dense FTRAN's U leg runs as a column scatter over the
-//! **maintained dual store** (`u_col_adj`'s value lane, #1154) instead of the shipped row
+//! **maintained dual store** (`u_col_adj`'s value lane) instead of the shipped row
 //! dot-product over `u_rows`. The column-major accumulation reassociates each `out[row]`'s sum
 //! (≤1ulp/step vs the dot-product's row-major order), so the lever is a same-optimum path change
-//! (REQ-CORRECT-05) — never byte-identity. This gate landed with #1155 (the arm was previously
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity. This gate landed with (the arm was previously
 //! test-dark): non-vacuity keys on the guard-only [`SparseLu::colscatter_ftran_count`] counter.
 //! The wall verdict lives in the `dual-store-consumer-1155` experiment, never here.
 

@@ -111,7 +111,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/seymour.mps.gz",
         sha256: "654f87c1a97da00ef6a894972463c99d08090c3912e99335c2c7062254b13285",
         transform: Transform::Gunzip,
-        used_by: "crash_safety_1226_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
+        used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
     },
     InstanceSpec {
         name: "uct-subprob",
@@ -119,7 +119,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/uct-subprob.mps.gz",
         sha256: "509d9d593796d1234e4f831bbab22c7f289e45a145b24c58e310c9d3faa23216",
         transform: Transform::Gunzip,
-        used_by: "crash_safety_1226_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
+        used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
     },
     InstanceSpec {
         name: "csched007",
@@ -127,6 +127,6 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/csched007.mps.gz",
         sha256: "7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973",
         transform: Transform::Gunzip,
-        used_by: "phase1_adaptive_same_optimum_gate_782.rs (csched007_adaptive_fires_earlier)",
+        used_by: "phase1_adaptive_same_optimum_gate.rs (csched007_adaptive_fires_earlier)",
     },
 ];

@@ -1,6 +1,6 @@
-//! **#1023 iget/iset conversion — the DSE-recurrence coverage gate (batch-2).**
+//! **iget/iset conversion — the DSE-recurrence coverage gate (batch-2).**
 //!
-//! Batch-2 of the [[unchecked-indexing]] campaign converts the bounds-checked `[i]` get/set in the
+//! Batch-2 of the Unchecked indexing on the hot paths — Einheit's inner loops (LU factorize/solve, pricing) use bounds-check-free indexing by design, verified safe by construction rather than by a runtime check. campaign converts the bounds-checked `[i]` get/set in the
 //! **dual steepest-edge recurrence** (`simplex/dse.rs`) to the debug-checked
 //! [`IndexUnchecked`](einheit_lp::unchecked::IndexUnchecked) accessors: the Forrest–Goldfarb rank-1
 //! sweep in [`dse_update`] (`col[p]`, `dse_weight[p]`, `dse_weight[i]`, `tau[i]`) and the exact
@@ -11,7 +11,7 @@
 //!
 //! The conversion is **semantics-preserving** (`iget` reads/`iset` writes the exact same value as
 //! `[i]`, only the *release* range check is removed), so the wall-scale byte-identity proof is the
-//! #563 `refactor-gate` fingerprint. This gate is the **new-UB-surface** arm the batch needs
+//! `refactor-gate` fingerprint. This gate is the **new-UB-surface** arm the batch needs
 //! *before* merge (a `[i]`→unchecked conversion is genuinely new UB surface — see
 //! `unchecked-index-conversion-merge-gate`):
 //!
@@ -21,14 +21,14 @@
 //!   fires* (`dse_recomputes > 0`, `assert_lever_fired`), so the converted `recompute_dse_weights`
 //!   `iset` is provably taken and the same-optimum claim is not about a run that never recomputed; and
 //! * a **positive-edge** arm — the converted `positive_edge_refresh` sites (`status`/`dual_d`/`cols`/
-//!   the `agg`/`wdual` row-space buffers). Positive-edge is default-on in the carry (#562) and its
+//!   the `agg`/`wdual` row-space buffers). Positive-edge is default-on in the carry and its
 //!   refresh fires on the **first** dual iteration (`positive_edge_next_refresh` starts at 0), so an
 //!   armed solve provably executes that path; it must reach the same optimum as positive-edge-off.
 //!
 //! All three tests are **tiny and dual-feasible** so they run under the Miri interpreter: the batch's
 //! Miri gate is `just miri-gate --min-tests 3 -- -p einheit-lp --test dse_iget_gate`, which panics
 //! loudly (debug `debug_assert!`) on any out-of-range converted access and proves no UB on the path.
-//! Presolve is pinned **off** (#27) so the reduced model never shadows the DSE recurrence under test.
+//! Presolve is pinned **off** so the reduced model never shadows the DSE recurrence under test.
 
 mod common;
 
@@ -123,7 +123,7 @@ fn dual_dse(lp: &Lp, recompute_interval: Option<u64>) -> Solution {
     )
 }
 
-/// Dual + steepest-edge with #513 positive-edge explicitly armed/disarmed (psi 0.5, the override-preference
+/// Dual + steepest-edge with positive-edge explicitly armed/disarmed (psi 0.5, the override-preference
 /// config), presolve off — for the positive_edge_refresh coverage arm.
 fn dual_dse_pe(lp: &Lp, pe_enabled: bool) -> Solution {
     solve(
@@ -228,7 +228,7 @@ fn dse_forced_recompute_reaches_same_optimum() {
     assert_lever_fired(
         on.dse_recomputes,
         off.dse_recomputes,
-        "#1023 DSE forced exact recompute (recompute_interval = Some(1))",
+        "DSE forced exact recompute (recompute_interval = Some(1))",
     );
     assert_close(
         on.objective,
@@ -240,7 +240,7 @@ fn dse_forced_recompute_reaches_same_optimum() {
 }
 
 /// **Coverage — the positive_edge_refresh converted sites.** Positive-edge is default-on in the carry
-/// (#562) and its compatibility-partition rebuild fires on the FIRST dual iteration
+/// and its compatibility-partition rebuild fires on the FIRST dual iteration
 /// (`positive_edge_next_refresh` starts at 0, so `iters >= next_refresh` triggers it at iter 0), so an
 /// armed dual+DSE solve provably executes the converted `positive_edge_refresh` accessors —
 /// `status.iget(j)` / `dual_d.iget(j)` over `0..ntot`, `cols.iref(j)`, `agg.iget_mut(row)` (a

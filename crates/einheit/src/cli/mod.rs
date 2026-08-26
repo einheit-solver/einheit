@@ -1,4 +1,4 @@
-//! The `einheit` command line — **one entrypoint for both LP and MILP** (#1083).
+//! The `einheit` command line — **one entrypoint for both LP and MILP**.
 //!
 //! ```text
 //! einheit afiro.mps          # auto: no integer markers → LP
@@ -16,17 +16,17 @@
 //!    keep their own parsers, verbatim from the retired `einheit-lp` / `einheit-mip` binaries.
 //! 2. **The output contracts are NOT unified.** LP keeps the HiGHS-style report (the benchmark
 //!    harness parses ours and HiGHS's with the *same* regexes) and MIP keeps the pinned `key=value`
-//!    contract from #928. See each module's docs — both are load-bearing.
+//!    contract from. See each module's docs — both are load-bearing.
 //!
 //! ## Auto-detection
 //!
 //! With no subcommand the mode is decided **on the parsed model**, never by sniffing the file text:
-//! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary (#926). One parse
+//! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary. One parse
 //! serves both the detection and the solve — the chosen mode is handed the model it was detected
 //! from, so auto costs exactly one read. An explicit subcommand always wins, and `einheit lp` on a
 //! MIP file is meaningful: it solves the relaxation.
 //!
-//! See `wiki/architecture/cli-surface.md` and ADR 0013 for the *why*.
+//! See `CLI surface — **One binary: `einheit`.** It is the only command-line entrypoint the project ships, and it reaches both engines — lp einheit and the MILP layer.` and ADR 0013 (The closed node-kind set is einheit_form's language specification) for the *why*.
 
 use std::process::ExitCode;
 
@@ -50,7 +50,7 @@ pub enum Mode {
 ///
 /// This is the whole auto-detection rule. It reads the *parsed* model, so it is exactly as good as
 /// the reader's integrality handling (MPS `MARKER`/`INTORG` and the LP-format `general`/`binary`
-/// sections, #926) — and it cannot be fooled by an integer marker sitting in a comment.
+/// sections) — and it cannot be fooled by an integer marker sitting in a comment.
 pub fn detect(model: &Lp) -> Mode {
     if model.has_integer_vars() {
         Mode::Mip
@@ -70,7 +70,7 @@ pub fn load(path: &str) -> Result<Lp, String> {
 /// Read and parse an instance under an explicit MPS record layout (`--mps-format`).
 ///
 /// The layout is a parameter because no single rule reads every MPS file: some parse only as
-/// free-form and some only as fixed-column (#1676). `format` is ignored for `.lp` input.
+/// free-form and some only as fixed-column. `format` is ignored for `.lp` input.
 pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)

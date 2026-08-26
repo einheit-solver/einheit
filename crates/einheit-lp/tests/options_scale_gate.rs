@@ -1,6 +1,6 @@
-//! `Options::scale` is honoured by the library `solve` entry — #1837.
+//! `Options::scale` is honoured by the library `solve` entry —.
 //!
-//! The #682 residual-gated geometric-mean scaling was promoted default-on and pinned as the carry,
+//! The residual-gated geometric-mean scaling was promoted default-on and pinned as the carry,
 //! but only the CLI ever read the flag: `einheit_lp::solve` ignored it, so the Python bindings and
 //! einheit-mip's root LP silently solved unscaled while `Options::default()` claimed the carry.
 //! These arms pin the mechanism, not an instance: a model whose coefficient spread the gate
@@ -80,13 +80,13 @@ fn the_default_solve_honours_options_scale() {
     let opts = Options::default();
     assert!(
         opts.scale,
-        "#682: scaling is the carry default — this test pins that it is reachable"
+        ": scaling is the carry default — this test pins that it is reachable"
     );
     let sol = solve(&lp, &opts);
     assert_eq!(sol.status, Status::Optimal);
     assert!(
         sol.scaling_applied,
-        "#1837: `solve` with the default options must scale a model the gate accepts; the flag \
+        ": `solve` with the default options must scale a model the gate accepts; the flag \
          being set but the library ignoring it is exactly the defect"
     );
     assert!(
@@ -125,7 +125,7 @@ fn scale_off_and_the_raw_entry_never_scale_and_reach_the_same_optimum() {
     assert!(scaled.scaling_applied);
     assert!(
         (scaled.objective - unscaled.objective).abs() < 1e-6,
-        "a same-optimum path change (REQ-CORRECT-05): scaled {} vs unscaled {}",
+        "a same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): scaled {} vs unscaled {}",
         scaled.objective,
         unscaled.objective
     );

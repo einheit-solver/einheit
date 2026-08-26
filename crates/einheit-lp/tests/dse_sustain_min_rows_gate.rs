@@ -1,4 +1,4 @@
-//! **#1122 sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
+//! **sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
 //! (`--dse-sustain-min-rows N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
 //! (`None` is the byte-identical carry) + non-vacuity (bar=0 activates sustain on a sub-600 solve —
 //! the public `dse_recomputes` counter drops) + same-optimum. The lever's verdict is DEAD

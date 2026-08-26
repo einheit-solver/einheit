@@ -4,11 +4,11 @@
 //! feasibility tolerance means what it says. The solution is **unscaled on return**, so scaling
 //! changes *how* the answer is computed, never *what* it is (concept page: `concepts/lp-solver/scaling`).
 //!
-//! This is the deeper half of the #33 / `brazil3` false-`Infeasible` fix: the [relative feasibility
+//! This is the deeper half of the / `brazil3` false-`Infeasible` fix: the [relative feasibility
 //! tolerance][crate::simplex] handles the certification bar, but an extremely ill-conditioned basis
 //! (e.g. `brazil3` unscaled) needs the conditioning *itself* improved, which only scaling does.
 //!
-//! The scaler is a swappable strategy behind the [`Scaler`] trait (ADR 0002): the default is
+//! The scaler is a swappable strategy behind the [`Scaler`] trait (ADR 0002 (Pluggable strategies)): the default is
 //! [`GeometricMean`], the simplex standard. Factors are rounded to **powers of two** (an exact
 //! exponent shift — zero round-off), and an **improvement gate** skips scaling entirely on a matrix
 //! that is already well-balanced.
@@ -32,7 +32,7 @@ const NO_SCALE_RANGE: f64 = 5.0;
 /// uses 6 fixed passes with no inter-pass convergence test; geometric-mean converges fast.
 const GEOMETRIC_MEAN_PASSES: usize = 6;
 
-/// **#682 residual-conditioning gate.** Keep a computed scaling only if it lands the scaled
+/// **residual-conditioning gate.** Keep a computed scaling only if it lands the scaled
 /// coefficient spread `max|a|/min|a|` at or below this bar. Scaling is a same-optimum pivot-path
 /// change (never bit-identical when it fires); it pays off only when it actually delivers a
 /// well-conditioned matrix. Measured on the Sprint cross-section (presolve on *and* off, identical
@@ -113,7 +113,7 @@ impl Scaling {
     }
 }
 
-/// A swappable matrix-scaling strategy (ADR 0002). Computes [`Scaling`] factors from the LP's
+/// A swappable matrix-scaling strategy (ADR 0002 (Pluggable strategies)). Computes [`Scaling`] factors from the LP's
 /// coefficient pattern; the driver [`apply`](Scaling::apply)s them before factorizing and
 /// [`unscale_x`](Scaling::unscale_x)es the result on return.
 pub trait Scaler {
@@ -127,18 +127,18 @@ pub trait Scaler {
 /// alternating for a fixed number of passes (`GEOMETRIC_MEAN_PASSES`, currently 6); factors are
 /// rounded to powers of two and the whole scaling is discarded if the matrix is already well-balanced
 /// (the no-scale band) **or if scaling cannot bring the residual spread below
-/// [`residual_bar`](Self::residual_bar)** (the #682 conditioning gate).
+/// [`residual_bar`](Self::residual_bar)** (the conditioning gate).
 #[derive(Debug, Clone, Copy)]
 pub struct GeometricMean {
-    /// The #682 residual-conditioning gate: keep the scaling only when it lands the scaled
+    /// The residual-conditioning gate: keep the scaling only when it lands the scaled
     /// coefficient spread at or below this bar (see `WELL_CONDITIONED_RESIDUAL_BAR`). Set to
-    /// [`f64::INFINITY`] via [`GeometricMean::ungated`] to keep any strict narrowing (the raw #672
+    /// [`f64::INFINITY`] via [`GeometricMean::ungated`] to keep any strict narrowing (the raw
     /// substrate — retained for research reproducibility, e.g. re-deriving the greenbea storm).
     pub residual_bar: f64,
 }
 
 impl Default for GeometricMean {
-    /// The armed scaler: the #682 residual-conditioning gate at `WELL_CONDITIONED_RESIDUAL_BAR`.
+    /// The armed scaler: the residual-conditioning gate at `WELL_CONDITIONED_RESIDUAL_BAR`.
     fn default() -> Self {
         Self {
             residual_bar: WELL_CONDITIONED_RESIDUAL_BAR,
@@ -154,7 +154,7 @@ impl GeometricMean {
     }
 
     /// The **ungated** geometric-mean scaler: keep any strict spread narrowing, with no residual
-    /// gate (`residual_bar = ∞`). This is the raw #672 substrate; it fires on every non-balanced
+    /// gate (`residual_bar = ∞`). This is the raw substrate; it fires on every non-balanced
     /// matrix (including the ones the gate declines as still-ill-conditioned). Kept for research
     /// reproducibility and A/B characterization — the shipped `--scale` path uses the gated default.
     #[must_use]
@@ -264,7 +264,7 @@ impl Scaler for GeometricMean {
             }
         }
         let after = smax / smin;
-        // #682 residual-conditioning gate: keep the scaling only if it BOTH strictly narrows the
+        // residual-conditioning gate: keep the scaling only if it BOTH strictly narrows the
         // spread AND lands the residual at or below `self.residual_bar` — i.e. scaling ships only
         // when it actually delivers a well-conditioned matrix. A matrix whose imbalance is not
         // cleanly row×column separable (e.g. greenbea, whose 10⁷ spread scales down to a still-loose
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn geometric_mean_narrows_a_badly_scaled_matrix() {
         let lp = unbalanced_lp(); // coefficient spread 1e6 / 1e-3 = 1e9
-        // Ungated: isolate the narrowing MATH from the #682 residual gate (this 2×2 is cleanly
+        // Ungated: isolate the narrowing MATH from the residual gate (this 2×2 is cleanly
         // row×column separable, so it also passes the gated default — but the assertion here is
         // about the scaling itself, not the gate).
         let scaling = GeometricMean::ungated().compute(&lp);
@@ -400,7 +400,7 @@ mod tests {
         );
     }
 
-    /// **#682 residual-conditioning gate.** The gate keeps a computed scaling only when it lands the
+    /// **residual-conditioning gate.** The gate keeps a computed scaling only when it lands the
     /// residual coefficient spread at or below the bar — so a bar *below* the residual the factors
     /// actually achieve declines (identity → the solve stays byte-identical to the unscaled carry),
     /// and a bar *above* it keeps the scaling. Self-calibrating: it measures the achieved residual

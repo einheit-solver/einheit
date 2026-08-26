@@ -2,7 +2,7 @@
 //!
 //! Presolve is correct iff **solving the reduced model and postsolving** lands a
 //! point that is feasible and objective-consistent **against the original model**
-//! and reaches the original's optimum (`wiki/concepts/presolve.md`: "Presolve must
+//! and reaches the original's optimum (`Presolve — Transformations applied before search to shrink and tighten the model. Often the single biggest...`: "Presolve must
 //! be reversible … must preserve correctness"). Every test therefore checks the
 //! postsolved point against the *untouched* input, never against the reduced one —
 //! the reduction is invisible to the answer.
@@ -113,7 +113,7 @@ fn solve_via_presolve(lp: &Lp) -> Solution {
 }
 
 /// Same as [`solve_via_presolve`] but with the opt-in aggregator / free-column
-/// substitution enabled — used by the longer-equality-row cases (#258).
+/// substitution enabled — used by the longer-equality-row cases.
 fn solve_via_presolve_agg(lp: &Lp) -> Solution {
     solve_via(lp, DefaultPresolve::with_aggregator())
 }
@@ -128,7 +128,7 @@ fn solve_via<P: Presolver>(lp: &Lp, presolver: P) -> Solution {
     let reduced = solve(&res.model, &Options::default());
     let x = res.reductions.postsolve(&reduced.x);
     // Only `x` is lifted to original coordinates; carry every other field through (struct-update
-    // keeps this robust to new diagnostic fields like #196's dse_weights / basic_vars).
+    // keeps this robust to new diagnostic fields like dse_weights / basic_vars).
     Solution { x, ..reduced }
 }
 
@@ -137,7 +137,7 @@ fn presolve_status(lp: &Lp) -> PresolveStatus {
     DefaultPresolve::default().presolve(lp).status
 }
 
-/// Presolve verdict with the aggregator enabled (#258 longer-row cases).
+/// Presolve verdict with the aggregator enabled (longer-row cases).
 fn presolve_status_agg(lp: &Lp) -> PresolveStatus {
     DefaultPresolve::with_aggregator().presolve(lp).status
 }
@@ -559,7 +559,7 @@ fn dependent_equality_dropped_inequality_untouched() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Doubleton equality substitution: the new reduction added in #224. ---
+// --- Doubleton equality substitution: the new reduction added in. ---
 
 /// A doubleton equality substitutes one variable out.
 /// min x + y  s.t.  x + 2y = 4,  x >= 0, y >= 0.
@@ -646,7 +646,7 @@ fn cascading_doubleton_substitutions() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Aggregator / free-column substitution: longer equality rows (#258). ---
+// --- Aggregator / free-column substitution: longer equality rows. ---
 
 /// The aggregator is **opt-in**: the default `DefaultPresolve` substitutes only
 /// doubletons, so a free column in a 3-nonzero equality survives. (Measured
@@ -833,7 +833,7 @@ fn implied_free_bounded_pivot_substituted() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Dominated constraint removal: the second new reduction added in #224. ---
+// --- Dominated constraint removal: the second new reduction added in. ---
 
 /// A row whose full activity is always inside [lo, hi] is dropped.
 /// max x  s.t.  0 <= x <= 3,   x <= 5  (dominated: act_max=3 <= 5).
@@ -877,7 +877,7 @@ fn non_dominated_constraint_kept() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Forcing-row removal: HiGHS rule 6, the #1 missing greenbea reduction. ---
+// --- Forcing-row removal: HiGHS rule 6, the missing greenbea reduction. ---
 
 /// A row forced at its activity *minimum* fixes every variable to its low end.
 /// max x + y  s.t.  x + y <= 0,  x, y >= 0  ->  x = y = 0 (forced), value 0.

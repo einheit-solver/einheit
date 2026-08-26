@@ -1,5 +1,5 @@
-//! The **`Basis` trait implementation** for `SparseLu` (issue #563) — the public seam (ADR
-//! [[0002-pluggable-strategies]]) the simplex driver dispatches through: `refactorize`,
+//! The **`Basis` trait implementation** for `SparseLu`  — the public seam (ADR
+//! ADR 0002 (Pluggable strategies)) the simplex driver dispatches through: `refactorize`,
 //! `ftran`/`btran` (+ their hyper-sparse variants), the per-pivot `update` (Forrest–Tomlin),
 //! `dependent_pivots`, and the eta-budget / refactorize-trigger accessors. Thin wiring over the
 //! internal methods carved into the sibling modules (`factorize`, `solve`, `ft_update`), which
@@ -9,7 +9,7 @@ use super::*;
 
 impl Basis for SparseLu {
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
-        // #322 exact-retry: factor with the configured Markowitz search; if a **capped** search reports
+        // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the
         // cap's worse pivot order (fill/cancellation to numerical zero) factors fine under exact (the
         // basis has full rank). Exact mode singular is a genuine singular basis (no retry).
@@ -36,13 +36,13 @@ impl Basis for SparseLu {
     }
 
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
-        // #1278: the instance-adaptive DSE-recompute seam — same Cell the CLI's explicit
+        // the instance-adaptive DSE-recompute seam — same Cell the CLI's explicit
         // `--[no-]dse-recompute-batched` setter writes.
         self.set_dse_recompute_batched(batched);
     }
 
     fn set_refactor_clock_hint(&self, alpha: Option<f64>) {
-        // #1336: the instance-adaptive refactorize-clock seam — same Cell the chainable
+        // the instance-adaptive refactorize-clock seam — same Cell the chainable
         // `refactor_clock` / `refactor_clock_off` builders and the CLI's `--refactor-clock` write.
         self.set_refactor_clock_alpha(alpha);
     }
@@ -50,7 +50,7 @@ impl Basis for SparseLu {
     fn ftran(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
         // The FT row etas live *inside* the step-space LU solve (`B = Pᵀ L R U`), so the LU pass is
-        // the whole of FTRAN. The #1156 append scheme swaps in its sequence-order sibling.
+        // the whole of FTRAN. The append scheme swaps in its sequence-order sibling.
         match self.ft_scheme {
             FtScheme::Carry => self.lu_ftran(rhs, out),
             FtScheme::Append => self.ap_lu_ftran(rhs, out),
@@ -79,7 +79,7 @@ impl Basis for SparseLu {
         // lives here so the caller never has to choose. (Phase 1 keys the switch off the *input*
         // density; the Phase-2 refinement is HiGHS's running *result*-density estimate.)
         //
-        // The sparse path is FT-aware (#164): the LU reachability solve gathers through `u_perm`
+        // The sparse path is FT-aware: the LU reachability solve gathers through `u_perm`
         // and applies the row etas in the same order as the dense path, so an active eta chain no
         // longer forces the dense fallback (it used to — ~99.7% of Devex pivot-row BTRANs ran
         // dense). Chained solves are additionally gated on the *result*-density estimator: a long
@@ -111,14 +111,14 @@ impl Basis for SparseLu {
         if m == 0 {
             return;
         }
-        // #1144 per-class routing (the same per-class density estimate HiGHS keeps): the entering-column class is
+        // per-class routing (the same per-class density estimate HiGHS keeps): the entering-column class is
         // routed on its OWN result-density estimate — never the τ-class EWMA (class mixing is the
         // measured misroute mechanism) — through the two-signal gate the offline simulation chose:
         // a strict per-call input-density gate (`K_HYPER_COL_INPUT`, the same gate HiGHS applies)
         // AND a permissive class ceiling (`K_HYPER_COL_CLASS`, the same class-EWMA gate HiGHS applies).
         // Unlike the τ router, `predicted_dense` is not conditioned on a live FT chain: the strict
         // input gate already bounds the no-chain case, and the class EWMA parks the path whenever
-        // col results run dense — the per-call density gate the #430 verdict said the router
+        // col results run dense — the per-call density gate the verdict said the router
         // lacked, which is what keeps a dense-fanning cell (25fv47's BTRAN sibling) regret-free.
         let predicted_dense = self.col_density.get() > super::K_HYPER_COL_CLASS;
         if predicted_dense || !rhs.is_sparse(super::K_HYPER_COL_INPUT) {
@@ -138,15 +138,15 @@ impl Basis for SparseLu {
         if m == 0 {
             return;
         }
-        // The sparse path is FT-aware (#164) — see `ftran_sparse`, including the result-density
+        // The sparse path is FT-aware — see `ftran_sparse`, including the result-density
         // gate on chained solves.
         //
         // Routing: by default the fixed `K_HYPER_BTRAN` density threshold (the shipped carry), whose
         // FT-chain guard (`predicted_dense` once an eta file is active) blanket-forces dense for a
         // whole eta-chain stretch — including the near-empty unit-`e_p` DSE-validation BTRANs riding
-        // alongside the genuinely-dense pricing calls (the #430 misroute, greenbea 25.3% of all BTRANs).
+        // alongside the genuinely-dense pricing calls (the misroute, greenbea 25.3% of all BTRANs).
         //
-        // With the #430 STEP-2 routing enabled (`btran_cost_model`, default off, math-gated — see
+        // With the STEP-2 routing enabled (`btran_cost_model`, default off, math-gated — see
         // `btran_route_dense`), a SURGICAL override reroutes ONLY the near-empty class: a 1-nnz seed
         // takes the sparse reachability path even mid-chain, no matter how high the dense calls dragged
         // the EWMA. Every other call keeps the carry's exact routing — the first STEP-2 cut replaced
@@ -154,7 +154,7 @@ impl Basis for SparseLu {
         // wall (its dense BTRANs have modest input nnz but ~70%-dense results; the EWMA routes them
         // dense correctly, the cost model wrongly routed them sparse). The sparse FT-aware path is
         // already live + validated for low-density chained calls; STEP-2 only widens it to the
-        // near-empty seeds (math sign-off #430: BTRAN reaches over `l_col_adj` + `u_rows` + the eta
+        // near-empty seeds (math sign-off: BTRAN reaches over `l_col_adj` + `u_rows` + the eta
         // walk, none stale through an FT update, so support stays matched mid-chain; the residual is
         // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
         // verdict).
@@ -162,7 +162,7 @@ impl Basis for SparseLu {
             !self.ft_etas.is_empty() && self.btran_density.get() > self.hyper_btran;
         let carry_dense = predicted_dense || !rhs.is_sparse(self.hyper_btran);
         let route_dense = if self.btran_cost_model.get() {
-            // #430 STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
+            // STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
             // it sparse even mid-chain); everything else keeps the carry's exact routing.
             btran_route_dense(rhs.index.len(), carry_dense, m)
         } else {
@@ -205,7 +205,7 @@ impl Basis for SparseLu {
         }
 
         // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
-        // #678 τ-share sizing: time the step→original un-permute — the BTRAN half of the prize (the
+        // τ-share sizing: time the step→original un-permute — the BTRAN half of the prize (the
         // FTRAN would consume this step-space `out` directly under a share, skipping this round trip).
         #[cfg(feature = "ftran-profile")]
         let unperm_t0 = std::time::Instant::now();
@@ -230,11 +230,11 @@ impl Basis for SparseLu {
             .borrow_mut()
             .record(step_support.len(), m, false, self.hyper_btran);
 
-        // #430 STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
+        // STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
         // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify
         // every such rerouted call against the dense oracle live in the solve — the same support +
         // 1e-9 scale-relative contract as `tests/sparse_equivalence.rs`, but fired on the actual hard
-        // tier under a long eta chain (the conditioning canary math's #430 sign-off asked for). The
+        // tier under a long eta chain (the conditioning canary math's sign-off asked for). The
         // shipped release path is untouched: gated on `debug_assertions` AND `btran_cost_model`.
         #[cfg(debug_assertions)]
         if self.btran_cost_model.get() {
@@ -243,14 +243,14 @@ impl Basis for SparseLu {
     }
 
     fn btran_row_norms(&self, out: &mut [f64]) -> bool {
-        // #1156: the blocked kernel walks the CARRY's U shapes (`u_rows` step order, `diag`,
+        // the blocked kernel walks the CARRY's U shapes (`u_rows` step order, `diag`,
         // `u_perm`) — under the append scheme those frames don't describe the live factor, so the
         // recompute routes through the scheme's own per-row BTRANs (correct, unbatched; a
         // sequence-order port of the batched pass is phase-4 work iff the scheme wins its gates).
         if self.ft_scheme == FtScheme::Append {
             return false;
         }
-        // #922: armed → the blocked multi-RHS kernel; off → false, caller keeps the per-row carry.
+        // armed → the blocked multi-RHS kernel; off → false, caller keeps the per-row carry.
         if !self.dse_recompute_batched.get() {
             return false;
         }
@@ -265,9 +265,9 @@ impl Basis for SparseLu {
         entering_col: &[(usize, f64)],
         row_ep: &super::SparseVec,
     ) -> bool {
-        // #1156 seam contract (debug builds): `row_ep` must be the pivotal row of `B⁻¹` for the
+        // seam contract (debug builds): `row_ep` must be the pivotal row of `B⁻¹` for the
         // basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise,
-        // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 cross-check
+        // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 (the alpha cross-check is the dual spine's drift signal) cross-check
         // identity; the drift guard has already bounded their disagreement at 1e-7 relative
         // before any pivot commits). The whole suite certifies the handshake through this.
         #[cfg(debug_assertions)]
@@ -285,11 +285,11 @@ impl Basis for SparseLu {
                 let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
                 debug_assert!(
                     (alpha_row - alpha_col).abs() <= band,
-                    "#1156 seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
+                    "seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
                 );
             }
         }
-        // The carry scheme ignores ρ (the append scheme, #1156, is its consumer).
+        // The carry scheme ignores ρ (the append scheme,, is its consumer).
         let _ = row_ep;
         self.update(leaving, ftran_col, entering_col)
     }
@@ -304,7 +304,7 @@ impl Basis for SparseLu {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
         }
-        // #575: time the whole per-pivot update (either scheme) — the denominator for the
+        // time the whole per-pivot update (either scheme) — the denominator for the
         // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
@@ -322,7 +322,7 @@ impl Basis for SparseLu {
         if self.ft_etas.len() >= self.eta_budget {
             return true;
         }
-        // #1131 synthetic clock (default None = the shipped count-budget carry): rebuild when the
+        // synthetic clock (default None = the shipped count-budget carry): rebuild when the
         // eta file's accumulated work (multiplier nnz — what every FTRAN/BTRAN streams on top of
         // the base factor) exceeds α × the cached base fill (a fresh-rebuild cost estimate in the
         // same units). Deterministic work units, one branch when disarmed.
@@ -422,7 +422,7 @@ impl Basis for SparseLu {
     }
 }
 
-/// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the #1144
+/// Shared bodies of the routed sparse-FTRAN entry points ([`Basis::ftran_sparse`] and the
 /// class-routed [`Basis::ftran_sparse_col`]) — the routing predicates and class estimators differ
 /// per entry point; the dense fallback and the reachability solve are identical.
 impl SparseLu {
@@ -442,7 +442,7 @@ impl SparseLu {
     }
 
     /// The hyper-sparse FTRAN path body shared by the routed entry points: seed `out` in step
-    /// space from `rhs`, run the reachability LU solve (FT-aware, #164), and scatter back to
+    /// space from `rhs`, run the reachability LU solve (FT-aware), and scatter back to
     /// original column indices. Returns the step-support length — the caller's result-density
     /// observation. `out` must be cleared on entry.
     fn ftran_sparse_core(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) -> usize {
@@ -452,8 +452,8 @@ impl SparseLu {
         // in the m-BTRAN DSE-recompute storm.
         let mut step_seeds = self.step_seeds_buf.borrow_mut();
         step_seeds.clear();
-        // #678 τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
-        // (Class-shared: with #1144 col routing armed, col-class seeds land here too.)
+        // τ-share sizing: time the original→step seed scatter — the τ-FTRAN half of the prize.
+        // (Class-shared: with col routing armed, col-class seeds land here too.)
         #[cfg(feature = "ftran-profile")]
         let seed_t0 = std::time::Instant::now();
         for &r in &rhs.index {

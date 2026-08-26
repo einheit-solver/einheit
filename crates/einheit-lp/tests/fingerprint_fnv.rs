@@ -1,7 +1,7 @@
-//! **Ties the shared fingerprint hashing to the #563 refactor golden.**
+//! **Ties the shared fingerprint hashing to the refactor golden.**
 //!
-//! The CLI's `--fingerprint` output (#818) and the in-crate `refactor_behavior_identity` gate
-//! (#563) must hash the final vertex / basis with the *same* FNV-1a, or a cross-binary
+//! The CLI's `--fingerprint` output and the in-crate `refactor_behavior_identity` gate
+//! must hash the final vertex / basis with the *same* FNV-1a, or a cross-binary
 //! byte-identity gate built on the CLI output would be comparing different hashes than the
 //! committed golden. This test proves they agree: it solves the two committed fixtures with the
 //! **carry** config (`Options::default()` — exactly what the refactor gate uses) and asserts
@@ -40,12 +40,12 @@ const GOLDENS: &[Golden] = &[
         bv_len: 21,
     },
     // Re-captured with the refactor golden when the library `solve` started honouring
-    // `Options::scale` (#1837): the residual gate fires on afiro (16 → 18 pivots, objective bits
+    // `Options::scale`: the residual gate fires on afiro (16 → 18 pivots, objective bits
     // unchanged), so its vertex/basis hashes move with the scaled pivot path; adlittle declines
     // scaling and is byte-identical.
-    // (Prior: the #1768 Admit revert — the shipped config is ungated + layer Off, so afiro returned
-    // to its ungated-Off path; ADR 0057 briefly shipped Admit — afiro 16 → 6 pivots — reverted
-    // same day; the #1704 dual-feasibility repair moved adlittle 91 → 87 pivots.)
+    // (Prior: the Admit revert — the shipped config is ungated + layer Off, so afiro returned
+    // to its ungated-Off path; ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) briefly shipped Admit — afiro 16 → 6 pivots — reverted
+    // same day; the dual-feasibility repair moved adlittle 91 → 87 pivots.)
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506531,
@@ -66,7 +66,7 @@ fn fixture(name: &str) -> einheit_lp::model::Lp {
 
 /// The shared library hashing reproduces the refactor gate's golden vertex/basis hashes exactly —
 /// so the CLI `--fingerprint` output (which calls the same functions) is directly comparable to the
-/// #563 committed golden.
+/// committed golden.
 #[test]
 fn shared_fnv_reproduces_refactor_golden() {
     for g in GOLDENS {
@@ -74,7 +74,7 @@ fn shared_fnv_reproduces_refactor_golden() {
         assert_eq!(
             sol.objective.to_bits(),
             g.obj_bits,
-            "{}: carry objective bits drifted from the #563 golden — the fixtures or the solve \
+            "{}: carry objective bits drifted from the golden — the fixtures or the solve \
              changed, not the hashing",
             g.name,
         );
@@ -88,14 +88,14 @@ fn shared_fnv_reproduces_refactor_golden() {
         assert_eq!(
             fnv1a_f64s(&sol.x),
             g.x_fnv,
-            "{}: shared fnv1a_f64s(x) disagrees with the #563 golden x_hash — the CLI fingerprint \
+            "{}: shared fnv1a_f64s(x) disagrees with the golden x_hash — the CLI fingerprint \
              and the in-crate gate would hash the same solve differently",
             g.name,
         );
         assert_eq!(
             fnv1a_usizes(&sol.basic_vars),
             g.bv_fnv,
-            "{}: shared fnv1a_usizes(basic_vars) disagrees with the #563 golden bv_hash",
+            "{}: shared fnv1a_usizes(basic_vars) disagrees with the golden bv_hash",
             g.name,
         );
     }

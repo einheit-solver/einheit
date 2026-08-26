@@ -1,4 +1,4 @@
-//! **#1124 peel+bump INVERT — the solver-level correctness gate.** The `bump` kernel reorders
+//! **peel+bump INVERT — the solver-level correctness gate.** The `bump` kernel reorders
 //! pivots (the peel eliminates singletons in worklist order, not the carry's `(score, row, col)`
 //! tie-break), so byte-identity does NOT hold and the refactor-gate cannot certify it; it earns the
 //! two-arm same-optimum + non-vacuity gate instead (`lever-gate`). Kernel-level reconstruction
@@ -76,7 +76,7 @@ fn backend_seam_installs_pins_the_default_and_rejects_typos() {
     assert_eq!(
         SparseLu::new(8).invert_backend_name(),
         "bump",
-        "the no-flag default must be the shipped carry (bump since ADR 0016 — this assert is \
+        "the no-flag default must be the shipped carry (bump since ADR 0016 (The default INVERT backend is the peel+bump kernel) — this assert is \
          the default-pin arm and MUST be updated deliberately on any future flip)"
     );
     assert_eq!(
@@ -108,10 +108,10 @@ fn backend_seam_installs_pins_the_default_and_rejects_typos() {
 }
 
 /// **Same-optimum, fast roster** (PR CI): hand-built LPs spanning peel-heavy and bump-heavy
-/// structure + the small Netlib fixtures. Since the ADR 0016 flip the DEFAULT is bump, so the
+/// structure + the small Netlib fixtures. Since the ADR 0016 (The default INVERT backend is the peel+bump kernel) flip the DEFAULT is bump, so the
 /// oracle arm pins the **Markowitz lineage** explicitly and the challenger is the no-flag default
 /// — proving the shipped path still reaches the reference lineage's optimum. The objective is a
-/// property of the instance, not the run (REQ-CORRECT-05): iteration counts and the vertex may
+/// property of the instance, not the run (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): iteration counts and the vertex may
 /// move, the optimum may not.
 #[test]
 fn bump_reaches_same_optimum_on_the_fast_roster() {
@@ -157,7 +157,7 @@ fn bump_holds_the_optimum_at_scale() {
 }
 
 /// **Process-wide canary arm** (runs under `--features stats`): the no-flag default must move the
-/// `bump_inverts` counter (bump IS the default since ADR 0016) and a markowitz-pinned solve must
+/// `bump_inverts` counter (bump IS the default since ADR 0016 (The default INVERT backend is the peel+bump kernel)) and a markowitz-pinned solve must
 /// not — the cross-process cert's observable, certified here in-process too.
 #[cfg(feature = "stats")]
 #[test]
@@ -173,6 +173,6 @@ fn bump_canary_fires_only_under_the_bump_arm() {
     let _ = solve_arm(&lp, None);
     assert!(
         einheit_lp::canary::bump_inverts() > before,
-        "the no-flag default must actually fire the bump kernel (ADR 0016)"
+        "the no-flag default must actually fire the bump kernel (ADR 0016 (The default INVERT backend is the peel+bump kernel))"
     );
 }

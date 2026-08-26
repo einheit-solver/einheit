@@ -1,4 +1,4 @@
-//! **The factorization flags' documented-default pin** (#1531).
+//! **The factorization flags' documented-default pin**.
 //!
 //! Two CLI doc statements about the factorization drifted from the code and cost two invalid
 //! experiments in one session. Prose cannot be trusted to stay true, so the facts the help text
@@ -24,7 +24,7 @@
 //!
 //! ## And the knob is NOT inert, contrary to an earlier verdict
 //!
-//! `2026-08-12-factorize-backend-knob-trap` concluded that `search_limit` "appears only in
+//! `2026-08-12-factorize-backend-knob-trap (Hypothesis — is the rebuild's cost the Markowitz search, or its data layout?)` concluded that `search_limit` "appears only in
 //! `BumpInvert::invert`'s signature, never in its body", making the knob inert under the shipped
 //! kernel. That is wrong: the body forwards it to `markowitz_eliminate_flat`, which forwards it to
 //! `choose_pivot_flat`, which uses it as the candidate cap. The non-vacuity arm of
@@ -35,7 +35,7 @@
 //! Its wall effect is small, which is a separate fact and not the same as inert: the arithmetic-free
 //! triangular peel takes 95%+ of the elimination steps and performs no pivot search, so the cap only
 //! reaches the few percent of steps that reach the bump
-//! (`2026-08-12-bump-invert-setup-cost/verdict`).
+//! (`2026-08-12-bump-invert-setup-cost (Hypothesis — how much of an LU rebuild is setup, not elimination?)/verdict`).
 
 mod common;
 

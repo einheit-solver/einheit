@@ -1,20 +1,20 @@
-//! **The #430 STEP-2 BTRAN cost-model same-optimum oracle gate.**
+//! **The STEP-2 BTRAN cost-model same-optimum oracle gate.**
 //!
-//! #430 STEP-2 replaces the carry's fixed `K_HYPER_BTRAN` density threshold (whose FT-chain guard
+//! STEP-2 replaces the carry's fixed `K_HYPER_BTRAN` density threshold (whose FT-chain guard
 //! blanket-forces a whole eta-chain stretch dense — including the near-empty unit-`e_p` DSE-validation
 //! BTRANs riding alongside the genuinely-dense pricing calls) with a per-call cost model
 //! ([`SparseLu::set_btran_cost_model`], default off) keyed on the **actual input support**, routing a
 //! 1-nnz seed sparse even mid-chain.
 //!
-//! Unlike the #482 reach_dfs rewrite, this flip is **NOT bit-identical**: re-routing a BTRAN changes
-//! the FP reassociation of `‖ρ‖²` → DSE accept/reject → the pivot sequence (math sign-off #430: the
+//! Unlike the reach_dfs rewrite, this flip is **NOT bit-identical**: re-routing a BTRAN changes
+//! the FP reassociation of `‖ρ‖²` → DSE accept/reject → the pivot sequence (math sign-off: the
 //! reachable *set* stays matched mid-chain — none of `l_col_adj`/`u_rows`/the eta walk goes stale
 //! through an FT update — so the residual is benign reassociation, conditioning cleared). So the right
-//! guarantee is the **correctness oracle** ([[methodology]] "Correctness oracle"; REQ-CORRECT-01/05):
+//! guarantee is the **correctness oracle** (Benchmarking methodology — how raw runs are turned into trustworthy comparisons. "Correctness oracle"; REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05):
 //! the reported optimum is a property of the *instance*, not the run — flipping the routing may change
 //! the path, the iteration count, even which optimal vertex is returned, but the **objective must equal
 //! the carry's optimum** and the returned point must be feasible. We assert objective + original-space
-//! feasibility within `OPT_TOL`, never an exact `==` and never a specific pivot path (REQ-CORRECT-05).
+//! feasibility within `OPT_TOL`, never an exact `==` and never a specific pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 //!
 //! Two arms:
 //!
@@ -28,10 +28,10 @@
 //!    cost-model-ON run actually takes a *different* BTRAN route than the carry on at least one input;
 //!    otherwise ON ≡ OFF and the same-optimum assertion is empty. We prove the divergence directly on a
 //!    `SparseLu` with an active FT chain: the same near-empty `e_p` BTRANs route **sparse** under the
-//!    cost model where the carry's EWMA blanket-force sweeps them **dense** (the #430 misroute), so the
+//!    cost model where the carry's EWMA blanket-force sweeps them **dense** (the misroute), so the
 //!    public [`SparseLu::sparse_btran_count`] is strictly higher with the cost model on.
 //!
-//! This gate is the durable in-suite teeth for the "all-9-Optimal" half of the #430 verdict (the wall
+//! This gate is the durable in-suite teeth for the "all-9-Optimal" half of the verdict (the wall
 //! half is the broad-9 ABBA); it complements the in-solve PROVE canary (1e-9 sparse-vs-dense
 //! equivalence) that guards a single solve, by pinning the *answer* across the flip on a roster.
 
@@ -108,11 +108,11 @@ fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
     )
 }
 
-/// **The #430 same-optimum gate.** Produce the two arms through the production `solve_with` spine —
+/// **The same-optimum gate.** Produce the two arms through the production `solve_with` spine —
 /// the carry (cost model OFF, the oracle) and the STEP-2 challenger (ON) — then hand both to the shared
 /// [`common::assert_same_optimum`] core, which pins the correctness property: both `Optimal`, the same
 /// objective within `OPT_TOL`, and a feasible, objective-consistent point in the original space — never
-/// an exact `==`, the iteration count, or a specific vertex (REQ-CORRECT-05; the reroute legitimately
+/// an exact `==`, the iteration count, or a specific vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.); the reroute legitimately
 /// changes those). `band` picks the feasibility tolerance for the postsolved point. This binary owns
 /// *how* the arms are produced (the BTRAN routing flip); the shared core owns *what* "same optimum"
 /// means, so every non-bit-identical lever asserts the identical guarantee.
@@ -211,7 +211,7 @@ fn same_optimum_adlittle() {
 }
 
 /// Belt-and-braces against numeric drift: pin the absolute published optima too, both arms. The
-/// objective is a property of the instance (REQ-CORRECT-01), so the carry AND the challenger must hit
+/// objective is a property of the instance (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)), so the carry AND the challenger must hit
 /// it — if the reroute moved the answer, this fails as a correctness regression, not a slow result.
 #[test]
 fn both_arms_hit_published_netlib_optima() {
@@ -242,7 +242,7 @@ fn both_arms_hit_published_netlib_optima() {
 /// optimum. Large-magnitude (≈ −7.26e7) → relative band. Behind `#[ignore]` like the other hard-tier
 /// solves; run with `--run-ignored all`.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the #430 cost-model reroute"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the cost-model reroute"]
 fn same_optimum_greenbea() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     assert_same_optimum("greenbea", &lp, FeasBand::Relative);
@@ -361,7 +361,7 @@ fn count_sparse_routes(lu: &SparseLu, m: usize, count: usize) -> u64 {
 }
 
 /// **Non-vacuity: the cost model genuinely re-routes.** With an active FT chain, near-empty `e_k`
-/// BTRANs are exactly the calls the carry's EWMA blanket-force sweeps dense (the #430 misroute) but the
+/// BTRANs are exactly the calls the carry's EWMA blanket-force sweeps dense (the misroute) but the
 /// per-call cost model routes sparse. So `sparse_btran_count` over the identical sequence must be
 /// **strictly higher** with the cost model ON — proof the [`assert_same_optimum`] gate is comparing two
 /// genuinely different routings, not ON ≡ OFF. We first drive the EWMA dense (a burst of dense-ish
@@ -417,12 +417,12 @@ fn cost_model_reroutes_near_empty_btrans_sparse() {
     // the carry blanket-forces near-empty `e_k` seeds dense, so it routes almost NONE of the 24×trials
     // BTRANs sparse, while the cost model routes them sparse on input nnz alone. The challenger total
     // must be strictly — and substantially — higher, or the same-optimum gate is vacuous (ON ≡ OFF) and
-    // the #430 routing flip is not engaging (check `btran_route_dense` / the EWMA-warming).
+    // the routing flip is not engaging (check `btran_route_dense` / the EWMA-warming).
     assert!(
         total_on_sparse > total_off_sparse,
         "across {trials} trials the cost model re-routed NO near-empty BTRAN sparse where the carry \
          forced it dense (on={total_on_sparse}, off={total_off_sparse}) — the same-optimum gate would \
-         be vacuous (ON ≡ OFF). The #430 STEP-2 routing flip is not engaging.",
+         be vacuous (ON ≡ OFF). The STEP-2 routing flip is not engaging.",
     );
 }
 

@@ -1,4 +1,4 @@
-//! The **flat-CSC INVERT kernel** (#1027 Phase 1) — a challenger [`InvertKernel`] backend that
+//! The **flat-CSC INVERT kernel** (Phase 1) — a challenger [`InvertKernel`] backend that
 //! factors the basis on a **flat compressed-sparse working store** instead of the incumbent
 //! [`MarkowitzInvert`]'s `Vec<Vec<(usize, f64)>>` active submatrix.
 //!
@@ -18,17 +18,17 @@
 //! **byte-identical** constant-factor layout change; whether it cashes to wall is the Sprint B/A's
 //! question, not a claim made here.
 //!
-//! **The bar: byte-identical** (order-preserving), per [[factorize-byte-identity-contract]]. The
+//! **The bar: byte-identical** (order-preserving), per The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).. The
 //! flat kernel reproduces the incumbent's exact pivot sequence + elimination arithmetic + stored
-//! order, so the #563 refactor fingerprint and the bit-identical-LU differential test hold and the
+//! order, so the refactor fingerprint and the bit-identical-LU differential test hold and the
 //! ship-gate scores it as a pure speed lever — no racing charter, no pivot-order change. Gated in
 //! **exact** Markowitz mode (`search_limit = None`, the shipped carry); the opt-in cap-8 is layout-
-//! dependent and out of scope (#49).
+//! dependent and out of scope.
 //!
 //! **Default-off, carry sacrosanct.** Selected at basis construction via `EINHEIT_FACTORIZE`
 //! (`markowitz` = the shipped default, `flat_csc` = this kernel); the incumbent `MarkowitzInvert`
 //! stays the shipped carry. The selection is a **cold** per-refactorize `Box<dyn>` dispatch — the
-//! FTRAN/BTRAN hot path never dispatches through it ([[0004-hot-path-zero-overhead]]).
+//! FTRAN/BTRAN hot path never dispatches through it (ADR 0004 (Hot-path zero-overhead policy)).
 //!
 //! [`FlatRows`]: super::FlatRows
 
@@ -40,22 +40,22 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactorizeBackend {
     /// The Markowitz lineage — bucketed exact Markowitz on the `Vec<Vec>` active submatrix. The
-    /// pre-#1133 carry, kept selectable (the A arm of everything measured under it, and the
+    /// pre-carry, kept selectable (the A arm of everything measured under it, and the
     /// byte-identity reference of the `flat_csc` contract).
     Markowitz,
-    /// The #1027 Phase-1 flat-CSC store swap, byte-identical to [`Markowitz`], selectable.
+    /// The Phase-1 flat-CSC store swap, byte-identical to [`Markowitz`], selectable.
     ///
     /// [`Markowitz`]: FactorizeBackend::Markowitz
     FlatCsc,
-    /// The #1124 peel+bump kernel (the same two-phase build shape) — **the shipped default** since ADR 0016
+    /// The peel+bump kernel (the same two-phase build shape) — **the shipped default** since ADR 0016 (The default INVERT backend is the peel+bump kernel)
     /// (ship-gate won: Sprint-ON B/A 0.9076). Same-optimum vs the Markowitz lineage (NOT
     /// byte-identical: the peel reorders singleton pivots).
     Bump,
 }
 
 impl FactorizeBackend {
-    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] — ADR 0016
-    /// flipped the compiled default after the #1124 ship-gate win; `markowitz` selects the previous
+    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] — ADR 0016 (The default INVERT backend is the peel+bump kernel)
+    /// flipped the compiled default after the ship-gate win; `markowitz` selects the previous
     /// carry lineage). The env override is how a cross-process cert selects each arm and how a
     /// racing ABBA flips the lever — one binary, cold read at the first basis construction, cached.
     ///
@@ -98,13 +98,13 @@ pub(super) fn kernel_by_name(name: &str) -> Option<Box<dyn InvertKernel + Send>>
     }
 }
 
-/// The flat-CSC INVERT backend (#1027 Phase 1).
+/// The flat-CSC INVERT backend (Phase 1).
 ///
 /// A self-contained [`InvertKernel`] backend: `FlatCscInvert::invert` factors the basis on its own
 /// flat CSR arena (`flat_csc_invert`), **byte-identical** to the [`MarkowitzInvert`] carry (the same
-/// pivot sequence, elimination arithmetic, and #626 off-diagonal split) and selected **default-off**
+/// pivot sequence, elimination arithmetic, and off-diagonal split) and selected **default-off**
 /// via `EINHEIT_FACTORIZE=flat_csc`. It owns its working store; it writes only the `FactorArrays`
-/// output view. Correctness is proved by the [[factorize-byte-identity-contract]] (the `diff_gate`
+/// output view. Correctness is proved by the The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry). (the `diff_gate`
 /// below + the two-arm refactor-gate).
 #[derive(Debug, Default)]
 pub(super) struct FlatCscInvert {
@@ -139,8 +139,8 @@ impl InvertKernel for FlatCscInvert {
 
 #[cfg(test)]
 mod diff_gate {
-    //! **The bit-identical factor-array differential gate** ([[factorize-byte-identity-contract]],
-    //! gate #2 — "the sharpest gate"). `FlatCscInvert` changes **only `invert`** (FTRAN/BTRAN/
+    //! **The bit-identical factor-array differential gate** (The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).,
+    //! gate — "the sharpest gate"). `FlatCscInvert` changes **only `invert`** (FTRAN/BTRAN/
     //! ft_update are the shared concrete code), so its `FactorArrays` output is the *sole* delta vs
     //! the incumbent `MarkowitzInvert`. This module runs **both** kernels on the same
     //! [`BasisColumns`] and asserts the 7 outputs (`piv_row`/`piv_col`/`row_step`/`col_step`/`l_cols`/
@@ -283,7 +283,7 @@ mod diff_gate {
     /// Run **both** kernels on `basis` in exact Markowitz mode (`search_limit = None`, the shipped
     /// carry) and assert every factor-array output is bit-identical. `search_limit = None` is
     /// deliberate: byte-identity is layout-independent only in exact mode (the cap-8 pick depends on
-    /// bucket order, #49 — out of scope). Returns a [`Verdict`] so the caller can prove the corpus is
+    /// bucket order, — out of scope). Returns a [`Verdict`] so the caller can prove the corpus is
     /// non-vacuous (exercises both singular and nonsingular paths, with real fill).
     #[track_caller]
     fn assert_kernels_agree(basis: &DenseBasis, what: &str) -> Verdict {
@@ -328,7 +328,7 @@ mod diff_gate {
         assert_flatrows_eq(&mk_out.u_rows, &fl_out.u_rows, what, "u_rows");
         assert_flatrows_eq(&mk_out.l_cols, &fl_out.l_cols, what, "l_cols");
 
-        // Off-diagonal U nnz = Σ u_rows[k].len (u_rows is strictly off-diagonal, #626).
+        // Off-diagonal U nnz = Σ u_rows[k].len (u_rows is strictly off-diagonal).
         let offdiag_nnz = (0..mk_out.u_rows.len.len())
             .map(|k| mk_out.u_rows.row(k).0.len())
             .sum();

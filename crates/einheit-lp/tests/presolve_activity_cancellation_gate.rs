@@ -1,4 +1,4 @@
-//! **Presolve's row activities must not cancel catastrophically (#1690).**
+//! **Presolve's row activities must not cancel catastrophically.**
 //!
 //! Bound propagation reads, for every member of a row, the activity of *the rest of the row* —
 //! `act − own`. The carry summed the activity naively and subtracted the member's contribution
@@ -9,7 +9,7 @@
 //! whose `−16`s vanish below the ulp of `1e18` (which is 128): the activity read `0`, PGPR09's
 //! residual read `0`, and PGPR09 — optimum `13.4` — was fixed at `0`. The **feasible** pilot87
 //! became an **infeasible** reduced model, which the dual then correctly proved (the false
-//! `Infeasible` on #1677 was never the solver lying), and which no path could converge on.
+//! `Infeasible` on was never the solver lying), and which no path could converge on.
 //!
 //! The fix is the standard one ([`einheit_lp::compensated`]): infinite contributions counted,
 //! finite ones summed with Neumaier compensation, and a member's residual read as `(sum − own) + c`
@@ -64,7 +64,7 @@ fn huge_finite_boxes_do_not_erase_a_small_residual() {
     assert_ne!(
         result.status,
         PresolveStatus::Infeasible,
-        "presolve turned a feasible model infeasible (the #1690 shape)"
+        "presolve turned a feasible model infeasible (the shape)"
     );
     let sol = solve(
         &lp,
@@ -126,9 +126,9 @@ fn propagation_still_tightens_where_it_should() {
 
 /// **PAC-3.** pilot87 in the shipped configuration (presolve ON): never `Infeasible`; at the
 /// published optimum if it converges. Slow (the cell does not converge quickly on the carry —
-/// #1677); `cargo nextest run --run-ignored all -E 'test(pilot87_reduced_model_admits_the_optimum)'`.
+/// ); `cargo nextest run --run-ignored all -E 'test(pilot87_reduced_model_admits_the_optimum)'`.
 #[test]
-#[ignore = "slow cache-resident Netlib LP (pilot87, does not converge quickly on the carry #1677); nightly --run-ignored all"]
+#[ignore = "slow cache-resident Netlib LP (pilot87, does not converge quickly on the carry); nightly --run-ignored all"]
 fn pilot87_reduced_model_admits_the_optimum() {
     let path = cache_dirs("netlib")
         .into_iter()

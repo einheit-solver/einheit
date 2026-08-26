@@ -6,10 +6,10 @@
 //! summed in row order rather than the column's storage order, so the arm is **not
 //! bit-identical** to the carry's rank-ordered scatter — tie-adjacent ratio-test picks may flip
 //! (Category-B). The correctness contract is **same optimum**, never iteration/wall counts
-//! (REQ-CORRECT-05). Every assertion here is observable: status, objective, feasibility, and the
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Every assertion here is observable: status, objective, feasibility, and the
 //! public `price_accumulate_projections` counter.
 //!
-//! * **PA-1 — the compiled default** ([`price_accumulate_default_is_pinned`]): ON since ADR 0055
+//! * **PA-1 — the compiled default** ([`price_accumulate_default_is_pinned`]): ON since ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75)
 //!   (Cruise 0.9241); a flip back lands here deliberately, `--no-price-accumulate` stays the
 //!   pre-flip carry.
 //! * **PA-2 — same optimum + fires** ([`price_accumulate_fires_and_reaches_same_optimum`]): on
@@ -20,7 +20,7 @@
 //!   its columns are stored unsorted (the case the rank-order contract was written for), so a
 //!   row-order sum re-associates the most here. `--run-ignored` lane.
 //!
-//! Presolve is pinned **off** on every solve here (#27), so the gate measures the projection alone.
+//! Presolve is pinned **off** on every solve here, so the gate measures the projection alone.
 
 mod common;
 
@@ -54,13 +54,13 @@ fn gate(name: &str, band: FeasBand) {
     );
 }
 
-/// **PA-1.** The shipped default is `true` (ADR 0055 — Cruise 0.9241, Sprint 0.9456, 22/22 same
+/// **PA-1.** The shipped default is `true` (ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — Cruise 0.9241, Sprint 0.9456, 22/22 same
 /// optimum). A flip back lands here deliberately; `--no-price-accumulate` is the pre-flip carry.
 #[test]
 fn price_accumulate_default_is_pinned() {
     assert!(
         Options::default().price_accumulate,
-        "price_accumulate is part of the compiled carry since ADR 0055 — it must be ON by default \
+        "price_accumulate is part of the compiled carry since ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — it must be ON by default \
          (the verified Cruise ship-gate win); the rank-ordered arms stay selectable"
     );
 }

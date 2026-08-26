@@ -1,6 +1,6 @@
-//! **#1545 flag-pinning — the slipstream arm must demonstrably route.** Since ADR 0043 the
+//! **flag-pinning — the slipstream arm must demonstrably route.** Since ADR 0043 (the routed slipstream configuration is the default) the
 //! slipstream configuration is the **shipped default**: a no-flag solve arms the size route, which
-//! decides per model whether the members (increment 1's #1163 sparse CHUZR and increment 2's sparse
+//! decides per model whether the members (increment 1's sparse CHUZR and increment 2's sparse
 //! `x_B` fold) engage. The flag-pinning trap for a configuration selector is double: the selector
 //! can be parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
 //! carry-vs-carry), or a member's compiled default can flip and silently drag the off-switch along.
@@ -113,7 +113,7 @@ fn xfold_sparse_preserves_the_answer() {
     );
 }
 
-/// **The default solve is route-armed and reports what the route decided (ADR 0043).** Without any
+/// **The default solve is route-armed and reports what the route decided (ADR 0043 (the routed slipstream configuration is the default)).** Without any
 /// flag the arm is armed, so `stats.slipstream` is the routed decision — never `0`, which post-flip
 /// means "the off-switch was given". afiro is 21 rows post-presolve, far below any plausible
 /// break-even, so the decision must be `2` (armed, routed to the carry) and both member counters

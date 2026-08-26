@@ -1,5 +1,5 @@
-//! **#1278 instance-adaptive DSE-recompute CLI plumbing** — the binary-level complement to the einheit-lp gate
-//! (`adaptive_dse_batch_gate.rs`), same split as the #922 pair: the unit gate proves the predictor
+//! **instance-adaptive DSE-recompute CLI plumbing** — the binary-level complement to the einheit-lp gate
+//! (`adaptive_dse_batch_gate.rs`), same split as the pair: the unit gate proves the predictor
 //! routes and preserves the optimum in-process; this test proves the flags reach the **binary**
 //! and the routed decision surfaces on `stats.adaptive.dse_batch`:
 //!

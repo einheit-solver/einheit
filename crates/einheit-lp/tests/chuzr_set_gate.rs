@@ -1,4 +1,4 @@
-//! **#1163 index-driven dual CHUZR — correctness gate.** With [`Options::chuzr_set`] on, the
+//! **index-driven dual CHUZR — correctness gate.** With [`Options::chuzr_set`] on, the
 //! dual leaving-row choice scans a maintained candidate set (superset of the infeasible rows,
 //! ascending, compacted in place) instead of sweeping all `m` rows. The lever's whole claim is
 //! **byte-identity**: members re-check the sweep's exact predicate on the same floats in the same
@@ -22,7 +22,7 @@ use einheit_lp::solution::{Solution, Status};
 
 /// Solve with the CHUZR set on/off (presolve off so the roster models are solved as-is).
 ///
-/// **`slipstream_route: false` is load-bearing, not tidying.** Since ADR 0043 the route ships armed,
+/// **`slipstream_route: false` is load-bearing, not tidying.** Since ADR 0043 (the routed slipstream configuration is the default) the route ships armed,
 /// and at the solve entry it *overwrites* both members with its own decision — so an arm that sets
 /// `chuzr_set: true` while leaving the route armed gets silently routed back to `false` on any model
 /// below the crossing, and this whole gate would compare two carries. The CLI spells the same rule
@@ -82,7 +82,7 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
     );
 }
 
-/// **Member-default pin.** `Options::chuzr_set` itself stays `false`; what ships since ADR 0043 is
+/// **Member-default pin.** `Options::chuzr_set` itself stays `false`; what ships since ADR 0043 (the routed slipstream configuration is the default) is
 /// the *route* that decides it per solve. The distinction is the promotion's whole safety property —
 /// the member's `false` is what "routed out" restores, so if this default ever flipped, the route's
 /// carry branch would quietly become a second lever and `--no-slipstream` would stop reaching the
@@ -94,12 +94,12 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
 fn the_member_default_is_off_and_the_route_owns_it() {
     assert!(
         !Options::default().chuzr_set,
-        "#1163/ADR 0043: the member default must stay false — the route turns it on per solve, \
+        "/ADR 0043 (the routed slipstream configuration is the default): the member default must stay false — the route turns it on per solve, \
          and this false is what a routed-out solve restores"
     );
     assert!(
         Options::default().slipstream_route,
-        "ADR 0043: the route ships armed; if this is false the promotion was reverted"
+        "ADR 0043 (the routed slipstream configuration is the default): the route ships armed; if this is false the promotion was reverted"
     );
     let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
     let default_arm = solve(

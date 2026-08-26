@@ -14,7 +14,7 @@
 //!
 //! The banner names **`einheit-lp`, the engine**, not the binary — deliberately. It is the pinned
 //! half of a contract the harness parses with the same code it parses HiGHS's `Running HiGHS …`
-//! with, and it is still accurate: `einheit lp` runs the einheit-lp engine. The #1083 unification
+//! with, and it is still accurate: `einheit lp` runs the einheit-lp engine. The unification
 //! renamed the *binary*, and renaming the banner with it would have been a contract change for no
 //! gain.
 //!
@@ -25,28 +25,28 @@
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
-//! the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on (#16, #24). A flag only
+//! the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on. A flag only
 //! ever *overrides* that. Do not read a variant's `#[derive(Default)]` to learn what runs: those are
 //! the historical baselines each knob was introduced against, and `Options::default()` overrides
 //! them (see `simplex::options`).
 //!
-//! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002); carry `devex`.
-//! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); **carry `dual`** (#131,
-//!   promoted in #16). `primal` selects the cross-check driver.
-//! - `--start-crash`: **#1203 primal start-construction** — replace the all-logical start with a
+//! - `--pricer devex|dantzig`: entering-variable rule (ADR 0002 (Pluggable strategies)); carry `devex`.
+//! - `--driver primal|dual`: which simplex driver runs the solve (ADR 0002); **carry `dual`**.
+//!   `primal` selects the cross-check driver.
+//! - `--start-crash`: **primal start-construction** — replace the all-logical start with a
 //!   nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
 //!   cascade) before the first factorization. Default-off race component (the node-shape method
 //!   race); meaningful only under `--driver primal`, ignored by the dual carry. `--no-start-crash`
 //!   is the OFF arm.
-//! - `--node-shape-select`: **#1203 increment 2** — the node-shape method selector. Scans the
+//! - `--node-shape-select`: **increment 2** — the node-shape method selector. Scans the
 //!   post-presolve model for network-likeness (2-entry-column share + max row degree) and routes a
 //!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
 //!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
-//! - `--slipstream`: **#1545 the slipstream configuration — the DEFAULT since ADR 0043.** The
+//! - `--slipstream`: **the slipstream configuration — the DEFAULT since ADR 0043 (the routed slipstream configuration is the default).** The
 //!   cross-phase per-iteration-sparsity configuration (build-gate charter
-//!   `2026-08-12-racing-charter-slipstream-1545`), raced as ONE configuration against the carry and
-//!   never lever-swapped in piecewise. The member set is the #1163 sparse CHUZR (`--chuzr-set`) and
+//!   `2026-08-12-racing-charter-slipstream-1545 (The build-gate charter for slipstream — the cross-phase per-iteration-sparsity configuration (chuzr-set regime routing, sparse x_B fold with INVERT-anchored resync, per-role density sensor, dual Devex, DSE abandonment) raced as one whole configuration against the dense-sweep carry. Rung 1; debt owner: the LP specialist.)`), raced as ONE configuration against the carry and
+//!   never lever-swapped in piecewise. The member set is the sparse CHUZR (`--chuzr-set`) and
 //!   the sparse `x_B` fold (`--xfold-sparse`), and the shipped configuration is **arm + route**: the
 //!   solve entry decides from the post-presolve model's shape whether the members engage, because
 //!   both replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance
@@ -57,18 +57,18 @@
 //!   compiled defaults, which is the pre-flip carry wholesale.** The resolved arm is echoed on
 //!   `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry); member
 //!   non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
-//!   `stats.xfold_sparse_folds`). The #1545 DSE abandonment switch (`--dse-abandon`) was built as a
+//!   `stats.xfold_sparse_folds`). The DSE abandonment switch (`--dse-abandon`) was built as a
 //!   candidate member and is deliberately NOT in the set — see its own bullet.
-//! - `--slipstream-force`: **#1545 the unrouted slipstream arm** — every member engaged whatever the
+//! - `--slipstream-force`: **the unrouted slipstream arm** — every member engaged whatever the
 //!   model's size, i.e. `--slipstream` as increments 1-5 measured it. The A/B arm for re-racing the
 //!   route itself, and the arm the size route's training corpus is drawn against.
-//! - `--xfold-sparse`: **#1545 slipstream member 2** — the pivot commit's `x_B` fold rides the
-//!   entering column's armed support instead of the dense `0..m` scan (the #1394 pattern; falls
+//! - `--xfold-sparse`: **slipstream member 2** — the pivot commit's `x_B` fold rides the
+//!   entering column's armed support instead of the dense `0..m` scan (the pattern; falls
 //!   back to the dense fold on pivots with no armed support). Its compiled default is `false`; on
 //!   the shipped configuration the slipstream route turns it on per solve, and naming this flag
 //!   pins it and disarms that route. `--no-xfold-sparse` is the OFF arm; fired-count on
 //!   `stats.xfold_sparse_folds`.
-//! - `--dse-abandon`: **#1545 the DSE→Devex abandonment switch** — maintain a per-role
+//! - `--dse-abandon`: **the DSE→Devex abandonment switch** — maintain a per-role
 //!   solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is measurably not paying
 //!   for itself on this instance, abandon it for the Devex reference framework for the rest of the
 //!   solve (one-way; a fresh framework is initialised at the switch). The criterion carries a ratio
@@ -81,8 +81,8 @@
 //!   the mid-solve delivery does not: measured on fastxgemm-n2r6s0t2, entering Devex at pivot 525
 //!   costs 11.2x the carry's wall while entering it at pivot 0 (`--edge-weight devex`) *wins* at
 //!   0.80x. It is kept in-tree as a parallel investment; the run page
-//!   `2026-08-12-dse-abandonment-switch-increment-5` holds the numbers.
-//! - `--dse-exact-on-accept` / `--no-dse-exact-on-accept`: **ADR 0052 — the accepted leaving row's
+//!   `2026-08-12-dse-abandonment-switch-increment-5 (Slipstream increment 5 — the per-role density sensor and the DSE→Devex abandonment switch land as `--dse-abandon`, default-off. The criterion works: it fires on exactly the cells where Devex is the better pricer and stays silent on the controls. The mid-solve DELIVERY does not: on fastxgemm-n2r6s0t2 entering Devex at pivot 525 costs 11.16x the carry while entering it at pivot 0 WINS at 0.80x. The switch is therefore NOT a slipstream member; the destination is, and the follow-up is an instance-adaptive route.)` holds the numbers.
+//! - `--dse-exact-on-accept` / `--no-dse-exact-on-accept`: **ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the accepted leaving row's
 //!   DSE weight is replaced by its exact `ρᵀρ` before the Forrest–Goldfarb recurrence consumes it**
 //!   (the same choice HiGHS makes in its own row-choice step: the exact weight is written on every candidate; the
 //!   pre-flip carry wrote it back only on a reject, so the recurrence consumed an approximation the
@@ -91,7 +91,7 @@
 //!   pre-flip carry, the A arm of any re-race. Firing observable `stats.dse_exact_writes` (one per
 //!   accepted DSE CHUZR; 0 under `--no-…`); mechanism readout `stats.dse_rechooses` /
 //!   `stats.dse_recomputes`, which fall to 0 on the large-m cells (seymour 415/19 → 0/0).
-//! - `--price-accumulate` / `--no-price-accumulate`: **ADR 0055 — row-wise PRICE by plain
+//! - `--price-accumulate` / `--no-price-accumulate`: **ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — row-wise PRICE by plain
 //!   accumulation** (the same row-wise PRICE shape HiGHS runs): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
 //!   into the dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up
 //!   to 0.75 ρ density (HiGHS's own switch point), the column sweep above. The
@@ -99,70 +99,70 @@
 //!   switched to the sweep at 12.5%. **Default ON** (Cruise 0.9241, Sprint 0.9456, 22/22 same
 //!   optimum; PRICE 249 → 30 µs/iter on neos-662469); `--no-…` is the pre-flip carry. Firing
 //!   observable `stats.price_accumulate_projections` (0 under `--no-…`).
-//! - `--adaptive-dse-batch`: **#1278 instance-adaptive DSE recompute** — decide, per instance, whether the #922
+//! - `--adaptive-dse-batch`: **instance-adaptive DSE recompute** — decide, per instance, whether the
 //!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
-//!   (a decision tree fitted on a forge tuning corpus, #1275; the #964 crossover). Default-off
+//!   (a decision tree fitted on a forge tuning corpus,; the crossover). Default-off
 //!   race arm; `--no-adaptive-dse-batch` is the OFF arm, and an explicit
 //!   `--[no-]dse-recompute-batched` always wins over the predictor. The routed decision is on
 //!   `stats.adaptive.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
-//! - `--adaptive-refactor-clock`: **#1336 instance-adaptive refactorize clock** — decide, per instance, which
+//! - `--adaptive-refactor-clock`: **instance-adaptive refactorize clock** — decide, per instance, which
 //!   synthetic refactorize clock α this model runs under (the shipped constant, the eager α=1.0
 //!   arm, or the clock disarmed), from the same solve-time model dimensions. Default-off race arm;
 //!   `--no-adaptive-refactor-clock` is the OFF arm, and an explicit `--refactor-clock` always wins
 //!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
 //!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
 //!   stats block stays numeric throughout).
-//! - `--adaptive-compound`: **#1559 instance-adaptive dual pricer** — the `compound` unit: decide,
+//! - `--adaptive-compound`: **instance-adaptive dual pricer** — the `compound` unit: decide,
 //!   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
 //!   the carry) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen on
 //!   the grid and held for the race, because a reference-framework pricer cannot be entered
-//!   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve`): the prize is
-//!   the spread #1545 increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
+//!   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.)`): the prize is
+//!   the spread increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
 //!   and 0.648× on CMS750_4 while losing 1.98× on seymour. Default-off race arm;
 //!   `--no-adaptive-compound` is the OFF arm, and an explicit `--edge-weight` — a pin on the routed
 //!   knob itself — always wins over the route. The routed compound is on `stats.adaptive.compound`
 //!   (`hard`|`soft`; absent when the route did not run), and it is a **firing canary only**: `hard`
 //!   IS the carry pricer, so pair it with `stats.devex_iters` to prove the pricer actually changed.
-//!   **The routing tree is still the #1559 placeholder** — it answers `hard` for every model, so an
+//!   **The routing tree is still the placeholder** — it answers `hard` for every model, so an
 //!   armed unit is a no-op against the carry until the forge fit lands.
-//! - `--edge-weight dantzig|steepest|devex`: the **dual** leaving-row rule (#139), ignored by the
-//!   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the #137 spine / DSE
-//!   oracle. `devex` is the #1545 reference-framework rule — the same `Δ²/w` selection with weights
+//! - `--edge-weight dantzig|steepest|devex`: the **dual** leaving-row rule, ignored by the
+//!   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the spine / DSE
+//!   oracle. `devex` is the reference-framework rule — the same `Δ²/w` selection with weights
 //!   maintained from data the pivot already computed, so no `τ` FTRAN and no exact recompute.
 //! - `--dual-phase1 costshift|boundflip`: how the dual reaches dual feasibility from a cold root
-//!   (#267); **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the #141 spine, and
+//!   **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the spine, and
 //!   the fallback `boundflip` drops to on a degenerate root.
 //! - `--phase1-strategy conservative|adaptive`: how aggressively `boundflip` phase 1 abandons a
-//!   degenerate-grinding post-handoff loop to the cost-shift fallback (#781/#807). `adaptive`
+//!   degenerate-grinding post-handoff loop to the cost-shift fallback. `adaptive`
 //!   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
-//!   pre-#807 behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
+//!   pre-behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
 //!   roots. Ignored unless `--dual-phase1 boundflip`.
-//! - `--no-costshift-dual-strip`: #1649 — disable the dual-side strip on the cost-shift phase-1
+//! - `--no-costshift-dual-strip`: — disable the dual-side strip on the cost-shift phase-1
 //!   path (the bounded strip → flip/re-shift → re-solve rounds that remove the phase-1 cost shift
-//!   AND the perturbation/in-loop shifts on the dual's own terms), reverting to the pre-#1649
+//!   AND the perturbation/in-loop shifts on the dual's own terms), reverting to the pre-
 //!   one-shot strip whose exposed wrong signs all land on the Devex primal cleanup. The A arm of
 //!   any strip re-race; no effect on the bound-flip carry, which returns before this seam.
-//! - `--presolve-dump PATH`: #1634 diagnostic — write the PRESOLVED model (the exact reduced LP the
+//! - `--presolve-dump PATH`: diagnostic — write the PRESOLVED model (the exact reduced LP the
 //!   simplex walks) as free-format MPS to PATH before solving, so another solver can be handed it.
-//! - `--dual-perturb-bound-flip`: #1634 probe — apply the #223 perturbation on the bound-flip phase-1
+//! - `--dual-perturb-bound-flip`: probe — apply the perturbation on the bound-flip phase-1
 //!   path too (the default path never perturbs; only the cost-shift fallback does). Off by default.
-//! - `--dual-perturb`: enable the #223 anti-degeneracy dual cost perturbation (off by default); the
+//! - `--dual-perturb`: enable the anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--btran-cost-model`: route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate
-//!   (#430) instead of the fixed `K_HYPER_BTRAN` density threshold; off by default. NOT
+//!   instead of the fixed `K_HYPER_BTRAN` density threshold; off by default. NOT
 //!   bit-identical (re-routing changes ‖ρ‖² → pivot order), so math-gated; only bites under
 //!   `--edge-weight steepest` (the DSE validation-BTRAN storm).
 //! - `--ftran-col-routing`: route the entering-column FTRAN through the hyper-sparse machinery on
-//!   the entering-column class's own result-density estimate (#1144, the same per-class density
+//!   the entering-column class's own result-density estimate (the same per-class density
 //!   estimate HiGHS keeps) instead
-//!   of the always-dense sweep; **the carry default since ADR 0019** (promoted on the post-#1145
+//!   of the always-dense sweep; **the carry default since ADR 0019 (the class-routed entering-column FTRAN is the default)** (promoted on the post-
 //!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
 //!   the triangular arithmetic → same-optimum path change), so math-gated.
 //!   `--no-ftran-col-routing` reaches the pre-flip always-dense A-arm (A-arm discipline).
 //! - `--drift-check-alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
-//!   cross-check HiGHS runs (#1151 — compare the pivot element row-wise vs column-wise,
+//!   cross-check HiGHS runs (— compare the pivot element row-wise vs column-wise,
 //!   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
-//!   **the carry default since ADR 0020** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
+//!   **the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
 //!   bit-identical on instances where either signal fires (refactorize timing moves →
 //!   same-optimum path change), so math-gated. `--no-drift-check-alpha` reaches the residual-sweep
 //!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
@@ -172,8 +172,8 @@
 //!   same-binary ABBA, the exact search is fill-adverse on dense bumps: maros-r7 fill 219,810
 //!   exact vs 139,581 capped, wall 1.49×) — `SparseLu::new` sets `search_limit: Some(8)`, so
 //!   no-flag and `--markowitz-limit 8` are the same run and `--markowitz-limit exact` reaches the
-//!   pre-promotion oracle arm. (History: #1531 pinned that cap-8 was NOT the default after the
-//!   help text claimed it aspirationally; the 2026-06-15 #183 refusal was re-raced and superseded
+//!   pre-promotion oracle arm. (History: pinned that cap-8 was NOT the default after the
+//!   help text claimed it aspirationally; the 2026-06-15 refusal was re-raced and superseded
 //!   on the flat_csc carry, where 25fv47's old 3.6× fill explosion no longer reproduces.) The cap **does** reach the shipped
 //!   `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
 //!   `choose_pivot_flat`, and tightening it measurably moves the pivot sequence, `lu_fill_*` and the
@@ -182,9 +182,9 @@
 //!   at all, so the cap only reaches the few percent of steps that reach the bump. Pinned by
 //!   `factorize_documented_defaults_pin`.
 //! - `--factorize-backend bump|markowitz|flat_csc`: which from-scratch INVERT kernel factorizes the
-//!   basis (ADR 0002's pluggable seam). **The shipped default is `bump`** — the #1124 peel+bump
-//!   kernel, promoted by ADR 0016 after winning the Sprint ship-gate. `markowitz` (the pre-#1133
-//!   bucketed-Markowitz lineage) and `flat_csc` (#1027, byte-identical to `markowitz`) are
+//!   basis (ADR 0002 (Pluggable strategies)'s pluggable seam). **The shipped default is `bump`** — the peel+bump
+//!   kernel, promoted by ADR 0016 (The default INVERT backend is the peel+bump kernel) after winning the Sprint ship-gate. `markowitz` (the pre-
+//!   bucketed-Markowitz lineage) and `flat_csc` (byte-identical to `markowitz`) are
 //!   **superseded lineages retained as measurement seams**, and they are slow: on a large forge
 //!   instance the same binary reads 0.72 s with no flag against 5.43 s (`markowitz`) and 4.51 s
 //!   (`flat_csc`) — **6–8× slower**. So passing this flag "to select the default" silently selects a
@@ -194,13 +194,13 @@
 //!   reports the basis *type* plus the pricer / ratio-test / phase-1 tuple, so it reads identically
 //!   under all three backends). Pinned by `factorize_documented_defaults_pin`.
 //! - `--eta-budget K`: the eta-count backstop at which a rebuild is forced regardless of the
-//!   residual trigger (#1115); compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
-//!   the direction #512 never measured.
-//! - `--refactor-clock A|off`: the #1131 synthetic-clock refactorize trigger — additionally rebuild
+//!   residual trigger; compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
+//!   the direction never measured.
+//! - `--refactor-clock A|off`: the synthetic-clock refactorize trigger — additionally rebuild
 //!   once the accumulated eta-file nnz exceeds `A × base_fill`. Compiled default **α = 2.0**
-//!   (`DEFAULT_REFACTOR_CLOCK_ALPHA`, ADR 0017); `off` disarms it to the pre-#1131 count-budget-only
+//!   (`DEFAULT_REFACTOR_CLOCK_ALPHA`, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)); `off` disarms it to the pre-count-budget-only
 //!   carry. Work units, not wall clocks, so the trigger stays deterministic.
-//! - `--max-iters N` / `--time-limit SECS`: the #342 benchmark guard rails. Cap the solve at `N`
+//! - `--max-iters N` / `--time-limit SECS`: the benchmark guard rails. Cap the solve at `N`
 //!   simplex iterations (default 1,000,000) and/or `SECS` wall seconds (default unlimited);
 //!   exceeding either exits with `Model status: Iteration limit` — a resource-cap exit, never a
 //!   false Optimal/Infeasible. The benchmark harness passes both so a non-converging arm fails
@@ -208,7 +208,7 @@
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines. Every key is
-//!   numeric **except the identity/route keys** — `stats.composition` (#1034), which names the
+//!   numeric **except the identity/route keys** — `stats.composition`, which names the
 //!   strategy composition that ran, `stats.node_shape_route`, and `stats.adaptive.compound`, which
 //!   name a chosen route; the harness's `stats.<key>=<number>` regex simply skips them, which is
 //!   deliberate — they are there to be read, not aggregated.
@@ -258,10 +258,10 @@
 //! stats.presolve.zero_obj_cols=609
 //! ```
 //!
-//! - `--fingerprint`: after the solve, append the full **#563 behavior fingerprint** — the objective
+//! - `--fingerprint`: after the solve, append the full **behavior fingerprint** — the objective
 //!   pinned to the bit plus FNV-1a hashes of the vertex and basis — as a `fp.*=value` block on
 //!   **stdout** (independent of `--stats`), so the cross-binary campaign gate
-//!   (the benchmark harness's campaign gate, #818) can compare a carry binary against a lever binary
+//!   (the benchmark harness's campaign gate) can compare a carry binary against a lever binary
 //!   field-for-field. Keys: `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`,
 //!   `fp.bv_len`. Intended for `--presolve off` (the ABBA engine config): under presolve the
 //!   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
@@ -330,7 +330,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve-revert-sub",
     "--presolve-parallel-rows",
     // `--presolve-dup-cols` consumes a value too and was missing here, so auto-mode read its
-    // `on`/`off` as the instance path. Same shape as the #1409 flag below.
+    // `on`/`off` as the instance path. Same shape as the flag below.
     "--presolve-dup-cols",
     "--presolve-absorb-slack",
     "--presolve-implied-layer",
@@ -342,7 +342,7 @@ pub const VALUE_FLAGS: &[&str] = &[
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
 /// single testable unit. `Default` IS the no-flag CLI invocation — the pin test asserts it builds
 /// exactly [`DefaultPresolve::shipped()`], which is what catches the next default-flip drift
-/// (#1196: a plain on-switch chained unconditionally re-applied its local `false` and un-shipped
+/// (: a plain on-switch chained unconditionally re-applied its local `false` and un-shipped
 /// the flipped `parallel_rows` default on every no-flag run; the library-side pin cannot see that).
 #[derive(Default)]
 struct PresolveFlags {
@@ -352,7 +352,7 @@ struct PresolveFlags {
     multi_sub: bool,
     agg_gate: Option<f64>,
     doubleton_uncapped: bool,
-    /// ADR 0047: `--presolve-doubleton-capped` — the pre-flip carry (doubletons under the net-fill
+    /// ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): `--presolve-doubleton-capped` — the pre-flip carry (doubletons under the net-fill
     /// cap), the A arm of the exemption's re-race.
     doubleton_capped: bool,
     implied_width_bar: Option<f64>,
@@ -370,14 +370,14 @@ impl PresolveFlags {
     /// Map the parsed flags onto a presolver. The module-doc contract ("every flag defaults to the
     /// shipped carry") holds only if a field is applied **when its flag was passed** — an
     /// unconditional setter call re-applies the CLI's local default over whatever the library
-    /// ships (#1196), so every override below chains on `Some`/`true`.
+    /// ships, so every override below chains on `Some`/`true`.
     fn build(&self) -> DefaultPresolve {
-        // #24 / ADR 0011: the base is the shipped aggressive config (`DefaultPresolve::shipped()` —
+        // / ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): the base is the shipped aggressive config (`DefaultPresolve::shipped()` —
         // fill 5/20 + multi-sub + gate 0.20 + parallel-rows + dup-cols, identical to
-        // `solve_with_presolve`'s library default). `--presolve-strict` forces the pre-#24
+        // `solve_with_presolve`'s library default). `--presolve-strict` forces the pre-
         // doubleton-only carry as the base instead.
         //
-        // #1120: the aggregator family AMENDS that base like every other flag here. It used to
+        // the aggregator family AMENDS that base like every other flag here. It used to
         // rebuild from `with_aggregator*`, which are presets predating `shipped()` and switch
         // `parallel_rows` / `dup_cols` / `multi_substitution` OFF — so `--presolve-fill-cap 10`
         // silently measured a weaker presolve than the carry, and `CMS750_4`'s post-presolve rows
@@ -388,7 +388,7 @@ impl PresolveFlags {
         } else {
             DefaultPresolve::shipped()
         };
-        // Each override chains only when its flag was passed — the #1196 discipline the rest of
+        // Each override chains only when its flag was passed — the discipline the rest of
         // this function already follows.
         let presolver = match self.fill {
             Some((cap, row_fill)) => presolver.aggregator_fill(cap, row_fill),
@@ -409,7 +409,7 @@ impl PresolveFlags {
         } else {
             presolver
         };
-        // #1120 / ADR 0047: chained only when a switch was passed — the shipped default (ON since
+        // / ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): chained only when a switch was passed — the shipped default (ON since
         // ADR 0047) is left alone otherwise. `--presolve-doubleton-capped` is the pre-flip carry.
         let presolver = if self.doubleton_uncapped {
             presolver.doubleton_uncapped(true)
@@ -418,48 +418,48 @@ impl PresolveFlags {
         } else {
             presolver
         };
-        // #1121: ditto — a CLI `None` means "flag unset", never "explicitly no bar".
+        // ditto — a CLI `None` means "flag unset", never "explicitly no bar".
         let presolver = match self.implied_width_bar {
             Some(bar) => presolver.implied_width_bar(Some(bar)),
             None => presolver,
         };
-        // #1137: the drain-scan override chains AFTER construction; no flag = the compiled default.
+        // the drain-scan override chains AFTER construction; no flag = the compiled default.
         let presolver = match self.drain {
             Some(on) => presolver.drain_cursor(on),
             None => presolver,
         };
-        // #1188: the revert-sub override chains AFTER construction; no flag = the compiled default.
+        // the revert-sub override chains AFTER construction; no flag = the compiled default.
         let presolver = match self.revert_sub {
             Some(on) => presolver.revert_multi_sub(on),
             None => presolver,
         };
-        // #1193/#1196: ditto for the parallel-row merge.
+        // /: ditto for the parallel-row merge.
         let presolver = match self.parallel_rows {
             Some(on) => presolver.parallel_rows(on),
             None => presolver,
         };
-        // Duplicate-column merge: same chain-on-Some contract (#1196 — a CLI-layer default must
+        // Duplicate-column merge: same chain-on-Some contract (— a CLI-layer default must
         // never clobber a future library flip).
         let presolver = match self.dup_cols {
             Some(on) => presolver.dup_cols(on),
             None => presolver,
         };
-        // #1446 zero-cost singleton-column absorption: same chain-on-Some contract.
+        // zero-cost singleton-column absorption: same chain-on-Some contract.
         let presolver = match self.absorb_slack {
             Some(on) => presolver.absorb_slack_cols(on),
             None => presolver,
         };
-        // #1409 implied column-bound layer: same chain-on-Some contract.
+        // implied column-bound layer: same chain-on-Some contract.
         let presolver = match self.implied_layer {
             Some(mode) => presolver.implied_layer(mode),
             None => presolver,
         };
-        // #1410 the dual pin: same chain-on-Some contract.
+        // the dual pin: same chain-on-Some contract.
         let presolver = match self.dual_pin {
             Some(on) => presolver.dual_pin(on),
             None => presolver,
         };
-        // #1410 all-passes: re-enables the fixpoint form the first-pass restriction retires, and
+        // all-passes: re-enables the fixpoint form the first-pass restriction retires, and
         // re-arms the pre-registered threshold criterion with it.
         match self.dual_pin_all_passes {
             Some(on) => presolver.dual_pin_all_passes(on),
@@ -478,7 +478,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut path: Option<&str> = None;
     let mut pricer = "devex";
     // CLI arg defaults are seeded from the library `Options::default()` so the binary's no-flag
-    // behavior IS the compiled carry (#16: dual + DSE + bound-flip + cheaper-#22). Hard-coding them
+    // behavior IS the compiled carry (: dual + DSE + bound-flip + cheaper-). Hard-coding them
     // here previously let the library default and the CLI default drift apart — a default flip in
     // `Options::default()` would not change what `einheit lp <file>` actually runs. Seeding from the
     // struct keeps the two in lockstep forever; an explicit flag still overrides per-field below.
@@ -487,130 +487,130 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut edge_weight = defaults.edge_weight;
     let mut dual_phase1 = defaults.dual_phase1;
     let mut phase1_strategy = defaults.phase1_strategy;
-    // Pluggability Phase 1 (#848): the dual levers now default off the nested strategy configs (the
+    // Pluggability Phase 1: the dual levers now default off the nested strategy configs (the
     // CLI reads the carry value from `defaults.dual.<strategy>.<field>`, then a flag may override it).
     let mut dual_perturb = defaults.dual.perturb;
     let mut dual_perturb_bound_flip = defaults.dual.perturb_bound_flip;
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
-    // #1432 movability screen: refuse ratio-test candidacy to fixed nonbasics. Default-off.
+    // movability screen: refuse ratio-test candidacy to fixed nonbasics. Default-off.
     let mut dual_movability_screen = defaults.dual.ratio.movability_screen;
-    let mut scale = defaults.scale; // #682 residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
-    let mut start_crash = defaults.start_crash; // #1203 primal start-construction crash (default-off, --start-crash)
-    let mut node_shape_select = defaults.node_shape_select; // #1203 inc2 node-shape selector (default-off)
-    let mut u_back_colscatter = defaults.u_back_colscatter; // #663 column-scatter U-back-solve
-    let mut ft_scheme_append = defaults.ft_scheme_append; // #1156 append Forrest-Tomlin-update scheme
-    let mut ft_update_column_u = defaults.ft_update_column_u; // #1136 B column-driven FT-update
-    let mut adj_guard_consumption = defaults.adj_guard_consumption; // #1215 consumption-aware guard
-    let mut u_anchor = defaults.u_anchor; // #1136 the anchored column store
-    let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // #1403 shifted-row append off elim
-    let mut chuzr_set = defaults.chuzr_set; // #1163 index-driven dual CHUZR
-    let mut phase1_stall_budget = defaults.phase1_stall_budget; // #1553 synthetic-loop stall budget
-    let mut phase1_seat_resync = defaults.phase1_seat_resync; // #1590 synthetic-seat x_B resync
-    let mut phase1_pace_check = defaults.phase1_pace_check; // #1646 post-handoff pace check
-    let mut phase1_pace_peak_arming = defaults.phase1_pace_peak_arming; // #1659 peak-armed window
-    let mut phase1_route_shift_share = defaults.phase1_route_shift_share; // #1659 census route
-    let mut costshift_dual_strip = defaults.costshift_dual_strip; // #1649 dual-side strip
-    // #1545 / ADR 0043: the slipstream configuration ships route-armed, so the arm identity tracks
+    let mut scale = defaults.scale; // residual-gated geometric-mean scaling (default-ON, --no-scale off-switch)
+    let mut start_crash = defaults.start_crash; // primal start-construction crash (default-off, --start-crash)
+    let mut node_shape_select = defaults.node_shape_select; // inc2 node-shape selector (default-off)
+    let mut u_back_colscatter = defaults.u_back_colscatter; // column-scatter U-back-solve
+    let mut ft_scheme_append = defaults.ft_scheme_append; // append Forrest-Tomlin-update scheme
+    let mut ft_update_column_u = defaults.ft_update_column_u; // B column-driven FT-update
+    let mut adj_guard_consumption = defaults.adj_guard_consumption; // consumption-aware guard
+    let mut u_anchor = defaults.u_anchor; // the anchored column store
+    let mut ft_shift_rides_elim = defaults.ft_shift_rides_elim; // shifted-row append off elim
+    let mut chuzr_set = defaults.chuzr_set; // index-driven dual CHUZR
+    let mut phase1_stall_budget = defaults.phase1_stall_budget; // synthetic-loop stall budget
+    let mut phase1_seat_resync = defaults.phase1_seat_resync; // synthetic-seat x_B resync
+    let mut phase1_pace_check = defaults.phase1_pace_check; // post-handoff pace check
+    let mut phase1_pace_peak_arming = defaults.phase1_pace_peak_arming; // peak-armed window
+    let mut phase1_route_shift_share = defaults.phase1_route_shift_share; // census route
+    let mut costshift_dual_strip = defaults.costshift_dual_strip; // dual-side strip
+    // / ADR 0043 (the routed slipstream configuration is the default): the slipstream configuration ships route-armed, so the arm identity tracks
     // the route rather than starting at `false` — a no-flag run is armed and reports what the route
     // decided. `--no-slipstream` clears both back to the pre-flip carry.
     let mut slipstream = defaults.slipstream_route;
-    let mut slipstream_route = defaults.slipstream_route; // #1545 inc6: the arm's size route
-    // #1545 inc6: did the argv name a member knob directly? An explicit pin outranks the route.
+    let mut slipstream_route = defaults.slipstream_route; // inc6: the arm's size route
+    // inc6: did the argv name a member knob directly? An explicit pin outranks the route.
     let mut member_pinned = false;
-    let mut xfold_sparse = defaults.xfold_sparse; // #1545 member 2: the sparse x_B fold
-    let mut dse_abandon = defaults.dual.dse.abandon; // #1545 member 3: the DSE->Devex switch
+    let mut xfold_sparse = defaults.xfold_sparse; // member 2: the sparse x_B fold
+    let mut dse_abandon = defaults.dual.dse.abandon; // member 3: the DSE->Devex switch
     let mut dse_exact_on_accept = defaults.dual.dse.exact_on_accept; // exact weight into the recurrence
-    let mut ftran_col_routing = defaults.ftran_col_routing; // #1144 class-routed entering-column FTRAN
-    let mut drift_check_alpha = defaults.drift_check_alpha; // #1151 alpha cross-check drift signal
+    let mut ftran_col_routing = defaults.ftran_col_routing; // class-routed entering-column FTRAN
+    let mut drift_check_alpha = defaults.drift_check_alpha; // alpha cross-check drift signal
     let mut pivot_threshold_escalation = defaults.pivot_threshold_escalation; // LU τ escalation on trouble
-    let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // #359 large-alpha Harris band
-    let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // #22 probe
-    let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // #22 productized smart trigger
-    let mut dual_dse_sustain = defaults.dual.dse.sustain; // #844 trust-the-recurrence schedule
-    // #682/#758 csched007 DSE-storm sweep seams (None ⇒ compiled const → byte-identical carry).
+    let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // large-alpha Harris band
+    let mut dual_dse_recompute_interval: Option<u64> = defaults.dual.dse.recompute_interval; // probe
+    let mut dual_dse_smart_refresh = defaults.dual.dse.smart_refresh; // productized smart trigger
+    let mut dual_dse_sustain = defaults.dual.dse.sustain; // trust-the-recurrence schedule
+    // /csched007 DSE-storm sweep seams (None ⇒ compiled const → byte-identical carry).
     let mut dual_dse_accept_ratio: Option<f64> = defaults.dual.dse.accept_ratio;
     let mut dual_dse_divergence_max: Option<f64> = defaults.dual.dse.divergence_max;
     let mut dual_dse_max_rechoose_per_m: Option<u32> = defaults.dual.dse.max_rechoose_per_m;
-    // #1122: override the sustain size-gate DSE_SUSTAIN_MIN_ROWS (600). None = compiled const.
+    // override the sustain size-gate DSE_SUSTAIN_MIN_ROWS (600). None = compiled const.
     let mut dual_dse_sustain_min_rows: Option<usize> = defaults.dual.dse.sustain_min_rows;
-    let mut dual_positive_edge = defaults.dual.positive_edge.enabled; // #513 positive-edge degeneracy filter (default-off)
-    let mut dual_positive_edge_psi = defaults.dual.positive_edge.psi; // #513 PE band factor (None ⇒ armed default)
-    // #430 BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
+    let mut dual_positive_edge = defaults.dual.positive_edge.enabled; // positive-edge degeneracy filter (default-off)
+    let mut dual_positive_edge_psi = defaults.dual.positive_edge.psi; // PE band factor (None ⇒ armed default)
+    // BTRAN hyper-sparse routing cost model (default off). When on, `SparseLu::btran_sparse`
     // routes each solve sparse-vs-dense by a per-call cost estimate instead of the fixed
     // `K_HYPER_BTRAN` density threshold. NOT bit-identical — re-routing changes the FP
     // reassociation of ‖ρ‖² → DSE accept/reject → pivot order, so it is math-gated (only meaningful
     // under `--edge-weight steepest`, where the DSE validation-BTRAN storm exercises the gate).
     let mut btran_cost_model = false;
-    // #922: route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
+    // route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
     // stream per tile) instead of m per-row BTRANs. NOT bit-identical (reassociates each ‖ρ‖² by
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
-    // (Sprint-ON ABBA B/A=0.899, #922); `--no-dse-recompute-batched` restores the per-row carry.
+    // (Sprint-ON ABBA B/A=0.899); `--no-dse-recompute-batched` restores the per-row carry.
     let mut dse_recompute_batched = true;
-    // #1278: route the batched-vs-per-row DSE recompute per instance. Tri-state: `None` takes the
+    // route the batched-vs-per-row DSE recompute per instance. Tri-state: `None` takes the
     // compiled default; `Some(_)` is an explicit pin that wins in either direction. An explicit
     // `--[no-]dse-recompute-batched` — a pin on the routed knob itself — outranks both, tracked by
     // `dse_explicit`: a user who pinned the knob pinned the knob.
     let mut adaptive_dse_batch = defaults.adaptive_dse_batch;
     let mut adaptive_refactor_clock = defaults.adaptive_refactor_clock;
     let mut dse_explicit = false;
-    // #1559: route the dual pricer per instance (`compound`). Same tri-state shape; an explicit
+    // route the dual pricer per instance (`compound`). Same tri-state shape; an explicit
     // `--edge-weight` — a pin on the routed knob itself — outranks it, tracked by
-    // `edge_weight_explicit` exactly as `dse_explicit` tracks the #1278 knob's pin.
+    // `edge_weight_explicit` exactly as `dse_explicit` tracks the knob's pin.
     let mut adaptive_compound = defaults.adaptive_compound;
     let mut edge_weight_explicit = false;
-    // #922 sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
+    // sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
     let mut dse_batch_tile: Option<usize> = None;
-    // #24 / ADR 0011: default flipped Auto@2000 → On (the #321 revisit — the reduction set changed,
+    // / ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): default flipped Auto@2000 → On (the revisit — the reduction set changed,
     // the medium-tier presolve regression is gone). --presolve off|auto restore the old behaviours;
     // with no presolve-config flags the presolver is `DefaultPresolve::shipped()` (aggressive + gate).
     let mut presolve = PresolveMode::On;
-    // Force the strict doubleton-only presolve (the pre-#24 carry) even under the new On default —
+    // Force the strict doubleton-only presolve (the pre-carry) even under the new On default —
     // the escape for A/B and benchmark baselines. Overrides the shipped aggressive default.
     let mut presolve_strict = false;
-    // Measurement seam for #283: select the longer aggregator / free-column equality substitution
+    // Measurement seam for: select the longer aggregator / free-column equality substitution
     // (DefaultPresolve::with_aggregator) instead of the doubleton-only default. Opt-in, ignored
     // when --presolve off. Lets the harness drive the aggregator-on vs doubleton-only re-measure.
     let mut presolve_aggregator = false;
-    // #6 aggregator fill-cap lever: relax the equality-substitution fill discipline so the
+    // aggregator fill-cap lever: relax the equality-substitution fill discipline so the
     // aggregator actually fires (HiGHS ships net cap +10; our strict default is 0). `Some((cap,
     // row_fill))` selects `DefaultPresolve::with_aggregator_fill`; `None` keeps the strict default.
     // Implies the aggregator. Measured against the broad-9 wall before any default flip.
     let mut presolve_fill: Option<(isize, usize)> = None;
-    let mut presolve_multi_sub = false; // #31 multi-substitution-per-pass fixpoint (default off = carry)
-    // #30 per-instance aggregator gate: keep the aggressive aggregator reduction only where its
+    let mut presolve_multi_sub = false; // multi-substitution-per-pass fixpoint (default off = carry)
+    // per-instance aggregator gate: keep the aggressive aggregator reduction only where its
     // achieved incremental row-reduction fraction clears THRESHOLD, else revert to the byte-identical
     // carry-strict result. Only consulted when the aggregator is on (--presolve-fill-cap /
     // --presolve-aggregator). Default `None` = ungated (fire the aggregator everywhere it is enabled).
     let mut presolve_agg_gate: Option<f64> = None;
     let mut presolve_dump: Option<String> = None;
-    // #1120 doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
-    // (HiGHS rule-9 parity). Applies on every path incl. the #30-gate REVERT (degen3's path).
+    // doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
+    // (HiGHS rule-9 parity). Applies on every path incl. the-gate REVERT (degen3's path).
     // Default off = the byte-identical carry.
     let mut presolve_doubleton_uncapped = false;
     let mut presolve_doubleton_capped = false;
-    // #1137 drain-cursor seam (gate wiring): Some(true)=cursor, Some(false)=rescan (the pre-#1137
+    // drain-cursor seam (gate wiring): Some(true)=cursor, Some(false)=rescan (the pre-
     // carry), None = the compiled default.
     let mut presolve_drain: Option<bool> = None;
-    // #1188 revert-arm substitution seam (gate wiring): Some(true)=multi (the drip fix),
+    // revert-arm substitution seam (gate wiring): Some(true)=multi (the drip fix),
     // Some(false)=single (the one-substitution-per-pass carry). No flag = the compiled default.
     let mut presolve_revert_sub: Option<bool> = None;
-    // #1193 parallel-row merge (gate wiring): Some(true)=merge, Some(false)=the equality-only
+    // parallel-row merge (gate wiring): Some(true)=merge, Some(false)=the equality-only
     // pre-flip carry (the A arm — `off` is the only route to it now that the shipped default
     // merges). No flag = the compiled default. A plain on-switch here clobbered the flipped
-    // shipped default back to off on every no-flag run (#1196).
+    // shipped default back to off on every no-flag run.
     let mut presolve_parallel_rows: Option<bool> = None;
     let mut presolve_dup_cols: Option<bool> = None;
     let mut presolve_absorb_slack: Option<bool> = None;
     let mut presolve_implied_layer: Option<ImpliedLayer> = None;
     let mut presolve_dual_pin: Option<bool> = None;
     let mut presolve_dual_pin_all_passes: Option<bool> = None;
-    // #1121 implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
+    // implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
     // that would leave a box wider than W on a previously one-sided column (the greenbea
     // injection lever). None = the byte-identical carry.
     let mut presolve_implied_width_bar: Option<f64> = None;
-    // #1115 eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
-    // built (the downward re-test lane — #512 only ever measured upward). None = untouched carry.
+    // eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
+    // built (the downward re-test lane — only ever measured upward). None = untouched carry.
     let mut eta_budget: Option<usize> = None;
     // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
     let mut hyper_ftran: Option<f64> = None;
@@ -618,33 +618,33 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut adj_guard_num: Option<usize> = None;
     let mut adj_guard_den: Option<usize> = None;
     let mut ft_spike_reuse: Option<bool> = None;
-    let mut ft_spike_reuse_sparse = true; // #1379 / ADR 0033 — default ON
-    let mut ft_spike_sparse_clear = true; // #1381 / ADR 0033 — paired with the above
-    let mut ft_spike_scan_sparse = true; // #1396 / ADR 0034 — default ON
-    let mut adj_warm_on_cold = false; // #1370 — default OFF
-    let mut abover_touched_only = true; // #1370 / ADR 0035 — default ON
-    let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // #1387 / ADR 0031 — default ON
-    let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // #1394 — default OFF
+    let mut ft_spike_reuse_sparse = true; // / ADR 0033 (the FT update's spike path rides the support, and the sparse stash is un-refused) — default ON
+    let mut ft_spike_sparse_clear = true; // / ADR 0033 — paired with the above
+    let mut ft_spike_scan_sparse = true; // / ADR 0034 (the FT update's two remaining spike scans ride the support) — default ON
+    let mut adj_warm_on_cold = false; // — default OFF
+    let mut abover_touched_only = true; // / ADR 0035 (the above-window pass writes only the rows that change) — default ON
+    let mut bfrt_flip_sparse = defaults.bfrt_flip_sparse; // / ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry) — default ON
+    let mut dse_sweep_sparse = defaults.dse_sweep_sparse; // — default OFF
     let mut price_accumulate = defaults.price_accumulate; // row-wise accumulate PRICE
     let mut hyper_btran: Option<f64> = None;
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
     let mut xb_resync_period: Option<u64> = defaults.xb_resync_period;
-    // #1124 INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
+    // INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
     // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
     let mut factorize_backend: Option<String> = None;
-    // #1131 synthetic-clock refactorize trigger (compiled default α=2, ADR 0017). Outer None =
+    // synthetic-clock refactorize trigger (compiled default α=2, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)). Outer None =
     // no flag (the clocked default); Some(Some(α)) = explicit ratio; Some(None) = `off`, the
-    // disarmed pre-#1131 carry — the ONLY way to reach that A arm (the --no-* family rule).
+    // disarmed pre-carry — the ONLY way to reach that A arm (the --no-* family rule).
     let mut refactor_clock: Option<Option<f64>> = None;
     let mut stats = false;
-    // #818 cross-binary correctness gate: emit the full #563 behavior fingerprint (objective bits +
+    // cross-binary correctness gate: emit the full behavior fingerprint (objective bits +
     // FNV hashes of the vertex/basis) on stdout so the benchmark harness's campaign gate can compare a carry
     // binary against a lever binary field-for-field. Independent of --stats. Intended for
     // `--presolve off` (the campaign ABBA engine config); see the flag doc at the top of the file.
     let mut fingerprint = false;
     let mut solution = false; // --solution: one `sol.NAME=value` line per column, original space
-    // #342 benchmark guard rails: cap iterations / wall time so a non-converging solve fails fast
+    // benchmark guard rails: cap iterations / wall time so a non-converging solve fails fast
     // as `Iteration limit` instead of grinding toward the built-in 1M-iteration cap. `None` keeps
     // the library defaults (1M iters, no time limit).
     let mut max_iters: Option<u64> = None;
@@ -711,7 +711,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                // #1559: naming the pricer IS the decision the `compound` route would take, so the
+                // naming the pricer IS the decision the `compound` route would take, so the
                 // route stands down below. Set even for `steepest` — a user who pinned the carry
                 // pinned the carry, and an ABBA arm that spells its pricer out must not be silently
                 // re-routed away from it.
@@ -752,53 +752,53 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dual-perturb" => dual_perturb = true,
-            // #1634: apply the #223 perturbation on the bound-flip phase-1 path too (probe flag).
+            // apply the perturbation on the bound-flip phase-1 path too (probe flag).
             "--dual-perturb-bound-flip" => dual_perturb_bound_flip = true,
-            "--no-dual-perturb-bound-flip" => dual_perturb_bound_flip = false, // ADR 0053 pre-flip carry
-            "--bound-flip-ratio" => bound_flip_ratio = true, // #140 BFRT long step
-            // #582 off-switch: BFRT is ON by the compiled default since the #582 promotion, so the
+            "--no-dual-perturb-bound-flip" => dual_perturb_bound_flip = false, // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) pre-flip carry
+            "--bound-flip-ratio" => bound_flip_ratio = true,                   // BFRT long step
+            // off-switch: BFRT is ON by the compiled default since the promotion, so the
             // explicit `--bound-flip-ratio` above is a no-op for the carry. `--no-bound-flip-ratio`
             // turns it OFF — the A-baseline (pre-BFRT carry) arm a composition ABBA needs against the
             // new default (without it, a no-flag binary IS the BFRT carry → default-flip-drift-trap-16).
             "--no-bound-flip-ratio" => bound_flip_ratio = false,
-            // #103/#672: geometric-mean matrix scaling. Default-OFF (gated until the broad-9 ABBA
+            // /: geometric-mean matrix scaling. Default-OFF (gated until the broad-9 ABBA
             // earns it); `--no-scale` is the explicit off-switch so a future default-on flip still has
             // an in-binary OFF arm for the verdict ABBA (the default-flip off-switch discipline).
             "--scale" => scale = true,
             "--no-scale" => scale = false,
-            // #1203 primal start-construction (crash): a default-off race component (the node-shape
-            // method race, charter #1203). Meaningful only under `--driver primal`; the dual carry
+            // primal start-construction (crash): a default-off race component (the node-shape
+            // method race, charter). Meaningful only under `--driver primal`; the dual carry
             // ignores it. `--no-start-crash` keeps a clean OFF arm for the verdict ABBA.
             "--start-crash" => start_crash = true,
             "--no-start-crash" => start_crash = false,
-            // #1203 increment 2: the node-shape method selector — route network-like models to
+            // increment 2: the node-shape method selector — route network-like models to
             // primal+crash, everything else to the dual carry (a pure routing choice). Default-off;
             // when on it OVERRIDES --driver/--start-crash per instance (it is the routing policy).
             // `--no-node-shape-select` keeps a clean OFF arm for the verdict ABBA.
             "--node-shape-select" => node_shape_select = true,
             "--no-node-shape-select" => node_shape_select = false,
-            // #663 column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
+            // column-scatter U-back-solve (opt-in, default off). The off-switch keeps a clean
             // A-arm if the compiled default ever flips (default-flip-drift-trap-16 discipline).
             "--u-back-colscatter" => u_back_colscatter = true,
             "--no-u-back-colscatter" => u_back_colscatter = false,
-            // #1136 Commit B column-driven FT-update delete bookkeeping (byte-identical opt-in,
+            // Commit B column-driven FT-update delete bookkeeping (byte-identical opt-in,
             // default off). The off-switch keeps a clean A-arm if the compiled default ever flips
             // (default-flip-drift-trap-16 discipline).
             "--ft-update-column-u" => ft_update_column_u = true,
             "--no-ft-update-column-u" => ft_update_column_u = false,
-            // #1215 consumption-aware adjacency guard — no-op unless --ft-update-column-u is also on
+            // consumption-aware adjacency guard — no-op unless --ft-update-column-u is also on
             // (the paired race config); the off-switch keeps a clean A-arm.
             "--adj-guard-consumption" => adj_guard_consumption = true,
             "--no-adj-guard-consumption" => adj_guard_consumption = false,
-            // #1136 the anchored column store — base-id labels, unordered lists,
+            // the anchored column store — base-id labels, unordered lists,
             // swap-with-last delete; no class-3 relabel sweep, so no width guard.
             "--u-anchor" => u_anchor = true,
             "--no-u-anchor" => u_anchor = false,
-            // #1403 the shifted-row append reads the nonzeros the elimination already walked
+            // the shifted-row append reads the nonzeros the elimination already walked
             // past, instead of gathering the bump window a second time.
             "--ft-shift-rides-elim" => ft_shift_rides_elim = true,
             "--no-ft-shift-rides-elim" => ft_shift_rides_elim = false,
-            // #1156 FT-update scheme selector (opt-in challenger, default `carry`). A named value
+            // FT-update scheme selector (opt-in challenger, default `carry`). A named value
             // — not a bare `--flag` — so an unknown scheme fails loudly instead of silently
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
             // default ever flips (default-flip-drift-trap-16 discipline).
@@ -816,16 +816,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1144 class-routed entering-column FTRAN (opt-in, default off). The off-switch keeps
+            // class-routed entering-column FTRAN (opt-in, default off). The off-switch keeps
             // a clean A-arm if the compiled default ever flips (default-flip-drift-trap-16
             // discipline).
             "--ftran-col-routing" => ftran_col_routing = true,
             "--no-ftran-col-routing" => ftran_col_routing = false,
-            // #1151 alpha cross-check drift signal (the carry default since ADR 0020). The
+            // alpha cross-check drift signal (the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)). The
             // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
-            // #1163 index-driven dual CHUZR (byte-identical opt-in, default off). The
+            // index-driven dual CHUZR (byte-identical opt-in, default off). The
             // off-switch keeps a clean A-arm if the compiled default ever flips.
-            // #1590 synthetic-seat resync (default OFF — the carry is sacrosanct until the ABBA).
+            // synthetic-seat resync (default OFF — the carry is sacrosanct until the ABBA).
             // BOTH directions exist so the A arm stays reachable if the compiled default ever flips.
             "--phase1-seat-resync" => phase1_seat_resync = true,
             "--no-phase1-seat-resync" => phase1_seat_resync = false,
@@ -833,7 +833,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-phase1-pace-check" => phase1_pace_check = false,
             "--phase1-pace-peak-arming" => phase1_pace_peak_arming = true,
             "--no-phase1-pace-peak-arming" => phase1_pace_peak_arming = false,
-            // #1659 census route: cost-shift phase 1 when the shiftable share of the cold-start
+            // census route: cost-shift phase 1 when the shiftable share of the cold-start
             // dual infeasibilities is at most F.
             "--phase1-route-shift-share" => {
                 let Some(value) = args.next() else {
@@ -851,11 +851,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--no-phase1-route-shift-share" => phase1_route_shift_share = None,
-            // #1649 dual-side strip on the cost-shift phase-1 path — the default.
-            // `--no-costshift-dual-strip` is the pre-#1649 one-shot strip (the A arm).
+            // dual-side strip on the cost-shift phase-1 path — the default.
+            // `--no-costshift-dual-strip` is the pre-one-shot strip (the A arm).
             "--costshift-dual-strip" => costshift_dual_strip = true,
             "--no-costshift-dual-strip" => costshift_dual_strip = false,
-            // #1553 / ADR 0044 stall budget — the default. `--no-phase1-stall-budget` is the
+            // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) stall budget — the default. `--no-phase1-stall-budget` is the
             // carry-escape and reaches the pre-flip carry.
             "--phase1-stall-budget" => phase1_stall_budget = true,
             "--no-phase1-stall-budget" => phase1_stall_budget = false,
@@ -867,12 +867,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 chuzr_set = false;
                 member_pinned = true;
             }
-            // #1545 slipstream — the cross-phase per-iteration-sparsity configuration. PROMOTED to
-            // the default by ADR 0043, so this flag now RESTATES the shipped configuration rather
+            // slipstream — the cross-phase per-iteration-sparsity configuration. PROMOTED to
+            // the default by ADR 0043 (the routed slipstream configuration is the default), so this flag now RESTATES the shipped configuration rather
             // than opting into it; it stays spelled out because it is how a run re-arms the route
             // after an earlier `--no-slipstream` on the same argv, and because every increment-1..6
             // gate script names it. Sugar for its member variants at this argv position, so a later
-            // explicit member flag still wins. Member set: the #1163 sparse CHUZR (increment 1) and
+            // explicit member flag still wins. Member set: the sparse CHUZR (increment 1) and
             // the sparse x_B fold (increment 2).
             "--slipstream" => {
                 slipstream = true;
@@ -880,7 +880,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 xfold_sparse = true;
                 slipstream_route = true;
             }
-            // #1545 increment 6: the unrouted arm — every member engaged on every model, whatever
+            // increment 6: the unrouted arm — every member engaged on every model, whatever
             // its size. This is what the increment-1..5 gates measured as B, so it stays reachable
             // by name for an A/B arm and for the training corpus's arm.
             "--slipstream-force" => {
@@ -889,7 +889,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 xfold_sparse = true;
                 slipstream_route = false;
             }
-            // #1545 / ADR 0043: the promotion's off-switch, and the reason the two member defaults
+            // / ADR 0043 (the routed slipstream configuration is the default): the promotion's off-switch, and the reason the two member defaults
             // must stay `false` (pinned in `carry_identity_is_pinned`). Disarming the route
             // and returning both members to their compiled defaults is the WHOLE pre-flip carry, so
             // this is the A arm any re-race of the promotion runs against.
@@ -899,7 +899,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 xfold_sparse = defaults.xfold_sparse;
                 slipstream_route = false;
             }
-            // #1545 member 2 standalone switches, so the member can be raced/ablated on its own
+            // member 2 standalone switches, so the member can be raced/ablated on its own
             // and the A arm stays reachable if the default ever flips. Naming a member explicitly
             // pins it (`member_pinned` below disarms the route) — the same explicit-knob-wins rule
             // `--refactor-clock` holds over its predictor.
@@ -922,7 +922,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--pivot-threshold-escalation" => pivot_threshold_escalation = true,
             "--no-pivot-threshold-escalation" => pivot_threshold_escalation = false,
             "--dual-pivot-growth" => {
-                // #359 large-alpha Harris band tolerance (e.g. 1e-2). Off when absent.
+                // large-alpha Harris band tolerance (e.g. 1e-2). Off when absent.
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dual-pivot-growth needs a value (e.g. 1e-2)");
                     return ExitCode::FAILURE;
@@ -936,7 +936,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dse-recompute-interval" => {
-                // #22 DSE weight-rot measurement probe: exact whole-vector recompute every N pivots.
+                // DSE weight-rot measurement probe: exact whole-vector recompute every N pivots.
                 let Some(value) = args.next() else {
                     eprintln!(
                         "einheit lp: --dse-recompute-interval needs a value (positive integer)"
@@ -952,16 +952,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dse-smart-refresh" => {
-                // #22 productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
+                // productized smart trigger: divergence-ratio>9 OR periodic max(25,m/100) OR
                 // refactorize. Carry-ON greenbea/25fv47 storm-killer.
                 dual_dse_smart_refresh = true;
             }
-            // #844 sizing seam: turn the smart guard OFF (weights left to the lazy CHUZR write-back)
+            // sizing seam: turn the smart guard OFF (weights left to the lazy CHUZR write-back)
             // to measure the recompute-on-refactorize BTRAN cost vs the storm it prevents.
             "--no-dse-smart-refresh" => dual_dse_smart_refresh = false,
-            "--dse-sustain" => dual_dse_sustain = true, // #844 trust-the-recurrence schedule
-            "--no-dse-sustain" => dual_dse_sustain = false, // the pre-#844 recompute schedule (A/B seam)
-            // #682/#758 csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
+            "--dse-sustain" => dual_dse_sustain = true, // trust-the-recurrence schedule
+            "--no-dse-sustain" => dual_dse_sustain = false, // the pre-recompute schedule (A/B seam)
+            // /csched007 DSE-storm sweep seams (default None ⇒ compiled const → byte-identical).
             "--dse-accept-ratio" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dse-accept-ratio needs a value (e.g. 0.1)");
@@ -1003,7 +1003,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1122: override the sustain size-gate (rows below which sustain stays inactive).
+            // override the sustain size-gate (rows below which sustain stays inactive).
             "--dse-sustain-min-rows" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -1022,14 +1022,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dual-positive-edge" => {
-                // #513 positive-edge degeneracy filter on the dual leaving-row choice (default-off).
+                // positive-edge degeneracy filter on the dual leaving-row choice (default-off).
                 // Rebuilds the per-row compatibility partition on a cadence (one FTRAN of the
                 // dual-degenerate-column aggregate per refresh) and prefers a compatible (non-degenerate-
                 // step) leaving row among DSE near-ties. Only meaningful under the dual+DSE driver.
                 dual_positive_edge = true;
             }
             "--dual-positive-edge-psi" => {
-                // #513 band/preference factor psi ∈ (0,1]: a compatible row wins if its DSE merit clears
+                // band/preference factor psi ∈ (0,1]: a compatible row wins if its DSE merit clears
                 // psi·best_incompatible. Smaller = more aggressive; psi ≥ 1 disables the override. Implies
                 // --dual-positive-edge (the partition must be built to be read).
                 let Some(value) = args.next() else {
@@ -1048,37 +1048,37 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
             }
             "--btran-cost-model" => {
-                // #430 per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
+                // per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
                 btran_cost_model = true;
             }
-            // #922 blocked B⁻ᵀ row-norms DSE recompute (default-ON since the Sprint-ON flip). The
+            // blocked B⁻ᵀ row-norms DSE recompute (default-ON since the Sprint-ON flip). The
             // explicit `--dse-recompute-batched` re-affirms the default (a no-op that keeps ABBA arms
             // symmetric); `--no-dse-recompute-batched` is the off-switch to the per-row carry — the
             // A/B seam a future ratio re-measure needs (default-flip-drift-trap-16: a no-flag binary
             // IS the new default, so the carry arm MUST pass the explicit off-switch).
             "--dse-recompute-batched" => {
                 dse_recompute_batched = true;
-                dse_explicit = true; // #1278: an explicit pin always wins over the predictor
+                dse_explicit = true; // an explicit pin always wins over the predictor
             }
             "--no-dse-recompute-batched" => {
                 dse_recompute_batched = false;
-                dse_explicit = true; // #1278: an explicit pin always wins over the predictor
+                dse_explicit = true; // an explicit pin always wins over the predictor
             }
-            // #1278: per-instance routing of the knob above by the fitted tree. Either form is an
+            // per-instance routing of the knob above by the fitted tree. Either form is an
             // EXPLICIT pin (`Some(_)`) that outranks the compiled default; with no flag the unit is
             // unset and takes that default. `--no-adaptive-dse-batch` is also the off-switch a
             // future flip's A-arm needs (default-flip-drift-trap-16).
             "--adaptive-dse-batch" => adaptive_dse_batch = Some(true),
             "--no-adaptive-dse-batch" => adaptive_dse_batch = Some(false),
-            // #1336: the same tri-state shape for the refactorize-clock route.
+            // the same tri-state shape for the refactorize-clock route.
             "--adaptive-refactor-clock" => adaptive_refactor_clock = Some(true),
             "--no-adaptive-refactor-clock" => adaptive_refactor_clock = Some(false),
-            // #1559: and for the dual-pricer route (`compound`). While the tree is the placeholder,
+            // and for the dual-pricer route (`compound`). While the tree is the placeholder,
             // arming it is a no-op — it answers the hard compound (the carry pricer) for every model.
             "--adaptive-compound" => adaptive_compound = Some(true),
             "--no-adaptive-compound" => adaptive_compound = Some(false),
             "--dse-batch-tile" => {
-                // #922 sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
+                // sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dse-batch-tile needs a value (e.g. 8|16|32)");
                     return ExitCode::FAILURE;
@@ -1108,15 +1108,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             "--presolve-aggregator" => presolve_aggregator = true,
             "--presolve-strict" => presolve_strict = true,
-            // #31: multi-substitution-per-pass fixpoint — the aggregator pass-count lever. A
+            // multi-substitution-per-pass fixpoint — the aggregator pass-count lever. A
             // same-optimum semantics change when the fill-cap is active (reduction order shifts);
             // default off = the carry's one-substitution-per-pass fixpoint.
             "--presolve-multi-sub" => presolve_multi_sub = true,
-            // #1120: exempt doubleton substitutions from the matrix-wide net-fill cap.
+            // exempt doubleton substitutions from the matrix-wide net-fill cap.
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
-            // ADR 0047: the pre-flip carry — doubletons back under the net-fill cap.
+            // ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): the pre-flip carry — doubletons back under the net-fill cap.
             "--presolve-doubleton-capped" => presolve_doubleton_capped = true,
-            // #1634 diagnostic: dump the presolved model as MPS before solving.
+            // diagnostic: dump the presolved model as MPS before solving.
             "--presolve-dump" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-dump needs a path");
@@ -1124,7 +1124,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
                 presolve_dump = Some(value.to_string());
             }
-            // #1193: the generalized parallel-row merge; `off` reaches the equality-only A arm.
+            // the generalized parallel-row merge; `off` reaches the equality-only A arm.
             "--presolve-parallel-rows" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-parallel-rows needs a value (on|off)");
@@ -1154,7 +1154,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1446: absorb zero-cost singleton columns into their row's bounds (the column-side
+            // absorb zero-cost singleton columns into their row's bounds (the column-side
             // dual of the singleton-row fold); `off` pins the carry.
             "--presolve-absorb-slack" => {
                 let Some(value) = args.next() else {
@@ -1170,9 +1170,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1409: keep propagation-derived column bounds in a separate layer (the same
+            // keep propagation-derived column bounds in a separate layer (the same
             // layered structure HiGHS keeps) instead of materializing them into the model's own bounds;
-            // `admit` is the shipped default since ADR 0057, `off` the pre-flip arm. Subsumes
+            // `admit` is the shipped default since ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day), `off` the pre-flip arm. Subsumes
             // --presolve-implied-width-bar when on.
             "--presolve-implied-layer" => {
                 let Some(value) = args.next() else {
@@ -1195,7 +1195,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1410: run the pin on EVERY fixpoint pass instead of only the first. The shipped
+            // run the pin on EVERY fixpoint pass instead of only the first. The shipped
             // shape is first-pass-only, where the derivation reads exact model data; this restores
             // the fixpoint form AND re-arms the pre-registered threshold criterion with it.
             "--presolve-dual-pin-all-passes" => {
@@ -1214,10 +1214,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1410: rewrite rows whose dual is provably one-signed into equations in place, so
+            // rewrite rows whose dual is provably one-signed into equations in place, so
             // the equality-gated substitution rules acquire candidates on a model that has none
             // (80bau3b: 2227 G + 35 L, zero E). `off` pins the carry.
-            // #1432: a nonbasic that cannot move imposes no dual sign condition, so the ratio it
+            // a nonbasic that cannot move imposes no dual sign condition, so the ratio it
             // contributes bounds the dual step against a wall that is not there. `on` screens the
             // class out of candidacy (HiGHS's fixed-variable exclusion); `off` pins the carry.
             "--dual-movability-screen" => {
@@ -1248,7 +1248,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1137: select the multi-substitution drain scan (cursor vs the rescan carry).
+            // select the multi-substitution drain scan (cursor vs the rescan carry).
             "--presolve-drain" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-drain needs a value (cursor|rescan)");
@@ -1263,7 +1263,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1188: the #30-gate revert arm's substitution mode (multi drains the drip).
+            // the-gate revert arm's substitution mode (multi drains the drip).
             "--presolve-revert-sub" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --presolve-revert-sub needs a value (multi|single)");
@@ -1280,8 +1280,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // #1121: the implied-bound width bar (propagation-phase materialization suppression).
-            // #1115: override the eta budget (refactorize-vs-drift trade; default 200).
+            // the implied-bound width bar (propagation-phase materialization suppression).
+            // override the eta budget (refactorize-vs-drift trade; default 200).
             "--eta-budget" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -1300,7 +1300,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 eta_budget = Some(k);
             }
             // Hyper-sparse routing thresholds, at the same shape as HiGHS's own FTRAN/BTRAN
-            // switch points, but #1145 measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
+            // switch points, but measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
             // cost, so a break-even copied from their implementation may sit too high for ours.
             "--hyper-ftran" | "--hyper-btran" => {
                 let flag = arg;
@@ -1322,11 +1322,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     hyper_btran = Some(d)
                 }
             }
-            // #1136 rung 1 — U-row relocation growth. At the shipped `1` a relocated row claims an
+            // rung 1 — U-row relocation growth. At the shipped `1` a relocated row claims an
             // EXACT fit, so its next append relocates again and copies the whole row; HiGHS's
             // `ur_space` reserves and doubles instead, and its UPDATE_FACTOR measures 11-42x
             // cheaper than our pivot_ftupd per call. Layout only — bit-identical results.
-            // #1376: reuse the entering FTRAN's pre-U intermediate in the FT update instead of
+            // reuse the entering FTRAN's pre-U intermediate in the FT update instead of
             // recomputing L^-1 P a_q and the eta pass from the raw column.
             "--ft-spike-reuse" => {
                 ft_spike_reuse = Some(true);
@@ -1334,7 +1334,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-reuse" => {
                 ft_spike_reuse = Some(false);
             }
-            // #1379: also stash from the sparse-routed entering FTRAN. Refused at Sprint 1.0073;
+            // also stash from the sparse-routed entering FTRAN. Refused at Sprint 1.0073;
             // seam retained so the question can be re-asked in one ABBA.
             "--ft-spike-reuse-sparse" => {
                 ft_spike_reuse_sparse = true;
@@ -1342,14 +1342,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-reuse-sparse" => {
                 ft_spike_reuse_sparse = false;
             }
-            // #1381: zero only the previous support instead of the whole m-length spike.
+            // zero only the previous support instead of the whole m-length spike.
             "--ft-spike-sparse-clear" => {
                 ft_spike_sparse_clear = true;
             }
             "--no-ft-spike-sparse-clear" => {
                 ft_spike_sparse_clear = false;
             }
-            // #1396: walk the spike's support for the bump-extent scan and the column-driven
+            // walk the spike's support for the bump-extent scan and the column-driven
             // injection instead of gathering every U-position.
             "--ft-spike-scan-sparse" => {
                 ft_spike_scan_sparse = true;
@@ -1357,7 +1357,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-ft-spike-scan-sparse" => {
                 ft_spike_scan_sparse = false;
             }
-            // #1370: rebuild u_col_adj at FT-update entry when stale, so the column-driven
+            // rebuild u_col_adj at FT-update entry when stale, so the column-driven
             // above-window path is taken instead of the row-driven rewrite.
             "--adj-warm-on-cold" => {
                 adj_warm_on_cold = true;
@@ -1365,14 +1365,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-adj-warm-on-cold" => {
                 adj_warm_on_cold = false;
             }
-            // #1370: write only the above-window rows that actually change.
+            // write only the above-window rows that actually change.
             "--abover-touched-only" => {
                 abover_touched_only = true;
             }
             "--no-abover-touched-only" => {
                 abover_touched_only = false;
             }
-            // #1387 / ADR 0031: route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
+            // / ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry): route the BFRT bound-flip FTRAN sparsely instead of forcing a dense
             // O(m) solve. Default ON since the promotion; `--no-` restores the dense A arm.
             "--bfrt-flip-sparse" => {
                 bfrt_flip_sparse = true;
@@ -1380,7 +1380,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-bfrt-flip-sparse" => {
                 bfrt_flip_sparse = false;
             }
-            // #1394: DSE weight sweep visits the entering column support, not 0..m.
+            // DSE weight sweep visits the entering column support, not 0..m.
             "--dse-sweep-sparse" => {
                 dse_sweep_sparse = true;
             }
@@ -1390,7 +1390,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // Row-wise accumulate PRICE (the same row-wise PRICE shape HiGHS runs; column sweep only above 0.75).
             "--price-accumulate" => price_accumulate = true,
             "--no-price-accumulate" => price_accumulate = false,
-            // #1370: the consumption guard's ratio. A decline invalidates the column adjacency and
+            // the consumption guard's ratio. A decline invalidates the column adjacency and
             // forces the next update onto the `abover` scan (1.9-4.6% of wall).
             "--adj-guard-num" | "--adj-guard-den" => {
                 let flag = arg;
@@ -1462,7 +1462,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
                 xb_resync_period = Some(k);
             }
-            // #1124 INVERT-backend selection (gate wiring: the B arm of the kernel ABBA). Chains
+            // INVERT-backend selection (gate wiring: the B arm of the kernel ABBA). Chains
             // `SparseLu::invert_backend` per constructed basis — no process-wide env, so presolve
             // resizing and multi-solve paths all carry the selected kernel. Validated eagerly; a
             // typo must fail the run, never silently solve on the carry.
@@ -1482,8 +1482,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 factorize_backend = Some(value.to_string());
             }
-            // #1131: override the synthetic-clock refactorize trigger (eta-nnz > α × base fill;
-            // compiled default α=2, ADR 0017). `off` disarms to the pre-#1131 count-only carry.
+            // override the synthetic-clock refactorize trigger (eta-nnz > α × base fill;
+            // compiled default α=2, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)). `off` disarms to the pre-count-only carry.
             "--refactor-clock" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --refactor-clock needs a value (alpha ratio, or `off`)");
@@ -1522,11 +1522,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 presolve_implied_width_bar = Some(bar);
             }
-            // #30 per-instance aggregator gate — retired from `shipped()` by ADR 0057; passing
+            // per-instance aggregator gate — retired from `shipped()` by ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day); passing
             // the flag re-engages the machinery. `--presolve-agg-gate F` keeps the aggregator only
             // where its TOTAL row-reduction fraction ≥ F (F in [0, 1], e.g. 0.20); below F the
             // instance reverts to the carry-strict result. Read off the aggressive pass alone so a
-            // KEEP cashes its full win with no second presolve (#12). Only active with the aggregator.
+            // KEEP cashes its full win with no second presolve. Only active with the aggregator.
             "--presolve-agg-gate" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -1546,7 +1546,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 presolve_agg_gate = Some(frac);
             }
-            // #6 aggregator fill-cap lever. `--presolve-fill-cap N` sets the net fill cap (HiGHS
+            // aggregator fill-cap lever. `--presolve-fill-cap N` sets the net fill cap (HiGHS
             // ships 10); `--presolve-row-fill N` the per-row cap (defaults to 4·cap when unset).
             // Either flag implies the aggregator.
             "--presolve-fill-cap" => {
@@ -1580,9 +1580,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 presolve_aggregator = true;
             }
             "--stats" => stats = true,
-            "--fingerprint" => fingerprint = true, // #818 cross-binary behavior fingerprint
+            "--fingerprint" => fingerprint = true, // cross-binary behavior fingerprint
             "--solution" => solution = true, // like `einheit mip --solution`: the primal point, NAME-keyed
-            // #342 guard rails: iteration / wall-time caps. Exceeding either exits with
+            // guard rails: iteration / wall-time caps. Exceeding either exits with
             // `Model status: Iteration limit` (a resource-cap exit, never a false status).
             "--max-iters" => {
                 let Some(value) = args.next() else {
@@ -1610,9 +1610,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // Measurement seam for #49 Part 2 (markowitz-candidate-limit): cap the bucketed
+            // Measurement seam for Part 2 (markowitz-candidate-limit): cap the bucketed
             // Markowitz pivot search's candidates (8 = the math-signed HiGHS form, opt-in until
-            // the #241-class fix), or pin `exact` — the default exhaustive-equivalent order.
+            // the-class fix), or pin `exact` — the default exhaustive-equivalent order.
             "--markowitz-limit" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -1633,7 +1633,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     },
                 };
             }
-            // An unrecognized `-…` is a bad FLAG, never the instance. (Before #1083 it fell into
+            // An unrecognized `-…` is a bad FLAG, never the instance. (Before it fell into
             // the positional arm and became the path, so `--typo` surfaced as "cannot read --typo"
             // — and under auto-detection it would fight the front-end's own path scan.)
             other if other.starts_with('-') => {
@@ -1654,7 +1654,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    // #1215: the consumption-aware guard is inert without the column-driven delete it is tuned for
+    // the consumption-aware guard is inert without the column-driven delete it is tuned for
     // (its FT-commit branch requires `ft_update_column_u`). Reject the orphan form LOUDLY rather than
     // swallowing it — a silently-inert flag would let a future ABBA pass the guard alone and measure
     // carry-vs-carry ≈ 1.00× (the flag-pinning trap). Both-on or both-off (or `--adj-guard-consumption`
@@ -1667,19 +1667,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    // #1136: same flag-pinning rule for the anchored store — its payoff IS keeping the
+    // same flag-pinning rule for the anchored store — its payoff IS keeping the
     // column-driven above-window pass warm, so `--u-anchor --no-ft-update-column-u` would run the
     // anchored labels with none of the mechanism they exist to serve and read ≈ 1.00×.
     //
     // NOTE since the flip: `u_anchor` is now default-ON, so `--no-ft-update-column-u` alone orphans
     // it and lands here. That is deliberate and mirrors `--adj-guard-consumption`, which has been
-    // default-ON with the same shape since ADR 0023 — the pre-#1136 carry escape hatch simply grows
+    // default-ON with the same shape since ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default) — the pre-carry escape hatch simply grows
     // one flag, and the message names it rather than leaving the user to guess.
     if u_anchor && !ft_update_column_u {
         eprintln!(
             "einheit lp: --u-anchor requires --ft-update-column-u — the anchored store's whole \
              payoff is the column-driven above-window pass it keeps warm. It is default-ON, so \
-             the full pre-#1136 carry is \
+             the full pre-carry is \
              `--no-ft-update-column-u --no-adj-guard-consumption --no-u-anchor`"
         );
         return ExitCode::FAILURE;
@@ -1688,7 +1688,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // Auto-detection already read this instance — reuse that parse rather than paying for a second
     // one. Anything else (an explicit subcommand, or a path this parser resolved differently) loads
     // here; `super::load` owns the by-extension format routing both modes share.
-    // #1508 setup attribution (feature `iter-profile`): the parse's own wall, printed once —
+    // setup attribution (feature `iter-profile`): the parse's own wall, printed once —
     // beside the construct/first-factorize timers in einheit-lp. Compiles out of default release.
     #[cfg(feature = "iter-profile")]
     let sp_parse = std::time::Instant::now();
@@ -1709,25 +1709,25 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     );
 
     println!("Running einheit-lp {VERSION}");
-    // #1278: an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which outranks
+    // an explicit `--[no-]dse-recompute-batched` pins the routed knob itself, which outranks
     // the per-unit flag — so the route stands down as an explicit `Some(false)`, not as "unset"
     // (which would hand the decision straight back to the compiled default).
     if dse_explicit {
         adaptive_dse_batch = Some(false);
     }
-    // #1336: likewise, an explicit `--refactor-clock A|off` pins the routed knob itself and
+    // likewise, an explicit `--refactor-clock A|off` pins the routed knob itself and
     // outranks the per-unit flag.
     if refactor_clock.is_some() {
         adaptive_refactor_clock = Some(false);
     }
-    // #1559: likewise, an explicit `--edge-weight` pins the pricer the `compound` route would
+    // likewise, an explicit `--edge-weight` pins the pricer the `compound` route would
     // choose, so the route stands down. `Some(false)` — an EXPLICIT stand-down — not `None`, which
     // would hand the decision straight back to `COMPOUND_DEFAULT` and let a future default flip
     // silently override the flag the user typed.
     if edge_weight_explicit {
         adaptive_compound = Some(false);
     }
-    // #1545 inc6: likewise, naming a slipstream member knob directly (`--chuzr-set`,
+    // inc6: likewise, naming a slipstream member knob directly (`--chuzr-set`,
     // `--xfold-sparse`, or either negation) pins what the route would decide, so the route stands
     // down and the argv's members are what run. `--slipstream-force` is the same intent spelled as
     // one flag, and disarms it in its own arm.
@@ -1743,7 +1743,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         edge_weight,
         dual_phase1,
         phase1_strategy,
-        // Pluggability Phase 1 (#848): the dual tuning levers nest into the dual driver's strategy
+        // Pluggability Phase 1: the dual tuning levers nest into the dual driver's strategy
         // configs. The CLI is the runtime facade — it parses the flags into local vars, then composes
         // them into the typed config here (§4.1 of the pluggability plan).
         dual: simplex::DualConfig {
@@ -1796,18 +1796,18 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         adaptive_refactor_clock,
         adaptive_compound,
         slipstream_route,
-        // #342 guard rails — CLI caps over the library defaults (1M iters, no time limit).
+        // guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
         time_limit,
         ..defaults
     };
 
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
-    // sparse-LU basis (ADR 0002); only the entering rule varies. `opts.driver` (primal/dual)
+    // sparse-LU basis (ADR 0002 (Pluggable strategies)); only the entering rule varies. `opts.driver` (primal/dual)
     // composes with either pricer through the shared `solve_with*` path.
-    // #1203 inc2: decide the node-shape route on the **RAW** (pre-presolve) model — its network
+    // inc2: decide the node-shape route on the **RAW** (pre-presolve) model — its network
     // character predicts the crash win even after presolve reshapes the matrix (a post-presolve scan
-    // mispredicts: #1193 collapses ic97's 2-entry columns, yet its crash still wins). Build the
+    // mispredicts: collapses ic97's 2-entry columns, yet its crash still wins). Build the
     // effective opts once (primal + start-crash on the crash route); the crash still RUNS on the
     // reduced model. `node_route` is `None` when the selector is disarmed, so `eff_opts` == `opts`
     // and the path is byte-identical. `shape_metrics` are the raw-model signals for `--stats`.
@@ -1824,15 +1824,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     };
 
     // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
-    // own basis from the model it is handed (#27 presolve choke-point contract).
+    // own basis from the model it is handed (presolve choke-point contract).
     let inner_solve = |model: &Lp| -> Solution {
-        // #49: the basis honors --markowitz-limit (exact bucketed default, cap opt-in; ADR 0002).
+        // the basis honors --markowitz-limit (exact bucketed default, cap opt-in; ADR 0002 (Pluggable strategies)).
         let basis = match markowitz_limit {
             Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
             Some(None) => SparseLu::with_exact_search(model.num_rows()),
             None => SparseLu::new(model.num_rows()),
         };
-        // #1115: the eta-budget override chains AFTER construction so the no-flag path is untouched.
+        // the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
             None => basis,
@@ -1858,45 +1858,45 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             None => basis,
         };
         let basis = basis.ft_spike_reuse_sparse(ft_spike_reuse_sparse);
-        // #1381: the support-only spike clear. Raced as a PAIR with the stash above — the
+        // the support-only spike clear. Raced as a PAIR with the stash above — the
         // refused-alone verdict named this clear as the missing half.
         let basis = basis.ft_spike_sparse_clear(ft_spike_sparse_clear);
-        // #1396: the update's two remaining O(m) spike gathers ride the same support.
+        // the update's two remaining O(m) spike gathers ride the same support.
         let basis = basis.ft_spike_scan_sparse(ft_spike_scan_sparse);
-        // #1370: keep the column adjacency warm so the cheap above-window path is taken.
+        // keep the column adjacency warm so the cheap above-window path is taken.
         let basis = basis.adj_warm_on_cold(adj_warm_on_cold);
         let basis = basis.abover_touched_only(abover_touched_only);
-        // #1124: explicit INVERT backend (validated at parse; expect can't fire).
+        // explicit INVERT backend (validated at parse; expect can't fire).
         let basis = match factorize_backend.as_deref() {
             Some(name) => basis
                 .invert_backend(name)
                 .expect("backend validated at flag parse"),
             None => basis,
         };
-        // #1131: the synthetic-clock override chains AFTER construction; no flag = the compiled
-        // clocked default (α=2, ADR 0017), `off` = the disarmed pre-#1131 carry.
+        // the synthetic-clock override chains AFTER construction; no flag = the compiled
+        // clocked default (α=2, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)), `off` = the disarmed pre-carry.
         let basis = match refactor_clock {
             Some(Some(alpha)) => basis.refactor_clock(alpha),
             Some(None) => basis.refactor_clock_off(),
             None => basis,
         };
-        // #430: opt into the per-call BTRAN routing cost model (default off → shipped path is the
+        // opt into the per-call BTRAN routing cost model (default off → shipped path is the
         // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
         basis.set_btran_cost_model(btran_cost_model);
-        // #922: the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
+        // the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
         // `--no-dse-recompute-batched` sets `dse_recompute_batched=false` → the per-row BTRAN carry.
         basis.set_dse_recompute_batched(dse_recompute_batched);
         if let Some(lanes) = dse_batch_tile {
             basis.set_dse_batch_tile(lanes);
         }
-        // `eff_opts` already carries the #1203 inc2 routing decision (computed on the RAW model
+        // `eff_opts` already carries the inc2 routing decision (computed on the RAW model
         // above — its network character predicts the crash win even after presolve reshapes it).
         match pricer {
             "dantzig" => simplex::solve_with_pricing(model, &eff_opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &eff_opts, basis, Devex::new()),
         }
     };
-    // #103/#672: when `--scale` is on, scale the (presolved) model with the geometric-mean scaler
+    // /: when `--scale` is on, scale the (presolved) model with the geometric-mean scaler
     // before the inner solve and unscale the primal on return — composing through the `solve_scaled`
     // choke point so the scaler no-ops (no clone) on an already-balanced model. Off by default → the
     // inner solve runs on the raw model, byte-for-byte the shipped path.
@@ -1939,7 +1939,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         dual_pin_all_passes: presolve_dual_pin_all_passes,
     }
     .build();
-    // #1336: the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
+    // the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
     // from the reported wall. It runs on every arm equally, but adding a constant to all arms
     // compresses their ratios toward 1 and would push real wins into the labeler's don't-care
     // band — the clock a training row is labeled on must measure the solve, not the reporting.
@@ -1951,14 +1951,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
         let result = presolver.presolve(&lp);
         if let Some(path) = presolve_dump.as_deref() {
-            // #1634: the reduced model, exactly as the simplex will see it (names carried through).
+            // the reduced model, exactly as the simplex will see it (names carried through).
             if let Err(e) = std::fs::write(path, einheit_lp::mps::write_mps(&result.model)) {
                 eprintln!("einheit lp: --presolve-dump {path}: {e}");
                 return ExitCode::FAILURE;
             }
         }
         let ps = stats.then(|| result.stats(&lp));
-        // #1336: the SOLVE-TIME model's cheap structure, computed by the very function the
+        // the SOLVE-TIME model's cheap structure, computed by the very function the
         // predictors call, so a training row and an inference call cannot derive it two ways.
         // Only under `--stats` — plain einheit pays nothing for it.
         // The structure scan runs AFTER the solve (below), never before it: touching the CSC
@@ -1989,7 +1989,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         stats_scan_cost += scan.elapsed();
         (sol, None, dims)
     };
-    // #1203 inc2: stamp the routing DECISION (made on the raw model above) onto the result — the CLI
+    // inc2: stamp the routing DECISION (made on the raw model above) onto the result — the CLI
     // solve path does not thread it through `solve_with_pricing`, so record it here. `None` (selector
     // disarmed) leaves the default `Off`.
     if let Some(r) = node_route {
@@ -2003,8 +2003,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         Status::Unbounded => "Unbounded",
         Status::IterationLimit => "Iteration limit",
     };
-    // #1680: `Iteration limit` is the wire status for four different endings — the iteration cap,
-    // the wall deadline, an unrepairable singular basis, and the #721 early-abandon. The status
+    // `Iteration limit` is the wire status for four different endings — the iteration cap,
+    // the wall deadline, an unrepairable singular basis, and the early-abandon. The status
     // line names WHICH, so a numerical give-up is never read as a spent budget. The wire status
     // itself is unchanged (einheit-py documents exactly four values and the harness buckets on it).
     if sol.status == Status::IterationLimit {
@@ -2017,12 +2017,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     println!("Simplex iterations: {}", sol.iters);
 
-    // --fingerprint (#818): the full #563 behavior fingerprint on stdout, so a cross-binary gate
+    // --fingerprint: the full behavior fingerprint on stdout, so a cross-binary gate
     // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-
     // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
     // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
     // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
-    // the in-crate #563 gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
+    // the in-crate gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
     // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
     // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `--presolve
     // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is
@@ -2043,8 +2043,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!("fp.bv_fnv={}", fnv1a_usizes(&sol.basic_vars));
         println!("fp.x_len={}", sol.x.len());
         println!("fp.bv_len={}", sol.basic_vars.len());
-        // #818 scaling non-vacuity signal: whether the geometric-mean scaler would FIRE on this
-        // model (a non-identity scaling), so the campaign gate's scaling arm (#682) can prove
+        // scaling non-vacuity signal: whether the geometric-mean scaler would FIRE on this
+        // model (a non-identity scaling), so the campaign gate's scaling arm can prove
         // `--scale` actually engaged rather than silently no-oping via the no-scale band / the
         // improvement gate — a silent no-op would trivially "preserve the optimum" and make the
         // same-optimum pass vacuous. Computed on the model handed to the solve, so it is EXACT
@@ -2061,24 +2061,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // are distinct from the existing `Key: value` lines so harness regexes don't collide.
     // eta_budget_refactorizes is the FT before/after headline — the frequency FT cuts.
     if stats {
-        // Which composition produced this answer (#1034 Phase 5). A racing solver runs several
+        // Which composition produced this answer (Phase 5). A racing solver runs several
         // compositions over time, so a result that does not name the one that produced it is half a
-        // measurement — this makes the seven ADR-0002 strategy choices readable straight off a
+        // measurement — this makes the seven ADR-0002 (Pluggable strategies) strategy choices readable straight off a
         // benchmark log, with no inference from flags. Empty when presolve concluded without a solve.
         // The only non-numeric `stats.*` key: the harness's `stats.<key>=<number>` regex skips it, so
         // it never enters an aggregate. Printed first so it heads the block it describes.
         println!("stats.composition={}", sol.composition);
         println!("stats.iters={}", sol.iters);
-        // #1203 primal start-construction (crash) non-vacuity signal: how many structural columns
+        // primal start-construction (crash) non-vacuity signal: how many structural columns
         // the crash seated into the starting basis. `0` unless `--driver primal --start-crash` ran
         // and the construction fired — the guard-only observable the correctness gate + the
         // node-ladder ABBA read to prove the crash engaged (a silent no-op crash would make a
         // same-optimum pass vacuous). Costs nothing in a normal solve (one usize on the Solution).
         println!("stats.crash_seated={}", sol.crash_seated);
-        // #1226: whether a singular crash basis was abandoned to the all-logical start (the wedge
+        // whether a singular crash basis was abandoned to the all-logical start (the wedge
         // fix). `1` only when a mis-routed crash's basis factorized singular. The safety gate reads it.
         println!("stats.crash_abandoned={}", u8::from(sol.crash_abandoned));
-        // #1203 increment 2: how the node-shape selector routed this solve (Off unless
+        // increment 2: how the node-shape selector routed this solve (Off unless
         // --node-shape-select; else Carry|Crash). The non-vacuity / carry-tax observable — a
         // benchmark or gate reads it to prove the selector routed to crash on a network shape and
         // to carry everywhere else. Non-numeric like stats.composition (the harness's numeric regex
@@ -2091,19 +2091,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 NodeShapeRoute::Crash => "crash",
             }
         );
-        // #1203 inc2: the two structural signals the detector thresholds, measured on the RAW
+        // inc2: the two structural signals the detector thresholds, measured on the RAW
         // (pre-presolve) model — what the selector actually reads — for calibrating / auditing it.
         if let Some((net_share, net_maxdeg)) = shape_metrics {
             println!("stats.net_2entry_share={net_share:.4}");
             println!("stats.net_max_row_degree={net_maxdeg}");
         }
-        // #1278: the routed DSE-recompute decision, present only when the route ran (armed by
+        // the routed DSE-recompute decision, present only when the route ran (armed by
         // `--adaptive-dse-batch` or its compiled default, and not pinned away by an explicit knob
         // flag). `1` = the batched B⁻ᵀ kernel, `0` = the per-row carry. The non-vacuity observable.
         if let Some(batched) = sol.adaptive_dse_batch {
             println!("stats.adaptive.dse_batch={}", u8::from(batched));
         }
-        // #1336: the routed α, present only when the route ran. `0` is the disarmed route — not a
+        // the routed α, present only when the route ran. `0` is the disarmed route — not a
         // reachable α, so the encoding is unambiguous and the whole stats block stays parseable as
         // numbers.
         if let Some(route) = sol.adaptive_refactor_clock {
@@ -2112,7 +2112,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 route.alpha().unwrap_or(0.0)
             );
         }
-        // #1559: the routed compound, present only when the route ran. A NAMED route rather than a
+        // the routed compound, present only when the route ran. A NAMED route rather than a
         // number (`stats.node_shape_route`'s precedent, not the clock's): the two classes are pricer
         // identities, not a magnitude, and the harness's `stats.<key>=<number>` regex skips it so it
         // never enters an aggregate. A FIRING canary only — `hard` IS the carry pricer, so this key
@@ -2139,11 +2139,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.eta_budget_refactorizes={}",
             sol.eta_budget_refactorizes
         );
-        // #731: the uncategorized-trigger bucket that completes the choke-point trigger partition
+        // the uncategorized-trigger bucket that completes the choke-point trigger partition
         // (refactorizes == 1 + residual + eta_budget + other; singular_repairs is an overlay).
         println!("stats.other_refactorizes={}", sol.other_refactorizes);
-        // #322 rank-completion repairs — an overlay on the trigger partition. Load-bearing for the
-        // #1203 crash: a rank-deficient crash basis is repaired here (each is an exact dependent-set
+        // rank-completion repairs — an overlay on the trigger partition. Load-bearing for the
+        // crash: a rank-deficient crash basis is repaired here (each is an exact dependent-set
         // analysis), so a nonzero count on a `--start-crash` run flags a non-triangular construction.
         println!("stats.singular_repairs={}", sol.singular_repairs);
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
@@ -2152,30 +2152,30 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.col_ftran_sparse_routes={}",
             sol.col_ftran_sparse_routes
         );
-        // #1215: consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
-        // have declined). `> 0` on the flipped default (both flags on) — the #1196 CLI-delivery
+        // consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
+        // have declined). `> 0` on the flipped default (both flags on) — the CLI-delivery
         // canary reads this off the no-flag binary to prove the flip reaches the timed binary; `== 0`
         // only under `--no-ft-update-column-u --no-adj-guard-consumption --no-u-anchor` (the old carry).
         println!(
             "stats.adj_guard_relaxed_patches={}",
             sol.adj_guard_relaxed_patches
         );
-        // #1156: append Forrest-Tomlin-update scheme firings (0 under the carry) — the benchmark harness's
+        // append Forrest-Tomlin-update scheme firings (0 under the carry) — the benchmark harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
         println!("stats.anchor_updates={}", sol.anchor_updates);
         println!("stats.shift_elim_updates={}", sol.shift_elim_updates);
         println!("stats.shift_elim_entries={}", sol.shift_elim_entries);
-        // #1163: set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
+        // set-arm CHUZR scans (0 under the carry) — the non-vacuity check that
         // --chuzr-set genuinely routed.
         println!("stats.chuzr_set_scans={}", sol.chuzr_set_scans);
         println!("stats.devex_iters={}", sol.devex_iters);
         println!("stats.devex_resets={}", sol.devex_resets);
-        // #1545: the slipstream arm says plainly which configuration ran (soul: every run says
+        // the slipstream arm says plainly which configuration ran (soul: every run says
         // what it chose) — the race harness reads this as the arm identity check. The member
         // counter below is member 2's non-vacuity observable.
         //
-        // Three states: `0` the arm is not armed — since ADR 0043 that means `--no-slipstream` was
+        // Three states: `0` the arm is not armed — since ADR 0043 (the routed slipstream configuration is the default) that means `--no-slipstream` was
         // given, because the shipped configuration is armed; `1` the members engaged (routed in, or
         // `--slipstream-force`); `2` the arm was armed and the route sent this model to the carry
         // because it sits below the members' break-even. `2` is therefore a carry solve that says
@@ -2191,21 +2191,21 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
         );
         println!("stats.xfold_sparse_folds={}", sol.xfold_sparse_folds);
-        // #1545 member 3: did the DSE->Devex switch fire, and on which pivot. `dse_abandon_iter`
+        // member 3: did the DSE->Devex switch fire, and on which pivot. `dse_abandon_iter`
         // is 0 when it never fired, which is also pivot 0 — `dse_abandoned` is the discriminator.
         println!("stats.dse_abandoned={}", u8::from(sol.dse_abandoned));
         println!("stats.dse_abandon_iter={}", sol.dse_abandon_iter);
-        // #495 LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
+        // LU-fill characterization: base nnz(L)+nnz(U) peak + mean over refactorizes
         println!("stats.lu_fill_peak={}", sol.lu_fill_peak);
         println!("stats.lu_fill_first={}", sol.lu_fill_first);
         println!("stats.lu_fill_sum={}", sol.lu_fill_sum);
-        println!("stats.dse_rechooses={}", sol.dse_rechooses); // #334 per-pivot storm diagnostic
-        println!("stats.dse_recomputes={}", sol.dse_recomputes); // #22 weight-rot guard recomputes
+        println!("stats.dse_rechooses={}", sol.dse_rechooses); // per-pivot storm diagnostic
+        println!("stats.dse_recomputes={}", sol.dse_recomputes); // weight-rot guard recomputes
         println!(
             "stats.dse_batched_recomputes={}",
             sol.dse_batched_recomputes
-        ); // #922 batched-kernel firing (guard-only)
-        println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // #844 sustain sweeps across rebuilds
+        ); // batched-kernel firing (guard-only)
+        println!("stats.dse_refactor_sweeps={}", sol.dse_refactor_sweeps); // sustain sweeps across rebuilds
         println!("stats.dse_exact_writes={}", sol.dse_exact_writes); // exact-on-accept: accepted rows written exact
         println!(
             "stats.price_accumulate_projections={}",
@@ -2214,8 +2214,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!(
             "stats.perturb_bound_flip_applied={}",
             sol.perturb_bound_flip_applied
-        ); // ADR 0053: costs perturbed at the bound-flip handoff
-        // #1704: dual-infeasibility repairs inside the dual loop — the wrong-signed entering
+        ); // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve): costs perturbed at the bound-flip handoff
+        // dual-infeasibility repairs inside the dual loop — the wrong-signed entering
         // shifts and the recompute-time flips / shifts. Zero when the maintained duals never drifted.
         println!(
             "stats.dual_entering_cost_shifts={}",
@@ -2223,20 +2223,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         );
         println!("stats.dual_recompute_flips={}", sol.dual_recompute_flips);
         println!("stats.dual_recompute_shifts={}", sol.dual_recompute_shifts);
-        // #1649: dual-side strip rounds on the cost-shift phase-1 path — the flips / re-shifts the
+        // dual-side strip rounds on the cost-shift phase-1 path — the flips / re-shifts the
         // strip applied. Zero on the bound-flip carry and under --no-costshift-dual-strip.
         println!("stats.dual_strip_rounds={}", sol.dual_strip_rounds);
         println!("stats.dual_strip_flips={}", sol.dual_strip_flips);
         println!("stats.dual_strip_reshifts={}", sol.dual_strip_reshifts);
-        // #513 positive-edge: how many committed pivots the compatibility filter overrode the base DSE
+        // positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless --dual-positive-edge with effective psi < 1). The non-vacuity signal.
         println!(
             "stats.positive_edge_overrides={}",
             sol.positive_edge_overrides
         );
-        // #424 per-role density (measure-first): the validation-BTRAN storm role's result density.
+        // per-role density (measure-first): the validation-BTRAN storm role's result density.
         // `sparse_routable / count` = fraction whose ρ is sparse enough for the hyper-sparse path,
-        // sizing the #364 per-role-estimator lever before any (math-gated) routing change. #532: these
+        // sizing the per-role-estimator lever before any (math-gated) routing change.: these
         // counters are gated behind `#[cfg(feature = "stats")]`, so they only print on a `stats` build.
         #[cfg(feature = "stats")]
         {
@@ -2244,7 +2244,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 "stats.validation_btran_count={}",
                 sol.validation_btran_count
             );
-            // #1165 BFRT prefix probe: total-vs-consumed breakpoints (the removable sort tail).
+            // BFRT prefix probe: total-vs-consumed breakpoints (the removable sort tail).
             println!("stats.bfrt_bp_total={}", sol.bfrt_bp_total);
             println!("stats.bfrt_bp_consumed={}", sol.bfrt_bp_consumed);
             println!("stats.bfrt_calls={}", sol.bfrt_calls);
@@ -2257,7 +2257,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.bfrt_scanned_total={}", sol.bfrt_scanned_total);
             println!("stats.bfrt_scanned_fixed={}", sol.bfrt_scanned_fixed);
             println!("stats.bfrt_fixed_won={}", sol.bfrt_fixed_won);
-            // #1176 walk-skip probe: BFRT walk stop-cause split.
+            // walk-skip probe: BFRT walk stop-cause split.
             println!("stats.bfrt_g1_nonboxed={}", sol.bfrt_g1_nonboxed);
             println!("stats.bfrt_g1_absorb={}", sol.bfrt_g1_absorb);
             println!("stats.bfrt_multi_group={}", sol.bfrt_multi_group);
@@ -2269,7 +2269,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 "stats.validation_btran_sparse_routable={}",
                 sol.validation_btran_sparse_routable
             );
-            // #1515 DSE-affordability sensor: the same affordability-ratio inputs HiGHS measures and the
+            // DSE-affordability sensor: the same affordability-ratio inputs HiGHS measures and the
             // "would HiGHS's own switch to Devex pricing have fired?" counters, evaluated on our solves. The ratio
             // `dse_cost_costly_iters / dse_cost_eval_iters` is the 5% bar; `dse_cost_measure_max`
             // says how far a non-firing cell was from the 1000 limit, which a bare zero cannot.
@@ -2279,15 +2279,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.dse_cost_costly_iters={}", sol.dse_cost_costly_iters);
             println!("stats.dse_cost_eval_iters={}", sol.dse_cost_eval_iters);
             println!("stats.dse_cost_measure_max={}", sol.dse_cost_measure_max);
-            // #574 CHUZR scan-share: sweeps run = chuzr_sweep_calls; total row-visits = ·m;
+            // CHUZR scan-share: sweeps run = chuzr_sweep_calls; total row-visits = ·m;
             // re-choose amplification = chuzr_sweep_calls / iters; wall fraction = chuzr_sweep_nanos / wall.
             println!("stats.chuzr_sweep_calls={}", sol.chuzr_sweep_calls);
             println!("stats.chuzr_sweep_nanos={}", sol.chuzr_sweep_nanos);
         }
-        println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // #343 visited-basis taboo fires
+        println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // visited-basis taboo fires
         #[cfg(feature = "stats")]
         {
-            // #1317 degeneracy characterization — the two zero-progress pivot classes.
+            // degeneracy characterization — the two zero-progress pivot classes.
             println!(
                 "stats.degenerate_dual_pivots={}",
                 sol.degenerate_dual_pivots
@@ -2297,9 +2297,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 sol.zero_primal_step_pivots
             );
         }
-        println!("stats.bound_flips={}", sol.bound_flips); // #140 BFRT total bound flips
-        println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // #140 BFRT long-step pivots
-        // #781 phase-1 handoff observables: whether the BoundFlip→CostShift fallback fired, and the
+        println!("stats.bound_flips={}", sol.bound_flips); // BFRT total bound flips
+        println!("stats.bound_flip_steps={}", sol.bound_flip_steps); // BFRT long-step pivots
+        // phase-1 handoff observables: whether the BoundFlip→CostShift fallback fired, and the
         // post-handoff iters spent (= the Phase1Strategy abandon window on a degenerate handoff). The
         // Adaptive-vs-Conservative non-vacuity signal — handoff_iters drops (20000 → 5000/ntot) when
         // the lever cuts the wasted bound-flip pass.
@@ -2311,12 +2311,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.bound_flip_handoff_iters={}",
             sol.bound_flip_handoff_iters
         );
-        // #1646: the post-handoff pivot at which the pace check tripped the abandon cap (0 = never).
+        // the post-handoff pivot at which the pace check tripped the abandon cap (0 = never).
         println!("stats.pace_check_trip_iter={}", sol.pace_check_trip_iter);
         println!(
             "stats.phase1_coldstart_flippable={}",
             sol.phase1_coldstart_flippable
-        ); // #1659 census
+        ); // census
         println!(
             "stats.phase1_coldstart_shiftable={}",
             sol.phase1_coldstart_shiftable
@@ -2325,15 +2325,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.phase1_routed_costshift={}",
             u8::from(sol.phase1_routed_costshift)
         );
-        // #1553: the longest commitless run of dual pivot attempts. The measurement that sets the
+        // the longest commitless run of dual pivot attempts. The measurement that sets the
         // stall budget's constant — the bar has to clear the healthy tail, not just the grinders.
         println!(
             "stats.max_stall_since_commit={}",
             sol.max_stall_since_commit
         );
         println!("stats.phase1_stall_abandons={}", sol.phase1_stall_abandons);
-        // #1553: the abandoned bound-flip attempt's own wall and pivot count, captured before the
-        // #721 fallback resets `iters` and re-takes the phase snapshots. Without these, a census
+        // the abandoned bound-flip attempt's own wall and pivot count, captured before the
+        // fallback resets `iters` and re-takes the phase snapshots. Without these, a census
         // differencing `wall_secs` against the phase buckets books the grind as setup — which is
         // exactly how mushroom-best's 1.13 s was once attributed to form build. Both read `0` when
         // phase 1 did not abandon, so pair them with `bound_flip_phase1_fell_back`.
@@ -2345,17 +2345,17 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.phase1_abandoned_iters={}",
             sol.phase1_abandoned_iters
         );
-        // Per-phase breakdown (#274). The counter→loop mapping depends on the driver + dual phase-1
-        // mode — read it carefully, it is NOT "primal" under the dual driver (#721 diagnostic trap):
+        // Per-phase breakdown. The counter→loop mapping depends on the driver + dual phase-1
+        // mode — read it carefully, it is NOT "primal" under the dual driver (diagnostic trap):
         //   * Primal driver: phase1 = primal phase 1; dual_loop = 0; primal2 = primal phase 2.
         //   * Dual + CostShift phase 1: phase1 = the cost-shift setup; dual_loop = the dual phase-2
         //     loop; primal2 = the short primal phase-2 cleanup after the shift strip.
         //   * Dual + BoundFlip phase 1 (the carry default): phase1 spans the WHOLE
         //     `dual_phase1_bound_flip` (so it overlaps the two below); dual_loop = the SYNTHETIC-bounds
-        //     dual phase-2 (the #267 handoff); **primal2 = the TRUE-bounds dual phase-2** (a DUAL loop,
+        //     dual phase-2 (the handoff); **primal2 = the TRUE-bounds dual phase-2** (a DUAL loop,
         //     `dual.rs` `dual_phase2`, NOT primal phase 2) — the primal cleanup it can run afterwards is
         //     a no-op unless that dual loop reached Optimal. So a stall showing all the work in `primal2`
-        //     with `dual_loop=0` under the carry is the *dual* loop grinding, not a primal phase (#721).
+        //     with `dual_loop=0` under the carry is the *dual* loop grinding, not a primal phase.
         for (name, ph) in [
             ("phase1", sol.phases.phase1),
             ("dual_loop", sol.phases.dual_loop),
@@ -2394,7 +2394,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.pinned_rows={pinned_rows}");
             println!("stats.presolve.pin_fallback={pin_fallback}");
         }
-        // #1336 structure features of the solve-time model — the degree tails and the tie proxy
+        // structure features of the solve-time model — the degree tails and the tie proxy
         // the refactor-clock router reads. Named under `presolve.` beside the other solve-time
         // dimensions the trainer already parses; present under `--stats` on every solve that ran.
         if let Some(d) = solve_dims {
@@ -2418,7 +2418,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
 mod tests {
     use super::*;
 
-    /// The lever-gate CLI pin (#1196): the no-flag invocation IS the shipped carry, field for
+    /// The lever-gate CLI pin: the no-flag invocation IS the shipped carry, field for
     /// field. This is the arm the library-side `shipped_default_matches_measured_b_arm` cannot
     /// see — the CLI's own mapping used to clobber the flipped `parallel_rows` default back to
     /// off, so the shipped default existed only at the library layer while every no-flag run
@@ -2442,7 +2442,7 @@ mod tests {
         assert_ne!(off, DefaultPresolve::shipped());
     }
 
-    /// **#1120 — the aggregator family AMENDS the carry, it does not replace it.**
+    /// **— the aggregator family AMENDS the carry, it does not replace it.**
     ///
     /// `--presolve-fill-cap` used to route through `with_aggregator_fill`, a preset that predates
     /// `shipped()` and switches `parallel_rows` / `dup_cols` / `multi_substitution` OFF. So the

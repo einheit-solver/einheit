@@ -1,4 +1,4 @@
-//! Pricing — the pluggable entering-variable rule (ADR 0002).
+//! Pricing — the pluggable entering-variable rule (ADR 0002 (Pluggable strategies)).
 //!
 //! Each [`simplex`](crate::simplex) iteration must choose which nonbasic variable **enters** the
 //! basis. The rule trades per-iteration cost against iteration count and is one of the biggest
@@ -16,7 +16,7 @@
 //! ## Semantics, not policy
 //!
 //! A pricing rule may pick *any* improving variable — that only changes *which* optimal vertex and
-//! how many iterations, never the optimum itself (correctness REQ-CORRECT-05). Anti-cycling
+//! how many iterations, never the optimum itself (correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Anti-cycling
 //! (Bland's rule after repeated degenerate steps) lives in the driver and overrides the rule when
 //! engaged, so termination is guaranteed regardless of the pricer.
 
@@ -58,7 +58,7 @@ pub struct PivotInfo<'a> {
     pub pivot_row: &'a [f64],
 }
 
-/// The entering-variable rule (ADR 0002 pluggable strategy).
+/// The entering-variable rule (ADR 0002 (Pluggable strategies) pluggable strategy).
 pub trait Pricing {
     /// Reset all per-variable state for a problem of `ntot` variables (called once at solve start).
     fn reset(&mut self, ntot: usize);

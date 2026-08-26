@@ -3,7 +3,7 @@
 //! `#[ignore]`, ~86 s). Same failure *mechanism* — a product-form (eta) chain on an
 //! ill-conditioned basis drifts, and the [residual-triggered refactorize][lp-numerics]
 //! must catch the drift before it misleads the ratio test into a *wrong status /
-//! wrong objective* ([[numerical-stability]], REQ-CORRECT-01) — but small enough to
+//! wrong objective* (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest., REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)) — but small enough to
 //! run on every `nextest`.
 //!
 //! ## What actually drifts, and where the gate lives
@@ -18,7 +18,7 @@
 //! trigger forcibly disabled. So a *solve-level* "fails without the trigger" canary
 //! cannot be honestly manufactured at toy scale — that property stays with the
 //! greenbea heavyweight. (Faking it — e.g. asserting a too-easy LP "needs" the
-//! trigger — would be a hollow gate, the [[soul|honest-and-exact]] anti-pattern.)
+//! trigger — would be a hollow gate, the Einheit is a racing MIP solver — the project's north star and values page. anti-pattern.)
 //!
 //! What *can* run fast and is a real gate is the **mechanism itself**, exercised at
 //! the basis level:
@@ -40,7 +40,7 @@
 //!   ill-conditioned input without overclaiming.
 //!
 //! Both assert on the *objective / residual*, never on the pivot path or
-//! refactorize count (REQ-CORRECT-05): the solver may refactorize whenever it
+//! refactorize count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): the solver may refactorize whenever it
 //! likes as long as the answer is right.
 
 // Dense matrix helpers index a buffer by an explicit row/column counter — the
@@ -157,7 +157,7 @@ fn eta_chain_drifts_past_refactor_tolerance() {
     }
     // Pinned to the Markowitz lineage: this basis-level canary's adversarial constants (the 1e-7
     // pivot, the 10× early-break) were calibrated against that kernel's update-acceptance pattern
-    // — under the bump default (ADR 0016) the accepted-update trajectory differs and the chain can
+    // — under the bump default (ADR 0016 (The default INVERT backend is the peel+bump kernel)) the accepted-update trajectory differs and the chain can
     // land the tracked basis on a genuinely near-singular endpoint before the break fires, turning
     // step (3) into a judgment call about singularity rather than a resync proof. The eta-chain /
     // residual / resync machinery under test is kernel-independent shared code; the DEFAULT

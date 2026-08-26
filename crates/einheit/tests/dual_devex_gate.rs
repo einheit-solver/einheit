@@ -1,4 +1,4 @@
-//! **#1545 increment 4 — the dual Devex pricer must be selectable, correct, and demonstrably firing.**
+//! **increment 4 — the dual Devex pricer must be selectable, correct, and demonstrably firing.**
 //!
 //! A pricer is the easiest kind of lever to fake: it changes only *which* eligible row leaves, so a
 //! build where the new rule never runs still solves every instance to the right answer and passes any
@@ -90,7 +90,7 @@ fn solved(instance: &str, mode: &str) -> (f64, u64, u64, u64) {
 }
 
 /// The three pricers may take different pivot paths, but they may not disagree about the optimum —
-/// that is the whole contract a leaving rule operates under (REQ-CORRECT-05). Relative tolerance,
+/// that is the whole contract a leaving rule operates under (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Relative tolerance,
 /// because they reach the vertex by different routes and accumulate different round-off.
 #[test]
 fn devex_reaches_the_same_optimum_as_the_carry() {
@@ -217,7 +217,7 @@ fn the_default_run_is_still_steepest_edge() {
 }
 
 /// An unknown edge-weight value must be rejected with a message naming every accepted value — the
-/// #1539 help-drift discipline, checked against the binary rather than the doc comment.
+/// help-drift discipline, checked against the binary rather than the doc comment.
 #[test]
 fn the_edge_weight_flag_lists_devex_when_it_rejects() {
     let (_, stderr, ok) = run_lp("afiro.mps", &["--edge-weight", "nonsense"]);

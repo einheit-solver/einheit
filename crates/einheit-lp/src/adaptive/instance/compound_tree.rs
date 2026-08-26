@@ -17,7 +17,7 @@ use super::{CompoundRoute, ModelDims};
 /// The routed class for one instance's solve-time model dimensions.
 ///
 /// `rustfmt::skip` because this body is GENERATED and its layout is the exporter's, not rustfmt's
-/// (#1585). The fence's feature vector and its support boxes are emitted one element per line so a
+/// The fence's feature vector and its support boxes are emitted one element per line so a
 /// wide unit stays readable; rustfmt would rather collapse them, and hand-matching its preference
 /// across every axis count is not achievable — a generated file that loses `cargo fmt --check` the
 /// moment it is written is worse than one rustfmt is told to leave alone.

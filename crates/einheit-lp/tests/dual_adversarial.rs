@@ -4,29 +4,29 @@
 //! The cross-driver guard in `adversarial_numerics.rs` already runs the shared
 //! adversarial roster through both drivers; the dual gates in `dual_driver_gate.rs`
 //! pin Gates 1–4. What is **missing**, and what the
-//! [[dual-driver-validation-gate]] spec's Gate 2 explicitly calls for, is a set of
+//! Dual driver validation gate — the correctness-gate specification for the dual simplex driver. spec's Gate 2 explicitly calls for, is a set of
 //! **small, hand-built fixtures that stress the dual's OWN ratio-test paths** —
-//! degeneracy (zero-length dual steps), bound flips (the BFRT territory, #140), and
+//! degeneracy (zero-length dual steps), bound flips (the BFRT territory), and
 //! the dual-unbounded mirror — where the dual's leaving-row choice and anti-cycling
 //! are the load-bearing machinery, not a path the primal happens to share.
 //!
-//! These are the places a future **DSE** (#139), **BFRT** (#140), or **cost
-//! perturbation** (#223) change could silently regress the *dual* while the *primal*
+//! These are the places a future **DSE**, **BFRT**, or **cost
+//! perturbation** change could silently regress the *dual* while the *primal*
 //! stays green — so a primal-only or cross-driver-agreement check would not catch it.
 //! Each fixture is solved both ways on the **identical `Lp`** and the dual must reach
 //! the SAME observable outcome as the primal: status, objective, and original-space
-//! feasibility — **never** the optimal vertex or the pivot count (REQ-CORRECT-05; LPs
+//! feasibility — **never** the optimal vertex or the pivot count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.); LPs
 //! have optimal ties and the dual legitimately lands on a different corner). Where a
 //! test must prove the dual genuinely *traversed* a degenerate path rather than
 //! short-circuiting, it asserts an **inequality** (`0 < iters < cap`), which is
 //! robust to nondeterminism, never an iteration *equality*.
 //!
 //! **Presolve pin.** These tests gate the DRIVER on the raw model, so the `primal`/
-//! `dual` helpers below pin `presolve: PresolveMode::Off`. #27 made `Options::default()`
-//! presolve by default (#321 changed it to `Auto`); its bound-tightening would otherwise
+//! `dual` helpers below pin `presolve: PresolveMode::Off`. made `Options::default()`
+//! presolve by default (changed it to `Auto`); its bound-tightening would otherwise
 //! reduce some fixtures before the dual runs (e.g. proving an infeasible box directly)
 //! — shadowing the very path under test, exactly as it broke the existing dual gates
-//! (see [[presolve-engine]]).
+//! (see The presolve engine — a reversible model-reduction stage sitting between the MPS parser and the simplex driver.).
 
 mod common;
 
@@ -106,7 +106,7 @@ fn primal(lp: &Lp) -> Solution {
 }
 
 /// Solve `lp` with the **dual** driver, presolve pinned off (gate the DRIVER on the
-/// raw model — #27) and the stall cap applied (a dual cycle surfaces as
+/// raw model —) and the stall cap applied (a dual cycle surfaces as
 /// `IterationLimit`, never a silent wrong answer or a hang).
 fn dual(lp: &Lp) -> Solution {
     solve(
@@ -124,7 +124,7 @@ fn dual(lp: &Lp) -> Solution {
 /// optimum as the primal oracle on the identical `Lp`, with a feasible original-space
 /// point, and **terminates** (`iters < cap` — it did not stall or cycle). Objective +
 /// status + feasibility only; never the vertex or an iteration *equality*
-/// (REQ-CORRECT-05). The stall cap is the anti-cycling guard; pivot *count* is not an
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The stall cap is the anti-cycling guard; pivot *count* is not an
 /// invariant, so the only iteration assertion is the one-sided `< cap`.
 #[track_caller]
 fn assert_dual_matches_primal_optimal(name: &str, lp: &Lp) {
@@ -152,7 +152,7 @@ fn assert_dual_matches_primal_optimal(name: &str, lp: &Lp) {
     assert_feasible_and_consistent(lp, &d);
     // The dual terminated below the cap — it drove through the degenerate/boxed path
     // without cycling. A one-sided inequality, never an equality: the pivot *count* is
-    // not an invariant (REQ-CORRECT-05), only "it finished" is.
+    // not an invariant (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), only "it finished" is.
     assert!(
         d.iters < STALL_CAP,
         "{name}: dual hit the stall cap ({STALL_CAP}) — a cycle or stall on a fixture \
@@ -249,12 +249,12 @@ fn dual_solves_beale_cycling_example() {
     assert!(d.iters < STALL_CAP, "dual cycled on Beale (hit the cap)");
 }
 
-// --- Bound flips: the BFRT (#140) territory — many boxed variables crossing bounds.
+// --- Bound flips: the BFRT territory — many boxed variables crossing bounds.
 
 /// **Bound-flip-rich boxed LP.** Six variables each boxed `[0, 2]` with a single
 /// budget row `Σx ≤ 7`: the optimum drives three variables to their upper bound and
 /// the budget binds at 7, so the dual must move several variables *across* their box
-/// (lower↔upper) — the bound-flip path the future BFRT (#140) optimizes. Optimal
+/// (lower↔upper) — the bound-flip path the future BFRT optimizes. Optimal
 /// value −7 (`min −Σx`). The dual must reach −7 via correct bound handling, not park
 /// a boxed variable mid-interval.
 #[test]
@@ -316,7 +316,7 @@ fn dual_handles_signed_box_bound_flips() {
 
 // --- Status correctness through the dual: the Unbounded mirror + an infeasible box.
 
-/// **Dual-unbounded mirror (REQ-CORRECT-04).** An *unbounded primal* is a
+/// **Dual-unbounded mirror (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).** An *unbounded primal* is a
 /// *dual-infeasible* problem; the dual driver must still detect and report
 /// `Unbounded` (via its primal-feasibility loop), not a false `Optimal` or an
 /// iteration-cap guess. `max x0 s.t. x0 − x1 ≤ 1, x ≥ 0`: `x1` absorbs any increase
@@ -343,7 +343,7 @@ fn dual_reports_unbounded_not_a_false_optimum() {
     );
 }
 
-/// **Infeasible under a box, through the dual (REQ-CORRECT-04).** A budget that the
+/// **Infeasible under a box, through the dual (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).** A budget that the
 /// box cannot satisfy: `x0 + x1 + x2 ≥ 5` with each `x ∈ [0, 1]` (max sum 3 < 5). The
 /// dual must certify `Infeasible` (a dual-unbounded ray), never a bogus optimum or a
 /// cap hit. Complements `dual_driver_gate.rs`'s contradictory-singleton case with a
@@ -366,9 +366,9 @@ fn dual_certifies_infeasible_under_a_box() {
     );
 }
 
-// --- Wide dynamic range: near-singular-basis pivot-selection + LU robustness (#278).
+// --- Wide dynamic range: near-singular-basis pivot-selection + LU robustness.
 
-/// **Wide-dynamic-range equality system, through the dual (#278).** A 3×3 equality
+/// **Wide-dynamic-range equality system, through the dual.** A 3×3 equality
 /// system whose constraint matrix spans ~`1e12` in coefficient magnitude (`1e6`
 /// alongside `1e-6` in the *same* basis), with a **unique** solution so the optimum is
 /// forced regardless of objective ties:
@@ -383,19 +383,19 @@ fn dual_certifies_infeasible_under_a_box() {
 /// so the unique point is `x = (1, 2, 1e6)` and `min Σx` has the proven optimum
 /// `1_000_003`. This is the place a near-singular basis bites: the simplex must invert
 /// columns whose entries differ by twelve orders of magnitude, so the ratio test's
-/// largest-pivot tiebreak and the sparse LU's stability ([[lp-einheit-lu-eta-stability]])
+/// largest-pivot tiebreak and the sparse LU's stability (The einheit-lp sparse-LU eta-update numerical-stability notes (the page was never written).)
 /// are the load-bearing machinery — distinct from the *single* large row in
 /// `large_magnitude_infeasible` (where only one coefficient is extreme and no inversion
-/// mixes the scales). A DSE (#139), BFRT (#140), or cost-perturbation (#223) change could
+/// mixes the scales). A DSE, BFRT, or cost-perturbation change could
 /// silently regress the dual here while every other gate stays green.
 ///
 /// Solved through BOTH drivers on the identical `Lp`; the dual must reach the same
 /// observable outcome as the primal oracle. Feasibility and objective use the
 /// **relative** band (`assert_feasible_and_consistent_rel`, `assert_close_rel`): a row
 /// activity of `~1e6` makes an absolute `1e-6` bar itself a false-failure — the relative
-/// bar mirrors the solver's own certification (#103), the same discipline the #33
+/// bar mirrors the solver's own certification, the same discipline the
 /// Vandermonde uses. Objective + status + feasibility only, never the vertex or pivot
-/// count (REQ-CORRECT-01/02/05).
+/// count (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02/05).
 #[test]
 fn dual_solves_wide_dynamic_range_system() {
     let lp = build(

@@ -1,4 +1,4 @@
-//! **The #1027 flat-CSC INVERT firing canary — the non-vacuity arm of the two-arm cert.**
+//! **The flat-CSC INVERT firing canary — the non-vacuity arm of the two-arm cert.**
 //!
 //! The [`diff_gate`](../src/basis/sparse_lu/flat_csc.rs) proves the flat kernel *computes* the same
 //! factor arrays as the carry, and the [`refactor_behavior_identity`] gate proves a whole solve keeps

@@ -3,7 +3,7 @@
 //! cycling**. Each has a hand-computed optimum so a wrong pivot path, a cycle, or
 //! a mishandled free column surfaces as a *wrong objective*, not merely a slow or
 //! flaky run. Correctness only, never which vertex or how many pivots
-//! (REQ-CORRECT-05); [[numerical-stability]], [[ratio-test]].
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)); Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest., Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound..
 
 mod common;
 
@@ -265,7 +265,7 @@ fn highly_degenerate_assignment_reaches_optimum() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-/// **Regression for #33** — a feasible but ill-conditioned equality system must reach its optimum at
+/// **Regression for** — a feasible but ill-conditioned equality system must reach its optimum at
 /// the *default* feasibility tolerance, not be falsely rejected as `Infeasible`.
 ///
 /// The system is a 12×12 **Vandermonde** equality `A x = b` with `A[i][j] = node_i^j`,
@@ -275,11 +275,11 @@ fn highly_degenerate_assignment_reaches_optimum() {
 /// Vandermonde matrices are notoriously ill-conditioned (`κ ≈ 1e10` here) and the row activities
 /// reach `~6700`, so the simplex drives the bound violation down to only `~1.3e-7` on a basic variable
 /// of magnitude `~40` — genuinely feasible (`~3e-9` *relative*) but past a bare *absolute* `1e-7`.
-/// Before #33 this returned `Infeasible` / objective `NaN`; the **relative feasibility tolerance**
-/// (`feas·(1 + |reference|)`) certifies the point. This is the cheap half of the [[scaling]] fix;
-/// geometric-mean scaling is the deeper half. Asserts only the status + objective (REQ-CORRECT-05).
+/// Before this returned `Infeasible` / objective `NaN`; the **relative feasibility tolerance**
+/// (`feas·(1 + |reference|)`) certifies the point. This is the cheap half of the Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning. fix;
+/// geometric-mean scaling is the deeper half. Asserts only the status + objective (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 #[test]
-fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
+fn feasible_vandermonde_is_optimal_at_default_tol() {
     let m = 12usize;
     let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
@@ -300,7 +300,7 @@ fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
     assert_eq!(
         sol.status,
         Status::Optimal,
-        "feasible Vandermonde must be Optimal at the default tol, not falsely Infeasible (#33)"
+        "feasible Vandermonde must be Optimal at the default tol, not falsely Infeasible "
     );
     assert_close(
         sol.objective,
@@ -311,12 +311,12 @@ fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
 
     // Feasibility is asserted **relative to the row magnitude**: these rows reach `~6700`, so an
     // absolute `1e-6` residual check would itself falsely reject a genuinely feasible point (the
-    // very pitfall #33 is about). `assert_feasible_and_consistent_rel` applies the solver's own
+    // very pitfall is about). `assert_feasible_and_consistent_rel` applies the solver's own
     // relative bar (`feas·(1+|scale|)`), so the test oracle agrees with the certification it gates.
     assert_feasible_and_consistent_rel(&lp, &sol);
 }
 
-/// **Masking guard for the relative bar (#103 / #33 follow-up).** The relative feasibility
+/// **Masking guard for the relative bar (/ follow-up).** The relative feasibility
 /// tolerance is `feas·(1 + max(|v|, |lo|, |hi|))` — it scales the *acceptance band* with the
 /// variable/bound magnitude. That is safe (a violating variable sits at `v ≈ bound`, so the
 /// admitted absolute violation stays `≈ feas·(1+|bound|)`, bounded by the data), but the property
@@ -328,7 +328,7 @@ fn issue33_feasible_vandermonde_is_optimal_at_default_tol() {
 /// Here `x0` is forced onto a magnitude-`1e6` row that demands `x0 = 5`, while `x0 ∈ [0, 2]`: a
 /// genuine infeasibility whose violation lives entirely on a huge row. If `|v|` in the tolerance
 /// scale could inflate the band enough to mask it, this is exactly where it would — so the solver
-/// must still report `Infeasible` (REQ-CORRECT-04).
+/// must still report `Infeasible` (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
 #[test]
 fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
     // Row 0: 1e6·x0 = 5e6  ⇒  x0 = 5, but x0 is capped at 2 — infeasible on a magnitude-1e6 row.
@@ -347,7 +347,7 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
         sol.status,
         Status::Infeasible,
         "x0 = 5 is required on a magnitude-1e6 row but capped at 2 — the relative feasibility \
-         bar must NOT mask this large-magnitude infeasibility (#103 masking guard)"
+         bar must NOT mask this large-magnitude infeasibility (masking guard)"
     );
 }
 
@@ -357,15 +357,15 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
 // The cases above run through the default **primal** driver. The **dual** driver's leaving/entering
 // choice is a *different* path (the row-wise dual ratio test + its own Bland anti-cycling, not the
 // primal Harris/EXPAND — see the dual-driver-validation-gate spec), so primal-green does NOT imply
-// dual-green. As the dual becomes the factor-2 lever and heads toward default (#10/#94), DSE (#139)
-// and BFRT (#140) will touch exactly this choose/ratio path — any of them could silently break a
+// dual-green. As the dual becomes the factor-2 lever and heads toward default, DSE
+// and BFRT will touch exactly this choose/ratio path — any of them could silently break a
 // degenerate or ill-conditioned case. This guard runs each adversarial fixture through BOTH drivers
 // and asserts they AGREE on the observable outcome (status, objective, feasibility) — never the
-// vertex or the pivot count (REQ-CORRECT-05: LPs have optimal ties; the dual may land on a different
+// vertex or the pivot count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.): LPs have optimal ties; the dual may land on a different
 // optimal corner). It is GREEN today (measured), so it LOCKS IN the current robustness: a future
 // dual-path change that regresses a hard case fails here as a *correctness* failure, not a slow run.
 //
-// Fixtures mirror the primal tests above (Beale cycling, the highly-degenerate assignment, the #33
+// Fixtures mirror the primal tests above (Beale cycling, the highly-degenerate assignment, the
 // Vandermonde, the unique/chained equality systems, free variables, and the infeasible/unbounded
 // cases). They are rebuilt here rather than shared so this guard is self-contained and the primal
 // tests keep their path-specific deep checks (e.g. the free variable settling negative).
@@ -376,7 +376,7 @@ enum Outcome {
     /// Optimal at this objective; feasibility asserted with the **absolute** band (well-scaled rows).
     Optimal(f64),
     /// Optimal at this objective; feasibility asserted with the **relative** band (large-magnitude
-    /// rows, e.g. the #33 Vandermonde — an absolute bar would falsely reject a feasible point).
+    /// rows, e.g. the Vandermonde — an absolute bar would falsely reject a feasible point).
     OptimalRel(f64),
     /// Provably infeasible — status only (no primal point to check).
     Infeasible,
@@ -407,7 +407,7 @@ fn assignment_fixture() -> Lp {
     build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows)
 }
 
-/// The #33 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10, optimum `Σx = 12`) — built
+/// The 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10, optimum `Σx = 12`) — built
 /// in a helper so [`adversarial_fixtures`] stays a flat literal.
 fn vandermonde_fixture() -> Lp {
     let m = 12usize;
@@ -520,7 +520,7 @@ fn adversarial_fixtures() -> Vec<(&'static str, Lp, Outcome)> {
             assignment_fixture(),
             Outcome::Optimal(3.0),
         ),
-        // #33 Vandermonde: feasible but ill-conditioned (κ ≈ 1e10) → Σx = 12 at x = ones.
+        // Vandermonde: feasible but ill-conditioned (κ ≈ 1e10) → Σx = 12 at x = ones.
         (
             "vandermonde_ill_conditioned",
             vandermonde_fixture(),
@@ -542,9 +542,9 @@ fn adversarial_fixtures() -> Vec<(&'static str, Lp, Outcome)> {
 
 /// **Cross-driver adversarial guard.** Every adversarial fixture above must reach the SAME observable
 /// outcome under the **dual** driver as under the primal — status, objective, and feasibility, never
-/// the vertex or pivot count (REQ-CORRECT-05). Green today (measured); it locks in the dual's current
+/// the vertex or pivot count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Green today (measured); it locks in the dual's current
 /// robustness on the simplex's hard cases (degeneracy, cycling, ill-conditioning, free columns,
-/// infeasibility/unboundedness) so DSE (#139), BFRT (#140), and dual-default (#10) cannot silently
+/// infeasibility/unboundedness) so DSE, BFRT, and dual-default cannot silently
 /// regress one. A divergence (dual stalls / lands a wrong objective / wrongly certifies) fails here.
 #[test]
 fn adversarial_cases_hold_under_both_drivers() {

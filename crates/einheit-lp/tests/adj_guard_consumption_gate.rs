@@ -1,4 +1,4 @@
-//! **#1215 consumption-aware adjacency guard — correctness gate.** With
+//! **consumption-aware adjacency guard — correctness gate.** With
 //! [`Options::adj_guard_consumption`] on (and [`Options::ft_update_column_u`] on — the every-update
 //! consumer it is tuned for), the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz
 //! guard (`window_nnz × 1.4 ≤ live nnz(U)`) instead of the shipped `window_nnz × 3 ≤ arena idx.len()`.
@@ -25,10 +25,10 @@ fn solve_arm(lp: &Lp, paired: bool) -> Solution {
         presolve: PresolveMode::Off,
         ft_update_column_u: paired,
         adj_guard_consumption: paired,
-        // PIN IT (ADR 0036). The anchored column store is the default since the flip, and its
+        // PIN IT (ADR 0036 (the maintained column store is labelled by anchor, not by U-position)). The anchored column store is the default since the flip, and its
         // `patch_adj` never evaluates the width guard at all — it has no width term to trade. So an
         // unpinned arm would run a configuration in which THIS gate's subject does not exist, and
-        // the ON counter would read 0 by construction. ADR 0023's guard is live only under
+        // the ON counter would read 0 by construction. ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is live only under
         // `--no-u-anchor`, which is the configuration this gate is about.
         u_anchor: false,
         ..Options::default()
@@ -160,18 +160,18 @@ fn paired_is_bit_identical_through_an_ft_chain() {
 /// deep-FT-chain instance under the paired config must (a) actually **fire** the relaxed guard — rescue
 /// wide bumps the `× 3` guard declines (`adj_guard_relaxed_patches > 0` on the paired arm, `== 0` on the
 /// carry: the non-vacuity arm) — and (b) still reproduce the carry's objective **to the bit** and its
-/// iteration count (the guard is pure cache mechanics; the #1215 probe proved these dense heavies have
+/// iteration count (the guard is pure cache mechanics; the probe proved these dense heavies have
 /// the wide-bump declines the rescue targets). Presolve on (the shipped shape).
 #[test]
 #[ignore = "hard tier — deep FT chains; run per chunk and nightly"]
 fn paired_fires_and_is_bit_identical_on_hard_instances() {
     for name in ["degen3.mps", "25fv47.mps", "greenbea.mps"] {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
-        // The OFF control must be the OLD CARRY (all three flags off) — explicitly, since ADR 0023
+        // The OFF control must be the OLD CARRY (all three flags off) — explicitly, since ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)
         // made `Options::default()` the paired config (both ON), which would otherwise make this
         // control fire the guard too and collapse the ON-vs-OFF non-vacuity.
         //
-        // ADR 0036 extends the same trap to a third field, and one step further: the anchored column
+        // ADR 0036 (the maintained column store is labelled by anchor, not by U-position) extends the same trap to a third field, and one step further: the anchored column
         // store is now the default and its `patch_adj` has **no width term to trade**, so it never
         // evaluates this guard at all. Unpinned, BOTH arms would run it and
         // `adj_guard_relaxed_patches` would read 0 by construction — not a declined guard, an absent

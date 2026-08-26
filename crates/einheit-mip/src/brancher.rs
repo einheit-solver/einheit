@@ -1,13 +1,13 @@
-//! Branching-variable selection — a pluggable seam (ADR [[0002-pluggable-strategies]], static
+//! Branching-variable selection — a pluggable seam (ADR ADR 0002 (Pluggable strategies), static
 //! dispatch on the node hot path).
 //!
-//! v1 carries **most-fractional** only ([[branching-rules]]): the weakest field-proven rule, but
+//! v1 carries **most-fractional** only (Branching rules — which fractional variable to branch on in branch-and-bound; this single choice can change the search tree size by orders of magnitude.): the weakest field-proven rule, but
 //! the correct baseline to measure the climb from — pseudocost → reliability → strong/hybrid land
-//! as the benchmark pulls them in ([[2026-07-10-einheit-mip-build-plan]]).
+//! as the benchmark pulls them in (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
 use einheit_lp::Lp;
 
-/// Which side of a branch a child node took (#1001 — the pseudocost learning signal).
+/// Which side of a branch a child node took (— the pseudocost learning signal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchDir {
     /// The floor child (`x_col ≤ ⌊val⌋`).
@@ -23,7 +23,7 @@ pub trait Brancher {
     /// i.e. the node's LP point is a candidate incumbent.
     fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)>;
 
-    /// Observation hook (#1001): after a child node LP solves to Optimal, the driver reports the
+    /// Observation hook: after a child node LP solves to Optimal, the driver reports the
     /// **realized** objective degradation of the branch that created it — `col` was pushed
     /// `dir`-ward across a rounding distance of `frac_dist` (down: `f⁻`, up: `1−f⁻` of the
     /// parent's fractional value), and the child's LP bound rose by `degradation ≥ 0` (key
@@ -69,7 +69,7 @@ impl Brancher for MostFractional {
     }
 }
 
-/// Pseudocost branching (#1001, [[branching-rules]]) — Achterberg's workhorse rule, v1 shape:
+/// Pseudocost branching (Branching rules — which fractional variable to branch on in branch-and-bound; this single choice can change the search tree size by orders of magnitude.) — Achterberg's workhorse rule, v1 shape:
 /// pure history, **average-pseudocost init** for unobserved columns, no strong-branching warmup
 /// (reliability branching is the measured follow-up). Per column and side we keep the running
 /// mean of the **per-unit** LP-bound degradation realized by past branches; a candidate's score

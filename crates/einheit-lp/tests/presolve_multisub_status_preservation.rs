@@ -1,17 +1,17 @@
-//! **#31 multi-substitution presolve must preserve a solve's STATUS** — `Infeasible` /
-//! `Unbounded` are proofs about the instance (REQ-CORRECT-04), and the multi-substitution
+//! **multi-substitution presolve must preserve a solve's STATUS** — `Infeasible` /
+//! `Unbounded` are proofs about the instance (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)), and the multi-substitution
 //! fixpoint only changes the *order* in which individually-sound equality substitutions are
 //! applied, never the feasible set or the recession cone. So the end-to-end
 //! `presolve → solve(reduced) → postsolve` pipeline MUST return the *same* status under
 //! `--presolve-multi-sub` as under the carry's one-per-pass fixpoint — it may never turn an
 //! infeasible model into a bogus "optimal", nor an unbounded one into a false proof (the soul's
-//! *honest and exact*). Modeled on the #855 scaling status-preservation test, which exists for
-//! the same reason: the #818 campaign gate only exercises `Optimal` instances.
+//! *honest and exact*). Modeled on the scaling status-preservation test, which exists for
+//! the same reason: the campaign gate only exercises `Optimal` instances.
 //!
 //! Non-vacuity: each fixture carries a **chain of substitutable doubleton equalities feeding the
 //! status proof**, and the multi arm asserts `Reductions::substituted_columns() ≥ 2` — the drain
 //! loop genuinely drained, so the status assertions exercise the reordered-reduction pipeline and
-//! not a silently-inert flag. The presolver runs the aggregator + cap-5 fill rules (the #28/#30
+//! not a silently-inert flag. The presolver runs the aggregator + cap-5 fill rules (the/
 //! deployment arm the decisive ABBA measures).
 
 use einheit_lp::model::{Lp, Sense};
@@ -54,7 +54,7 @@ fn build(
         col_upper: col_bounds.iter().map(|b| b.1).collect(),
         row_lower: rows.iter().map(|r| r.1).collect(),
         row_upper: rows.iter().map(|r| r.2).collect(),
-        col_type: Vec::new(), // #926: empty ⇒ every variable continuous (the LP-relaxation default)
+        col_type: Vec::new(), // empty ⇒ every variable continuous (the LP-relaxation default)
         col_names: (0..n).map(|j| format!("x{j}")).collect(),
         row_names: (0..m).map(|i| format!("c{i}")).collect(),
     }
@@ -79,7 +79,7 @@ fn status_via(presolver: &DefaultPresolve, lp: &Lp) -> (Status, usize) {
     }
 }
 
-/// Assert both fixpoint arms (single = carry, multi = #31) land `want`, and that the multi arm's
+/// Assert both fixpoint arms (single = carry, multi =) land `want`, and that the multi arm's
 /// substitution drain genuinely fired (≥ 2 substituted columns — the chained doubletons).
 fn assert_status_preserved_under_multisub(lp: &Lp, want: Status, label: &str) {
     let single = DefaultPresolve::with_aggregator_fill(5, 20);
@@ -139,7 +139,7 @@ fn multisub_preserves_infeasible_status() {
 fn multisub_preserves_unbounded_status() {
     let lp = build(
         Sense::Minimize,
-        // #1446: `y` is a COLUMN SINGLETON (row 1 only). At zero cost the slack-absorption rule folds
+        // `y` is a COLUMN SINGLETON (row 1 only). At zero cost the slack-absorption rule folds
         // it into that row's bounds, which deletes the second doubleton before the drain can
         // substitute it — the arm then reports 1 substitution and the status assertion below goes
         // vacuous. A small nonzero cost puts `y` outside the rule (it admits only zero-cost

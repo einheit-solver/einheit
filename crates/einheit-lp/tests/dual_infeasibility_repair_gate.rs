@@ -1,4 +1,4 @@
-//! **The dual loop keeps dual feasibility (#1704).**
+//! **The dual loop keeps dual feasibility.**
 //!
 //! A dual simplex's guarantee is monotone dual-objective progress on a dual-feasible basis. The
 //! carry's dual ratio test priced every eligible candidate at `|d̄_j / s·α_pj|`, so a nonbasic
@@ -53,7 +53,7 @@ fn dano3mip_presolved_shape_converges() {
     assert_eq!(
         sol.status,
         Status::Optimal,
-        "dano3mip presolve ON must converge (carry: IterationLimit at 1M, #1704) — got {:?} after {} iters",
+        "dano3mip presolve ON must converge (carry: IterationLimit at 1M) — got {:?} after {} iters",
         sol.status,
         sol.iters
     );

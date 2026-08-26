@@ -1,9 +1,9 @@
 //! Unit-level correctness tests for the [`basis`](einheit_lp::basis) factorization
-//! seam (ADR 0002) — the sparse LU that replaces the dense `B⁻¹` in milestone 3.
+//! seam (ADR 0002 (Pluggable strategies)) — the sparse LU that replaces the dense `B⁻¹` in milestone 3.
 //!
 //! These drive the factorizer **directly** through the [`Basis`] trait, against a
 //! basis we construct, so they pin down the linear-algebra contract the simplex
-//! relies on every iteration ([[basis-factorization]], [[lp-numerics]]):
+//! relies on every iteration (Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.):
 //!
 //! * **FTRAN residual** — `‖B x − a‖∞` small after solving `B x = a`.
 //! * **BTRAN residual** — `‖Bᵀ y − c‖∞` small after solving `Bᵀ y = c`.
@@ -16,11 +16,11 @@
 //!   (the resync the driver leans on for drift control stays exact).
 //! * **Threshold-pivoting stability** — on an ill-conditioned basis the LU's
 //!   Markowitz threshold test still yields a small *scaled* residual; a digit-
-//!   losing pivot choice would blow it up ([[numerical-stability]]).
+//!   losing pivot choice would blow it up (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest.).
 //!
 //! No external crate — a seeded LCG mirrors the other test binaries. All checks
 //! are on numeric residuals / agreement, never on internal pivot order
-//! (REQ-CORRECT-05): the LU may pivot however it likes as long as the solves are
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): the LU may pivot however it likes as long as the solves are
 //! correct.
 
 // Dense matrix / linear-algebra helpers below index a buffer by an explicit
@@ -399,7 +399,7 @@ fn product_form_update_tracks_a_column_replacement() {
 /// orders of magnitude. The Markowitz threshold test (`|a| ≥ τ·col-max`) must
 /// still pick stable pivots so the *scaled* residual stays near machine epsilon —
 /// a naive "smallest Markowitz score" choice that ignored magnitude would lose
-/// digits here ([[numerical-stability]], [[lp-numerics]]).
+/// digits here (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest., LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.).
 #[test]
 fn threshold_pivoting_keeps_ill_conditioned_solve_accurate() {
     let mut rng = Rng(0x_111C_0007_0607_2026);
@@ -498,7 +498,7 @@ fn sparse_lu_handles_non_diagonally_dominant_fill() {
     }
 }
 
-/// #49 Part 2: every Markowitz search mode must produce a valid, threshold-stable factorization —
+/// Part 2: every Markowitz search mode must produce a valid, threshold-stable factorization —
 /// different pivot *orders*, but the same `B⁻¹` action. The most aggressive cap (1 = accept the
 /// first stable candidate found in count order), the default cap (8), and the **exact** oracle
 /// mode (`with_exact_search` — which also keeps the debug per-step exhaustive-argmin assert
@@ -598,10 +598,10 @@ fn near_singular_basis(rng: &mut Rng, m: usize) -> (DenseBasis, f64) {
     (b, eps)
 }
 
-/// **Near-singular residual property gate** (the #912/#1027 factorize-kernel rewrite
+/// **Near-singular residual property gate** (the/factorize-kernel rewrite
 /// pre-req). On many random near-rank-deficient bases (κ ~ 1/eps), the LU FTRAN and
 /// BTRAN must keep a small *scaled* residual — the backward-stability invariant that
-/// any correct factorization satisfies, whatever its pivot order (REQ-CORRECT-05).
+/// any correct factorization satisfies, whatever its pivot order (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 /// At κ this large the *solution* `x` is legitimately inaccurate (forward error ~
 /// κ·ε), so we assert only that `B x ≈ a` / `Bᵀ y ≈ c` in the scaled (backward) sense
 /// — the property a stable solve holds and a growth-blowing pivot choice violates.

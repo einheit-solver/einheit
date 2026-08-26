@@ -1,9 +1,9 @@
-//! **#1120 doubleton fill exemption — correctness gate.** The lever
+//! **doubleton fill exemption — correctness gate.** The lever
 //! ([`FillRules::doubleton_uncapped`] / `--presolve-doubleton-uncapped`) lets a **doubleton**
 //! substitution bypass the matrix-wide net-fill cap — HiGHS rule-9 parity: a doubleton adds at most
 //! one nonzero per touched row by construction, so only the matrix-wide cap ever rejected one, and
-//! on the #30-gate REVERT path (strict `cap = 0`, where degen3 actually runs) that cap rejects
-//! nearly every one of degen3's 91 static doubleton equalities (the #1120 ablation: HiGHS's
+//! on the-gate REVERT path (strict `cap = 0`, where degen3 actually runs) that cap rejects
+//! nearly every one of degen3's 91 static doubleton equalities (the ablation: HiGHS's
 //! doubleton removes 88 of them). Admitting more substitutions changes *which reduced model the
 //! solver sees* — a same-optimum semantics change, so it earns the two-arm lever gate:
 //!
@@ -14,7 +14,7 @@
 //!   add net fill `+1 > cap 0`), the exemption is shown to actually admit it: `rows_after` strictly
 //!   drops. A vacuous fixture (doubleton admitted by the carry anyway) fails loudly the other way —
 //!   the carry arm asserts the doubleton *survives*.
-//! * **Default pinning (ADR 0047)** — `default()` stays strict; `shipped()` carries the exemption and
+//! * **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default))** — `default()` stays strict; `shipped()` carries the exemption and
 //!   `shipped().doubleton_uncapped(false)` (`--presolve-doubleton-capped`) is the pre-flip carry;
 //!   the fixture distinguishes the two, so the ABBA's A arm cannot silently become the lever.
 
@@ -162,7 +162,7 @@ fn exemption_admits_a_strict_rejected_doubleton_and_stays_same_optimum() {
     );
 }
 
-/// **Default pinning (ADR 0047).** `default()` stays the strict carry (explicit `false` is
+/// **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)).** `default()` stays the strict carry (explicit `false` is
 /// byte-identical to it); `shipped()` now carries the exemption — explicit `true` is byte-identical
 /// to `shipped()`, and `shipped().doubleton_uncapped(false)` (the CLI's `--presolve-doubleton-capped`)
 /// is the pre-flip carry, which the fixture distinguishes (the flip's non-vacuity pin).
@@ -177,24 +177,24 @@ fn flag_off_is_the_carry() {
     assert_eq!(
         shape(&DefaultPresolve::shipped(), &lp),
         shape(&DefaultPresolve::shipped().doubleton_uncapped(true), &lp),
-        "ADR 0047: shipped() with explicit true must be byte-identical to shipped()"
+        "ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): shipped() with explicit true must be byte-identical to shipped()"
     );
-    // ADR 0057 retired the keep-gate from `shipped()`, and the UNGATED aggressive pass (fill
-    // cap 5) substitutes this fixture's doubleton in both arms — so the ADR 0047 non-vacuity
+    // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the keep-gate from `shipped()`, and the UNGATED aggressive pass (fill
+    // cap 5) substitutes this fixture's doubleton in both arms — so the ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) non-vacuity
     // contrast lives on the strict carry, where the cap is the only thing refusing the pivot.
     let (uncapped_rows, _, _) = shape(&DefaultPresolve::default().doubleton_uncapped(true), &lp);
     let (capped_rows, _, _) = shape(&DefaultPresolve::default(), &lp);
     assert!(
         uncapped_rows < capped_rows,
-        "ADR 0047 non-vacuity: the exemption must reach fewer rows than the capped strict carry \
+        "ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) non-vacuity: the exemption must reach fewer rows than the capped strict carry \
          on the fixture: {uncapped_rows} !< {capped_rows}"
     );
 }
 
-/// **The exemption rides the #30-gate REVERT path.** ADR 0057 retired the gate from `shipped()`,
+/// **The exemption rides the-gate REVERT path.** ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the gate from `shipped()`,
 /// so the revert path is exercised through an EXPLICIT `aggregator_row_gate` (an impossible 1.0
 /// bar forces REVERT on any fixture) — exactly degen3's old path — and the exemption (the shipped
-/// default since ADR 0047) must fire there.
+/// default since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)) must fire there.
 #[test]
 fn exemption_survives_the_gate_revert_path() {
     let lp = strict_rejected_doubleton_lp();
@@ -215,11 +215,11 @@ fn exemption_survives_the_gate_revert_path() {
 /// (the ablation ceiling is ~88 static doubletons) and the optimum holds at the published
 /// −987.294 (small magnitude ⇒ absolute band). `#[ignore]` for speed; nightly `--run-ignored all`.
 #[test]
-#[ignore = "slow Netlib LP (degen3); run with --run-ignored to gate the #1120 exemption at scale"]
+#[ignore = "slow Netlib LP (degen3); run with --run-ignored to gate the exemption at scale"]
 fn degen3_exemption_reduces_rows_and_holds_the_published_optimum() {
     let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 fixture parses");
 
-    let carry = DefaultPresolve::shipped().doubleton_uncapped(false); // the pre-ADR-0047 carry
+    let carry = DefaultPresolve::shipped().doubleton_uncapped(false); // the pre-ADR-0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) carry
     let exempt = DefaultPresolve::shipped();
 
     let (carry_rows, _, _) = shape(&carry, &lp);

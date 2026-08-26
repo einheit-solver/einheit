@@ -1,7 +1,7 @@
-//! **The LP↔B&B reoptimization entry** (#925 surfaces 1+2, the #142 build): solve a node
-//! relaxation by [[dual-warm-start]] from a parent basis instead of a cold solve.
+//! **The LP↔B&B reoptimization entry** (surfaces 1+2, the build): solve a node
+//! relaxation by Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. from a parent basis instead of a cold solve.
 //!
-//! The contract (`wiki/architecture/einheit-mip/lp-reopt-contract.md`) is **stateless by design**:
+//! The contract (`The LP↔B&B reoptimization contract — The seam every B&B node hangs on: what einheit-lp exposes so the bnb-search core can...`) is **stateless by design**:
 //! the root `Lp` stays immutable and shared; each call carries the node's warm state — the parent's
 //! per-variable [`BasisStatus`] statement plus the node's **absolute** bound overrides. v1
 //! semantics, deliberately bounded: the internal `[A|−I]` form is rebuilt and the restored basis is
@@ -9,8 +9,8 @@
 //! to unit, presolve/scaling are **not** applied here (the caller owns the model space — LP presolve
 //! is not MIP-sound, see the contract page).
 //!
-//! Mechanics per the [[dual-warm-start]] recipe: restore the basis *selection* → fresh LU (a
-//! rank-deficient restore is **logical-patched** by the #322 repair inside
+//! Mechanics per the Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. recipe: restore the basis *selection* → fresh LU (a
+//! rank-deficient restore is **logical-patched** by the repair inside
 //! [`refactorize_basis`](Solver::refactorize_basis), observable via `Solution::singular_repairs`) →
 //! park nonbasics on their restored sides against the node bounds → cost-shifting dual phase 1,
 //! which on a dual-feasible parent basis is a **pivot-free no-op** (zero shifts — phase 1 skipped)
@@ -36,7 +36,7 @@ pub struct WarmStart<'a> {
     pub bound_changes: &'a [(usize, f64, f64)],
 }
 
-/// Solve `lp` under `warm`'s node bounds by dual warm-start from `warm.basis` (#925 surfaces 1+2).
+/// Solve `lp` under `warm`'s node bounds by dual warm-start from `warm.basis` (surfaces 1+2).
 ///
 /// Runs the **carry composition** ([`SparseLu`] + the dual driver) directly — no presolve, no
 /// scaling (the caller owns the model space; see the contract page). `opts.driver` must be
@@ -54,11 +54,11 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
          dual-feasible parent basis (opts.driver must be Driver::Dual)"
     );
-    // #964 narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the
-    // per-row hyper-sparse carry kernel — on tiny warm solves the #922 batched pass's fixed setup
-    // never amortizes ([[2026-07-11-batched-recompute-node-leg-regression]]). One compare per re-solve,
+    // narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the
+    // per-row hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup
+    // never amortizes (2026-07-11-batched-recompute-node-leg-regression (Batched DSE-recompute regresses the node leg — the fixed setup doesn't amortize on tiny warm solves)). One compare per re-solve,
     // before the solve begins; `None` (the default) leaves the basis untouched — byte-identical
-    // carry. NOT per-instance prediction (the entry stays prediction-free — #1302 is rung 2):
+    // carry. NOT per-instance prediction (the entry stays prediction-free — is rung 2):
     // the bar is a hand-picked constant, so this belongs to plain einheit.
     let basis = SparseLu::new(lp.num_rows());
     if opts
@@ -67,9 +67,9 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
     {
         basis.set_dse_recompute_batched_hint(false);
     }
-    // #819 Phase 2/3: erase the three runtime dual selectors (edge_weight × bound_flip × dual_phase1)
+    // Phase 2/3: erase the three runtime dual selectors (edge_weight × bound_flip × dual_phase1)
     // to their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
-    // rather than `.run`, so the erase is spelled out here. Byte-identical to the pre-#819 single
+    // rather than `.run`, so the erase is spelled out here. Byte-identical to the pre-single
     // `Solver::new(..).warm_run(warm)` under the matching selectors. Only the matched arm
     // executes, so the single move of `basis` is well-formed in every arm.
     macro_rules! warm {
@@ -105,7 +105,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         (EwDantzig, true, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
         (EwDantzig, false, PhBoundFlip) => warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
         (EwDantzig, false, PhCostShift) => warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
-        // #1545: the warm path erases the Devex pricer too, so a node relaxation reopt inherits
+        // the warm path erases the Devex pricer too, so a node relaxation reopt inherits
         // whichever edge-weight mode the solve was configured with rather than silently reverting.
         (EwDevex, true, PhBoundFlip) => warm!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
         (EwDevex, true, PhCostShift) => warm!(DualDevex, DualBfrtRatio, CostShiftPhase1),
@@ -176,7 +176,7 @@ impl<
         );
 
         // 3. Fresh LU over the restored basis — recipe step 1's second half. A rank-deficient
-        //    restore is logical-patched by the #322 repair *inside* `refactorize_basis`
+        //    restore is logical-patched by the repair *inside* `refactorize_basis`
         //    (`singular_repairs` counts it — the warm-start-quality observable); only an
         //    unrepairable basis leaves `singular_basis` set, and the dual loop surfaces that as
         //    IterationLimit rather than solving on garbage.
@@ -230,12 +230,12 @@ impl<
                 *c -= s;
             }
         }
-        // #1704: phase 2 may have shifted costs even when no perturbation was applied (a
+        // phase 2 may have shifted costs even when no perturbation was applied (a
         // wrong-signed entering variable, or a recompute repair); a non-empty record means the
         // costs the loop optimized were not the true ones, so the cleanup below is owed.
         let shifted = !self.dual.perturb.is_empty();
         self.dual_strip_perturbation();
-        // #1677: the final read at the per-variable tolerance (see `run`).
+        // the final read at the per-variable tolerance (see `run`).
         if had_shift || perturbed || shifted || self.final_dual_infeasibility_count() > 0 {
             let snap = self.phase_snap();
             let status = self.phase2();

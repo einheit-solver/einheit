@@ -22,7 +22,7 @@ How it works (thin, MPS-bridged): the model is written to a temporary MPS file w
 symbol map (the MPS column label, e.g. ``x(1)`` for ``x[1]``, is the bridge — not the
 raw Pyomo name). See ``crates/einheit-py`` and the einheit wiki.
 
-**Scope / gaps (issue #23):** einheit solves **linear programs** today — no integer
+**Scope / gaps:** einheit solves **linear programs** today — no integer
 or SOS variables, no quadratic terms, and duals are not yet surfaced by the bindings.
 A model with integrality is rejected with a clear error rather than silently relaxed.
 """
@@ -111,7 +111,7 @@ class EinheitSolver(SolverBase):
     """Pyomo solver backend that solves a model with the einheit LP solver.
 
     Registered as ``einheit`` on Pyomo's (modern) ``SolverFactory``. LP only — a model
-    with integer/binary variables is rejected (issue #23 documents the gap).
+    with integer/binary variables is rejected (documents the gap).
     """
 
     CONFIG = ConfigDict()
@@ -177,7 +177,7 @@ class EinheitSolver(SolverBase):
         for var in model.component_data_objects(Var, active=True):
             if var.is_integer() or var.is_binary():
                 raise ValueError(
-                    "einheit solves linear programs only (issue #23): variable "
+                    "einheit solves linear programs only: variable "
                     f"{var.name!r} is integer/binary. Relax integrality to use einheit."
                 )
 

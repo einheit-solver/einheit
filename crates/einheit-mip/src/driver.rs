@@ -1,11 +1,11 @@
-//! The single-racer branch-and-bound loop ([[bnb-search]], [[2026-07-10-bnb-core-build]]).
+//! The single-racer branch-and-bound loop (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., 2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
 //!
 //! One racer, no fabric: pop a node (plunge target first, best-bound on backtrack) → prune
 //! against the cached incumbent (the [`PruneRule`] cutoff, never-over-prune) → rebuild the bound
 //! trail → [`reoptimize`] the node LP by dual warm-start → dispatch on the outcome
 //! {Infeasible: prune · integral: verify-then-incumbent · fractional: branch, plunge one child}.
 //! A racer solves every node it picks up **to completion** — no mid-solve polling, no bail
-//! (racer-speed-first; [[method-placement]]).
+//! (racer-speed-first; Method placement — what runs on which racing-fabric level (the racing fabric places data at L0/L1/L2; this is the matching placement rule for computation).).
 //!
 //! **Key space.** All bound/incumbent comparisons run in *minimization key space*:
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
@@ -26,20 +26,20 @@ use einheit_lp::{
 use std::time::Instant;
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
-/// lever-gate oracle arm). The shipped CLI default is pseudocost since the #1024 flip.
+/// lever-gate oracle arm). The shipped CLI default is pseudocost since the flip.
 #[must_use]
 pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
     solve_mip_with(lp, opts, MostFractional)
 }
 
-/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR [[0002-pluggable-strategies]] —
-/// static dispatch; the racing seam for whole search shapes is ADR 0007, not this hook).
+/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR ADR 0002 (Pluggable strategies) —
+/// static dispatch; the racing seam for whole search shapes is ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), not this hook).
 #[must_use]
 pub fn solve_mip_with<Br: Brancher>(lp: &Lp, opts: &MipOptions, brancher: Br) -> MipSolution {
     solve_mip_reported(lp, opts, brancher, &mut Silent)
 }
 
-/// Solve with a caller-chosen [`Brancher`] AND [`Reporter`] (#1011). Both are monomorphized in;
+/// Solve with a caller-chosen [`Brancher`] AND [`Reporter`]. Both are monomorphized in;
 /// [`Silent`] (`ACTIVE = false`) makes every reporting site statically dead — `solve_mip` /
 /// `solve_mip_with` ARE this function under `Silent`, cycle-identical to a build without the
 /// seam. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
@@ -59,7 +59,7 @@ enum Stop {
     Proven,
     Time,
     Nodes,
-    /// The global relative gap closed to [`MipOptions::mip_gap`] (#979) — proven within-gap.
+    /// The global relative gap closed to [`MipOptions::mip_gap`] — proven within-gap.
     Gap,
     /// A node LP ended without a conclusion (iteration cap) — no trustworthy bound.
     Unknown,
@@ -67,7 +67,7 @@ enum Stop {
 
 struct Search<'a, Br: Brancher, R: Reporter> {
     lp: &'a Lp,
-    /// The output seam (#1011): every use sits behind `if R::ACTIVE` — statically dead under
+    /// The output seam: every use sits behind `if R::ACTIVE` — statically dead under
     /// [`Silent`].
     rep: &'a mut R,
     opts: &'a MipOptions,
@@ -80,7 +80,7 @@ struct Search<'a, Br: Brancher, R: Reporter> {
     start: Instant,
 
     tree: Tree,
-    /// The plunge target: dive here next, skipping the frontier ([[bnb-search]]).
+    /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
     plunge: Option<NodeId>,
     incumbent: Option<Incumbent>,
     /// Prune threshold in key space (`+inf` until the first incumbent verifies).
@@ -92,19 +92,19 @@ struct Search<'a, Br: Brancher, R: Reporter> {
     /// the [`MipSolution::lp_dse_recomputes`] / [`MipSolution::lp_dse_batched_recomputes`] pair.
     lp_dse_recomputes: u64,
     lp_dse_batched_recomputes: u64,
-    /// LP reoptimizations spent by the rounding dive (#1002) — the lever's public non-vacuity
+    /// LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
     /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
     dive_solves: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
-    /// Incumbents installed by a primal heuristic (#998) — the lever's non-vacuity observable.
+    /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
     /// Feasibility-pump counters (pump LP count + found flag), reported under `--stats`.
     fp_stats: fp::FpStats,
 }
 
-/// While no incumbent exists, re-dive every this-many tree nodes (#1002) — the root dive is the
+/// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the
 /// main weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to
 /// re-fire within the Sprint cap even at slow-node rates, large enough to stay noise on fast-node
 /// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
@@ -114,7 +114,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br, rep: &'a mut R) -> Self {
         // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
         // dual simplex (reoptimize's entry requirement) and presolve OFF (the LP presolve is not
-        // MIP-sound — it substitutes away integer columns; [[lp-reopt-contract]]).
+        // MIP-sound — it substitutes away integer columns; The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis.).
         let lp_opts = Options {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
@@ -166,7 +166,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             return self.solve_as_pure_lp();
         }
 
-        // Root: a cold solve seeds the first basis ([[2026-07-10-bnb-core-build]]).
+        // Root: a cold solve seeds the first basis (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
         let root = self.solve_lp(None);
         self.nodes += 1;
         self.lp_iters += root.iters;
@@ -186,7 +186,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                             let e = self.event();
                             self.rep.on_root(&e);
                         }
-                        // #998/#1002: with a fractional root and NO incumbent the cutoff is
+                        // /: with a fractional root and NO incumbent the cutoff is
                         // +inf and nothing can prune — the root heuristics fire here, before the
                         // tree walk, each behind its own flag: the feasibility pump first (the
                         // measured converter on binkar-class instances), then one bounded
@@ -221,7 +221,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         }
     }
 
-    /// Root feasibility pump (#998): fires only when enabled AND no incumbent exists yet. The
+    /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The
     /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
     /// through the same better-than-cached comparison as a node incumbent.
     fn maybe_pump_root(&mut self, root_x: &[f64]) {
@@ -253,7 +253,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             if self.opts.node_limit.is_some_and(|cap| self.nodes >= cap) {
                 return Stop::Nodes;
             }
-            // Gap limit (#979): a global stop beside the budgets, exactly the field's semantics
+            // Gap limit: a global stop beside the budgets, exactly the field's semantics
             // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
             // improved incumbent or a drained frontier brings the proof within `mip_gap`.
             if self.opts.mip_gap > 0.0 && self.global_gap().is_some_and(|g| g <= self.opts.mip_gap)
@@ -286,7 +286,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             self.lp_iters += sol.iters;
             self.lp_dse_recomputes += sol.dse_recomputes;
             self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
-            // Output tick (#1011): rate-limit FIRST (a cheap time compare), only then assemble
+            // Output tick: rate-limit FIRST (a cheap time compare), only then assemble
             // the event snapshot. Statically dead under `Silent`.
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                 let e = self.event();
@@ -299,7 +299,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                         let n = self.tree.node(id);
                         (n.depth, n.col, n.step, n.bound_key)
                     };
-                    // Pseudocost learning signal (#1001): credit the realized LP-bound rise of
+                    // Pseudocost learning signal: credit the realized LP-bound rise of
                     // this branch to its column/side. A no-op (inlined away) for stateless
                     // branchers like the most-fractional carry.
                     self.brancher.observe(
@@ -315,7 +315,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                     if let Some(stop) = self.process_solved(Some(id), depth, &sol) {
                         return stop;
                     }
-                    // Periodic dive retry (#1002, opt-in): only while NO incumbent exists — the
+                    // Periodic dive retry (opt-in): only while NO incumbent exists — the
                     // zero-pruning pathology this heuristic targets. The node's trail + basis are
                     // already in hand; the dive is a probe, its fixings never enter the tree.
                     if self.opts.dive
@@ -382,7 +382,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         // Plunge toward the rounding side of the fractional value (warm-start locality).
         let down_first = val - fl < 0.5;
 
-        // The branch signals for pseudocost learning (#1001): rounding distance each side moves.
+        // The branch signals for pseudocost learning: rounding distance each side moves.
         let down_step = BranchStep {
             up: false,
             frac_dist: (val - fl) as f32,
@@ -447,7 +447,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         }
     }
 
-    /// Run one bounded rounding dive (#1002) from a solved fractional point and account its work.
+    /// Run one bounded rounding dive from a solved fractional point and account its work.
     fn try_dive(&mut self, base_trail: &[(usize, f64, f64)], basis: &[BasisStatus], x: &[f64]) {
         let out = dive::rounding_dive(
             self.lp,

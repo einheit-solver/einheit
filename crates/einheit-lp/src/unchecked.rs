@@ -1,4 +1,4 @@
-//! **Debug-checked unchecked slice indexing** (#1023) — the mechanical-sympathy accessor the hot
+//! **Debug-checked unchecked slice indexing** — the mechanical-sympathy accessor the hot
 //! paths index through instead of the bounds-checked `slice[i]`.
 //!
 //! Einheit is a racing solver: on the inner loops (the LU factorize/solve, pricing, the ratio test,
@@ -16,8 +16,8 @@
 //!   a debug test tripping first.
 //!
 //! This generalizes the two hand-rolled `solve_get`/`solve_get_mut` helpers (`basis/sparse_lu/solve.rs`)
-//! into one trait every hot path can call, and dovetails with the #912 flat-CSC factorize kernel
-//! (which indexes flat arrays unchecked throughout). See `wiki/architecture/einheit-lp/unchecked-indexing.md`.
+//! into one trait every hot path can call, and dovetails with the flat-CSC factorize kernel
+//! (which indexes flat arrays unchecked throughout). See `Unchecked indexing on the hot paths — Einheit's inner loops — the LU factorize/solve, pricing, the...`.
 //!
 //! ## Contract
 //!

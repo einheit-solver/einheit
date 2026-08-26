@@ -1,10 +1,10 @@
-//! **#852 de-risk probe — basis-vs-factorizer 2×2.** Seed OUR `SparseLu` at a *given* optimal
+//! **de-risk probe — basis-vs-factorizer 2×2.** Seed OUR `SparseLu` at a *given* optimal
 //! basis and measure (a) fill `nnz(L)+nnz(U)` and (b) per-solve wall latency of the four hot-path
 //! solves (dense/sparse FTRAN/BTRAN). Run it twice — once at **HiGHS's** optimal basis (a `.bas`
 //! dump) and once at **our own** optimal basis (from a live solve) — to separate the *kernel*
 //! constant factor from *pricing basis-reachability* (does our pricing walk denser bases than
 //! HiGHS?). If fill matches AND our per-solve latency is basis-independent, the measured 3–5×
-//! per-pivot gap (learning/2026-07-01-sparse-leg-attribution) is the kernel, and #852 is correctly scoped.
+//! per-pivot gap (learning/2026-07-01-sparse-leg-attribution (Sparse-leg attribution — where the wall goes vs HiGHS (the definitive decomposition))) is the kernel, and is correctly scoped.
 //!
 //! Usage: `cargo run --release --example basis_probe -- <instance.mps> <highs.bas> [name]`
 //!
@@ -184,7 +184,7 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
     let budget = Duration::from_millis(600);
     let mut checksum = 0.0f64;
 
-    // #27 factorize-kernel sizing: time the FROM-SCRATCH factorize at THIS basis. At HiGHS's optimal
+    // factorize-kernel sizing: time the FROM-SCRATCH factorize at THIS basis. At HiGHS's optimal
     // basis (arm 1) this factorizes the *exact same matrix* HiGHS's final INVERT does, so the ratio to
     // HiGHS's INVERT clock isolates the pure kernel constant-factor — presolve-SIZE and pricing
     // basis-reachability are both controlled (same m, same basis). Comparing arm 1 vs arm 2 (our own
@@ -294,7 +294,7 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
          sparse_ftran_ns={sparse_ftran_ns:.1} sparse_btran_ns={sparse_btran_ns:.1} \
          ftran_avg_supp={ftran_avg_supp:.1} btran_avg_supp={btran_avg_supp:.1}"
     );
-    // #830 FMA-gap: avg multiply-adds per solve, DENSE (our routing over all m steps) vs SPARSE
+    // FMA-gap: avg multiply-adds per solve, DENSE (our routing over all m steps) vs SPARSE
     // (the hyper-sparse reachable minimum HiGHS's a reusable sparse workspace achieves). dense/sparse ≫ 1 ⇒ we
     // over-process structural zeros the reachability path skips (a routing/kernel-shape lever);
     // dense/sparse ≈ 1 ⇒ the result is genuinely dense and the per-solve gap is per-FMA speed, not

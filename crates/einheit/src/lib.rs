@@ -6,7 +6,7 @@
 //!
 //! It also owns the project's one command-line entrypoint, the `einheit` binary — see [`cli`].
 //!
-//! See the project wiki (`wiki/`) for the design; start at `wiki/soul.md`.
+//! See the project wiki (`Einheit Wiki — The project knowledge base for Einheit, a racing MIP solver. Start with the soul — everything else is downstream of it.`) for the design; start at `Soul — Einheit is a racing MIP solver. It does not wait. Where other solvers walk the...`.
 //!
 //! ## Building a model
 //!

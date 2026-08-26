@@ -1,6 +1,6 @@
-//! **The carry-identity pin — strategy half** (#1034 Phase 5).
+//! **The carry-identity pin — strategy half** (Phase 5).
 //!
-//! The shipped carry is a *composition*: seven ADR-0002 strategy choices (`Basis`, `Pricing`,
+//! The shipped carry is a *composition*: seven ADR-0002 (Pluggable strategies) strategy choices (`Basis`, `Pricing`,
 //! `RatioTest`, `SolveOrchestrator`, `DualPricer`, `DualRatioTest`, `DualPhase1`) that
 //! `Options::default()` erases to at the `run_dual_erased` boundary. Nothing in the type system
 //! forces those runtime selectors and the compiled default composition to agree — the
@@ -15,11 +15,11 @@
 //!
 //! ## The two halves of the guardrail
 //!
-//! Paired with the #843 `carry_identity_is_pinned` golden, which pins the default `Options`
+//! Paired with the `carry_identity_is_pinned` golden, which pins the default `Options`
 //! **values** (a moved tolerance, a flipped bool). This one pins the default **strategy identity**.
 //! Either can move without the other noticing, so both exist. Changing the carry stays allowed — it
 //! just cannot happen silently: a deliberate promotion updates the pin in the same PR as the default
-//! it promotes, exactly as it re-captures the #563 fingerprint.
+//! it promotes, exactly as it re-captures the fingerprint.
 //!
 //! ## Why the second test
 //!
@@ -124,7 +124,7 @@ fn the_pinned_composition_names_the_carry_strategies() {
         "Standard",
         "Serial",
         "DualSteepestEdge",
-        // #1432 / ADR 0039 promoted the movability screen, so the carry's dual ratio test is the
+        // / ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) promoted the movability screen, so the carry's dual ratio test is the
         // screened arm. Note this string is NOT a superstring of `DualBfrtRatio` — the pin caught
         // the promotion rather than sliding past it.
         "DualBfrtScreenedRatio",

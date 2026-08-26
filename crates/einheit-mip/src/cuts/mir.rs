@@ -1,8 +1,8 @@
-//! The MIR core (#999, [[cutting-planes]]): the mixed-integer-rounding function applied to a
+//! The MIR core (Cutting planes — valid inequalities added to tighten the LP relaxation: constraints that cut off the current fractional solution without excluding any integer feasible point.): the mixed-integer-rounding function applied to a
 //! single **bound-complemented** row, plus the bound substitution that produces that row from an
 //! original constraint and maps the resulting cut back to original space.
 //!
-//! One engine, two row sources (the v1 design from the #999 scoping): this module is the shared
+//! One engine, two row sources (the v1 design from the scoping): this module is the shared
 //! core; the original-row separator feeds it here (single-row c-MIR, no aggregation), and the GMI
 //! separator will feed it optimal-tableau rows once the LP-side tableau surface exists.
 //!
@@ -44,7 +44,7 @@ use einheit_lp::Lp;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-/// Generation-side rejection thresholds (#999 scoping §3). All carry-defaulted; tunable when the
+/// Generation-side rejection thresholds (scoping §3). All carry-defaulted; tunable when the
 /// benchmark pulls a knob, never silently.
 #[derive(Debug, Clone, Copy)]
 pub struct MirParams {
@@ -348,7 +348,7 @@ mod tests {
     use einheit_lp::{LpBuilder, VarType};
 
     /// A small LP whose first `n_int` columns are integer, boxed as given (the builder is
-    /// continuous-only, #12 — tests stamp `col_type` after `build`, like the driver fixtures).
+    /// continuous-only, — tests stamp `col_type` after `build`, like the driver fixtures).
     fn boxed_lp(bounds: &[(f64, f64)], n_int: usize) -> Lp {
         let mut b = LpBuilder::new();
         for (i, &(lo, hi)) in bounds.iter().enumerate() {

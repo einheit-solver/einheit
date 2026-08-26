@@ -1,7 +1,7 @@
 //! The branch-and-bound tree: an arena of bound-delta nodes + the open-node ordering.
 //!
-//! A [`Node`] stores exactly what [[bnb-search]] prescribes — **one** variable-bound delta from
-//! its parent (absolute values, [[lp-reopt-contract]] semantics), the parent's dual bound, depth,
+//! A [`Node`] stores exactly what Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. prescribes — **one** variable-bound delta from
+//! its parent (absolute values, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. semantics), the parent's dual bound, depth,
 //! and the warm-start basis — never a model copy. The racer owns the **bound trail**: the
 //! root→node path of deltas, reconstructed by an ancestor walk when a node is picked up
 //! ([`Tree::trail`]). Replay order matters: [`einheit_lp::reoptimize`] applies `bound_changes` in
@@ -18,7 +18,7 @@ pub type NodeId = u32;
 /// Sentinel parent for the two root children (their trail is just their own delta).
 const NO_PARENT: NodeId = NodeId::MAX;
 
-/// What the branch imposed on this child — the brancher's pseudocost learning signal (#1001):
+/// What the branch imposed on this child — the brancher's pseudocost learning signal:
 /// which side it took and the rounding distance it moved (down: `f⁻`, up: `1−f⁻` of the parent's
 /// fractional value). Inert to the search itself.
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,7 +39,7 @@ pub struct Node {
     pub col: u32,
     pub lo: f64,
     pub hi: f64,
-    /// The branch signal for pseudocost learning (#1001).
+    /// The branch signal for pseudocost learning.
     pub step: BranchStep,
     /// Parent's LP objective in key space — a valid lower bound on everything below this node.
     pub bound_key: f64,
@@ -95,7 +95,7 @@ impl Tree {
 
     /// Store a child of `parent` (`None` = a root child) in the arena WITHOUT enqueuing it —
     /// the plunge path: the racer dives into this child next, skipping the frontier
-    /// ([[bnb-search]] "node selection = promise + local plunge"). Returns its id.
+    /// (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. "node selection = promise + local plunge"). Returns its id.
     #[allow(clippy::too_many_arguments)]
     pub fn store(
         &mut self,

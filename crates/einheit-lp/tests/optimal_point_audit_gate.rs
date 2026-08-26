@@ -1,8 +1,8 @@
-//! **The final feasibility audit — `Optimal` is a claim about the returned point (#1710).**
+//! **The final feasibility audit — `Optimal` is a claim about the returned point.**
 //!
 //! On Mészáros `misc/dano3mip` (presolve off) the shipped dual carry declared `Optimal 289.5746`
 //! where HiGHS, CLP, GLOP and SoPlex read `576.2316` on the same file. The returned point violated
-//! 664 rows and 763 column bounds: two #322 singular-basis repairs on the bound-flip handoff had
+//! 664 rows and 763 column bounds: two singular-basis repairs on the bound-flip handoff had
 //! moved the vertex, and the primal cleanup — whose contract is a primal-feasible basis — priced
 //! on regardless and concluded. Two fixes: the loops re-establish primal feasibility after a
 //! repair (the dual at the true costs on the handoff path; primal phase 1 inside the primal loop),
@@ -15,16 +15,16 @@
 //!   outcome must not be `Optimal`.
 //! * **OPA-2** ([`the_audit_reason_is_wired`]): the new stop reason has its wire name and
 //!   description.
-//! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **#1738 —
+//! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **—
 //!   the point you audit must be the point you return.** The finish block resyncs, twice-refines
-//!   (#1677) and audits `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm
+//!   and audits `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm
 //!   RESET the basic values to the raw factorization solve, discarding the refinement — so the
 //!   certified point and the returned point differed by the factorization's backward error. On
 //!   pilot87 (presolve on, 56 refactorizes, 7,722 appended updates) that error is a 9.05e-6
 //!   activity on row `IEBFUF09` (bound 0) — audited feasible, returned infeasible, caught by the
-//!   Circuit's external #1711 audit and never by our own. The pin drives the real failure path:
+//!   Circuit's external audit and never by our own. The pin drives the real failure path:
 //!   the returned point must clear the ABSOLUTE 1e-6 band (the external audit's bar on this row —
-//!   its bound is 0, so relative == absolute and the #33 large-magnitude caveat does not apply).
+//!   its bound is 0, so relative == absolute and the large-magnitude caveat does not apply).
 
 mod common;
 
@@ -84,7 +84,7 @@ fn the_audit_reason_is_wired() {
     );
 }
 
-/// **OPA-3 (#1738).** pilot87, presolve on, the shipped carry: the returned point IS the audited
+/// **OPA-3.** pilot87, presolve on, the shipped carry: the returned point IS the audited
 /// point. ~5 s release; minutes in debug.
 #[test]
 #[ignore = "slow (pilot87, ~5 s release); --run-ignored lane"]
@@ -107,8 +107,8 @@ fn pilot87_returns_the_point_the_audit_certified() {
             ..Options::default()
         },
     );
-    assert_eq!(sol.status, Status::Optimal, "pilot87 converges since #1704");
-    // The published reference, at the oracle's own bar (never widened — #1677).
+    assert_eq!(sol.status, Status::Optimal, "pilot87 converges since");
+    // The published reference, at the oracle's own bar (never widened —).
     let reference = 301.710_347_333_107_45;
     assert!(
         (sol.objective - reference).abs() <= 1e-6 * reference.abs(),
@@ -116,18 +116,18 @@ fn pilot87_returns_the_point_the_audit_certified() {
         sol.objective
     );
     // The returned point clears the ABSOLUTE band. This is the assertion that fails without the
-    // #1738 fix: the post-audit recompute handed back a point violating IEBFUF09 (bound 0) by
+    // fix: the post-audit recompute handed back a point violating IEBFUF09 (bound 0) by
     // 9.05e-6, while the refined point the audit certified sits at ~4e-12. An absolute band is
-    // correct here precisely because the violated row's bound is 0 — the external #1711 audit
+    // correct here precisely because the violated row's bound is 0 — the external audit
     // scales by max(1, |bound|), which is 1.
     common::assert_feasible_and_consistent(&lp, &sol);
 }
 
-/// **OPA-4 (#1768).** sierra, presolve on, the shipped carry: the reduced model is NOT a
-/// relaxation. With `ImpliedLayer::Admit` shipped (ADR 0057, reverted same day) the admission
+/// **OPA-4.** sierra, presolve on, the shipped carry: the reduced model is NOT a
+/// relaxation. With `ImpliedLayer::Admit` shipped (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day), reverted same day) the admission
 /// dropped binding structure and the solve returned 12,495,559.50 against the published
 /// 15,394,362.18 — a super-optimal objective off a point violating 35 column bounds (worst
-/// 3.8e3, the #1711 audit's read). This pins the shipped default at the published optimum with
+/// 3.8e3, the audit's read). This pins the shipped default at the published optimum with
 /// a feasible point; it fails on the `8a0a9fbe` Admit default and passes with the layer off.
 #[test]
 #[ignore = "slow (sierra, Netlib cache); --run-ignored lane"]
@@ -159,7 +159,7 @@ fn sierra_reaches_the_published_optimum_on_a_feasible_point() {
     assert!(
         (sol.objective - reference).abs() <= 1e-6 * reference.abs(),
         "objective {} not within 1e-6 relative of the published {reference} — a smaller value \
-         means presolve relaxed the model (#1768's signature)",
+         means presolve relaxed the model (a known signature)",
         sol.objective
     );
     common::assert_feasible_and_consistent(&lp, &sol);

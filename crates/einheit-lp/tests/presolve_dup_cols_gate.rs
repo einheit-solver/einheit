@@ -12,7 +12,7 @@
 //!   need and the risky half of this rule.
 //! * **Non-vacuity** — on the crafted fixture the ON arm must merge strictly more columns than
 //!   the OFF arm (which provably merges none), observable via `merged_columns`.
-//! * **Default pinning (post-flip, ADR 0037)** — the no-flag `shipped()` config IS the merge-ON
+//! * **Default pinning (post-flip, ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor))** — the no-flag `shipped()` config IS the merge-ON
 //!   arm above the `DUP_COLS_MIN_ROWS` floor, equals the OFF arm bit-for-bit below it (the floor
 //!   is load-bearing), and `dup_cols(false)` stays reachable as the A arm of history.
 
@@ -102,7 +102,7 @@ fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
 /// **fixed column with a large cost** (`x5 ∈ [7, 7]`, `c5 = 100` → presolve folds `700` into the
 /// reduced model's offset). Both feed `reduced.obj_offset`, so any helper that double-counts the
 /// offset (the `sol.objective + reduced.obj_offset - lp.obj_offset` lineage this gate once
-/// carried, caught via #1409's OFF-arm greenbea failure) lands ~13k off and REDS here instead of
+/// carried, caught via an OFF-arm greenbea failure) lands ~13k off and REDS here instead of
 /// passing on a negligible-offset roster.
 fn duplicate_column_lp() -> Lp {
     let n = 6;
@@ -195,7 +195,7 @@ fn dup_cols_reach_the_same_optimum_on_the_roster() {
     }
 }
 
-/// **Default pinning, post-flip (ADR 0037)** — the no-flag shipped config IS the merge-ON arm,
+/// **Default pinning, post-flip (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor))** — the no-flag shipped config IS the merge-ON arm,
 /// and the `DUP_COLS_MIN_ROWS` floor is load-bearing on both sides of it:
 /// * on a SMALL model (this fixture, m = 3) the no-flag config must equal the OFF arm
 ///   bit-for-bit — the floor keeps the rule away from the sub-10 ms solves whose node-leg loss
@@ -209,7 +209,7 @@ fn shipped_default_is_the_merge_on_arm_above_the_floor() {
     let off = DefaultPresolve::shipped().dup_cols(false).presolve(&lp);
     assert_eq!(
         noflag.model.val, off.model.val,
-        "below the floor the no-flag config must be byte-identical to the OFF arm (ADR 0037's \
+        "below the floor the no-flag config must be byte-identical to the OFF arm (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor)'s \
          floor is load-bearing)"
     );
     let noflag_floor0 = DefaultPresolve::shipped()

@@ -1,4 +1,4 @@
-//! **The #964 narrow-reopt DSE routing gate, MILP level** ([[lever-gate]]): with
+//! **The narrow-reopt DSE routing gate, MILP level** (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): with
 //! `--dse-reopt-per-row-below` armed, every node **re-solve** below the bar recomputes DSE
 //! weights through the per-row carry kernel while the cold root keeps the batched default — the
 //! answer (status + objective) must not move, and the public node-stream counters
@@ -85,7 +85,7 @@ fn same_optimum_vs_the_carry() {
 }
 
 /// Arm 2 — non-vacuity on the public counters. Carry: every recompute in the stream is
-/// batched-serviced (pins that the no-flag default is still the #922 batched kernel — the A-arm
+/// batched-serviced (pins that the no-flag default is still the batched kernel — the A-arm
 /// drift trap). Routed: the batched total collapses to exactly the cold root's share, while
 /// recomputes keep firing — the node re-solves genuinely went per-row.
 #[test]

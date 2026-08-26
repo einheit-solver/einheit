@@ -1,20 +1,20 @@
-//! **The bound-flip perturbation correctness gate (ADR 0053).**
+//! **The bound-flip perturbation correctness gate (ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)).**
 //!
-//! `DualConfig::perturb_bound_flip` applies the #223 cost perturbation at the bound-flip
+//! `DualConfig::perturb_bound_flip` applies the cost perturbation at the bound-flip
 //! phase-1→2 handoff — the default path every dual solve takes end to end — the way HiGHS perturbs
 //! every dual solve at its own start, and strips it before any status is declared and
 //! before the primal cleanup. The carry ran the bound-flip path at exact costs; the cost-shift
 //! path was already perturbed.
 //!
 //! Perturbing costs changes the pivot sequence (Category-B) — the correctness contract is **same
-//! optimum**, never iteration counts (REQ-CORRECT-05). Every assertion is observable: status,
+//! optimum**, never iteration counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Every assertion is observable: status,
 //! objective, feasibility, and the public `perturb_bound_flip_applied` counter.
 //!
 //! ## What each gate proves
 //!
 //! * **PBF-1 — the compiled default** ([`perturb_bound_flip_default_is_pinned`]): pins
-//!   `Options::default().dual.perturb_bound_flip == true` (ADR 0053 — Cruise 0.9246 within-run vs
-//!   the ADR 0052 carry, Sprint 0.9978, 22/22 + 16/16 same optimum), so a careless flip back
+//!   `Options::default().dual.perturb_bound_flip == true` (ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) — Cruise 0.9246 within-run vs
+//!   the ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) carry, Sprint 0.9978, 22/22 + 16/16 same optimum), so a careless flip back
 //!   fails here; `--no-dual-perturb-bound-flip` stays selectable as the pre-flip carry.
 //! * **PBF-2 — fires + same optimum** ([`perturb_bound_flip_fires_and_reaches_same_optimum`]):
 //!   on 25fv47 and degen3 the lever engages — `perturb_bound_flip_applied > 0` armed, `== 0` under
@@ -23,8 +23,8 @@
 //! * **PBF-3 — the storm cell at scale (slow, `#[ignore]`)**
 //!   ([`perturb_bound_flip_holds_optimum_at_scale`]): greenbea — fires, same optimum, feasible.
 //!
-//! Presolve is pinned **off** on every solve here (#27), so the gate measures the perturbation
-//! alone. The pilot87 `Infeasible` that shadowed this lever's promotion was presolve's (#1690), not
+//! Presolve is pinned **off** on every solve here, so the gate measures the perturbation
+//! alone. The pilot87 `Infeasible` that shadowed this lever's promotion was presolve's, not
 //! this lever's — its reproducer is `farkas_certificate_gate::pilot87_is_never_declared_infeasible`.
 
 mod common;
@@ -35,7 +35,7 @@ use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, DualConfig, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::Solution;
 
-/// Solve `lp` with the dual carry, presolve pinned off (#27), toggling only `perturb_bound_flip`.
+/// Solve `lp` with the dual carry, presolve pinned off, toggling only `perturb_bound_flip`.
 fn dual_arm(lp: &Lp, perturb_bound_flip: bool) -> Solution {
     solve(
         lp,
@@ -70,14 +70,14 @@ fn gate(name: &str, band: FeasBand) {
 // PBF-1 — the compiled default, pinned.
 // =================================================================================================
 
-/// **PBF-1.** The shipped default is `true` (ADR 0053). A flip back lands here deliberately, with
+/// **PBF-1.** The shipped default is `true` (ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). A flip back lands here deliberately, with
 /// the ABBA that justifies it, never by accident; `--no-dual-perturb-bound-flip` is the pre-flip
 /// carry.
 #[test]
 fn perturb_bound_flip_default_is_pinned() {
     assert!(
         Options::default().dual.perturb_bound_flip,
-        "perturb_bound_flip is part of the compiled carry since ADR 0053 — it must be ON by \
+        "perturb_bound_flip is part of the compiled carry since ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) — it must be ON by \
          default (the verified Cruise ship-gate win); the pre-flip carry stays selectable"
     );
 }

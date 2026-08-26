@@ -1,10 +1,10 @@
-//! **#1144 class-routed entering-column FTRAN — correctness gate.** With
+//! **class-routed entering-column FTRAN — correctness gate.** With
 //! [`Options::ftran_col_routing`] on, `ftran_col` solves through [`Basis::ftran_sparse_col`]: the
 //! entering column seeded sparse and routed hyper-sparse/dense on the `col_aq` class's **own**
 //! result-density estimate (the same per-class density estimate HiGHS keeps — the τ-class estimator is never
 //! shared). The reachability solve reorders the triangular arithmetic, so the lever is a
-//! same-optimum path change (REQ-CORRECT-05) — never byte-identity. Default **on** (ADR 0019,
-//! promoted on the post-#1145 re-race): the no-flag carry is the class-routed arm, pinned
+//! same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity. Default **on** (ADR 0019 (the class-routed entering-column FTRAN is the default),
+//! promoted on the post-re-race): the no-flag carry is the class-routed arm, pinned
 //! bit-identical to explicit-on below; explicit-off is the A-arm of history, pinned dark by the
 //! counter (the default-flip drift trap). The wall verdict lives in the
 //! `ftran-class-routing-1144` experiment, never here.
@@ -94,7 +94,7 @@ fn routing_fires_and_holds_the_optimum_on_a_banded_lp() {
     assert_same_optimum("band-200", &lp, &off, &on, FeasBand::Absolute);
 }
 
-/// **Default-pinning (ADR 0019).** The no-flag default must be the class-routed arm —
+/// **Default-pinning (ADR 0019 (the class-routed entering-column FTRAN is the default)).** The no-flag default must be the class-routed arm —
 /// bit-identical to an explicit `ftran_col_routing: true` and with the guard counter firing — so
 /// a silent re-default cannot make an ABBA's two arms the same lever (the default-flip drift
 /// trap). `--no-ftran-col-routing` / an explicit `false` remains the A-arm of history, pinned
@@ -103,7 +103,7 @@ fn routing_fires_and_holds_the_optimum_on_a_banded_lp() {
 fn no_flag_default_is_the_class_routed_arm() {
     assert!(
         Options::default().ftran_col_routing,
-        "ADR 0019: the #1144 class routing is the shipped default"
+        "ADR 0019 (the class-routed entering-column FTRAN is the default): the class routing is the shipped default"
     );
     let lp = band_lp(120);
     let default_arm = solve(
@@ -185,9 +185,9 @@ fn dense_seed(m: usize) -> SparseVec {
     s
 }
 
-/// **Per-class split (the point of #1144).** Driving the τ-class estimator dense must NOT park
+/// **Per-class split (the point of).** Driving the τ-class estimator dense must NOT park
 /// the col-class router: after a burst of dense `ftran_sparse` (τ-entry) calls, a sparse col seed
-/// still takes the reachability path. One shared estimator — the pre-#1144 shape — would
+/// still takes the reachability path. One shared estimator — the pre-shape — would
 /// blanket-force it dense; the per-class split is what removes the measured 19–21% misroute.
 #[test]
 fn col_router_ignores_the_tau_class_estimator() {
@@ -213,7 +213,7 @@ fn col_router_ignores_the_tau_class_estimator() {
     assert!((out.values[3] - 0.5).abs() < 1e-12, "D⁻¹·e_3 = e_3/2");
 }
 
-/// **The class EWMA parks a dense-running col class (the #430 self-protection).** After the col
+/// **The class EWMA parks a dense-running col class (the self-protection).** After the col
 /// class's own results run dense, the same sparse seed that routed sparse on a fresh estimator
 /// must be forced dense by `K_HYPER_COL_CLASS` — the signal half that makes the input-only gate's
 /// measured 45–83% regret impossible.
@@ -265,7 +265,7 @@ fn routing_fires_and_holds_optimum_on_greenbea() {
     assert_same_optimum("greenbea", &lp, &off, &on, FeasBand::Relative);
 }
 
-/// **Hard tier, the protection cell.** 25fv47 is the #430 dead end's regression cell (dense-fanning
+/// **Hard tier, the protection cell.** 25fv47 is the dead end's regression cell (dense-fanning
 /// results); its class EWMA should park the sparse path most of the time, so no firing is asserted
 /// — the arm pins that whatever the router does there, the optimum holds under the relative band.
 #[test]

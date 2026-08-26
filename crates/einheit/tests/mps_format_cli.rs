@@ -1,15 +1,15 @@
-//! **#1794 `--mps-format` CLI plumbing** — the usage strings advertised the flag and `VALUE_FLAGS`
+//! **`--mps-format` CLI plumbing** — the usage strings advertised the flag and `VALUE_FLAGS`
 //! listed it, but neither subcommand's parser had a match arm for it, so the binary exited with
-//! `unknown flag '--mps-format'`. #1676 wired the library (`parse_mps_with`) and the docs but not
+//! `unknown flag '--mps-format'`. wired the library (`parse_mps_with`) and the docs but not
 //! the CLI arms.
 //!
-//! Same shape as `dual_pin_cli.rs` (#1410), per the lever-gate flag-pin rule:
+//! Same shape as `dual_pin_cli.rs`, per the lever-gate flag-pin rule:
 //!
 //!   * both subcommands **accept** all three values and the run succeeds;
 //!   * an invalid value **exits non-zero** — only rejecting a bad value proves the parser saw the
 //!     flag at all (a swallowed flag still succeeds, consuming its value as a path);
 //!   * the value is **threaded to the parser**, not merely accepted: an instance readable only
-//!     fixed-column (a row name containing a blank, the #1676 `forplan` class) parses under
+//!     fixed-column (a row name containing a blank, the `forplan` class) parses under
 //!     `fixed` and `auto` but fails under `free` — accepted-and-inert would pass all three.
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ fn fixture_path(name: &str) -> PathBuf {
     p
 }
 
-/// The #1676 fixed-only instance: row names `DEDO3 1R` / `DEDO3 2R` and column names `X 1` / `X 2`
+/// The fixed-only instance: row names `DEDO3 1R` / `DEDO3 2R` and column names `X 1` / `X 2`
 /// contain blanks, so free-form tokenisation collapses them and the parse fails; the fixed column
 /// positions read them exactly.
 const BLANK_IN_NAME: &str = "\
@@ -86,7 +86,7 @@ fn both_subcommands_accept_all_three_values_and_reject_an_invalid_one() {
         assert!(
             stderr.contains("free|fixed|auto"),
             "the rejection names the valid values, proving the flag itself was recognized \
-             (an `unknown flag` rejection is the #1794 defect): {stderr}"
+             (an `unknown flag` rejection is the defect): {stderr}"
         );
         assert!(
             !stderr.contains("unknown flag"),

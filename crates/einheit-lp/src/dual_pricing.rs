@@ -1,21 +1,21 @@
-//! Dual pricing — the pluggable dual leaving-row (edge-weight) rule (ADR 0002, #819 Phase 2).
+//! Dual pricing — the pluggable dual leaving-row (edge-weight) rule (ADR 0002 (Pluggable strategies), Phase 2).
 //!
 //! Where [`Pricing`](crate::pricing::Pricing) is the *primal* entering-variable rule, `DualPricer`
 //! is its dual counterpart: which **basic** variable **leaves** is scored by an edge weight, and the
 //! rule trades per-pivot weight-maintenance cost against iteration count. It is the shipped carry's
 //! most important pricing decision — the dual driver is the default — so, like the primal rule, it is
-//! a **statically-dispatched type**, not a runtime enum ([[0002-pluggable-strategies]],
-//! [[0004-hot-path-zero-overhead]]).
+//! a **statically-dispatched type**, not a runtime enum (ADR 0002 (Pluggable strategies),
+//! ADR 0004 (Hot-path zero-overhead policy)).
 //!
 //! Three rules ship, matching the three [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) the CLI
 //! selects between:
 //! - [`DualDantzig`] — score the raw bound violation `Δᵢ`. No per-row edge state; the baseline /
 //!   oracle. Cheap per step, many steps.
-//! - [`DualSteepestEdge`] — the #139 dual steepest-edge rule: score `Δᵢ² / wᵢ` against the reference
+//! - [`DualSteepestEdge`] — the dual steepest-edge rule: score `Δᵢ² / wᵢ` against the reference
 //!   weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the Forrest–Goldfarb rank-1 recurrence with the HiGHS
 //!   write-back-on-select drift control. Far fewer iterations; the shipped carry. Its tuning is
-//!   [`DseConfig`] (nested off the flag bag in Phase 1, #909).
-//! - [`DualDevex`] — the #1545 reference-framework rule: the same `Δᵢ² / wᵢ` scoring against weights
+//!   [`DseConfig`] (nested off the flag bag in Phase 1).
+//! - [`DualDevex`] — the reference-framework rule: the same `Δᵢ² / wᵢ` scoring against weights
 //!   that approximate the edge norm **restricted to a reference set of variables**, maintained from
 //!   the pivotal row and entering column the iteration already computes. No `τ = B⁻¹ρ` FTRAN and no
 //!   `m`-BTRAN recompute — the cheap middle between Dantzig's pivot count and DSE's per-pivot tax.
@@ -32,7 +32,7 @@
 //!
 //! ## Phase 2 shape — identity as a type, state still on the driver
 //!
-//! This is the first step of the #819 Phase 2
+//! This is the first step of the Phase 2
 //! lift. Today the DSE-vs-Dantzig choice is a construction-time flag
 //! (`opts.driver == Dual && opts.edge_weight == DualSteepestEdge`) that decides whether the row-weight
 //! `Vec` is allocated; the dual hot loop then dispatches on `!dse_weight.is_empty()`. This trait makes
@@ -41,9 +41,9 @@
 //! nameable type (`DualSteepestEdge`) instead of an enum value.
 //!
 //! The DSE numeric **state** (`dse_weight`, `dse_tau`, the rank-1 sweep, the recompute, positive-edge)
-//! now lives on [`DualSimplex`](crate::simplex) alongside this marker, since the #1034 Phase-4 carve;
+//! now lives on [`DualSimplex`](crate::simplex) alongside this marker, since the Phase-4 carve;
 //! its per-pivot **behaviour** still sits on sibling `impl Solver` blocks and reaches that state
-//! through `self.dual`. Growing the behavioural seam (`choose_leaving` / `on_pivot` / the #22
+//! through `self.dual`. Growing the behavioural seam (`choose_leaving` / `on_pivot` / the
 //! `validate_weights` rot-guard) onto this trait needs those methods to take a borrowed
 //! `SimplexCore<F, O>` instead of `&mut self`-over-everything, which in turn needs the shared
 //! plumbing that still touches DSE state (`refactorize_basis`, `apply_step`) split into a core
@@ -54,19 +54,19 @@
 //! ## Semantics, not policy
 //!
 //! Like the primal rule, a dual pricer may pick *any* eligible leaving row — that only changes *which*
-//! optimal vertex and how many iterations, never the optimum (REQ-CORRECT-05). Anti-cycling (dual
+//! optimal vertex and how many iterations, never the optimum (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Anti-cycling (dual
 //! Bland after enough degenerate steps) lives in the driver and overrides the rule when engaged, so
 //! termination holds regardless of the pricer.
 
 use crate::simplex::DseConfig;
 
-/// The dual leaving-row (edge-weight) rule (ADR 0002 pluggable strategy). Selected as a **type**
+/// The dual leaving-row (edge-weight) rule (ADR 0002 (Pluggable strategies) pluggable strategy). Selected as a **type**
 /// parameter of the solver and dispatched statically on the per-pivot hot path.
 ///
-/// Phase 2 (#819) exposes the rule's **identity** — its associated tuning [`Config`](Self::Config)
+/// Phase 2 exposes the rule's **identity** — its associated tuning [`Config`](Self::Config)
 /// and the monomorphized [`USES_STEEPEST_EDGE`](Self::USES_STEEPEST_EDGE) discriminant the driver
-/// gates on — the weight state it governs sits on `DualSimplex` beside it (#1034 Phase 4). The
-/// behavioural methods (leaving-row selection, the post-pivot weight update, the #22 weight-rot
+/// gates on — the weight state it governs sits on `DualSimplex` beside it (Phase 4). The
+/// behavioural methods (leaving-row selection, the post-pivot weight update, the weight-rot
 /// recompute) move onto this trait once the driver methods take a borrowed `SimplexCore` rather than
 /// `&mut self` over everything; see the module docs for what that is waiting on.
 pub trait DualPricer {
@@ -108,7 +108,7 @@ impl DualPricer for DualDantzig {
     const USES_DEVEX: bool = false;
 }
 
-/// Dual steepest-edge (#139): score each infeasible basic row by `Δᵢ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`
+/// Dual steepest-edge: score each infeasible basic row by `Δᵢ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`
 /// is the reference edge weight maintained by the Forrest–Goldfarb rank-1 recurrence and the HiGHS
 /// write-back-on-select drift control. Far fewer iterations than Dantzig at the cost of one extra
 /// FTRAN (`τ = B⁻¹ρ`) per pivot plus the cheap weight sweep. The shipped carry; tuned by
@@ -123,7 +123,7 @@ impl DualPricer for DualSteepestEdge {
     const USES_DEVEX: bool = false;
 }
 
-/// Dual Devex (#1545): score each infeasible basic row by `Δᵢ² / wᵢ` exactly as steepest-edge does,
+/// Dual Devex: score each infeasible basic row by `Δᵢ² / wᵢ` exactly as steepest-edge does,
 /// but against **reference-framework** weights rather than exact edge norms. The framework fixes a
 /// reference set `R` (the basic variables at framework setup) and every weight starts at `1`; `wᵢ`
 /// then tracks a lower bound on `‖(B⁻ᵀeᵢ)|_R‖²` through a per-pivot `max` over the entering column's

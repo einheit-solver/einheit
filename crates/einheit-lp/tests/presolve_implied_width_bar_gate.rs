@@ -1,11 +1,11 @@
-//! **#1121 implied-bound width bar — correctness gate.** The lever
+//! **implied-bound width bar — correctness gate.** The lever
 //! ([`DefaultPresolve::implied_width_bar`] / `--presolve-implied-width-bar W`) suppresses
 //! **materializing** a propagation-derived implied bound that would turn a previously infinite
 //! column side finite while leaving a box wider than `W`. Such a bound is redundant for the solver
 //! (it is implied by the rows) but turns a one-sided column into a boxed one, and the BoundFlip
 //! phase-1 handoff then seats it at whichever bound the dual demands — on greenbea the shipped
 //! presolve manufactures 3339 boxed columns (raw: 290) injecting ~10× HiGHS's phase-2 entry load
-//! (the #1121 persistence probe). Suppressing at derivation time keeps every downstream reduction
+//! (the persistence probe). Suppressing at derivation time keeps every downstream reduction
 //! consistent by construction. Two-arm gate:
 //!
 //! * **Same-optimum** — a suppressed implied bound is redundant by derivation, so the reduced model
@@ -117,8 +117,8 @@ fn boxed_columns(model: &Lp) -> usize {
 #[test]
 fn bar_suppresses_a_wide_materialized_bound_and_stays_same_optimum() {
     let lp = wide_box_lp();
-    // ADR 0057 ships the implied layer in `Admit`, under which the aggregator substitutes this
-    // fixture's implied-free column away entirely — the bar (#1121, subsumed by the layer) is a
+    // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) ships the implied layer in `Admit`, under which the aggregator substitutes this
+    // fixture's implied-free column away entirely — the bar (subsumed by the layer) is a
     // pre-layer mechanism, so both arms pin `Off` to keep the column it inspects in the model.
     let carry = DefaultPresolve::shipped().implied_layer(ImpliedLayer::Off);
     let barred = DefaultPresolve::shipped()
@@ -198,10 +198,10 @@ fn bar_off_is_the_carry() {
 
 /// **greenbea at scale** (ignored lane): the boxed-column census collapses under the bar and the
 /// published optimum holds (large magnitude ⇒ scale-relative band). Iteration counts are
-/// deliberately NOT asserted (REQ-CORRECT-05) — the wall/count verdict belongs to the probe and
+/// deliberately NOT asserted (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — the wall/count verdict belongs to the probe and
 /// the Sprint ABBA, not this gate.
 #[test]
-#[ignore = "slow Netlib LP (greenbea); run with --run-ignored to gate the #1121 bar at scale"]
+#[ignore = "slow Netlib LP (greenbea); run with --run-ignored to gate the bar at scale"]
 fn greenbea_bar_collapses_the_boxed_census_and_holds_the_published_optimum() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea fixture parses");
 

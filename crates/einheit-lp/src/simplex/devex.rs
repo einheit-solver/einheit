@@ -1,4 +1,4 @@
-//! **Dual Devex reference-framework weights** (#1545) — the leaving-row rule that scores like
+//! **Dual Devex reference-framework weights** — the leaving-row rule that scores like
 //! steepest-edge but pays for none of steepest-edge's exactness.
 //!
 //! Selected by [`EdgeWeightMode::DualDevex`], carried as the [`DualDevex`](crate::dual_pricing::DualDevex)
@@ -95,7 +95,7 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
-    /// **#1545** whether *this* pivot is priced by the Devex reference framework.
+    /// **** whether *this* pivot is priced by the Devex reference framework.
     ///
     /// Two ways in, and the second is why this is a method rather than a bare const. The
     /// [`DualDevex`](crate::dual_pricing::DualDevex) pricer is Devex for the whole solve. A
@@ -150,7 +150,7 @@ impl<
     /// out of `alpha_buf`, where the projection left it, so it costs one walk of that row's support and
     /// no solve.
     ///
-    /// The sparse projection path already omits basic columns (#1483), so walking `alpha_touched` needs
+    /// The sparse projection path already omits basic columns, so walking `alpha_touched` needs
     /// no status test; the dense path computes every column and applies the same test HiGHS's
     /// own nonbasic-flag guard does. Floored at `1` exactly as HiGHS floors its own weight: a row
     /// with no reference-set support would otherwise score `Δ²/0`.
@@ -180,8 +180,8 @@ impl<
                 }
             }
             // The support walk is only correct while `alpha_touched` holds EVERY nonbasic nonzero of
-            // the pivotal row. It does today (#1483 omits basic columns, never nonbasic ones, and
-            // #1449 keeps the list ascending in `j`), but a projection change that dropped or
+            // the pivotal row. It does today (omits basic columns, never nonbasic ones, and
+            // keeps the list ascending in `j`), but a projection change that dropped or
             // reordered entries would silently shrink this sum — and a too-small exact weight does
             // not fail loudly, it just makes the anchor wrong and the framework restart at the wrong
             // times. Recompute against the full sweep where it costs nothing. Bit-identical by
@@ -199,7 +199,7 @@ impl<
                 }
                 debug_assert!(
                     full.to_bits() == sum.to_bits(),
-                    "#1545: the pivotal Devex weight over `alpha_touched` ({sum}) disagrees with the \
+                    ": the pivotal Devex weight over `alpha_touched` ({sum}) disagrees with the \
                      full pivot-row sweep ({full}) — the support is missing a nonbasic nonzero"
                 );
             }
@@ -232,7 +232,7 @@ impl<
         }
         .max(1.0);
 
-        // Ride the entering column's support when the solve returned one (#1394's pattern). This is
+        // Ride the entering column's support when the solve returned one (its pattern). This is
         // exact, not an approximation: an `αᵢ` of zero contributes `max(wᵢ, 0) = wᵢ`, and each row's
         // update reads only its own `wᵢ` and `αᵢ`, so visiting fewer rows in any order is identical.
         if self.core.col_support_valid {

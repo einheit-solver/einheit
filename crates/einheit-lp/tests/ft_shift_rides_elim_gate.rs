@@ -1,4 +1,4 @@
-//! **The shifted-row append off elim's walk (#1403) — correctness gate.** With
+//! **The shifted-row append off elim's walk — correctness gate.** With
 //! [`Options::ft_shift_rides_elim`] on, the FT update's shifted-row append pass reads the list of
 //! `(U-position, anchor, value)` triples the *elimination* collected while walking the bump window,
 //! instead of re-gathering `spike[u_perm[k]]` at every position in `[s+1, t]` a second time.
@@ -157,7 +157,7 @@ fn assert_bits_equal(on: &[f64], off: &[f64], what: &str) {
 
 /// Drive a chain of FT updates on the banded basis. `anchor` selects the **column store frame**: the
 /// lever's class-2 adjacency inserts run through `adj_insert`, whose label semantics and insert
-/// policy differ between the anchored store (ADR 0036, the shipped default) and the sorted
+/// policy differ between the anchored store (ADR 0036 (the maintained column store is labelled by anchor, not by U-position), the shipped default) and the sorted
 /// U-position carry — so both frames are exercised rather than only the default.
 fn banded_chain(m: usize, rides: bool, anchor: bool) -> SparseLu {
     let mut lu = SparseLu::new(m).ft_shift_rides_elim(rides).u_anchor(anchor);

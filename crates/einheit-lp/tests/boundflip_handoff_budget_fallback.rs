@@ -1,10 +1,10 @@
-//! **#721 regression — BoundFlip post-handoff early-abandon → cost-shift fallback.**
+//! **regression — BoundFlip post-handoff early-abandon → cost-shift fallback.**
 //!
-//! Companion to [`boundflip_phase1_singular_fallback`], which covers the *other* entry into the #16
+//! Companion to [`boundflip_phase1_singular_fallback`], which covers the *other* entry into the
 //! bound-flip→cost-shift fallback: a **singular synthetic basis** that stalls *before any pivot*. This
-//! file covers the **#721** entry: the bound-flip phase-1 reaches a dual-feasible handoff fine, but the
+//! file covers the **** entry: the bound-flip phase-1 reaches a dual-feasible handoff fine, but the
 //! restored-true-bounds **post-handoff dual phase-2** loop *degenerate-grinds* without converging (the
-//! pathology that capped `qap10` / `sct2` / `neos-5107597-kakapo` at the iteration limit). The #721 fix
+//! pathology that capped `qap10` / `sct2` / `neos-5107597-kakapo` at the iteration limit). The fix
 //! arms an internal early-abandon budget around that post-handoff loop and, when it trips *before* the
 //! user's real cap, abandons bound-flip and re-solves via the robust cost-shifting phase 1 — landing the
 //! true optimum instead of a false `IterationLimit`.
@@ -13,7 +13,7 @@
 //!
 //! The production abandon budget is `max(ntot, HANDOFF_ABANDON_FLOOR)` (`20000`), set far above any
 //! healthy post-handoff envelope so the carry never trips it — which makes it **unreachable on a tiny
-//! CI fixture**. The [`Options::bound_flip_abandon_floor`] test seam (#739) overrides the window to
+//! CI fixture**. The [`Options::bound_flip_abandon_floor`] test seam overrides the window to
 //! exactly `n`, so a small degenerate LP whose post-handoff loop grinds past `n` trips the *internal*
 //! budget (`window < max_iters`, so it is the early-abandon path, **not** a genuine user-cap
 //! `IterationLimit`) and exercises the fallback on a fast instance.
@@ -49,7 +49,7 @@ const SMALL_FLOOR: u64 = 10;
 /// *uniform* cost (every cell `1.0`), all cells boxed `[0, 1]`, every row/column summing to `1`. The
 /// uniform cost makes the optimum a whole face (massive primal degeneracy / alternative optima), so the
 /// bound-flip true-bounds restore lands a vertex from which the post-handoff dual loop walks many
-/// degenerate, zero-length pivots before certifying optimality — the #721 grind, in miniature. Optimum
+/// degenerate, zero-length pivots before certifying optimality — the grind, in miniature. Optimum
 /// is `n` (each of the `n` rows contributes exactly `1·1`). `n = 10` gives `ntot = 100 + 20 = 120` and a
 /// ~55-iter post-handoff grind (measured), comfortably past [`SMALL_FLOOR`].
 fn boxed_degenerate_transportation(n: usize) -> Lp {
@@ -106,10 +106,10 @@ fn dual_solve(lp: &Lp, phase1: DualPhase1Mode, abandon_floor: Option<u64>) -> So
     )
 }
 
-/// **The load-bearing regression (#721).** Bound-flip phase 1 with the abandon budget set *below* the
+/// **The load-bearing regression.** Bound-flip phase 1 with the abandon budget set *below* the
 /// post-handoff grind must still reach the optimum — via the cost-shift fallback, never a false
 /// `IterationLimit`. The cost-shift arm is the oracle (it solves this LP directly); the fallback makes
-/// bound-flip agree. Without the #721 fallback the challenger returns `IterationLimit` (the post-handoff
+/// bound-flip agree. Without the fallback the challenger returns `IterationLimit` (the post-handoff
 /// loop cannot converge inside `SMALL_FLOOR` iters), so reaching the oracle optimum proves the fallback
 /// engaged.
 #[test]
@@ -127,7 +127,7 @@ fn fallback_is_load_bearing() {
     assert_eq!(
         challenger.status,
         Status::Optimal,
-        "bound-flip phase 1 must reach Optimal via the #721 post-handoff early-abandon → cost-shift \
+        "bound-flip phase 1 must reach Optimal via the post-handoff early-abandon → cost-shift \
          fallback, not a false IterationLimit (got {:?})",
         challenger.status,
     );
@@ -140,26 +140,26 @@ fn fallback_is_load_bearing() {
         challenger.objective,
         oracle.objective,
         OPT_TOL,
-        "bound-flip (via #721 fallback) optimum vs the cost-shift oracle",
+        "bound-flip (via fallback) optimum vs the cost-shift oracle",
     );
     assert_feasible_and_consistent(&lp, &challenger);
 
     // **Right-reason guard.** Prove the optimum was reached *via the fallback*, not by bound-flip
-    // converging on its own. When the #721 budget trips, the dispatch resets `iters = 0` and re-solves
+    // converging on its own. When the budget trips, the dispatch resets `iters = 0` and re-solves
     // through cost-shift, so the *final* `iters` reflects only the cost-shift path's work (~`oracle`,
     // measured 23 vs the oracle's 20) — the abandoned ~55-iter bound-flip post-handoff grind is *not*
     // in the count. A challenger that instead solved *without* the fallback would carry that grind
     // (~55 iters). So `iters` well below the grind is direct evidence the fallback fired. This is the
-    // mechanic that makes the gate mutation-RED two ways: revert the #721 fallback → `IterationLimit`
-    // (the status assert above fires); leave the #739 seam at the inert `max(ntot, n)` (pre-#741) →
+    // mechanic that makes the gate mutation-RED two ways: revert the fallback → `IterationLimit`
+    // (the status assert above fires); leave the seam at the inert `max(ntot, n)` (pre-) →
     // the budget never trips, bound-flip solves direct, `iters ≈ 55` ≥ this bound (this assert fires).
     const GRIND_FREE_ITER_BOUND: u64 = 35; // oracle ≈ 20, challenger-via-fallback ≈ 23, grind ≈ 55.
     assert!(
         challenger.iters < GRIND_FREE_ITER_BOUND,
         "bound-flip reached Optimal in {} iters — at or above the post-handoff grind (~55), which \
-         means it did NOT take the #721 fallback (the cost-shift re-solve resets iters and lands \
+         means it did NOT take the fallback (the cost-shift re-solve resets iters and lands \
          ≈{} like the oracle). The gate would be passing for the wrong reason — check the fallback \
-         actually fired / the abandon-floor seam is the exact-n window (#741), not max(ntot, n).",
+         actually fired / the abandon-floor seam is the exact-n window, not max(ntot, n).",
         challenger.iters,
         oracle.iters,
     );
@@ -186,7 +186,7 @@ fn bound_flip_grinds_past_the_floor() {
     assert!(
         post_handoff > SMALL_FLOOR,
         "the bound-flip post-handoff dual loop ran {post_handoff} iters, not > SMALL_FLOOR \
-         ({SMALL_FLOOR}) — the #721 fallback gate would be vacuous (the budget never trips). The \
+         ({SMALL_FLOOR}) — the fallback gate would be vacuous (the budget never trips). The \
          fixture no longer grinds; rebuild a more degenerate one or lower SMALL_FLOOR.",
     );
 }

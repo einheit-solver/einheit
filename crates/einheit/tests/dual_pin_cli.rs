@@ -1,11 +1,11 @@
-//! **#1410 dual-pin CLI plumbing** — the binary-level complement to the einheit-lp gate
-//! (`presolve_dual_pin_gate.rs`), the same split as the #1278 pair: the unit gate proves the rule
+//! **dual-pin CLI plumbing** — the binary-level complement to the einheit-lp gate
+//! (`presolve_dual_pin_gate.rs`), the same split as the pair: the unit gate proves the rule
 //! is sound and fires in-process; this proves the flags reach the **binary** and that the shipped
 //! default is what the gate thinks it is.
 //!
 //! Why a CLI test and not just the library pin: a value-taking flag that is not registered in
 //! `VALUE_FLAGS` gets its `on`/`off` swallowed as a positional argument, which in auto-mode is read
-//! as the *instance path* — the exact defect #1409 shipped with `--presolve-dup-cols`. That failure
+//! as the *instance path* — the exact defect shipped with `--presolve-dup-cols`. That failure
 //! is invisible to every library-level test, because the library never sees an argv. So:
 //!
 //!   * both flags **accept** `on`/`off` and the run succeeds;
@@ -64,7 +64,7 @@ fn both_flags_are_parsed_and_reject_an_invalid_value() {
         assert!(
             !bad.status.success(),
             "{flag} must REJECT an invalid value — accepting it means the value was swallowed as a \
-             positional argument instead of parsed, the #1409 `--presolve-dup-cols` defect"
+             positional argument instead of parsed, the `--presolve-dup-cols` defect"
         );
     }
 }

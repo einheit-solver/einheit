@@ -1,12 +1,12 @@
-//! **Adversarial numerical cases for the new BFRT-default + positive-edge (PE) carry (#607).**
+//! **Adversarial numerical cases for the new BFRT-default + positive-edge (PE) carry.**
 //!
-//! Since #567 the shipped `Options::default()` carry is **dual + DSE + bound-flip (BFRT) + #22 + PE
-//! (ψ = 0.5)**, and #600 promotes BFRT from opt-in to the compiled default. The new default does
+//! Since the shipped `Options::default()` carry is **dual + DSE + bound-flip (BFRT) + + PE
+//! (ψ = 0.5)**, and promotes BFRT from opt-in to the compiled default. The new default does
 //! *long-step bound-flips through boxed breakpoints* (`dual-bfrt.md`) while PE biases the leaving-row
 //! choice toward degenerate-cutting *compatible* rows. That **composition** had no targeted adversarial
-//! coverage: `bfrt_boxed_gate.rs` proves the BFRT long step alone, and the broad-9 #592 gate proves
+//! coverage: `bfrt_boxed_gate.rs` proves the BFRT long step alone, and the broad-9 gate proves
 //! *same-optimum* in aggregate — but a same-optimum / all-9-objective check cannot see a path-only or
-//! long-step *numerical* bug (REQ-CORRECT-05; memory `end-to-end-cant-guard-path-only-buffer`).
+//! long-step *numerical* bug (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.); memory `end-to-end-cant-guard-path-only-buffer`).
 //!
 //! This file adds the small, synthetic, **observable** cases that bite the composed default:
 //!
@@ -20,14 +20,14 @@
 //!   An LP that is *both* boxed (BFRT flips) *and* dual-degenerate (PE overrides fire), solved on the
 //!   shipped carry. Reaches the same `Optimal` objective as the primal oracle, **and** both levers
 //!   genuinely engage: `bound_flips > 0` AND `positive_edge_overrides > 0`. The synthetic counterpart
-//!   to the broad-9 #592 compose gate.
+//!   to the broad-9 compose gate.
 //!
 //! Both are **mutation-validatable**: PE1 goes RED if the long step is forced to the literal smallest
 //! ratio (drop the largest-`|α|` tiebreak); PE2's non-vacuity arm goes RED if either lever is silently
 //! off. Every assertion is on a **public observable** (status, objective, feasibility, `bound_flips`,
 //! `positive_edge_overrides`) — never the dual's internal eta/flip representation.
 //!
-//! Presolve is pinned **off** (#27): tier-gated presolve would reduce the boxed/degenerate structure
+//! Presolve is pinned **off**: tier-gated presolve would reduce the boxed/degenerate structure
 //! before the driver runs, shadowing the very paths under test (the footgun that broke three
 //! `dual_driver_gate` tests). The carry is otherwise `..Options::default()`, so these arms test BFRT +
 //! PE exactly as shipped.
@@ -90,11 +90,11 @@ fn build(
     }
 }
 
-/// The shipped carry, dual driver, presolve off (#27). PE (`dual_positive_edge`) is already on in
-/// `Options::default()` (since #567); BFRT (`bound_flip_ratio`) is forced **on** here explicitly —
-/// #600 promotes it to the compiled default, but until that lands `Options::default().bound_flip_ratio`
+/// The shipped carry, dual driver, presolve off. PE (`dual_positive_edge`) is already on in
+/// `Options::default()` (since); BFRT (`bound_flip_ratio`) is forced **on** here explicitly —
+/// promotes it to the compiled default, but until that lands `Options::default().bound_flip_ratio`
 /// is still `false`, so we force it so this file tests the *intended* BFRT-default + PE carry today.
-/// Once #600 flips the default the explicit `true` is harmless (it equals the default). Measured:
+/// Once flips the default the explicit `true` is harmless (it equals the default). Measured:
 /// `bound_flip_ratio: true` makes `tiny_alpha_boxed_min` take `bound_flips = 2` (BFRT engages); the
 /// unforced default takes `0` (BFRT off — the trap this comment exists to prevent).
 fn carry_solve(lp: &Lp) -> Solution {
@@ -315,7 +315,7 @@ fn bfrt_composes_with_pe_on_real_boxed_degenerate_lp() {
     assert_feasible_and_consistent_rel(&lp, &carry);
 
     // Cross-check: both control arms also reach the same optimum (the levers change the *path*, never
-    // the answer — REQ-CORRECT-05). Uses assert_same_optimum's relative feasibility band.
+    // the answer — REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Uses assert_same_optimum's relative feasibility band.
     assert_same_optimum(
         "PE2 80bau3b: full carry vs BFRT-off",
         &lp,
@@ -346,13 +346,13 @@ fn bfrt_composes_with_pe_on_real_boxed_degenerate_lp() {
 }
 
 // =================================================================================================
-// PE3 — the #539 near-singular bound-flip-phase-1 handoff composes with the new DSE + PE carry.
+// PE3 — the near-singular bound-flip-phase-1 handoff composes with the new DSE + PE carry.
 // =================================================================================================
 
-/// The exact `presolve_property` trial-306 reduced LP (#539): a 2-col × 1-row Maximize with one boxed
-/// structural (`x1 ∈ [0.673, 4.150]`) and a single *range* row. Bound-flip phase 1 (#267) collapses the
+/// The exact `presolve_property` trial-306 reduced LP: a 2-col × 1-row Maximize with one boxed
+/// structural (`x1 ∈ [0.673, 4.150]`) and a single *range* row. Bound-flip phase 1 collapses the
 /// boxed var to a degenerate `[0, 0]` synthetic box → the synthetic basis stalls before any pivot, which
-/// pre-#539 surfaced a **false `IterationLimit` / `NaN`** on a feasible LP. The #539 fix retries via the
+/// pre-surfaced a **false `IterationLimit` / `NaN`** on a feasible LP. The fix retries via the
 /// cost-shifting phase 1. Built directly (mirrors `boundflip_phase1_singular_fallback.rs`) so the
 /// regression does not depend on the fuzz generator.
 fn boundflip_singular_306() -> Lp {
@@ -374,16 +374,16 @@ fn boundflip_singular_306() -> Lp {
     }
 }
 
-/// **PE3 — the #539 cost-shift fallback still fires + lands the optimum under the new DSE + PE carry.**
+/// **PE3 — the cost-shift fallback still fires + lands the optimum under the new DSE + PE carry.**
 /// `boundflip_phase1_singular_fallback.rs` proved the fallback under **Dantzig** pricing; this guards the
 /// *pricing axis* the carry changed: the same near-singular bound-flip-phase-1 handoff, solved with the
 /// full shipped carry (`Options::default()` = DSE + PE + BFRT) and the bound-flip phase 1 that triggers
 /// the singular synthetic, must still reach the published optimum (finite, == the cost-shift oracle) —
-/// the #539 fallback was not broken by promoting DSE/PE/BFRT to the default.
+/// the fallback was not broken by promoting DSE/PE/BFRT to the default.
 ///
 /// **Honest scope (measured):** on this 2×1 instance neither BFRT nor PE *engages* (`bound_flips = 0`,
 /// `positive_edge_overrides = 0` — the solve is too small to cross a boxed breakpoint or present a
-/// compatibility choice), so this is a **compose/regression** guard for the #539 fix under the new
+/// compatibility choice), so this is a **compose/regression** guard for the fix under the new
 /// pricing, **not** a "BFRT long step drives into the handoff" non-vacuity case. We therefore assert the
 /// optimum + finiteness + oracle agreement, and do NOT make a (false) lever-engagement claim here.
 #[test]
@@ -406,7 +406,7 @@ fn boundflip_singular_handoff_composes_with_dse_pe_carry() {
         "PE3: cost-shift phase-1 oracle must solve trial-306 Optimal on the DSE+PE carry"
     );
 
-    // The full carry with bound-flip phase 1 — the path that triggers the #539 singular synthetic.
+    // The full carry with bound-flip phase 1 — the path that triggers the singular synthetic.
     let carry = solve(
         &lp,
         &Options {
@@ -419,20 +419,20 @@ fn boundflip_singular_handoff_composes_with_dse_pe_carry() {
     assert_eq!(
         carry.status,
         Status::Optimal,
-        "PE3: bound-flip phase-1 on the DSE+PE carry must reach Optimal via the #539 fallback, not a \
+        "PE3: bound-flip phase-1 on the DSE+PE carry must reach Optimal via the fallback, not a \
          false IterationLimit (got {:?})",
         carry.status
     );
     assert!(
         carry.objective.is_finite(),
-        "PE3: objective must be finite (pre-#539 it was NaN): {}",
+        "PE3: objective must be finite (pre-it was NaN): {}",
         carry.objective
     );
     assert_close(
         carry.objective,
         oracle.objective,
         OPT_TOL,
-        "PE3: bound-flip (via #539 fallback) optimum vs the cost-shift oracle, on the DSE+PE carry",
+        "PE3: bound-flip (via fallback) optimum vs the cost-shift oracle, on the DSE+PE carry",
     );
     assert_feasible_and_consistent(&lp, &carry);
 }

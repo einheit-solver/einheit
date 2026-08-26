@@ -1,7 +1,7 @@
 //! PyO3 bindings exposing [Einheit](einheit)'s LP solver to Python as the `einheit`
 //! package.
 //!
-//! A **thin, well-typed wrapper** over the public `einheit::lp` API (issue #21): parse
+//! A **thin, well-typed wrapper** over the public `einheit::lp` API: parse
 //! an [MPS](einheit::lp::mps) string into an `Lp`, `solve` it, and read the status,
 //! objective, and primal solution off a `Solution` (the names the Python API exposes; the
 //! Rust items are the `PyLp` / `solve` / `PySolution` definitions below). The Rust surface
@@ -104,7 +104,7 @@ struct PySolution {
     x: Vec<f64>,
     #[pyo3(get)]
     iterations: u64,
-    /// Farkas / dual infeasibility certificate (#141).
+    /// Farkas / dual infeasibility certificate.
     ///
     /// Non-`None` only when the **dual driver** concludes `status == "infeasible"`. The
     /// vector `y` (length `m`) proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb`. `None`
@@ -424,7 +424,7 @@ fn solve(
     }
     // The simplex is pure CPU with no Python callbacks — drop the GIL for the solve.
     // Wall is measured HERE, around the solve only: the model is already parsed, so this is the
-    // solve-only quantity, symmetric with `highspy`'s perf_counter around `run()` (#636/#638).
+    // solve-only quantity, symmetric with `highspy`'s perf_counter around `run()`.
     let (sol, wall) = py.detach(|| {
         let t0 = std::time::Instant::now();
         let sol = rust_solve(&lp.inner, &opts);
@@ -451,7 +451,7 @@ fn solve(
 /// This is the entry a branch-and-bound search uses on every branch, and the one a cold-start
 /// benchmark never exercises: after a bound change the parent basis is still *dual* feasible, so
 /// the dual simplex resumes from it — typically in a handful of iterations — instead of rebuilding
-/// from an all-slack start. Exposed to Python (#1494) so the warm-re-solve tier can drive einheit
+/// from an all-slack start. Exposed to Python so the warm-re-solve tier can drive einheit
 /// symmetrically with `highspy` and `pywraplp`, which are incremental in-process.
 ///
 /// - `basis` — the parent's [`Solution.basis`], length `n + m`.

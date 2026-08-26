@@ -1,4 +1,4 @@
-//! **#1203 increment 2 — the node-shape selector, correctness + carry-tax gate.** With
+//! **increment 2 — the node-shape selector, correctness + carry-tax gate.** With
 //! [`Options::node_shape_select`] on, the [`solve`] entry classifies the model with
 //! [`node_shape_route`] (2-entry-column share ≥ 0.70 AND max constraint-row degree ≤ 10, on the RAW
 //! pre-presolve model) and routes a network-like model to **primal + start-crash**, everything else to
@@ -236,7 +236,7 @@ fn carry_tax_guard_netlib_cross_section_all_route_to_carry() {
 fn default_off_is_route_off_and_byte_identical_carry() {
     assert!(
         !Options::default().node_shape_select,
-        "#1203 inc2: the node-shape selector is default-off (carry sacrosanct)"
+        "inc2: the node-shape selector is default-off (carry sacrosanct)"
     );
     let lp = network_lp(64); // even on a network LP, the disarmed selector does NOT crash it
     let off = carry(&lp);

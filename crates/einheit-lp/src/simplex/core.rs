@@ -1,15 +1,15 @@
-//! The **simplex core** — the per-pivot machinery both drivers share (#819 Phase 4).
+//! The **simplex core** — the per-pivot machinery both drivers share (Phase 4).
 //!
 //! [`SimplexCore`] is the state a simplex pivot needs *regardless of which driver is pivoting*: the
 //! model in solver coordinates (`[A | −I]`, the internal costs and boxes), the basis statement
 //! (`status`/`basis`/`x`), the two structural seams the per-pivot linear algebra runs through —
 //! [`Basis`] (Seam F, the factorization) and [`SolveOrchestrator`] (Seam O, how the FTRAN/BTRAN
-//! steps are dispatched, [[0007-structural-approach-seam]]) — the reusable FTRAN/BTRAN and
+//! steps are dispatched, ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds))) — the reusable FTRAN/BTRAN and
 //! pivot-row scratch, and the factorization/iteration counters.
 //!
 //! It is deliberately **driver-agnostic**: nothing here knows about dual steepest-edge weights,
 //! bound-flip phase 1, Devex reference frames, or a ratio test. Those live with the driver that
-//! owns them. That split is what lets a driver be a *type* — the [[0002-pluggable-strategies]]
+//! owns them. That split is what lets a driver be a *type* — the ADR 0002 (Pluggable strategies)
 //! north-star shape `LpSolver<DualSimplex<Pricer, Phase1, RatioTest, Factorization>>` — instead of
 //! one monolith holding every strategy's state at once: a driver composes the core it pivots
 //! against, rather than inheriting it.
@@ -18,14 +18,14 @@
 //!
 //! `SimplexCore<F, O>` is generic over exactly the two seams the **per-pivot** path crosses, so both
 //! are monomorphized and the carry composition compiles to the same instructions it did before the
-//! carve ([[0004-hot-path-zero-overhead]]). The *policy* seams (pricer, ratio test, phase 1) are
+//! carve (ADR 0004 (Hot-path zero-overhead policy)). The *policy* seams (pricer, ratio test, phase 1) are
 //! parameters of the **driver**, not of the core — the core never dispatches on them.
 //!
 //! ## This phase: state, not behaviour
 //!
-//! #819 Phase 4 carves the core's **state** out of the driver monolith; the methods that read it
+//! Phase 4 carves the core's **state** out of the driver monolith; the methods that read it
 //! still live on the driver (`impl Solver`), reaching it through `self.core`. So no floating-point
-//! operation moves and the carve is byte-identical by construction, verified by the #563
+//! operation moves and the carve is byte-identical by construction, verified by the
 //! refactor-gate fingerprint. The per-pivot plumbing methods (`refactorize_basis`, `apply_step`,
 //! FTRAN/BTRAN) migrate onto `impl SimplexCore` in the follow-on phase, once the driver-owned state
 //! they touch has moved to its driver.
@@ -50,7 +50,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Lower/upper box per variable (structural then logical), length `ntot`.
     pub(super) lo: Vec<f64>,
     pub(super) hi: Vec<f64>,
-    /// **#1677 — the per-variable dual tolerance the FINAL optimality read and the primal cleanup
+    /// **— the per-variable dual tolerance the FINAL optimality read and the primal cleanup
     /// judge by**: `optimality_tol / max(1, 1/√(max|a_ij|·min|a_ij|))` for a structural column, the
     /// plain `optimality_tol` for a logical. A reduced cost is an objective rate *per unit of x_j*,
     /// and a column with small coefficients moves its rows little per unit, so its feasible reach is
@@ -69,7 +69,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
     pub(super) cols: Vec<Vec<(usize, f64)>>,
 
-    /// **#1710 — the final feasibility audit failed**: a loop concluded `Optimal` but the returned
+    /// **— the final feasibility audit failed**: a loop concluded `Optimal` but the returned
     /// point violates the model at the engine tolerance; the status was downgraded
     /// ([`StopReason::InfeasiblePoint`](crate::solution::StopReason::InfeasiblePoint)).
     pub(super) infeasible_point: bool,
@@ -81,9 +81,9 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) x: Vec<f64>,
 
     /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
-    /// (ADR 0002, basis-factorization).
+    /// (ADR 0002 (Pluggable strategies), basis-factorization).
     pub(super) basis_fact: B,
-    /// The pluggable **per-pivot solve orchestrator** (ADR 0007, Seam O): how the FTRAN/BTRAN
+    /// The pluggable **per-pivot solve orchestrator** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the FTRAN/BTRAN
     /// solves are dispatched against [`Basis`]. The carry [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
     pub(super) orchestrator: O,
@@ -98,7 +98,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// is most of the projection's saving — hyper-sparsity).
     pub(super) e_buf: SparseVec,
     pub(super) rho_buf: SparseVec,
-    /// **#1156 seam handshake**: the row whose `ρ = B⁻ᵀe_row` currently sits in [`rho_buf`]
+    /// **seam handshake**: the row whose `ρ = B⁻ᵀe_row` currently sits in [`rho_buf`]
     /// (set by the one writer, [`btran_leaving_row`](Self::btran_leaving_row); consumed by
     /// `apply_step`'s factorization update, which clears it — ρ is never valid across a pivot).
     /// `Some(row)` ⇒ the dual spine's CHUZR selection BTRAN produced ρ for `row` under the
@@ -107,51 +107,51 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     ///
     /// [`rho_buf`]: Self::rho_buf
     pub(super) rho_row: Option<usize>,
-    /// **#1163 x_B generation counter.** Bumped by every **wholesale** rewrite of the basic
+    /// **x_B generation counter.** Bumped by every **wholesale** rewrite of the basic
     /// values or their feasibility frame (`recompute_basic_values`, the phase-1 synthetic-bound
-    /// swaps, the flip re-seats, the #322 repair evictions) — anything that can change row
+    /// swaps, the flip re-seats, the repair evictions) — anything that can change row
     /// feasibility *without* going through `apply_step`'s incremental column-support touches.
     /// The dual CHUZR candidate set records the epoch it was built against and rebuilds on
     /// mismatch (a rebuild is exactly today's full sweep — graceful degradation, never wrong).
     /// Monotone; wrap is unreachable (`u64`).
     pub(super) xb_epoch: u64,
-    /// #1144 class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
+    /// class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
-    /// **#1387 — pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
+    /// **— pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
     /// on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
     /// runs out of a reused a reusable sparse workspace. `bfrt_rhs` is kept zero between calls by clearing exactly the
     /// rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
     /// dense FTRAN overwrites all `m` entries.
-    /// #1387 seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
+    /// seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
     pub(super) bfrt_flip_sparse: bool,
     pub(super) bfrt_rhs: Vec<f64>,
     pub(super) bfrt_col: Vec<f64>,
     pub(super) bfrt_touched: Vec<usize>,
-    /// #1387 sparse arm: the aggregated flip RHS and its FTRAN image, in sparse form.
+    /// sparse arm: the aggregated flip RHS and its FTRAN image, in sparse form.
     pub(super) bfrt_rhs_sp: SparseVec,
     pub(super) bfrt_col_sp: SparseVec,
     pub(super) col_rhs_buf: SparseVec,
-    /// #1144: the dual-form result of the class-routed entering-column FTRAN (its dense `values`
+    /// the dual-form result of the class-routed entering-column FTRAN (its dense `values`
     /// is the column image the callers consume). Reused across pivots.
     pub(super) col_out_buf: SparseVec,
-    /// **#1394 — the entering column's support, captured from the sparse route.** The DSE weight
+    /// **— the entering column's support, captured from the sparse route.** The DSE weight
     /// sweep updates each row independently (`w[i]` depends only on `alpha_i`, `tau[i]`, `w[i]` —
     /// no accumulator across rows), so visiting the support instead of `0..m` is **bit-identical**,
     /// not merely same-optimum. Measured dead scan: 80bau3b touches 2021 entries to perform 33
     /// updates (mean support/m = 0.016), and 98.6% of its entering FTRANs route sparse.
     ///
     /// Valid **only** for the pivot whose sparse-routed `ftran_col` filled it: armed there and
-    /// retired by the dense route, exactly like [`Basis::arm_spike_stash`]'s protocol (ADR 0030).
+    /// retired by the dense route, exactly like [`Basis::arm_spike_stash`]'s protocol (ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)).
     /// A stale support would silently skip weight updates, so absence must fall back to the scan,
     /// never be assumed empty.
     pub(super) col_support: Vec<u32>,
     /// Whether [`col_support`](Self::col_support) describes the column most recently returned by
     /// `ftran_col`. False after a dense-routed solve.
     pub(super) col_support_valid: bool,
-    /// #1025: the dense-route seed buffer, **support-clean by invariant** (zeroed over `cols[q]`
+    /// the dense-route seed buffer, **support-clean by invariant** (zeroed over `cols[q]`
     /// after each use — O(nnz), never O(m)).
     pub(super) col_seed_buf: Vec<f64>,
-    /// #1025: the entering-column buffer pool (one slot — the pivot loop holds at most one column
+    /// the entering-column buffer pool (one slot — the pivot loop holds at most one column
     /// at a time). Filled by [`recycle_col`](SimplexCore::recycle_col); never zeroed.
     pub(super) col_pool: Vec<f64>,
     /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
@@ -164,14 +164,14 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// products are summed in the dense sweep's exact (storage) order — bit-identical sums, not
     /// merely the same support. Reused so the projection never allocates.
     pub(super) scatter_buf: Vec<(u64, f64)>,
-    /// Scratch (#1449): the same products regrouped into per-column runs as `(rank, value)`. Each
+    /// Scratch: the same products regrouped into per-column runs as `(rank, value)`. Each
     /// run is rank-ordered in place before it is summed, which is what keeps the sparse path
     /// bit-identical to the dense sweep without a global sort.
     pub(super) scatter_dst: Vec<(u32, f64)>,
-    /// Scratch (#1449): per-column product count for the current projection, `ntot`-sized. Reset to
+    /// Scratch: per-column product count for the current projection, `ntot`-sized. Reset to
     /// zero column-by-column as each run is consumed, so it never costs an `O(ntot)` clear.
     pub(super) col_count: Vec<u32>,
-    /// Scratch (#1449): per-column write cursor into `scatter_dst`, `ntot`-sized. Rewritten from
+    /// Scratch: per-column write cursor into `scatter_dst`, `ntot`-sized. Rewritten from
     /// `col_count` on every projection, so it needs no clearing.
     pub(super) col_cursor: Vec<u32>,
     /// Scratch: every `α` position the previous scatter wrote. Zeroing exactly these before the
@@ -192,7 +192,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
     pub(super) alpha_dense: bool,
 
-    /// **#1577 decomposition probe (measurement-only, `iter-profile`).** Which arm
+    /// **decomposition probe (measurement-only, `iter-profile`).** Which arm
     /// [`Self::project_pivot_row`] took, and — in the dense arm — how many `(row, value)` pairs it
     /// STEPPED OVER against how many it actually multiplied.
     ///
@@ -220,10 +220,10 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) proj_dense_multiplied: u64,
 
     pub(super) iters: u64,
-    /// **#1553 stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
+    /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
     /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
     /// one grows it monotonically, which is the discriminator every commit-keyed sensor is blind to
-    /// ([[2026-08-13-a-commit-counter-cannot-see-a-loop-that-never-commits]]).
+    /// (2026-08-13-a-commit-counter-cannot-see-a-loop-that-never-commits (mushroom-best's bound-flip phase 1 burns 1.11s making ~8860 pivot attempts and committing none, so every observable keyed on committed iterations reads zero straight through it — including the abandon budget meant to stop it. When a loop can do work without reaching its commit point, budget and instrument the attempt, not the commit.)).
     ///
     /// Ungated: a budget reads it at run time, so it is state the solver needs rather than
     /// instrumentation (`instrumentation-gating` §3). One `+= 1` on a path that already runs a
@@ -243,7 +243,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// path: entering-column FTRAN residual past `REFACTOR_RESIDUAL_TOL`). Diagnostics only —
     /// surfaced on [`Solution::residual_refactorizes`]. Distinct from eta-budget / singular-update /
     /// startup refactorizes, which are a different mechanism and are not counted here. Lets a gate
-    /// assert the drift trigger *demonstrably fired* (issue #42) and feeds Forrest–Tomlin's
+    /// assert the drift trigger *demonstrably fired*  and feeds Forrest–Tomlin's
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
     /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
@@ -259,11 +259,11 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) eta_budget_refactorizes: u64,
     /// **Total** from-scratch factorizations, incremented inside `refactorize_basis` so it
     /// catches every trigger at the one choke point. Partitions exactly by trigger: startup +
-    /// residual + eta-budget + [`other`](Self::other_refactorizes) (#731). `singular_repairs` is an
+    /// residual + eta-budget + [`other`](Self::other_refactorizes). `singular_repairs` is an
     /// overlay on those triggers, not a partition member. Surfaced on [`Solution::refactorizes`].
     /// Diagnostics only.
     pub(super) refactorizes: u64,
-    /// **LU-fill characterization (#495).** Peak `nnz(L) + nnz(U)` of the base factors over every
+    /// **LU-fill characterization.** Peak `nnz(L) + nnz(U)` of the base factors over every
     /// refactorize this solve — the densest the ordering ever made the factors. With `lu_fill_sum`
     /// (their total) and `refactorizes` (their count) this gives the mean factor fill, the metric for
     /// the presolve-on densification (`ganges`/`25fv47`): a sparser reduced matrix that nonetheless
@@ -271,7 +271,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// bit-identical (read-only `Basis::base_lu_nnz`).
     pub(super) lu_fill_peak: u64,
     /// `nnz(L)+nnz(U)` of the **first** from-scratch factorization — the synthetic clock's own
-    /// denominator at the moment it starts running (#1336). Unlike the peak and the sum, this is
+    /// denominator at the moment it starts running. Unlike the peak and the sum, this is
     /// arm-invariant: the initial factor precedes any clock decision, so every α arm sees the
     /// same value, which is what lets an instance-adaptive unit read it as a feature rather than as
     /// an outcome. `0` until the first factorization lands.
@@ -282,11 +282,11 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// How many **x_B long-chain resyncs** fired — pivots where the eta chain entered the final
     /// `XB_RESYNC_MARGIN` steps before the budget and triggered a from-scratch basic-values resync
     /// (distinct from the periodic-64 path). Surfaced on [`Solution::xb_resyncs`]; lets a gate
-    /// assert the #186 drift guard demonstrably fires on a budget-150 ill-conditioned solve.
+    /// assert the drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
     /// How many pivot commits folded `x_B` over the entering column's **armed support** instead of
-    /// the dense 0..m scan — the #1545 slipstream member-2 non-vacuity observable, surfaced on
+    /// the dense 0..m scan — the slipstream member-2 non-vacuity observable, surfaced on
     /// [`Solution::xfold_sparse_folds`]. Zero whenever [`Options::xfold_sparse`] is off or no
     /// support was armed (the dense FTRAN route). Diagnostics only.
     pub(super) xb_sparse_folds: u64,
@@ -295,7 +295,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Surfaced on [`Solution::xb_periodic_resyncs`]; the sweep seam's non-vacuity observable —
     /// a knob that cannot be shown to have fired is not one worth shipping. Diagnostics only.
     pub(super) xb_periodic_resyncs: u64,
-    /// **#322 basis repairs.** How many mid-solve singular refactorizes were *repaired* by
+    /// **basis repairs.** How many mid-solve singular refactorizes were *repaired* by
     /// rank-completion with logicals (rather than aborting the solve with `IterationLimit`): each is
     /// one singular event where [`Basis::dependent_rows`] returned a non-empty deterministic
     /// dependent set, the driver substituted the logical `−eᵣ` for each dependent basic column, and
@@ -303,20 +303,20 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// gate can assert the repair path demonstrably fired on the `25fv47` dual+cap8 case. 0 on every
     /// solve that never goes singular. Diagnostics only.
     pub(super) singular_repairs: u64,
-    /// **Other (uncategorized-trigger) refactorizes (#731).** From-scratch rebuilds through the
+    /// **Other (uncategorized-trigger) refactorizes.** From-scratch rebuilds through the
     /// `refactorize_basis` choke point under none of the named triggers — the dual-loop
     /// cycle-break, the no-entering / no-leaving drift-retry reinverts, the post-handoff
-    /// primal-cleanup pre-factor, the primal no-progress retry, and the #721 bound-flip→cost-shift
+    /// primal-cleanup pre-factor, the primal no-progress retry, and the bound-flip→cost-shift
     /// fallback reset. Bumped at each call site right where `refactorizes` increments (mirroring
     /// `eta_budget_refactorizes`), it is the fourth trigger that completes the choke-point trigger
     /// partition `refactorizes == 1 + residual + eta_budget + other`. (`singular_repairs` is an
     /// overlay on those triggers, not a partition member — see [`Self::refactorizes`].) Surfaced on
     /// [`Solution::other_refactorizes`]. Diagnostics only.
     pub(super) other_refactorizes: u64,
-    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`, #15/#581).**
+    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`,/).**
     /// Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
     /// (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
-    /// per-pivot solve the [[greenbea-on-wall-decomposition]] samply attributed ~13% of greenbea's ON
+    /// per-pivot solve the NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'greenbea-on-wall-decomposition'. Folder name carries no visible date prefix in the citing wikilink text. samply attributed ~13% of greenbea's ON
     /// wall to — direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
     /// HiGHS's own per-solve FTRAN timing counter to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
@@ -324,7 +324,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) entering_ftran_calls: u64,
-    /// **#1144 col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
+    /// **col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
     /// entering-column FTRAN's result density `support/m` in 20 buckets of width 0.05 — the sizing
     /// probe for per-class hyper-sparse routing (the same per-class density estimate HiGHS keeps): `ftran_col` is
     /// always-dense in the carry, so this measures how often its result was hyper-sparse enough
@@ -332,21 +332,21 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// end alongside the τ-class `ftran-profile` histogram.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_result_hist: [u64; 20],
-    /// Of the entering-column FTRANs, how many had result density `< K_HYPER_FTRAN` (#1144).
+    /// Of the entering-column FTRANs, how many had result density `< K_HYPER_FTRAN`.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_below_k: u64,
-    /// Total input nnz over all entering columns `a_q` (#1144) — the seed-side sparsity.
+    /// Total input nnz over all entering columns `a_q` — the seed-side sparsity.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_input_nnz: u64,
-    /// Per-call `(input_nnz, result_support)` sequence for the col_aq class (#1144) — the offline
+    /// Per-call `(input_nnz, result_support)` sequence for the col_aq class — the offline
     /// router-simulation input: candidate per-class gates (EWMA shapes, per-call input thresholds)
     /// are simulated against this recorded sequence before any router is built.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_seq: Vec<(u32, u32)>,
     /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature `ftran-profile`,
-    /// #15/#581).** Total nanoseconds spent in the from-scratch LU factorization
+    /// /).** Total nanoseconds spent in the from-scratch LU factorization
     /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
-    /// [[greenbea-on-wall-decomposition]] samply attributed ~21% of greenbea's ON wall to this fresh,
+    /// NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'greenbea-on-wall-decomposition'. Folder name carries no visible date prefix in the citing wikilink text. samply attributed ~21% of greenbea's ON wall to this fresh,
     /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
     /// [`refactorizes`]) to compare to HiGHS's own refactorization timing counter. Printed at solve end with the sum and the
     /// per-rebuild distribution ([`factorize_samples`]).
@@ -356,20 +356,20 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// sum, to expose a fat tail (a late expensive rebuild vs uniform per-rebuild cost).
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) factorize_samples: Vec<u64>,
-    /// Per-phase iteration/wall/refactorize breakdown (#274), recorded at the phase boundaries in
+    /// Per-phase iteration/wall/refactorize breakdown, recorded at the phase boundaries in
     /// `run` — never touched per-iteration. Surfaced on [`Solution::phases`].
     pub(super) phases: PhaseBreakdown,
     /// True when a mid-solve `refactorize_basis` call returned `false` (the current basis columns
     /// are linearly dependent — the factorization cannot be rebuilt). Set in `refactorize_basis`,
     /// checked at the top of each simplex loop: a singular mid-solve refactorize is an unrecoverable
-    /// failure for the current basis and causes the solve to exit with `IterationLimit` (#210).
+    /// failure for the current basis and causes the solve to exit with `IterationLimit`.
     ///
     /// Distinct from the degenerate-pivot `apply_step` `false` (a zero-length step, which the primal
     /// Bland rule handles) and from the `update()`-returns-`false` singular-pivot path (which
     /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
     /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
     pub(super) singular_basis: bool,
-    /// **#1203 crash non-vacuity counter.** How many structural columns the primal
+    /// **crash non-vacuity counter.** How many structural columns the primal
     /// start-construction crash ([`construct_crash_start`](crate::simplex)) seated into the starting
     /// basis (displacing their pivot-row logical). `0` on every solve where the crash did not run
     /// (the dual carry, the no-crash primal) — a guard-only observable the correctness gate reads to
@@ -377,13 +377,13 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
     /// gate asserts on it), so un-gated per the instrumentation rule.
     pub(super) crash_seated: usize,
-    /// **#1226 crash-abandon guard.** When `true`, a singular basis reported by `refactorize`
-    /// skips the O(m³) #322 rank-completion repair and sets `singular_basis` directly, so the crash
+    /// **crash-abandon guard.** When `true`, a singular basis reported by `refactorize`
+    /// skips the O(m³) rank-completion repair and sets `singular_basis` directly, so the crash
     /// startup can abandon to the all-logical basis instead of paying the unbounded repair. Armed
-    /// **only** around the #1203 crash's startup factorize (cleared immediately after), so every
+    /// **only** around the crash's startup factorize (cleared immediately after), so every
     /// other refactorize keeps the repair path byte-identically. Never surfaced.
     pub(super) crash_no_repair: bool,
-    /// **#1226 crash-abandon observable.** `true` when a #1203 crash basis factorized singular and
+    /// **crash-abandon observable.** `true` when a crash basis factorized singular and
     /// was abandoned to the all-logical start (a plain-primal fallback). `0`/false on every other
     /// solve. Surfaced on [`Solution::crash_abandoned`] so the safety gate can prove the abandon
     /// path fired on the wedge instances (and stayed dark elsewhere). Set once at solve start.
@@ -403,7 +403,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// `x_B = B⁻¹ (−N x_N)` (an FTRAN), where `N x_N` is the contribution of the nonbasic columns
     /// to each row.
     pub(super) fn recompute_basic_values(&mut self) {
-        // #1163: a wholesale x_B rewrite — the CHUZR candidate set rebuilds on epoch mismatch.
+        // a wholesale x_B rewrite — the CHUZR candidate set rebuilds on epoch mismatch.
         self.xb_epoch += 1;
         // rhs_i = − Σ_{k nonbasic} a_{i,k} x_k   (the augmented system's RHS is 0)
         self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
@@ -424,7 +424,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         }
     }
 
-    /// **#1677 — one step of iterative refinement on `x_B`.** [`recompute_basic_values`] solves
+    /// **— one step of iterative refinement on `x_B`.** [`recompute_basic_values`] solves
     /// `B x_B = −N x_N` to the factorization's accuracy; on an ill-conditioned basis the residual
     /// `r = B x_B + N x_N = A x − s` of the returned point can sit above the feasibility tolerance
     /// (pilot87's final basis: a row activity of `9.0e-6` where the basic logical reads `0`). One
@@ -466,7 +466,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         self.e_buf.push(row, 1.0);
         self.orchestrator
             .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
-        self.rho_row = Some(row); // #1156: tag ρ's row for the update seam's handshake
+        self.rho_row = Some(row); // tag ρ's row for the update seam's handshake
         let rho = &self.rho_buf.values;
         let mut rho_sq = 0.0;
         for &i in &self.rho_buf.index {
@@ -479,7 +479,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// Project the pivotal row `α_j = ρᵀ a_j` for the `ρ` currently in `rho_buf` (from a prior
     /// [`btran_leaving_row`](Self::btran_leaving_row)) into `alpha`. The expensive half of the pivot row.
     pub(super) fn project_pivot_row(&mut self, alpha: &mut [f64]) {
-        // #1577 probe: accumulated into locals and folded back after the `match`, because `rho`
+        // probe: accumulated into locals and folded back after the `match`, because `rho`
         // holds an immutable borrow of `self` for the whole body. Set inside the arms rather than
         // re-evaluating the route predicate here — a duplicated predicate is one refactor away
         // from reporting an arm the solver did not take.
@@ -495,7 +495,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         match &self.row_view {
             Some(view) if accumulate && sparse_rho => {
                 // Hyper-sparse ρ: accumulate in row order and track the touched columns, so the
-                // ratio test walks a short ascending list. Basic columns are skipped (#1483 —
+                // ratio test walks a short ascending list. Basic columns are skipped (—
                 // their pivot-row entry is the identity row of B⁻¹B and the ratio test never reads
                 // it). The products of one column are summed in row order — NOT the column's
                 // storage order — which is what makes this arm not bit-identical to the sweep, and
@@ -583,7 +583,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                     }
                 }
                 self.alpha_touched.clear();
-                // #1449: bucket the products by column instead of sorting all of them.
+                // bucket the products by column instead of sorting all of them.
                 //
                 // The sum for `α_j` must run in rank (= storage) order — that is what makes this
                 // path bit-identical to the dense sweep. But `α` writes are INDEPENDENT ACROSS
@@ -605,7 +605,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                     }
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
                         let j = view.col[k] as usize;
-                        // #1483: a BASIC column's pivot-row entry is analytically known — `α_p` is the
+                        // a BASIC column's pivot-row entry is analytically known — `α_p` is the
                         // p-th row of `B⁻¹B = I`, so it is 1 at `basis[p]` and 0 at every other basic
                         // column — and the dual ratio test only ever selects a NONBASIC entering
                         // column. Computing them numerically is pure waste: measured **48.7%** of
@@ -617,7 +617,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                         // **Behaviour-preserving, not merely same-optimum**: identical iteration counts
                         // AND identical objectives on all 16 Cruise cells. `alpha_touched` still
                         // ascends in `j` — entries are omitted, never reordered — which the dual ratio
-                        // test depends on and which #1449's rewrite broke.
+                        // test depends on and which's rewrite broke.
                         if matches!(self.status[j], VarStatus::Basic) {
                             continue;
                         }
@@ -711,7 +711,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             }
         }
 
-        // #1577 probe: fold the arm's locals back now that `rho`'s borrow has ended.
+        // probe: fold the arm's locals back now that `rho`'s borrow has ended.
         #[cfg(feature = "iter-profile")]
         {
             self.proj_rho_supp_sum += self.rho_buf.index.len() as u64;
@@ -725,14 +725,14 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         }
 
         // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep
-        // exactly (to the bit, including signed zeros) — same playbook as the #15 ColStats gate.
+        // exactly (to the bit, including signed zeros) — same playbook as the ColStats gate.
         #[cfg(debug_assertions)]
         for (j, col) in self.cols.iter().enumerate() {
-            // #1483 narrowed the contract: the scatter no longer computes `α` for BASIC columns (their
+            // narrowed the contract: the scatter no longer computes `α` for BASIC columns (their
             // value is the identity row of `B⁻¹B` and the dual ratio test never reads it), so the
             // sparse-vs-dense equivalence is asserted over the NONBASIC columns the projection still
             // produces. Asserting over basic `j` compares against a value we deliberately do not
-            // compute — the gate would be checking the pre-#1483 contract against post-#1483 code.
+            // compute — the gate would be checking the pre-contract against post-code.
             if matches!(self.status[j], VarStatus::Basic) {
                 continue;
             }
@@ -771,7 +771,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
 
     /// FTRAN: solve `B d = a_q`, returning `d = B⁻¹ a_q` (the entering column in the basis).
     ///
-    /// **Routing (#1144):** with [`Options::ftran_col_routing`] on, the solve goes through the
+    /// **Routing:** with [`Options::ftran_col_routing`] on, the solve goes through the
     /// basis's class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from
     /// `a_q`'s `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own
     /// result-density estimate (the same per-class density estimate HiGHS keeps). The returned image is the
@@ -781,11 +781,11 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     ///
     /// [`Basis::ftran_sparse_col`]: crate::basis::Basis::ftran_sparse_col
     pub(super) fn ftran_col(&mut self, q: usize) -> Vec<f64> {
-        // #1376: this is the one solve whose pre-U intermediate the FT update needs. Arm the stash
+        // this is the one solve whose pre-U intermediate the FT update needs. Arm the stash
         // so the dense route hands it over instead of letting `ft_update` rebuild it from the raw
         // column. Advisory and self-retiring — see `Basis::arm_spike_stash`.
         self.basis_fact.arm_spike_stash();
-        // #1144 routed arm, sparse route only: the dense route below stays the carry's exact shape
+        // routed arm, sparse route only: the dense route below stays the carry's exact shape
         // (no dual-form scatter, no extra copy — the first ABBA measured that fallback overhead at
         // +3–11% wall on the never-firing cells), with a subsampled estimator feed so a parked
         // class can still un-park.
@@ -799,28 +799,28 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 &self.col_rhs_buf,
                 &mut self.col_out_buf,
             );
-            // #1025: fill a pooled column instead of cloning — the dual-form `values` IS the
+            // fill a pooled column instead of cloning — the dual-form `values` IS the
             // dense image; same bytes, no allocation.
             let mut col = self.take_col_buf();
             col.copy_from_slice(&self.col_out_buf.values);
-            // #1394: arm the support for the DSE sweep. The solve already computed it; the carry
+            // arm the support for the DSE sweep. The solve already computed it; the carry
             // threw it away and then re-derived it by scanning all `m`.
             self.col_support.clear();
             self.col_support.extend_from_slice(&self.col_out_buf.index);
             self.col_support_valid = true;
             return col;
         }
-        // #1394: the dense route has no support — retire the arm so the sweep falls back to the
+        // the dense route has no support — retire the arm so the sweep falls back to the
         // scan rather than iterating a previous pivot's positions.
         self.col_support_valid = false;
-        // Dense route, pooled (#1025): the seed buffer is support-clean by invariant (zeroed over
+        // Dense route, pooled: the seed buffer is support-clean by invariant (zeroed over
         // `cols[q]` after use, O(nnz)); the result buffer needs no zeroing — `Basis::ftran` fully
         // overwrites its output (pure out-parameter; `lu_ftran`'s seed loop writes every position).
         let mut a = std::mem::take(&mut self.col_seed_buf);
         a.resize(self.m, 0.0);
         debug_assert!(
             a.iter().all(|&v| v == 0.0),
-            "#1025: the pooled seed buffer must come back support-clean"
+            ": the pooled seed buffer must come back support-clean"
         );
         for &(row, val) in &self.cols[q] {
             a[row] = val;
@@ -837,7 +837,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         out
     }
 
-    /// #1025: take a pooled `m`-length column buffer. Fresh-allocated only when the pool is
+    /// take a pooled `m`-length column buffer. Fresh-allocated only when the pool is
     /// empty — a caller that misses [`recycle_col`](Self::recycle_col) self-heals at one
     /// allocation. Never zeroed on take: every consumer fully overwrites it.
     fn take_col_buf(&mut self) -> Vec<f64> {
@@ -846,7 +846,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         col
     }
 
-    /// #1025: hand an entering-column buffer back to the pool at the end of its iteration (the
+    /// hand an entering-column buffer back to the pool at the end of its iteration (the
     /// dual spine and both primal loops recycle; a skipped hand-back merely costs one fresh
     /// allocation on the next pivot).
     pub(super) fn recycle_col(&mut self, col: Vec<f64>) {

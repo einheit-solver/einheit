@@ -1,11 +1,11 @@
-//! End-to-end **scaling** behaviour via the opt-in `solve_with_scaler` (`crate::scaling`, #103
+//! End-to-end **scaling** behaviour via the opt-in `solve_with_scaler` (`crate::scaling`,
 //! part 2). Scaling is **off by default** (`solve` does not scale); these tests drive it explicitly.
 //!
 //! They assert that geometric-mean scaling (a) is correct — a scaled solve reaches the same
 //! hand-known optimum and returns a primal point feasible in the *original* coordinates after
 //! unscaling — and (b) actually engages on badly-scaled input while staying out of the way on
-//! well-scaled input. Correctness only, never the pivot path (REQ-CORRECT-05);
-//! [[scaling]], [[numerical-stability]].
+//! well-scaled input. Correctness only, never the pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.));
+//! Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning., Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
 
 mod common;
 
@@ -75,7 +75,7 @@ fn badly_scaled_lp_reaches_optimum_and_returns_feasible_unscaled_point() {
         ],
     );
     // Ungated: this test exercises the scale→unscale round-trip, so it must drive scaling
-    // deterministically regardless of the #682 residual gate's fire/decline decision.
+    // deterministically regardless of the residual gate's fire/decline decision.
     let sol = solve_with_scaler(&lp, &Options::default(), &GeometricMean::ungated());
     assert_eq!(sol.status, Status::Optimal);
     assert_close(sol.objective, 1.0, OPT_TOL, "x + y >= 1, min x + y => 1");
@@ -92,7 +92,7 @@ fn badly_scaled_lp_reaches_optimum_and_returns_feasible_unscaled_point() {
 
 /// The `GeometricMean` scaler **engages** on a badly-scaled matrix (returns non-identity factors,
 /// all exact powers of two) and **declines** on an already-balanced one (the no-scale band). Uses
-/// the ungated scaler to isolate the engage-vs-band behavior from the #682 residual gate (covered by
+/// the ungated scaler to isolate the engage-vs-band behavior from the residual gate (covered by
 /// the `scaling` unit tests).
 #[test]
 fn geometric_mean_scaler_engages_only_when_it_helps() {

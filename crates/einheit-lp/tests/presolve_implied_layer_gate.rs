@@ -1,4 +1,4 @@
-//! **Separate implied column-bound layer — correctness gate (#1409).**
+//! **Separate implied column-bound layer — correctness gate.**
 //!
 //! [`DefaultPresolve::implied_layer`] / `--presolve-implied-layer off|admit|full` keeps
 //! propagation-derived column bounds beside the model's own (the same layered structure HiGHS keeps)
@@ -268,10 +268,10 @@ fn layer_reaches_the_no_presolve_optimum_on_the_roster() {
     }
 }
 
-/// The layer ships **`Off`** (#1768: the ADR 0057 Admit default returned a wrong optimum on
+/// The layer ships **`Off`** (: the ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) Admit default returned a wrong optimum on
 /// sierra/d2q06c and was reverted the same day): the no-flag shipped config must be the Off arm
 /// bit-for-bit, and the `Admit` arm must stay reachable and genuinely different on a fixture the
-/// layer's admissibility decides — it is the B arm of #1768's eventual fix. Without this, a
+/// layer's admissibility decides — it is the B arm of the eventual fix. Without this, a
 /// future default drift silently turns ABBA arms into the same lever.
 #[test]
 fn shipped_default_is_the_layer_off_arm() {
@@ -285,7 +285,7 @@ fn shipped_default_is_the_layer_off_arm() {
         .presolve(&lp);
     assert_eq!(
         noflag.model.val, off.model.val,
-        "the no-flag shipped config must be byte-identical to the layer-OFF arm (#1768 revert)"
+        "the no-flag shipped config must be byte-identical to the layer-OFF arm (revert)"
     );
     assert_eq!(
         noflag.model.col_lower, off.model.col_lower,
@@ -294,7 +294,7 @@ fn shipped_default_is_the_layer_off_arm() {
     assert!(
         admit.model.num_cols() < noflag.model.num_cols(),
         "the Admit arm must stay reachable and actually different (shipped={} cols, admit={} \
-         cols) — it is #1768's B arm",
+         cols) — it is the Admit arm this gate tracks against a known optimality bug on sierra",
         noflag.model.num_cols(),
         admit.model.num_cols()
     );
@@ -382,7 +382,7 @@ fn admit_mode_reduces_like_full_without_touching_the_geometry() {
     );
 }
 
-/// **Hard tier — the measured admission split (#1409).** greenbea is 92% equality rows and its
+/// **Hard tier — the measured admission split.** greenbea is 92% equality rows and its
 /// aggregator is admissibility-bound, so the layer must reduce it strictly further. 80bau3b has
 /// ZERO equality rows, so the implied-free predicate is never consulted there: its reduced model
 /// must come out the identical shape, while the geometry still changes — which is what proves the

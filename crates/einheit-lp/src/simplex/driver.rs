@@ -1,4 +1,4 @@
-//! The **driver spine** carved out of the `Solver` loop (issue #563): the top-level `run`
+//! The **driver spine** carved out of the `Solver` loop: the top-level `run`
 //! dispatch, the basis-state maintenance that is *not* driver-agnostic (`refactorize_basis` and
 //! its DSE/anti-cycling resets, `rehash_basis`, `repair_singular_basis`), `apply_step`, the
 //! residual-triggered refactorize, and result packaging (`finish`, Farkas-ray extraction). These
@@ -7,9 +7,9 @@
 //!
 //! The plumbing that touches **only** driver-agnostic state — the FTRAN/BTRAN wrappers, the
 //! pivot-row BTRAN + projection, the basic-value resync, the nonbasic-bound helpers — lives on
-//! [`SimplexCore`] instead (`core.rs`, #819 Phase 4), reached as `self.core.…`. What stays here is
-//! exactly what still reaches into a driver's own state. See [[simplex-driver]],
-//! [[basis-factorization]], [[lp-numerics]].
+//! [`SimplexCore`] instead (`core.rs`, Phase 4), reached as `self.core.…`. What stays here is
+//! exactly what still reaches into a driver's own state. See Simplex driver — the iteration loop that ties the einheit-lp together: choose entering variable, ratio test, pivot, repeat.,
+//! Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice..
 
 use super::*;
 
@@ -31,16 +31,16 @@ impl<
             return self.solve_no_rows();
         }
 
-        // #1203 primal start-construction (crash), default-off + primal-only. When armed, seat
+        // primal start-construction (crash), default-off + primal-only. When armed, seat
         // structural columns into the starting basis before the first factorization (init the
         // nonbasic bound seats first — the crash reads them), then fall through to the shared
         // factorize + recompute below. The dual carry and the no-crash primal never enter this
-        // branch, so their startup sequence stays byte-identical to the pre-#1203 path.
+        // branch, so their startup sequence stays byte-identical to the pre-path.
         let crashed = self.core.opts.driver == Driver::Primal && self.core.opts.start_crash;
         if crashed {
             self.core.init_nonbasic_at_bounds();
             self.core.crash_seated = self.construct_crash_start();
-            // #1226: arm the crash-abandon guard so a singular crash basis skips the O(m³) #322
+            // arm the crash-abandon guard so a singular crash basis skips the O(m³)
             // repair (unbounded, 97s on seymour) and is abandoned to the all-logical start instead.
             self.core.crash_no_repair = true;
         }
@@ -49,8 +49,8 @@ impl<
         // crash basis) before the first solve. The all-logical `B = −I` is never singular, so
         // `singular_basis` can only be set there by a code bug (e.g. a column that lacks its own
         // slack entry) — a hard failure. A crash basis, unlike `B = −I`, *can* be singular; under the
-        // #1226 guard a singular crash basis is abandoned (below), never repaired.
-        // #1508 setup attribution (feature `iter-profile`): the first factorization's own wall,
+        // guard a singular crash basis is abandoned (below), never repaired.
+        // setup attribution (feature `iter-profile`): the first factorization's own wall,
         // printed once — the other half of the form-build vs first-LU split (see the construct
         // timer in `mod.rs`'s run! macro).
         #[cfg(feature = "iter-profile")]
@@ -64,7 +64,7 @@ impl<
         self.core.crash_no_repair = false; // the guard is crash-startup-only
         if crashed {
             if self.core.singular_basis {
-                // #1226 abandon-to-all-slack: the crash basis was singular — a mis-route onto a
+                // abandon-to-all-slack: the crash basis was singular — a mis-route onto a
                 // non-network shape. Discard the crash and restart from the all-logical basis (a
                 // plain primal solve: same optimum, bounded time, no exact repair). `crash_seated`
                 // stays as recorded (the crash fired); `crash_abandoned` flags it was discarded.
@@ -85,7 +85,7 @@ impl<
         }
         self.core.recompute_basic_values();
 
-        // #1226 pre-loop resource-limit check (the contract bug — every driver path): the startup
+        // pre-loop resource-limit check (the contract bug — every driver path): the startup
         // setup above (crash construction, factorize, abandon-reset) runs *outside* the simplex
         // loops, which are the only places `hit_resource_limit` was consulted. So a solve whose
         // `--time-limit`/`--max-iters` is already spent by the time the loops would start must bail
@@ -94,19 +94,19 @@ impl<
             return self.finish(Status::IterationLimit);
         }
 
-        // Dual driver (#131): keep the basis dual-feasible and drive out primal infeasibility. The
-        // cold all-logical basis is generally **not** dual-feasible, so dual **phase 1** (#141) first
-        // makes it dual-feasible by cost-shifting (`dual-phase-1`); then the phase-2 spine (#137)
+        // Dual driver: keep the basis dual-feasible and drive out primal infeasibility. The
+        // cold all-logical basis is generally **not** dual-feasible, so dual **phase 1** first
+        // makes it dual-feasible by cost-shifting (`dual-phase-1`); then the phase-2 spine
         // drives out primal infeasibility. After phase 2 reaches the *shifted* optimum (a
         // primal-feasible basis) the shift is removed and a short primal phase 2 re-optimizes under the
         // true costs — the clean handoff. (Warm starts skip phase 1; the parent basis is already
         // dual-feasible — the B&B hot path, a later sub-issue.)
         if self.core.opts.driver == Driver::Dual {
-            // Bound-flip phase 1 (#267): the dual reaches dual feasibility on a synthetic-bound
+            // Bound-flip phase 1: the dual reaches dual feasibility on a synthetic-bound
             // subproblem with its own pivots — no cost shift, so no post-handoff primal cleanup. It
             // runs the phase-2 spine internally (on the synthetic problem) before restoring the true
             // bounds and returns the *true-problem* status directly.
-            // #819 Phase 3: the phase-1 identity is the monomorphized `H::USES_BOUND_FLIP` const, not
+            // Phase 3: the phase-1 identity is the monomorphized `H::USES_BOUND_FLIP` const, not
             // the runtime `dual_phase1` enum — same value, byte-identical decision. Kept a COLD branch
             // (once per solve): `H` names the strategy but does not stamp out extra copies
             // of the phase-2 hot loop.
@@ -117,22 +117,22 @@ impl<
             // next to the true one (a handful of shifts, a short primal cleanup) and the bound-flip
             // carry's synthetic-subproblem solve + post-handoff probing is the tax being routed
             // around (neos-662469: 0.75 s -> 0.49 s). A cell whose census is mostly shiftable keeps
-            // the carry (mcsched: the cost-shift primal cleanup grinds, #1649).
+            // the carry (mcsched: the cost-shift primal cleanup grinds).
             let route_costshift = self.phase1_route_costshift();
             self.dual.phase1_routed_costshift = route_costshift;
             if H::USES_BOUND_FLIP && !route_costshift {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.core.phases.phase1 = self.phase_delta(snap);
-                // #16/#721 robustness fallback: bound-flip phase 1 either could not establish a
-                // dual-feasible handoff (the #16 degenerate small/boxed synthetic-stall pathology) or
-                // its post-handoff true-bounds loop degenerate-ground past the #721 early-abandon
+                // /robustness fallback: bound-flip phase 1 either could not establish a
+                // dual-feasible handoff (the degenerate small/boxed synthetic-stall pathology) or
+                // its post-handoff true-bounds loop degenerate-ground past the early-abandon
                 // budget (assignment / QAP roots) — both never on the broad-9, see
                 // `dual_phase1_bound_flip`. Re-run this solve via the robust cost-shifting phase 1
                 // instead of surfacing a false IterationLimit. Reset the cold all-logical basis
                 // (refactorize + re-seat) so the cost-shift path starts clean, then fall through to it.
                 if self.dual.bound_flip_phase1_fell_back {
-                    // #1553: capture the abandoned attempt BEFORE the reset below erases it. This is
+                    // capture the abandoned attempt BEFORE the reset below erases it. This is
                     // the only instant at which both halves are still live — `phases.phase1` was set
                     // three lines up and spans exactly this attempt, and `core.iters` is its pivot
                     // count; the retry is about to overwrite the first and zero the second, which is
@@ -142,12 +142,12 @@ impl<
                     // The abandoned bound-flip attempt was a strategy choice, not progress toward the
                     // answer — the cost-shift retry is a *fresh* solve of the same LP. Reset the
                     // iteration count so the resource cap (and the Bland trigger) measure the chosen
-                    // strategy's work, not the discarded attempt's (#721): without this the cost-shift
+                    // strategy's work, not the discarded attempt's: without this the cost-shift
                     // path would inherit the budget the bound-flip grind already spent and could hit a
                     // false cap immediately. `cost` is untouched by bound-flip (it only flips bounds,
                     // restored above), so there is no shift/perturbation to strip here.
                     self.core.iters = 0;
-                    // #731: the #721 fallback reset is an *uncategorized* refactorize (neither
+                    // the fallback reset is an *uncategorized* refactorize (neither
                     // residual / eta-budget / singular-repair) — count it so the choke-point total
                     // partitions exactly.
                     self.core.other_refactorizes += 1;
@@ -170,7 +170,7 @@ impl<
             let snap = self.phase_snap();
             let mut shift = self.dual_phase1();
             self.core.phases.phase1 = self.phase_delta(snap);
-            // #223: perturb the (shifted) costs toward dual feasibility to break degeneracy — only when
+            // perturb the (shifted) costs toward dual feasibility to break degeneracy — only when
             // the basis is not near-optimal. The maintained reduced costs (if any) are recomputed at the
             // phase-2 loop top, so the perturbed costs are picked up there.
             let perturbed = self.dual_apply_perturbation();
@@ -180,11 +180,11 @@ impl<
             let snap = self.phase_snap();
             let mut status = self.dual_phase2();
             let had_shift = shift.iter().any(|&s| s != 0.0);
-            // #1649: remove the phase-1 cost shift AND the perturbation/in-loop shifts on the
+            // remove the phase-1 cost shift AND the perturbation/in-loop shifts on the
             // dual's own terms — bounded strip → repair (flip boxed wrong signs, re-shift
             // one-sided/free) → re-solve rounds, so the primal cleanup below inherits at most a
             // small residual instead of the whole stripped basis. The grind this kills is mostly
-            // the PERTURBATION strip's tail, not the phase-1 shift's (the #1659 census: mcsched
+            // the PERTURBATION strip's tail, not the phase-1 shift's (the census: mcsched
             // shifts one column and ground 296 988 primal pivots to the cap). The rounds leave
             // `shift` all-zero and `perturb` empty, so the one-shot strips below are then no-ops;
             // with the off-switch (`--no-costshift-dual-strip`) they are the whole strip, unchanged.
@@ -197,13 +197,13 @@ impl<
             self.core.phases.dual_loop = self.phase_delta(snap);
             // A conclusive non-optimal status (infeasible / iteration limit) stands — but the
             // perturbation MUST be stripped first (declaring on a perturbed basis is a false status,
-            // #241/#267 strip-before-declare). The shift strip is harmless on a non-Optimal exit; the
+            // /strip-before-declare). The shift strip is harmless on a non-Optimal exit; the
             // perturbation strip is mandatory.
             if status != Status::Optimal {
                 self.dual_strip_perturbation();
                 return self.finish(status);
             }
-            // Remove the phase-1 cost shift **and** the #223 perturbation, then re-optimize at the true
+            // Remove the phase-1 cost shift **and** the perturbation, then re-optimize at the true
             // costs from the now primal-feasible basis. With neither shift nor perturbation this is a
             // no-op handoff; otherwise the primal finishes in a few cleanup pivots (the basis is already
             // primal-feasible — for perturbation the cleanup removes the small directed dual
@@ -213,12 +213,12 @@ impl<
                     *c -= s;
                 }
             }
-            // #1704: phase 2 may have shifted costs even when no perturbation was applied (a
+            // phase 2 may have shifted costs even when no perturbation was applied (a
             // wrong-signed entering variable, or a recompute repair); a non-empty record means the
             // costs the loop optimized were not the true ones, so the cleanup below is owed.
             let shifted = !self.dual.perturb.is_empty();
             self.dual_strip_perturbation();
-            // #1677: even an unshifted, unperturbed dual optimum is read once more at the
+            // even an unshifted, unperturbed dual optimum is read once more at the
             // per-variable tolerance — a wide-reach column's tolerance-level reduced cost is an
             // objective error the cleanup removes.
             if had_shift || perturbed || shifted || self.final_dual_infeasibility_count() > 0 {
@@ -248,7 +248,7 @@ impl<
     pub(super) fn solve_no_rows(&self) -> Solution {
         use crate::solution::BasisStatus;
         let mut x = vec![0.0; self.core.n];
-        // #925: with `m == 0` there is no basis — every variable is nonbasic at the bound the
+        // with `m == 0` there is no basis — every variable is nonbasic at the bound the
         // objective pushes it to (`ntot = n`, zero `Basic` entries).
         let mut var_status = vec![BasisStatus::NonbasicFree; self.core.n];
         for j in 0..self.core.n {
@@ -390,18 +390,18 @@ impl<
             phase1_abandoned_iters: 0,
             farkas_ray: None,
             phases: PhaseBreakdown::default(),
-            // No-rows shortcut never builds a basis or runs DSE (#196 HOOK 2).
+            // No-rows shortcut never builds a basis or runs DSE (HOOK 2).
             dse_weights: None,
             basic_vars: Vec::new(),
             var_status,
-            crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
-            crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
-            node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
-            scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
-            adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
-            adaptive_refactor_clock: None, // #1336: likewise
-            slipstream_route: None, // #1545 inc6: likewise
-            adaptive_compound: None, // #1559: likewise
+            crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
+            crash_abandoned: self.core.crash_abandoned, // abandon observable
+            node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
+            scaling_applied: false,               // solve_scaled stamps it when the scaler fires
+            adaptive_dse_batch: None,             // the erased entry overrides after predicting
+            adaptive_refactor_clock: None,        // likewise
+            slipstream_route: None,               // inc6: likewise
+            adaptive_compound: None,              // likewise
             composition: Self::composition(),
         }
     }
@@ -517,28 +517,28 @@ impl<
             phase1_abandoned_iters: self.dual.phase1_abandoned_iters,
             farkas_ray: None,
             phases: self.core.phases,
-            // #196 HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
+            // HOOK 2: this early-unbounded path never runs DSE; expose the basis it had.
             dse_weights: None,
             basic_vars: self.core.basis.clone(),
-            // #925: unbounded was detected mid-scan of the no-rows shortcut — no meaningful
+            // unbounded was detected mid-scan of the no-rows shortcut — no meaningful
             // per-variable statement exists (statuses were never assigned). Empty, like a
             // presolve-proven conclusion.
             var_status: Vec::new(),
-            crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
-            crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
-            node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
-            scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
-            adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
-            adaptive_refactor_clock: None, // #1336: likewise
-            slipstream_route: None, // #1545 inc6: likewise
-            adaptive_compound: None, // #1559: likewise
+            crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
+            crash_abandoned: self.core.crash_abandoned, // abandon observable
+            node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
+            scaling_applied: false,               // solve_scaled stamps it when the scaler fires
+            adaptive_dse_batch: None,             // the erased entry overrides after predicting
+            adaptive_refactor_clock: None,        // likewise
+            slipstream_route: None,               // inc6: likewise
+            adaptive_compound: None,              // likewise
             composition: Self::composition(),
         }
     }
-    /// **#1226 abandon-to-all-slack.** Discard a singular #1203 crash basis and restart from the
+    /// **abandon-to-all-slack.** Discard a singular crash basis and restart from the
     /// all-logical (all-slack) basis — the trivial start every non-crash solve uses — then factorize
     /// it (`B = −I`, never singular). The subsequent plain primal reaches the same optimum in bounded
-    /// time, paying none of the O(m³) #322 exact repair. A clean full reset (not a mid-construction
+    /// time, paying none of the O(m³) exact repair. A clean full reset (not a mid-construction
     /// abandon): every logical becomes basic in its own row, every structural nonbasic at a bound.
     fn abandon_crash_to_all_logical(&mut self) {
         let n = self.core.n;
@@ -555,7 +555,7 @@ impl<
         self.refactorize_basis();
         debug_assert!(
             !self.core.singular_basis,
-            "#1226: the all-logical basis B = −I is never singular"
+            ": the all-logical basis B = −I is never singular"
         );
     }
 
@@ -572,7 +572,7 @@ impl<
         let ok = self.core.basis_fact.refactorize(&view);
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         {
-            // LANE-2 (#15/#581): direct per-rebuild wall of the from-scratch LU factorize. samply
+            // LANE-2: direct per-rebuild wall of the from-scratch LU factorize. samply
             // under-attributes it (scatter across build kernels); this is the only honest per-rebuild
             // sizing. Records every trigger (startup, residual, eta-budget, singular) — the true total.
             let dt = fac_t0.elapsed().as_nanos() as u64;
@@ -580,8 +580,8 @@ impl<
             self.core.factorize_samples.push(dt);
         }
         if !ok {
-            // #1226 crash-abandon guard: when the #1203 crash's startup factorize finds the crash
-            // basis singular, do NOT pay the #322 rank-completion repair — its `dependent_pivots`
+            // crash-abandon guard: when the crash's startup factorize finds the crash
+            // basis singular, do NOT pay the rank-completion repair — its `dependent_pivots`
             // exact elimination is O(m³) and *unbounded by the resource cap* (seymour: 97s). A
             // mis-routed crash has already lost the bet, so the repair is sunk cost; signal singular
             // and let the caller abandon to the all-logical start (a cheap plain-primal solve). Only
@@ -591,17 +591,17 @@ impl<
                 self.core.singular_basis = true;
                 return;
             }
-            // Mid-solve singular basis (#210): a rank-deficient basis the LU cannot factor. The
-            // **#322 exact-retry** lives *inside* `refactorize` (a capped-Markowitz false singular
+            // Mid-solve singular basis: a rank-deficient basis the LU cannot factor. The
+            // **exact-retry** lives *inside* `refactorize` (a capped-Markowitz false singular
             // already retried with exact search), so reaching here means the basis is singular under
-            // **exact** factorization too. **#322 basis repair**: rather than abort, complete the rank
+            // **exact** factorization too. **basis repair**: rather than abort, complete the rank
             // by substituting the logical `−eᵣ` for each dependent basic column and re-factorize. If
             // the repair succeeds the solve continues from a full-rank basis (a different, valid
             // vertex); only a genuinely unrepairable singular sets `singular_basis` and stops the
             // loops (they check it at their top and exit with `IterationLimit`).
             #[cfg(feature = "iter-profile")]
             eprintln!(
-                "singular.basis iter={} refactorizes={} — entering the #322 repair",
+                "singular.basis iter={} refactorizes={} — entering the repair",
                 self.core.iters, self.core.refactorizes
             );
             if !self.repair_singular_basis() {
@@ -617,13 +617,13 @@ impl<
         // Single choke point for every from-scratch factorization (startup, residual-drift, and
         // eta-budget / singular-update), so this is the true total regardless of trigger.
         self.core.refactorizes += 1;
-        // LU-fill characterization (#495): sample the fresh base-factor nnz here — the one place
+        // LU-fill characterization: sample the fresh base-factor nnz here — the one place
         // every from-scratch factor passes — and track its peak + running total. Read-only; the
         // shipped path is byte-for-byte unchanged.
         let fill = self.core.basis_fact.base_lu_nnz() as u64;
         self.core.lu_fill_peak = self.core.lu_fill_peak.max(fill);
         if self.core.lu_fill_first == 0 {
-            // #1336: the FIRST factor's fill, snapshotted once. Arm-invariant (it precedes any
+            // the FIRST factor's fill, snapshotted once. Arm-invariant (it precedes any
             // clock decision), so the refactor-clock router may read it as a feature.
             self.core.lu_fill_first = fill;
         }
@@ -634,23 +634,23 @@ impl<
         // DSE weights. A refactorize rebuilds the factorization of the *same* basis `B`, so the absolute
         // norms `wᵢ = ‖B⁻ᵀeᵢ‖²` are mathematically unchanged. By default (lazy write-back only) the
         // weights are left untouched — the per-iteration CHUZR write-back-on-select is the whole drift
-        // control. But under the **#22 smart guard** ([`DseConfig::smart_refresh`]) this is layer 3
+        // control. But under the **smart guard** ([`DseConfig::smart_refresh`]) this is layer 3
         // of HiGHS's weight-accuracy schedule: a from-scratch factor is the cheapest point to refresh the
         // *whole* vector to exact (the fresh factors make each `eᵢ`-BTRAN accurate, and the rebuild
         // already paid the from-scratch cost), discarding the Forrest–Goldfarb round-off the recurrence
         // has accumulated. The per-pivot divergence/periodic layers (1,2) live in the dual loop; this is
         // the refactorize layer. `last_dse_recompute_iter` is reset so the periodic floor counts from here.
-        // #844 sustain: no exact recompute at refactorize — the sustained recurrence (with the
+        // sustain: no exact recompute at refactorize — the sustained recurrence (with the
         // sweep never skipped, see the dual loop) is trusted across rebuilds; the divergence
         // trigger in the dual loop remains the only reset. `dse-sustain-844`.
         //
-        // #1545: const-gated, because `dse_weight` being non-empty no longer implies steepest-edge —
+        // const-gated, because `dse_weight` being non-empty no longer implies steepest-edge —
         // Devex owns a weight vector too. Without the const the counters below would bump on every
         // Devex refactorize while `recompute_dse_weights` did nothing, reporting `m`-BTRAN passes
         // that never ran. That is the exact number a DSE-abandonment switch is measured on, so a
         // diagnostics-only lie here would corrupt the decision it feeds.
         //
-        // #1545: `dse_abandoned` exits for the same reason the const does — after the switch the
+        // `dse_abandoned` exits for the same reason the const does — after the switch the
         // vector holds Devex reference weights, and an exact `‖B⁻ᵀeᵢ‖²` pass over them would both
         // waste `m` BTRANs and quietly restore the pricer the switch just left.
         if DP::USES_STEEPEST_EDGE
@@ -673,7 +673,7 @@ impl<
             self.dual.dse_batched_recomputes += u64::from(batched);
             self.dual.last_dse_recompute_iter = self.core.iters;
         }
-        // #14 safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
+        // safeguard: the basic values / reduced costs are now exact (no eta-chain drift), so the
         // dual no-entering branch may assess infeasibility against them. Cleared again by the first
         // pivot (`dual_phase2`). Any stale taboos belong to a different (now-replaced) factorization.
         self.dual.dual_fresh_factors = true;
@@ -681,9 +681,9 @@ impl<
             .dual_taboo_rows
             .iter_mut()
             .for_each(|t| *t = false);
-        // #343 visited-basis taboo: the eta chain that produced the visited bases is gone, so the
+        // visited-basis taboo: the eta chain that produced the visited bases is gone, so the
         // visited set is wiped, the same point HiGHS clears its own on refactorize, bounding its size. A plain
-        // refactorize keeps the same basis *set* (only the factor is rebuilt), but a #322 singular
+        // refactorize keeps the same basis *set* (only the factor is rebuilt), but a singular
         // repair above *does* substitute logicals — either way `rehash_basis` re-derives the hash from
         // the (possibly repaired) `self.core.basis`, keeping it trivially in lock-step and absorbing both the
         // repair and the cycle-break's own forced refactorize. The cycle-taboo mask (`dual_cycle_taboo`)
@@ -693,25 +693,25 @@ impl<
             self.dual.dual_visited_bases.clear();
         }
         self.rehash_basis();
-        // #50: maintained reduced costs were accumulated through the now-discarded eta chain;
+        // maintained reduced costs were accumulated through the now-discarded eta chain;
         // recompute them fresh against the new factors (done lazily at the dual loop's top, so
         // primal-driver refactorizes pay nothing here).
         self.dual.dual_d_valid = false;
-        // #1453: ρ = B⁻ᵀe_p was solved against the factors just discarded, so it is no longer the
+        // ρ = B⁻ᵀe_p was solved against the factors just discarded, so it is no longer the
         // pivotal row of B⁻¹ — the same staleness `dual_d_valid` records one line above. Drop the
-        // #1156 handshake's tag so the update takes the plain `update` path rather than handing a
+        // handshake's tag so the update takes the plain `update` path rather than handing a
         // stale row to `update_with_pivot_row`. The carry ignores ρ, so this is invisible in a
         // release build; the append scheme CONSUMES it as the PF eta, where a stale row is a
         // correctness defect and not merely a tripped debug assertion.
         self.core.rho_row = None;
-        // #513 positive-edge jump-detection: B⁻¹ changed wholesale, so the compatibility partition (a
+        // positive-edge jump-detection: B⁻¹ changed wholesale, so the compatibility partition (a
         // B⁻¹·aggregate FTRAN) is stale — force a rebuild on the next dual-loop iteration (which first
         // recomputes the reduced costs the rebuild's degenerate set needs). `iters` ≤ next ⇒ "rebuild
         // now"; no-op off the armed dual path.
         self.dual.positive_edge_next_refresh = self.core.iters;
     }
 
-    /// **#343.** Recompute [`dual_basis_hash`](DualSimplex::dual_basis_hash) from scratch as the XOR of every
+    /// **.** Recompute [`dual_basis_hash`](DualSimplex::dual_basis_hash) from scratch as the XOR of every
     /// basic column's [`column_hash`]. The incremental per-pivot `^=` keeps the hash current cheaply;
     /// this O(m) rebuild re-establishes the `hash == XOR over basis` invariant at the points where the
     /// basis is (re)established wholesale — dual-loop entry and every from-scratch refactorize — so the
@@ -726,7 +726,7 @@ impl<
         self.dual.dual_basis_hash = h;
     }
 
-    /// **#322 basis repair — rank-completion with logicals.** Called when a from-scratch refactorize
+    /// **basis repair — rank-completion with logicals.** Called when a from-scratch refactorize
     /// reports the current basis singular (under *exact* factorization, the genuine case). Restore
     /// full rank by replacing each dependent basic column with the logical (slack) `−eᵣ` of its row,
     /// then re-factorize. Returns `true` iff the repaired basis factors — leaving `self.core.basis_fact`
@@ -735,7 +735,7 @@ impl<
     ///
     /// The dependent set comes from [`Basis::dependent_rows`], which runs the deterministic **exact**
     /// elimination and rank-completes *in one pass* — so this is a true rank-`k` completion, not the
-    /// one-row-at-a-time cascade the capped re-factorize produced (`2026-06-12-basis-repair-322`
+    /// one-row-at-a-time cascade the capped re-factorize produced (`2026-06-12-basis-repair-322 (basis repair: logical rank-completion cascades (cap8 re-factorize picks different dependent row each pass); exact-retry fixes factorization-order false-singulars but NOT 25fv47-cap8 (singular under exact too — path-dependent at simplex level). Shipped exact-retry safety net; full fix deferred.)`
     /// "Mechanism A"). Each logical `−eᵣ` is a unit column with its only nonzero in the very row the
     /// elimination could not pivot, so substituting it is guaranteed to supply the missing pivot —
     /// provided that logical is not *already* basic (then its slack cannot be re-added and the
@@ -752,11 +752,11 @@ impl<
             .basis_fact
             .dependent_pivots(&view, self.core.deadline)
         else {
-            // #1226: the exact rank-completion repair hit the solve's resource deadline. Treat it
+            // the exact rank-completion repair hit the solve's resource deadline. Treat it
             // exactly like an unrepairable singular — decline, and the caller stops with
             // `IterationLimit` (the same status the normal resource-limit check produces; the Status
             // taxonomy deliberately collapses the time cap and the iteration cap into one — a distinct
-            // `TimeLimit` is tracked as a follow-up in #1229, not this PR).
+            // `TimeLimit` is tracked as a follow-up in, not this PR).
             return false;
         };
         if pivots.is_empty() {
@@ -801,7 +801,7 @@ impl<
         if !self.dual.dse_weight.is_empty() {
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
         }
-        // #1545: a Devex framework describes a basis too, and this is the one place the basis moves
+        // a Devex framework describes a basis too, and this is the one place the basis moves
         // without a pivot. Clearing the reference set is the "rebuild me" request — the next Devex
         // pivot sets the framework up against the repaired basis, which is not knowable here (the
         // substitution above is still settling). `clear` keeps the capacity, so no reallocation.
@@ -866,8 +866,8 @@ impl<
             #[cfg(feature = "iter-profile")]
             let ip_t = std::time::Instant::now();
             self.core.x[q] += dir * t;
-            // #1545 slipstream member 2: ride the entering column's armed support instead of
-            // scanning all m rows (the #1394 pattern). Each row's update is independent, and a row
+            // slipstream member 2: ride the entering column's armed support instead of
+            // scanning all m rows (the pattern). Each row's update is independent, and a row
             // off the support holds an exact 0.0 in the dense image, so skipping it changes no
             // value — see `Options::xfold_sparse` for the one negative-zero bit caveat. Falls back
             // to the dense fold whenever no support is armed (the dense FTRAN route).
@@ -889,7 +889,7 @@ impl<
                 .ip_xfold_nanos
                 .set(self.dual.ip_xfold_nanos.get() + ip_t.elapsed().as_nanos() as u64);
         }
-        // #1163: feed the CHUZR candidate set — the rows whose x_B just moved (the column's
+        // feed the CHUZR candidate set — the rows whose x_B just moved (the column's
         // support) plus the pivot row (its basic variable is about to change identity). Touches
         // are membership-only (superset semantics; no predicate evaluated here). A separate
         // gated pass so the disabled carry pays zero cycles in the loop above.
@@ -921,7 +921,7 @@ impl<
                 // q enters the basis in this row.
                 self.core.basis[row] = q;
                 self.core.status[q] = VarStatus::Basic;
-                // #1163 v3: re-derive the pivot row's cached gap AFTER the swap — its basic
+                // v3: re-derive the pivot row's cached gap AFTER the swap — its basic
                 // variable (and value) just changed identity.
                 if self.dual.chuzr_set_enabled {
                     self.chuzr_note_row(row);
@@ -929,7 +929,7 @@ impl<
                 // Update the factorization with the product-form (eta) update around the pivot
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.
-                // #1156: when the dual spine's CHUZR BTRAN left `ρ = B⁻ᵀe_row` live (the seam
+                // when the dual spine's CHUZR BTRAN left `ρ = B⁻ᵀe_row` live (the seam
                 // handshake), hand it through — the carry scheme ignores it; the
                 // append-form FT update scheme consumes it as the PF eta. Consumed either way: ρ is never
                 // valid across a pivot.
@@ -950,7 +950,7 @@ impl<
                     .ip_ftupd_nanos
                     .set(self.dual.ip_ftupd_nanos.get() + ip_t.elapsed().as_nanos() as u64);
                 self.core.rho_row = None;
-                self.dual.ft_update_rejected = !updated; // #844 sustain reads this at the sweep decision
+                self.dual.ft_update_rejected = !updated; // sustain reads this at the sweep decision
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 // Periodic resync predicate, hoisted (clippy: no blocks in conditions): every
@@ -973,14 +973,14 @@ impl<
                     self.core.eta_budget_refactorizes += 1;
                     self.refactorize_basis();
                     if self.core.singular_basis {
-                        // Singular refactorize (#210): `u_rows` is empty — do NOT call
+                        // Singular refactorize: `u_rows` is empty — do NOT call
                         // `recompute_basic_values` (it would FTRAN on a broken factorization).
                         // Return `true` so the pivot is recorded (the loop checks `singular_basis`
                         // at its next iteration and exits with `IterationLimit`).
                         return true;
                     }
                     self.core.recompute_basic_values();
-                    // #1505: rebuild branch = refactorize + the resync it forces. Divided by
+                    // rebuild branch = refactorize + the resync it forces. Divided by
                     // `eta_budget_refactorizes` this is the per-rebuild cost the ladder needs.
                     #[cfg(feature = "iter-profile")]
                     self.dual.ip_ptail_rebuild_nanos.set(
@@ -998,9 +998,9 @@ impl<
                     // Long-chain resync: the incremental `x_B` update accumulates enough round-off
                     // drift in the final `XB_RESYNC_MARGIN` pivots before a forced rebuild to
                     // corrupt the ratio test into a false `Infeasible`/`Unbounded` on an
-                    // ill-conditioned, budget-capped solve (#186). Resync every pivot in that
+                    // ill-conditioned, budget-capped solve. Resync every pivot in that
                     // window; count it so a gate can assert the guard demonstrably fired (same
-                    // pattern as `residual_refactorizes` for #42).
+                    // pattern as `residual_refactorizes` for).
                     #[cfg(feature = "iter-profile")]
                     let ptail_lc_t = std::time::Instant::now();
                     self.core.xb_resyncs += 1;
@@ -1049,7 +1049,7 @@ impl<
         self.drift_refactorize_and_resolve(q, col)
     }
 
-    /// **#1151 dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
+    /// **dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
     /// sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the same scalar alpha
     /// cross-check HiGHS runs. The cross-check compares the pivot element
     /// computed two independent ways — `α_row = alpha[q]` from the pivot-row projection
@@ -1096,24 +1096,24 @@ impl<
 
     /// The shared drift-recovery tail: count the trigger, rebuild the factorization, resync the
     /// basic values, and re-FTRAN the entering column against the fresh factors. On a singular
-    /// rebuild (#210) the old column is returned — the loop exits gracefully at its next check.
+    /// rebuild the old column is returned — the loop exits gracefully at its next check.
     fn drift_refactorize_and_resolve(&mut self, q: usize, col: Vec<f64>) -> Vec<f64> {
         // The drift trigger fired: count it (diagnostics only) before rebuilding.
         self.core.residual_refactorizes += 1;
         self.refactorize_basis();
         if self.core.singular_basis {
-            // Singular refactorize (#210): return the old column — the loop will see
+            // Singular refactorize: return the old column — the loop will see
             // `singular_basis = true` at its next iteration check and exit gracefully with
             // `IterationLimit` before any further LU access on the broken factorization.
             return col;
         }
-        self.core.recycle_col(col); // #1025: the re-solve below reuses the buffer
+        self.core.recycle_col(col); // the re-solve below reuses the buffer
         self.core.recompute_basic_values();
         self.core.ftran_col(q)
     }
     // --- Finalization ----------------------------------------------------------------------
 
-    /// Why this solve stopped (#1680), derived at the single `finish` chokepoint.
+    /// Why this solve stopped, derived at the single `finish` chokepoint.
     ///
     /// Derived rather than threaded: there are ~22 `return Status::IterationLimit` sites across the
     /// drivers, and plumbing a reason through every one of them would be a large diff with many
@@ -1126,8 +1126,8 @@ impl<
     ///
     /// [`Unattributed`](StopReason::Unattributed) is a real outcome, not a fallback: if a solve
     /// stops with no known limit reached, that is a finding, and labelling it as a budget would
-    /// hide exactly what #1677 spent time chasing.
-    /// **The returned point, checked against the model** (#1710): every structural inside its
+    /// hide exactly what spent time chasing.
+    /// **The returned point, checked against the model**: every structural inside its
     /// box and every row activity `(Ax)_i` inside its row box, each at the engine's relative
     /// feasibility bar — the same bar the loops certify basics with, applied to the whole point
     /// instead of the loops' partial view. Read after the final resync. `O(nnz)`, once per solve.
@@ -1207,7 +1207,7 @@ impl<
 
     /// Package the structural solution and objective in the model's original sense.
     pub(super) fn finish(mut self, status: Status) -> Solution {
-        // #581 τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
+        // τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
         // `stats.wall_secs` for the τ-FTRAN's fraction of wall (the prize-size the density profile can't
         // give). Printed alongside the `ftran-profile` histogram; compiles out of a default build.
         #[cfg(feature = "ftran-profile")]
@@ -1226,7 +1226,7 @@ impl<
             self.dual.dse_recompute_nanos
         );
         // Per-recompute distribution: does the recompute cost hide a FAT TAIL (a few late/expensive
-        // recomputes dominate) — the #11-sustain "which recomputes does it drop" question.
+        // recomputes dominate) — the-sustain "which recomputes does it drop" question.
         #[cfg(feature = "ftran-profile")]
         {
             let mut s = self.dual.dse_recompute_samples.clone();
@@ -1253,7 +1253,7 @@ impl<
                 self.dual.dse_recompute_samples
             );
         }
-        // LANE-2 (#15/#581): entering-column FTRAN wall + per-op cost (÷ calls). The ~13%-of-wall
+        // LANE-2: entering-column FTRAN wall + per-op cost (÷ calls). The ~13%-of-wall
         // genuine per-pivot solve — direct-timed so it can be compared per-op to HiGHS's own per-solve FTRAN timing counter.
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         {
@@ -1268,9 +1268,9 @@ impl<
                 self.core.entering_ftran_nanos
             );
         }
-        // #1176 per-pivot decomposition: total nanos by dual phase-2 component (÷ iters = per-pivot).
+        // per-pivot decomposition: total nanos by dual phase-2 component (÷ iters = per-pivot).
         // `rt_fallback` is the empty-flip re-test inside the BFRT (also counted in calls); `tau_ftran`
-        // rides the shared #581 timer; the entering FTRAN comes from `lane2-profile`'s print. The
+        // rides the shared timer; the entering FTRAN comes from `lane2-profile`'s print. The
         // residual vs `stats.wall_secs` is the un-timed rest (refactorize, x_B resync, phase 1,
         // presolve — the CHUZR-internal BTRAN is *inside* `chuzr`).
         #[cfg(feature = "iter-profile")]
@@ -1296,7 +1296,7 @@ impl<
             line("ptail_rebuild", self.dual.ip_ptail_rebuild_nanos.get());
             line("ptail_longchain", self.dual.ip_ptail_longchain_nanos.get());
             line("ptail_periodic", self.dual.ip_ptail_periodic_nanos.get());
-            // #1136: the DSE exact-weight recompute — previously visible only under
+            // the DSE exact-weight recompute — previously visible only under
             // `ftran-profile`, so the leg table did not close over the DSE lane.
             line("dse_recompute", self.dual.dse_recompute_nanos);
             line("upd_duals", self.dual.ip_upd_duals_nanos.get());
@@ -1306,11 +1306,11 @@ impl<
                 self.core.iters,
                 self.dual.ip_rtfb_calls.get()
             );
-            // #1394: the sparse DSE weight sweep's non-vacuity + prize observable. `visited` vs
+            // the sparse DSE weight sweep's non-vacuity + prize observable. `visited` vs
             // `scanned` is rows actually touched vs rows the carry's `0..m` scan would touch, so
             // `1 - visited/scanned` is the dead fraction this seam removes. Zero hits under the
             // carry, by construction.
-            // #1577 block decomposition: which arm each of the two routed kernels took, and the
+            // block decomposition: which arm each of the two routed kernels took, and the
             // dense projection's dead-load fraction. `proj_dense_visited` is the sweep's trip
             // count and `proj_dense_multiplied` the products that survived the `ρ != 0` guard, so
             // `1 - multiplied/visited` is the share a supp(ρ)-driven form would never touch.
@@ -1327,7 +1327,7 @@ impl<
                 self.dual.collect_dense_arm.get(),
                 self.dual.collect_visited.get(),
             );
-            // #1553 grind attribution: where the bound-flip phase 1 spends its wall. On a solve that
+            // grind attribution: where the bound-flip phase 1 spends its wall. On a solve that
             // ABANDONS these sum to `phase1_abandoned_wall_secs`; the residual against it is the
             // unattributed remainder, and a residual over 10% voids the share reading.
             eprintln!(
@@ -1389,7 +1389,7 @@ impl<
                 self.core.ntot, self.core.m
             );
         }
-        // #1144 col_aq-class probe: how often was the always-dense entering-column FTRAN's result
+        // col_aq-class probe: how often was the always-dense entering-column FTRAN's result
         // hyper-sparse enough (`< K_HYPER_FTRAN`) for the reachability path the router never
         // offered it? Sizes the per-class routing lever (the same per-class density estimate HiGHS keeps).
         #[cfg(feature = "ftran-profile")]
@@ -1417,7 +1417,7 @@ impl<
             );
             eprintln!("ftran-profile: col_class_seq={:?}", self.core.col_ftran_seq);
         }
-        // LANE-2 (#15/#581): from-scratch LU factorize wall + per-rebuild cost + distribution. The
+        // LANE-2: from-scratch LU factorize wall + per-rebuild cost + distribution. The
         // ~21%-of-wall fresh bucket — direct-timed so the per-rebuild cost can be compared to HiGHS
         // `INVERT`. `factorize_samples.len()` is the true rebuild count (== `refactorizes`).
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
@@ -1448,7 +1448,7 @@ impl<
                 self.core.factorize_samples
             );
         }
-        // #196 HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
+        // HOOK 2: the DSE weights (row-indexed ‖B⁻ᵀeᵢ‖²) the dual maintained, `Some` only under
         // dual + steepest (`dse_weight` is empty otherwise), and the final basis. Diagnostics only.
         let dse_weights = if self.dual.dse_weight.is_empty() {
             None
@@ -1456,7 +1456,7 @@ impl<
             Some(self.dual.dse_weight.clone())
         };
         let basic_vars = self.core.basis.clone();
-        // #925 surface 3: the complete per-variable status — the warm-start state (`basic_vars`
+        // surface 3: the complete per-variable status — the warm-start state (`basic_vars`
         // alone loses which bound each nonbasic boxed variable sits at). One O(ntot) map at
         // termination, never per-iteration.
         let var_status: Vec<crate::solution::BasisStatus> = self
@@ -1474,7 +1474,7 @@ impl<
                 VarStatus::Nonbasic(NonbasicAt::Zero) => crate::solution::BasisStatus::NonbasicFree,
             })
             .collect();
-        // #925 surface-3 consistency: `var_status` (the flat per-variable statement) and
+        // surface-3 consistency: `var_status` (the flat per-variable statement) and
         // `basic_vars` (the ordered row→variable map) are two views of one basis and must agree —
         // exactly `basic_vars.len()` variables carry `Basic`, and every variable named in
         // `basic_vars` is one of them. Debug-only: a divergence here is an export desync that would
@@ -1500,7 +1500,7 @@ impl<
                 );
             }
         }
-        // #1710 — the final feasibility audit. A loop's `Optimal` is a claim about its OWN view of
+        // — the final feasibility audit. A loop's `Optimal` is a claim about its OWN view of
         // the point (the basic values it maintained, against the boxes it holds); the point it
         // hands back is a fact. Resync once and check every column and every row of the model at
         // the engine tolerance; a violation means a numerical failure the loops did not see
@@ -1509,7 +1509,7 @@ impl<
         // a stop, never `Optimal`. The point is still returned so it can be read.
         let status = if status == Status::Optimal {
             self.core.recompute_basic_values();
-            // #1677: remove the factorization's own error from the returned point before judging
+            // remove the factorization's own error from the returned point before judging
             // it — two refinement steps (the second is a no-op on a well-conditioned basis).
             self.core.refine_basic_values();
             self.core.refine_basic_values();
@@ -1525,8 +1525,8 @@ impl<
         let stop_reason = self.derive_stop_reason(status);
         match status {
             Status::Optimal => {
-                // #1738 — return the point the audit certified, UNCHANGED. Every `Optimal` reaching
-                // this arm passed through the #1710 block above: resynced, twice-refined (#1677),
+                // — return the point the audit certified, UNCHANGED. Every `Optimal` reaching
+                // this arm passed through the block above: resynced, twice-refined,
                 // and audited against the model. A `recompute_basic_values()` here — the historical
                 // "one clean resync before reporting" — would RESET the basic values to the raw
                 // factorization solve, discarding the refinement and reintroducing exactly the
@@ -1648,14 +1648,14 @@ impl<
                     dse_weights,
                     basic_vars,
                     var_status,
-                    crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
-                    crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
-                    node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
-                    scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
-                    adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
-                    adaptive_refactor_clock: None, // #1336: likewise
-                    slipstream_route: None, // #1545 inc6: likewise
-                    adaptive_compound: None, // #1559: likewise
+                    crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
+                    crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
+                    scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    adaptive_dse_batch: None, // the erased entry overrides after predicting
+                    adaptive_refactor_clock: None, // likewise
+                    slipstream_route: None, // inc6: likewise
+                    adaptive_compound: None, // likewise
                     composition: Self::composition(),
                 }
             }
@@ -1776,14 +1776,14 @@ impl<
                     dse_weights,
                     basic_vars,
                     var_status,
-                    crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
-                    crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
-                    node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
-                    scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
-                    adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
-                    adaptive_refactor_clock: None, // #1336: likewise
-                    slipstream_route: None, // #1545 inc6: likewise
-                    adaptive_compound: None, // #1559: likewise
+                    crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
+                    crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
+                    scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    adaptive_dse_batch: None, // the erased entry overrides after predicting
+                    adaptive_refactor_clock: None, // likewise
+                    slipstream_route: None, // inc6: likewise
+                    adaptive_compound: None, // likewise
                     composition: Self::composition(),
                 }
             }
@@ -1793,7 +1793,7 @@ impl<
     /// Reconstruct the Farkas ray `y = sign·B⁻ᵀ e_row` from the [`farkas_seed`](DualSimplex::farkas_seed)
     /// recorded when the dual loop declared the primal infeasible — a single unit BTRAN (the same
     /// `ρ` shape the loop forms every iteration), signed. `None` when no seed was set (the primal
-    /// driver, or a non-dual conclusion). The ray proves `yᵀA ≤ 0 < yᵀb` ([[lp-duality]]); the caller
+    /// driver, or a non-dual conclusion). The ray proves `yᵀA ≤ 0 < yᵀb` (LP duality — every linear program (the primal) has a partner LP (the dual); strong duality and complementary slackness are the two facts that make it useful.); the caller
     /// validates it with [`farkas_ray_is_valid`].
     fn farkas_ray_from_seed(&self) -> Option<Vec<f64>> {
         let (row, sign) = self.dual.farkas_seed?;

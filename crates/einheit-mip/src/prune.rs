@@ -1,5 +1,5 @@
 //! The FP-safe **never-over-prune** rule — the one invariant of the search
-//! ([[bnb-search]] "Pruning is ordinary, not mid-solve"; [[racing-fabric]]).
+//! (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. "Pruning is ordinary, not mid-solve"; The racing fabric — the heart of Einheit and the realization of the soul's "race, don't wait": the concurrency substrate every level of the solver runs on.).
 //!
 //! All comparisons live in **minimization key space** (see [`crate::driver`]). With incumbent key
 //! `z`, a node whose inherited bound is `≥ cutoff(z)` is pruned:
@@ -7,7 +7,7 @@
 //! * **Default (tolerance-optimal):** `cutoff = z − ε`, `ε = 1e-9·max(1, |z|)`. Ties and
 //!   sub-epsilon "improvements" are pruned — an equal-objective subtree cannot *improve* the
 //!   incumbent, and anything lost is ≤ ε, three orders inside the `1e-6` known-optimum oracle
-//!   band ([[milp-methodology]]). The ε also absorbs LP dual-bound rounding noise: a node is only
+//!   band (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.). The ε also absorbs LP dual-bound rounding noise: a node is only
 //!   cut when it is provably-within-ε hopeless.
 //! * **Granularity-tightened:** when the objective takes values on a lattice of spacing `g > 0`
 //!   (all-integer objective → `g` = gcd of the coefficients), any strictly better point is at

@@ -1,4 +1,4 @@
-//! **The #922 batched DSE-recompute correctness gate.**
+//! **The batched DSE-recompute correctness gate.**
 //!
 //! [`SparseLu::btran_row_norms_batched`] replaces the DSE-weight recompute's `m` sequential
 //! single-RHS BTRANs (`recompute_dse_weights` → `btran_leaving_row` ×m, ~21–28% of ON wall on the
@@ -7,8 +7,8 @@
 //! computes the same quantity, `w_i = ‖B⁻ᵀ e_i‖²` = the squared `i`-th row-norm of `B⁻¹`, exploiting
 //! that the norm is **permutation-invariant** (no un-permute back to original row indices).
 //!
-//! The lever is **default-ON** since the Sprint-ON flip (#922, [`SparseLu::set_dse_recompute_batched`]
-//! is the off-switch) and — like #430 — **NOT
+//! The lever is **default-ON** since the Sprint-ON flip ([`SparseLu::set_dse_recompute_batched`]
+//! is the off-switch) and — like — **NOT
 //! bit-identical** to the shipped per-row carry: the carry routes each near-empty unit-`e_i` BTRAN
 //! through the hyper-sparse Gilbert–Peierls path (or dense, per the density EWMA), whereas the
 //! blocked pass reassociates every RHS into one dense traversal → `‖ρ‖²` differs by ≤1 ulp. So the
@@ -16,7 +16,7 @@
 //!
 //! 1. **Kernel oracle (direct, airtight)** — on random factorizations the batched row-norms must
 //!    equal the per-row **dense BTRAN** oracle (`Basis::btran` of each `e_i`, the sparse path's own
-//!    reference — ADR 0004) within a tight scale-relative tolerance. Covered: a *fresh* factor
+//!    reference — ADR 0004 (Hot-path zero-overhead policy)) within a tight scale-relative tolerance. Covered: a *fresh* factor
 //!    (no eta file — the layer-3 recompute case, the fast path), an *active FT chain* (mid-solve
 //!    recompute — exercises the transposed-eta + `u_perm` branch), and `m` **not** a multiple of the
 //!    tile width (the ragged last tile). The armed kernel must also *fire* (`btran_row_norms`
@@ -26,7 +26,7 @@
 //!    dual / DSE steepest-edge, the carry) with the batch OFF vs ON lands the same optimum on the
 //!    Netlib roster: same `Optimal` status, same objective within `OPT_TOL`, feasible point.
 //!
-//! This is the in-suite teeth for the "all-9-Optimal" half of the #922 verdict; the wall half is the
+//! This is the in-suite teeth for the "all-9-Optimal" half of the verdict; the wall half is the
 //! Sprint ABBA (owned by the researcher).
 
 mod common;
@@ -127,7 +127,7 @@ fn dense_row_norms(lu: &SparseLu, m: usize) -> Vec<f64> {
 fn assert_batched_matches_oracle(lu: &SparseLu, m: usize, what: &str) {
     let oracle = dense_row_norms(lu, m);
 
-    // Disarmed: the trait declines the batch (the caller keeps the per-row carry). Post-#922 a fresh
+    // Disarmed: the trait declines the batch (the caller keeps the per-row carry). Post-a fresh
     // `SparseLu` is ARMED by default, so disarm explicitly to exercise the carry path.
     lu.set_dse_recompute_batched(false);
     let mut disarmed = vec![-1.0; m];
@@ -257,10 +257,10 @@ fn same_optimum_fast_netlib() {
 }
 
 /// The heavies that actually storm the DSE recompute (`25fv47`/`greenbea`/`degen3` — the instances
-/// #922 targets) must land the carry's optimum under the batched kernel. Behind `#[ignore]` (large
+/// targets) must land the carry's optimum under the batched kernel. Behind `#[ignore]` (large
 /// Netlib solves); run with `--run-ignored all`.
 #[test]
-#[ignore = "slow large Netlib LPs; run with --run-ignored all to validate the #922 batched recompute"]
+#[ignore = "slow large Netlib LPs; run with --run-ignored all to validate the batched recompute"]
 fn same_optimum_heavies() {
     for file in ["25fv47.mps", "greenbea.mps", "degen3.mps"] {
         let lp = parse_mps(&fixture(file)).unwrap_or_else(|_| panic!("{file} must parse"));

@@ -1,14 +1,14 @@
-//! **#1680 — every `IterationLimit` exit names why it stopped.**
+//! **— every `IterationLimit` exit names why it stopped.**
 //!
 //! `Status::IterationLimit` is the single "did not finish" wire status and it covers four quite
 //! different endings: the iteration cap, the wall deadline, an unrepairable singular basis, and the
-//! #721 internal early-abandon. Reporting all four as an iteration limit cost real diagnostic time
-//! on #1677, where `pilot87` claimed one having used 337k of a 5,000,000 iteration budget and 215 s
+//! internal early-abandon. Reporting all four as an iteration limit cost real diagnostic time
+//! on, where `pilot87` claimed one having used 337k of a 5,000,000 iteration budget and 215 s
 //! of a 600 s deadline — neither limit reached.
 //!
 //! These tests pin the two reasons that can be produced deterministically without a pathological
 //! instance. `SingularBasis` and `EarlyAbandon` are exercised by their own existing gates
-//! (`boundflip_phase1_singular_fallback.rs`, `boundflip_handoff_budget_fallback_721.rs`); what is
+//! (`boundflip_phase1_singular_fallback.rs`, `boundflip_handoff_budget_fallback.rs`); what is
 //! pinned here is that the *reason machinery* reports what actually happened rather than defaulting.
 //!
 //! The **wire status is deliberately unchanged** — `einheit-py` documents and tests exactly four

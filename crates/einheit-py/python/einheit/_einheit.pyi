@@ -87,7 +87,7 @@ class Solution:
 
     @property
     def farkas_ray(self) -> list[float] | None:
-        """Farkas / dual infeasibility certificate (#141).
+        """Farkas / dual infeasibility certificate.
 
         Non-``None`` only when the **dual driver** concludes ``status == "infeasible"``.
         The vector ``y`` (length ``m``) proves the primal is infeasible: ``yᵀA ≤ 0 < yᵀb``.

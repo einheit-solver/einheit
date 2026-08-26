@@ -1,7 +1,7 @@
 //! Behavioral gate for **hyper-sparse FTRAN/BTRAN** (milestone 3 Phase 1.5,
-//! perf's task #11). Hyper-sparsity is the optimization that, when the right-hand
+//! perf's task). Hyper-sparsity is the optimization that, when the right-hand
 //! side and solution are sparse, makes the triangular solves touch only a
-//! *fraction* of the factors instead of all `m` rows ([[basis-factorization]]).
+//! *fraction* of the factors instead of all `m` rows (Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.).
 //!
 //! It is a **performance** change, but it must not alter the answer — and its
 //! whole premise is observable: a sparse RHS on a sparse basis yields a sparse
@@ -20,7 +20,7 @@
 //! count" is not directly observable through the API; the **support of the output
 //! vector** is the behavioral proxy, and it is the property a caller actually
 //! depends on. Asserts numeric/support correctness, never internal traversal
-//! order (REQ-CORRECT-05).
+//! order (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 
 // Dense matrix helpers index a buffer by an explicit row/column counter — the
 // index is the math; the range loop reads truer than an iterator adapter.

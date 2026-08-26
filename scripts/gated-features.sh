@@ -3,8 +3,8 @@
 #
 # WHY THIS EXISTS
 # ---------------
-# `stats` is the feature CLAUDE.md designates for all new pure-measurement instrumentation, and it
-# silently stopped compiling on `main` (#1516): the presolve-infeasible `Solution { … }` literal was
+# `stats` is the feature the project's instrumentation-gating convention: pure-measurement counters and profiling must compile out of a default release build entirely (zero cost when off, not merely a cheap branch) — gate the scan itself, not just the increment. designates for all new pure-measurement instrumentation, and it
+# silently stopped compiling on `main`: the presolve-infeasible `Solution { … }` literal was
 # duplicated between the library and the CLI, the library's copy gained each new `stats`-gated field
 # and the CLI's did not. Nothing in CI or prek ever compiled a gated feature, so the rot was invisible
 # until someone tried to add a counter and hit an unrelated-looking error in `cli/lp.rs`. Every other
@@ -22,11 +22,11 @@
 # --------------
 #   Phase 1 — every feature COMPILES, each on its own: `cargo check -p einheit --all-targets
 #             --features <f>`. `--all-targets` because gated code lives in tests and bins too (the
-#             #1516 rot was in a bin). Per-feature rather than all-at-once so the error names the
+#             rot was in a bin). Per-feature rather than all-at-once so the error names the
 #             feature. Every failure is collected; the run does not stop at the first.
 #   Phase 2 — every feature with a distinguishable printed observable is NON-VACUOUS: its marker
 #             appears in a binary built with all features on, and is ABSENT from a default build.
-#             The absence half mechanizes CLAUDE.md §"Instrumentation must compile out of release"
+#             The absence half mechanizes the project's instrumentation-gating convention: pure-measurement counters and profiling must compile out of a default release build entirely (zero cost when off, not merely a cheap branch) — gate the scan itself, not just the increment. §"Instrumentation must compile out of release"
 #             for these features — the bar is zero cycles when off, and a string that is not in the
 #             binary cannot cost cycles.
 #
@@ -163,7 +163,7 @@ else
       fi
       if grep -qF -- "$marker" /tmp/gated-strings-default.txt; then
         note "RED  $f marker PRESENT in a DEFAULT build: '$marker'"
-        note "     the instrumentation is not gated — CLAUDE.md requires it compile out."
+        note "     the instrumentation is not gated — the project's instrumentation-gating convention: pure-measurement counters and profiling must compile out of a default release build entirely (zero cost when off, not merely a cheap branch) — gate the scan itself, not just the increment. requires it compile out."
         FAIL=1
       else
         note "ok   $f absent by default"

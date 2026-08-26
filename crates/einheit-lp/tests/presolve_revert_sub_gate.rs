@@ -1,20 +1,20 @@
-//! **#1188 revert-arm substitution mode — correctness gate.** The #30 gate\'s REVERT arm re-runs
+//! **revert-arm substitution mode — correctness gate.** The gate\'s REVERT arm re-runs
 //! presolve pinned to the **single-substitution-per-pass** fixpoint — one doubleton substitution,
 //! then every rule re-swept, per outer pass. On B&B-node shapes that is the **fixpoint drip**:
 //! binkar10_1\'s root (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured 201 passes /
 //! 98.7 ms to drain 200 substitutions the aggressive arm\'s multi-sub took in 2 passes
-//! (`2026-07-22-node-phase-map`, #1186). The lever ([`DefaultPresolve::revert_multi_sub`] /
+//! (`2026-07-22-node-phase-map (Increment 1: the node-leg phase map over the sampled depth ladder (root/mid/deep x five instances, iter-profile + stats + presolve-profile). Three loss classes named: (1) a PRESOLVE FIXPOINT DRIP — binkar10_1 root runs 201 presolve passes, 98.7ms (depeq rebuild 48.6ms + propagate 18.4 + dominated 15.9 + forcing 15.2) to remove 200 rows, 4-6x the entire solve; (2) the whole solve is the phase-1 arc (dual_loop.iters=1 everywhere) - cold-start dual-feasibility work of 440-1100 pivots/node; (3) per-iter costs carry heavy-tier defaults: eta chains run ~115 updates between rebuilds at m~600-1000 (rebuilds cost only 80-300us here), ftupd 3.3-4.3us + resync tail 2.6-3.5us per pivot.)`). The lever ([`DefaultPresolve::revert_multi_sub`] /
 //! `--presolve-revert-sub multi|single`) lets the revert arm inherit the shipped
-//! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — the #31/#1137
+//! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — the/
 //! same-fixpoint-family argument, so a same-optimum (order-may-differ) change, gated two-arm:
 //!
 //! * **Reduction-power parity + same-optimum** — both arms reach the same reduced dimensions and
 //!   the identical optimum end-to-end, on a crafted revert-triggering doubleton chain and the
 //!   Netlib roster.
 //! * **Non-vacuity** — on the crafted chain the multi arm must take strictly FEWER outer passes
-//!   (`PresolveResult::passes`, the #1188 observable); equal counts mean the seam is dead.
+//!   (`PresolveResult::passes`, the observable); equal counts mean the seam is dead.
 //! * **Default pinning** — the no-flag `shipped()` config equals the single arm bit-for-bit (the
-//!   pre-#1188 carry) until a deliberate flip changes it.
+//!   pre-carry) until a deliberate flip changes it.
 
 use einheit_lp::model::{Lp, Sense, VarType};
 use einheit_lp::mps::parse_mps;
@@ -32,7 +32,7 @@ const INF: f64 = f64::INFINITY;
 /// Presolve with the given revert-sub arm and solve the reduced model (presolve OFF — the
 /// reduced model IS the arm\'s product). Returns (reduced-rows, reduced-cols, passes, objective).
 fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
-    // ADR 0057 retired the keep-gate from `shipped()`; the REVERT arm this file gates only
+    // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the keep-gate from `shipped()`; the REVERT arm this file gates only
     // exists behind an explicit `aggregator_row_gate`, so pin an impossible 1.0 bar (every
     // fixture reverts — the pre-0057 shipped path for low-reduction instances).
     let result = DefaultPresolve::shipped()
@@ -71,7 +71,7 @@ fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
     )
 }
 
-/// A minimization LP that (a) triggers the #30 REVERT (aggressive row reduction < 20%) and
+/// A minimization LP that (a) triggers the REVERT (aggressive row reduction < 20%) and
 /// (b) carries a CHAIN of doubleton equalities the revert arm must substitute one-per-pass.
 /// Ten chain links `x_k − x_{k+1} = 1` (each a doubleton substitution) + fifty independent
 /// two-var inequality rows that no rule reduces, so the reduction fraction is ~10/60 ≈ 17%.
@@ -86,7 +86,7 @@ fn revert_doubleton_chain_lp() -> Lp {
     // The chain tail anchors the chain\'s value; pad vars live in wide boxes.
     col_lower[chain - 1] = 0.0;
     col_upper[chain - 1] = 100.0;
-    // #1446: the tail is a COLUMN SINGLETON (it appears only in the last link), so at zero cost the
+    // the tail is a COLUMN SINGLETON (it appears only in the last link), so at zero cost the
     // slack-absorption rule folds it into that row's bounds and the chain collapses from the tail
     // instead of dripping — the fixture would stop exercising the drip it exists to measure. A
     // nonzero cost puts it outside the rule (which admits only zero-cost singletons) and restores
@@ -168,7 +168,7 @@ fn revert_arms_agree_and_multi_takes_fewer_passes() {
 }
 
 /// **Parity + same-optimum, Netlib roster** (with the explicit 1.0 bar every roster instance
-/// REVERTS, so the revert arm actually runs on each — post-ADR-0057 this is the only way the
+/// REVERTS, so the revert arm actually runs on each — post-ADR-0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) this is the only way the
 /// arm is reachable at all).
 #[test]
 fn revert_arms_reach_the_same_optimum_on_the_roster() {
@@ -190,8 +190,8 @@ fn revert_arms_reach_the_same_optimum_on_the_roster() {
     }
 }
 
-/// **Default pinning** — since the #1188 flip the shipped `revert_multi_sub` field is TRUE, so
-/// whenever a gate is set (ADR 0057 removed it from `shipped()`; `--presolve-agg-gate` sets it)
+/// **Default pinning** — since the flip the shipped `revert_multi_sub` field is TRUE, so
+/// whenever a gate is set (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) removed it from `shipped()`; `--presolve-agg-gate` sets it)
 /// the no-extra-flag config IS the multi-substitution revert arm, bit-for-bit;
 /// `--presolve-revert-sub single` remains the reachable A arm of history (the default-flip
 /// drift trap's escape hatch).
@@ -204,7 +204,7 @@ fn shipped_default_is_the_multi_sub_revert_arm() {
     let single = gated().revert_multi_sub(false).presolve(&lp);
     assert_eq!(
         noflag.passes, multi.passes,
-        "no-flag default must equal the multi-substitution arm (#1188 flip)"
+        "no-flag default must equal the multi-substitution arm (flip)"
     );
     assert_eq!(
         noflag.model.val, multi.model.val,

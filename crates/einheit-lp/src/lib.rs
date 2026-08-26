@@ -2,9 +2,9 @@
 //!
 //! Einheit's own sparse LP solver — the workhorse that solves the
 //! [LP relaxation](https://en.wikipedia.org/wiki/Linear_programming_relaxation) at every node of
-//! the racing search. See the design in `wiki/architecture/einheit-lp.md` and its sub-pages.
+//! the racing search. See the design in `lp einheit — lp einheit is Einheit's own sparse LP solver — the workhorse called at every node of the...` and its sub-pages.
 //!
-//! This crate is **correctness first** (issue #4, milestones 1–2): a problem model, an MPS
+//! This crate is **correctness first** (milestones 1–2): a problem model, an MPS
 //! parser, and a working primal [`simplex`] driver validated against known optima. Sparse LU
 //! with updates, the dual driver, and warm-start are later milestones.
 //!

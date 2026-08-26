@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 description = "Einheit — a racing MIP solver (umbrella crate + the `einheit` CLI)."
 
-# The ONE CLI entrypoint (#1083). `einheit <file>` auto-detects LP vs MIP from the parsed model;
+# The ONE CLI entrypoint. `einheit <file>` auto-detects LP vs MIP from the parsed model;
 # `einheit lp <file>` / `einheit mip <file>` force it. The retired `einheit-lp` / `einheit-mip`
 # binaries lived in the sibling crates; those are now pure libraries and this crate — the umbrella
 # that already re-exports both — owns the command-line surface.

@@ -20,7 +20,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Times the #1027 flat-CSC INVERT kernel has factorized a basis from scratch.
+/// Times the flat-CSC INVERT kernel has factorized a basis from scratch.
 static FLAT_CSC_INVERTS: AtomicU64 = AtomicU64::new(0);
 
 /// Record one flat-CSC from-scratch INVERT. Called at the top of `flat_csc_invert`.
@@ -31,13 +31,13 @@ pub(crate) fn record_flat_csc_invert() {
 
 /// How many times the flat-CSC INVERT kernel has run in this process.
 ///
-/// The non-vacuity observable for the #1027 two-arm cert: under `EINHEIT_FACTORIZE=flat_csc` a real
+/// The non-vacuity observable for the two-arm cert: under `EINHEIT_FACTORIZE=flat_csc` a real
 /// solve must move this, and under the shipped Markowitz carry it must not move at all.
 pub fn flat_csc_inverts() -> u64 {
     FLAT_CSC_INVERTS.load(Ordering::Relaxed)
 }
 
-/// Times the #1124 peel+bump INVERT kernel has factorized a basis from scratch.
+/// Times the peel+bump INVERT kernel has factorized a basis from scratch.
 static BUMP_INVERTS: AtomicU64 = AtomicU64::new(0);
 
 /// Record one peel+bump from-scratch INVERT. Called at the top of `BumpInvert::invert`.
@@ -48,7 +48,7 @@ pub(crate) fn record_bump_invert() {
 
 /// How many times the peel+bump INVERT kernel has run in this process.
 ///
-/// The non-vacuity observable for the #1124 two-arm cert: under `EINHEIT_FACTORIZE=bump` a real
+/// The non-vacuity observable for the two-arm cert: under `EINHEIT_FACTORIZE=bump` a real
 /// solve must move this, and under the shipped Markowitz carry it must not move at all.
 pub fn bump_inverts() -> u64 {
     BUMP_INVERTS.load(Ordering::Relaxed)

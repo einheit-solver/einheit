@@ -1,4 +1,4 @@
-//! **The dual pin — correctness gate (#1410).**
+//! **The dual pin — correctness gate.**
 //!
 //! [`DefaultPresolve::dual_pin`] / `--presolve-dual-pin on|off` maintains the implied
 //! **row-dual** bound layer (the same layered structure HiGHS keeps) and rewrites a row whose
@@ -24,7 +24,7 @@
 //! * **Non-vacuity** — `pinned_rows > 0` on the crafted fixture, where the certificate is
 //!   hand-checkable, and on the real 80bau3b, which has ZERO equality rows on input and is
 //!   therefore completely inert to every equality-gated rule we ship
-//!   ([[2026-08-04-presolve-depth-attribution]]). An oracle that never triggers the rule proves
+//!   (2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides)). An oracle that never triggers the rule proves
 //!   nothing.
 //! * **Downstream effect** — on the crafted fixture the converted row must go on to be
 //!   *substituted*, since manufacturing equations that nothing consumes would be a no-op dressed
@@ -62,7 +62,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, usize, u32, f64, Vec<f64>) {
     // `Solution::objective` is `c·x + obj_offset` of the model that was solved, and presolve seeds
     // the reduced model's `obj_offset` FROM `lp.obj_offset` and accumulates every fixed and
     // substituted column into it — so a direct solve of the reduced model already reports the
-    // ORIGINAL objective. Adding `reduced.obj_offset` on top double-counts it (the bug PR #1419
+    // ORIGINAL objective. Adding `reduced.obj_offset` on top double-counts it (the bug
     // fixed across four gates).
     let (obj, reduced_x) = if reduced.num_rows() == 0 {
         (reduced.obj_offset, Vec::new())
@@ -292,7 +292,7 @@ fn roster_same_optimum_and_postsolve_total() {
 }
 
 /// The real cell the rule exists for. 80bau3b's `ROWS` section is 2227 `G` + 35 `L` and **no `E`**,
-/// so every equality-gated rule we ship is inert there — the fill cap, the #30 gate and the
+/// so every equality-gated rule we ship is inert there — the fill cap, the gate and the
 /// duplicate-column rung all return the identical model. If the counter is 0 here the lever is
 /// measuring nothing, whatever the small fixtures say.
 #[test]
@@ -593,7 +593,7 @@ fn status_under_pin(lp: &Lp, on: bool) -> Status {
     .status
 }
 
-/// **QA finding #1 — two mutually blocking pins turned an UNBOUNDED LP into `Optimal 0.0`.**
+/// **QA finding — two mutually blocking pins turned an UNBOUNDED LP into `Optimal 0.0`.**
 ///
 /// ```text
 /// min -w -v -t   s.t.  R1: -w + 2v + t >= 0,  R2: w - v >= 0,   w,v,t >= 0

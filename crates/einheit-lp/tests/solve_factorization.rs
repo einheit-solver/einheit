@@ -1,30 +1,30 @@
 //! Correctness net for the **basis-factorization rewrite** (sparse LU replacing
-//! the dense `B⁻¹`, milestone 3 — see [[basis-factorization]], ADR 0002).
+//! the dense `B⁻¹`, milestone 3 — see Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., ADR 0002 (Pluggable strategies)).
 //!
 //! These tests drive the factorization *through the public `solve()` API*, so
 //! they hold whatever the factorization is — dense `B⁻¹` today, sparse LU after
 //! the rewrite. They are the guard that the perf rewrite cannot silently change
-//! an answer (REQ-CORRECT-01): a faster wrong objective is the one regression we
+//! an answer (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)): a faster wrong objective is the one regression we
 //! never ship.
 //!
 //! What they stress, beyond the existing known-optima suite:
 //!
 //! * **Forced refactorize** — LPs whose solve takes enough pivots that the
 //!   periodic resync / refactorize fires many times; the reported optimum must
-//!   stay correct across that factorization churn ([[lp-numerics]] refactorize
+//!   stay correct across that factorization churn (LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice. refactorize
 //!   gate).
 //! * **Ill-conditioned coefficients** — bases whose entries span many orders of
 //!   magnitude, where threshold pivoting earns its keep; the optimum must still
-//!   be hit ([[numerical-stability]]).
+//!   be hit (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest.).
 //! * **Hard Netlib regression** — `25fv47` and `80bau3b` at their published
 //!   optima, the large LPs that motivate the LU (the dense `B⁻¹` is ~290× off,
-//!   `wiki/experiments/2026-06-07-lp-einheit-hard.md`). These are slow in a debug
+//!   `2026-06-28-lp-einheit-hard (the honest goal verdict on the `hard` Netlib tier: ~290× slower than HiGHS once the simplex does real work (dense `B⁻¹` + Dantzig), inverting the quick suite. Sizes the sparse-LU / Devex roadmap; seeds the hard-tier lp/regression-gate baseline.)`). These are slow in a debug
 //!   build, so they are `#[ignore]` and run explicitly
 //!   (`cargo nextest run -p einheit-lp --run-ignored all`) when validating the
 //!   factorization.
 //!
 //! Every check is on the *objective value* and feasibility — never which vertex
-//! or how many iterations (REQ-CORRECT-05): the LU may legitimately change the
+//! or how many iterations (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): the LU may legitimately change the
 //! pivot path while the optimum, an instance property, must not move.
 
 mod common;
@@ -133,7 +133,7 @@ fn random_transportation(rng: &mut Rng, s: usize, d: usize) -> Lp {
 /// A long solve (many pivots → many periodic refactorizations) must return the
 /// **same** optimum each run and a feasible point. We re-solve and compare the
 /// objective value only; the pivot path and chosen vertex may differ
-/// (REQ-CORRECT-05), but a factorization that drifts would show up as a moved
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), but a factorization that drifts would show up as a moved
 /// objective or a violated constraint.
 #[test]
 fn long_solve_optimum_is_stable_across_refactorizations() {
@@ -207,7 +207,7 @@ fn iteration_cap_yields_limit_not_a_false_optimum() {
 
 /// An LP whose constraint coefficients span many orders of magnitude — the
 /// ill-conditioned regime where threshold pivoting in the LU matters
-/// ([[lp-numerics]]). The optimum is worked out by hand so the test is a true
+/// (LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.). The optimum is worked out by hand so the test is a true
 /// correctness check, not a self-consistency tautology.
 ///
 /// `min x + y` s.t. `1e6·x + 1e-6·y ≥ 1e6` and `x ≤ 1`, `x,y ≥ 0`.
@@ -263,7 +263,7 @@ fn ill_conditioned_small_pivot_reaches_hand_computed_optimum() {
 // --- Hard Netlib regression (slow; #[ignore]) ------------------------------------------------
 //
 // The large LPs that motivate the sparse LU. Published optima (re-confirmed by
-// HiGHS, `wiki/experiments/2026-06-07-lp-einheit-hard.md`):
+// HiGHS, `2026-06-28-lp-einheit-hard (the honest goal verdict on the `hard` Netlib tier: ~290× slower than HiGHS once the simplex does real work (dense `B⁻¹` + Dantzig), inverting the quick suite. Sizes the sparse-LU / Devex roadmap; seeds the hard-tier lp/regression-gate baseline.)`):
 //   25fv47   = 5501.8458883
 //   80bau3b  = 987224.19241
 //   greenbea = -72555248.130   (the dense B⁻¹ baseline TIMED OUT on this one;
@@ -304,19 +304,19 @@ fn hard_80bau3b_known_optimum() {
 
 /// greenbea (Netlib, 2393×5405) — published optimum −72555248.130. The dense
 /// `B⁻¹` baseline **timed out** on this instance (`> 120 s`,
-/// `wiki/experiments/2026-06-07-lp-einheit-hard.md`); the sparse LU is the first
+/// `2026-06-28-lp-einheit-hard (the honest goal verdict on the `hard` Netlib tier: ~290× slower than HiGHS once the simplex does real work (dense `B⁻¹` + Dantzig), inverting the quick suite. Sizes the sparse-LU / Devex roadmap; seeds the hard-tier lp/regression-gate baseline.)`); the sparse LU is the first
 /// build to solve it, so this is greenbea's *first* correctness gate. The optimum
 /// is ≈ −7.26e7 and published to three decimals, so an absolute 1e-6 band is the
 /// wrong tool — we assert a **relative** tolerance (the solve matches to ~1e-12
 /// relative). Slowest of the tier (~60 s release); `#[ignore]`, run with
 /// `--run-ignored all`.
 ///
-/// greenbea is also the **eta-budget cliff canary** (#20): it is the instance that
+/// greenbea is also the **eta-budget cliff canary**: it is the instance that
 /// falsely reported `Unbounded` once the eta chain was allowed to drift too long
-/// (`wiki/experiments/2026-06-08-lp-einheit-refactorize.md`). The explicit
+/// (`2026-06-28-lp-einheit-refactorize (post-LU + post-Devex profile: the wall moved to **`refactorize` (~58–84 %)**. An `eta_budget` sweep shows a large speedup (10×/3×/2.3×) but a **hard correctness cliff** on ill-conditioned bases (`greenbea` falsely reports `Unbounded` above budget ~100) — motivating a residual-triggered refactorize instead of a fixed count.)`). The explicit
 /// not-`Unbounded` assertion below makes a refactorize-policy regression read as
 /// exactly that — a false-`Unbounded` cliff, not a vague "wrong objective"
-/// (REQ-CORRECT-04: status correctness).
+/// (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".): status correctness).
 #[test]
 #[ignore = "slow large Netlib LP (~60s release); run with --run-ignored all to validate the factorization"]
 fn hard_greenbea_known_optimum() {
@@ -324,14 +324,14 @@ fn hard_greenbea_known_optimum() {
     let sol = solve(&lp, &Options::default());
     // Sharp anti-cliff assertion first: greenbea is bounded, so a `Unbounded`
     // here is the eta-budget conditioning cliff (ratio test misfiring on a
-    // drifted eta chain), the exact failure a residual-triggered refactorize (#20)
+    // drifted eta chain), the exact failure a residual-triggered refactorize
     // must prevent.
     assert_ne!(
         sol.status,
         Status::Unbounded,
         "greenbea is a BOUNDED LP (optimum −72555248.130) — a `Unbounded` here is the \
          eta-budget conditioning cliff: the refactorize policy let the eta chain drift \
-         until the ratio test misfired (wiki/experiments/2026-06-08-lp-einheit-refactorize.md)"
+         until the ratio test misfired (2026-06-28-lp-einheit-refactorize (post-LU + post-Devex profile: the wall moved to **`refactorize` (~58–84 %)**. An `eta_budget` sweep shows a large speedup (10×/3×/2.3×) but a **hard correctness cliff** on ill-conditioned bases (`greenbea` falsely reports `Unbounded` above budget ~100) — motivating a residual-triggered refactorize instead of a fixed count.))"
     );
     assert_eq!(
         sol.status,
@@ -463,15 +463,15 @@ fn degenerate_equal_coefficient_rows_reach_known_optimum() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Eta-budget sweep: the optimum is invariant to the refactorize cadence (#20) -------------
+// --- Eta-budget sweep: the optimum is invariant to the refactorize cadence -------------
 //
-// The residual-triggered refactorize (#20) self-tunes the eta-chain length, with
+// The residual-triggered refactorize self-tunes the eta-chain length, with
 // the count budget only a worst-case backstop. The correctness contract: the
 // reported optimum must be **invariant to the budget** — a tiny budget (refactorize
 // almost every pivot) and a large one must reach the same answer. The
 // `SparseLu::with_eta_budget(m, k)` testing seam lets us vary `k` directly and
 // assert that, pinning the eta-drift fix across the whole cadence rather than only
-// at the default (wiki/experiments/2026-06-08-lp-einheit-refactorize.md).
+// at the default (2026-06-28-lp-einheit-refactorize (post-LU + post-Devex profile: the wall moved to **`refactorize` (~58–84 %)**. An `eta_budget` sweep shows a large speedup (10×/3×/2.3×) but a **hard correctness cliff** on ill-conditioned bases (`greenbea` falsely reports `Unbounded` above budget ~100) — motivating a residual-triggered refactorize instead of a fixed count.)).
 
 /// Fast budget sweep on a mid-size LP that takes many pivots: solving with eta
 /// budgets from 1 (refactorize constantly) to 1000 (rarely) must give the **same**
@@ -503,13 +503,13 @@ fn eta_budget_does_not_change_the_optimum() {
     }
 }
 
-/// The decisive #20 gate: solve greenbea — the eta-budget **cliff canary** — at
+/// The decisive gate: solve greenbea — the eta-budget **cliff canary** — at
 /// large backstops that *previously* drove a false `Unbounded` (the sweep in
-/// `wiki/experiments/2026-06-08-lp-einheit-refactorize.md` broke greenbea above
+/// `2026-06-28-lp-einheit-refactorize (post-LU + post-Devex profile: the wall moved to **`refactorize` (~58–84 %)**. An `eta_budget` sweep shows a large speedup (10×/3×/2.3×) but a **hard correctness cliff** on ill-conditioned bases (`greenbea` falsely reports `Unbounded` above budget ~100) — motivating a residual-triggered refactorize instead of a fixed count.)` broke greenbea above
 /// budget ~100). With the residual-triggered refactorize as the primary control,
 /// even a large count backstop must stay correct: the residual trigger refactors
 /// the ill-conditioned basis early enough that the chain never drifts into the
-/// cliff. A failure here = #20 regressed and the cliff is back. `#[ignore]` (slow,
+/// cliff. A failure here = regressed and the cliff is back. `#[ignore]` (slow,
 /// solves greenbea several times); `--run-ignored all`.
 ///
 /// The final budget (`100_000`) is far above any chain greenbea actually builds,
@@ -518,7 +518,7 @@ fn eta_budget_does_not_change_the_optimum() {
 /// residual trigger is load-bearing, not that some safe count cap is masking the
 /// cliff (without the trigger, an unbounded count cap → the wrong answer).
 ///
-/// **Raising the budget stopped being enough (#1749).** [[0017-synthetic-clock-default|ADR 0017]]
+/// **Raising the budget stopped being enough.** ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)
 /// made the fill-based synthetic clock the default: it rebuilds when the eta file's nnz exceeds
 /// `α × base_fill`, which on greenbea fires roughly every 370 pivots **regardless of the count
 /// budget**. Budgets 500 and 100_000 therefore produce identical rebuild counts (13 each), the
@@ -530,20 +530,20 @@ fn eta_budget_does_not_change_the_optimum() {
 /// clock ON → `residual_refactorizes = 0`; clock OFF → **7**, still Optimal. The trigger is alive;
 /// it was being preempted by the clock.
 ///
-/// Budget 150 also validates the **x_B long-chain resync** (#186): at that budget
+/// Budget 150 also validates the **x_B long-chain resync**: at that budget
 /// the eta chain runs up to 150 pivots before a forced rebuild; pivots 100–149 each
 /// trigger a per-pivot `x_B` resync (the `XB_RESYNC_ETA_LEN = 100` guard). Without
-/// that resync, a different pivot order (e.g. the #49 cap8 Markowitz order) drives
+/// that resync, a different pivot order (e.g. the cap8 Markowitz order) drives
 /// path/`x_B` drift into a bad vertex from which the solve declares a false
 /// `Infeasible`/`Unbounded`. The gate asserts `xb_resyncs >= 1` at budget 150 to
 /// prove the guard actually fires (not just that the answer happens to be correct).
 #[test]
-#[ignore = "slow: solves greenbea at several eta budgets; run with --run-ignored all to gate #20/#186"]
+#[ignore = "slow: solves greenbea at several eta budgets; run with --run-ignored all to gate/"]
 fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     let m = lp.num_rows();
 
-    // Budgets that span the old cliff: 50 (safe before #20), 150/500 (which falsely
+    // Budgets that span the old cliff: 50 (safe before), 150/500 (which falsely
     // reported Unbounded before the residual trigger), and 100_000 (count cap
     // effectively off — the residual trigger alone must hold). All must stay Optimal.
     for &k in &[50usize, 150, 500, 100_000] {
@@ -552,7 +552,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             sol.status,
             Status::Unbounded,
             "greenbea at eta budget {k}: false `Unbounded` means the residual-triggered \
-             refactorize (#20) failed to catch the eta drift — the conditioning cliff is back"
+             refactorize failed to catch the eta drift — the conditioning cliff is back"
         );
         assert_eq!(
             sol.status,
@@ -573,11 +573,11 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
         // Asserting it did converts "the answer happens to be correct" into "the
         // drift trigger demonstrably did the work": if a regression silenced the
         // trigger, this count drops to 0 here even when the answer is still right
-        // by luck (issue #42). Only checked at the huge budget — at small budgets
+        // by luck. Only checked at the huge budget — at small budgets
         // the eta-count cap pre-empts the residual trigger, so a 0 there is fine.
         if k == 100_000 {
             // The shipped configuration above proves greenbea stays correct past the old cliff.
-            // It cannot prove WHY, because ADR 0017's fill clock rebuilds long before the count
+            // It cannot prove WHY, because ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)'s fill clock rebuilds long before the count
             // budget is approached. Re-solve with the clock disarmed so the residual trigger really
             // is the sole drift control — the condition this gate's docstring claims — and only
             // then assert it fired.
@@ -602,7 +602,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             // 2026-08-20; asserted `>= 1` rather than as a margin floor because this count is
             // drift-path dependent and one sample does not establish its variance — the measured
             // value is recorded here instead so erosion is visible by comparison
-            // ([[2026-08-20-a-guard-at-zero-reports-extinction-not-erosion]]).
+            // (2026-08-20-a-guard-at-zero-reports-extinction-not-erosion (A non-vacuity guard written as `counter > 0` stays green while its coverage collapses by 97%. It reports extinction, never erosion. Assert a margin floor against the measured value instead.)).
             assert!(
                 isolated.residual_refactorizes >= 1,
                 "greenbea at eta budget {k} with the fill clock disarmed: the residual-triggered \
@@ -614,8 +614,8 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
 
         // At budget 150 the eta chain runs [0, 150) pivots before a forced rebuild;
         // each pivot past XB_RESYNC_ETA_LEN=100 triggers the per-pivot x_B resync
-        // (#186 guard). That guard is what keeps an alternative pivot order (e.g. the
-        // #49 cap8 Markowitz order) from drifting into a false Infeasible/Unbounded.
+        // (guard). That guard is what keeps an alternative pivot order (e.g. the
+        // cap8 Markowitz order) from drifting into a false Infeasible/Unbounded.
         // Asserting xb_resyncs >= 1 here proves the guard fires (non-hollow gate) —
         // without it, removing XB_RESYNC_ETA_LEN would still pass this test by luck
         // on the exact Markowitz order, while silently breaking the cap8 variant.
@@ -625,25 +625,25 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
                 "greenbea at eta budget {k}: the x_B long-chain resync never fired \
                  (xb_resyncs = 0) — at budget 150 the eta chain must reach \
                  XB_RESYNC_ETA_LEN=100 and trigger per-pivot resyncs; a 0 means the \
-                 #186 guard is silent and the gate is hollow (issue #186)"
+                 guard is silent and the gate is hollow "
             );
         }
 
-        // The total counter (#66) is the single choke-point count, so it must equal the sum of
+        // The total counter is the single choke-point count, so it must equal the sum of
         // every per-TRIGGER category plus the one startup factorization at every budget — a drift in
         // this invariant means a refactorize path stopped going through `refactorize_basis`.
         // The triggers PARTITION the total: each `refactorize_basis` call has exactly one primary
         // trigger — startup, residual-drift, eta-budget, or `other` (the uncategorized robustness
         // rebuilds: dual-loop cycle-break, no-entering / no-leaving drift-retry reinverts, the
-        // post-handoff primal-cleanup pre-factor, the primal no-progress retry, and the #721
+        // post-handoff primal-cleanup pre-factor, the primal no-progress retry, and the
         // bound-flip→cost-shift fallback reset). So:
         //   refactorizes == 1 (startup) + residual + eta_budget + other.
-        // `singular_repairs` is deliberately NOT in this sum (#731): a #322 basis repair is an
+        // `singular_repairs` is deliberately NOT in this sum: a basis repair is an
         // *overlay* on whichever trigger fired (it happens INSIDE `refactorize_basis`, after the
         // caller already bumped its trigger counter), not a fifth trigger — counting it here would
         // double-count any refactorize that both fired a trigger and needed a repair (it did, on
         // greenbea at budget 100000: an `other` cycle-break that also repaired). It is asserted
-        // separately below as a bounded overlay. Before #731 the identity summed `singular_repairs`
+        // separately below as a bounded overlay. Before the identity summed `singular_repairs`
         // *instead* of `other` and passed only by luck — the singular repairs happened to land on the
         // (then-uncounted) `other` refactorizes, so it proxied their count until a budget-50
         // cycle-break that did NOT repair broke it (124 vs 125). With the `other` trigger bucket the
@@ -653,7 +653,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             1 + sol.residual_refactorizes + sol.eta_budget_refactorizes + sol.other_refactorizes,
             "greenbea at eta budget {k}: total refactorizes ({}) must equal startup(1) + \
              residual({}) + eta_budget({}) + other({}) [singular_repairs({}) is an overlay, not a \
-             trigger — see #731]",
+             trigger]",
             sol.refactorizes,
             sol.residual_refactorizes,
             sol.eta_budget_refactorizes,
@@ -661,7 +661,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             sol.singular_repairs,
         );
         // `singular_repairs` is a bounded overlay on the trigger partition: every repair happens on
-        // a refactorize that some trigger already counted, so it can never exceed the total (#731).
+        // a refactorize that some trigger already counted, so it can never exceed the total.
         assert!(
             sol.singular_repairs <= sol.refactorizes,
             "greenbea at eta budget {k}: singular_repairs ({}) overlays the refactorize triggers, so \

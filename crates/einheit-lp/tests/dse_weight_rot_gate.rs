@@ -1,10 +1,10 @@
-//! **The #22 DSE weight-rot guard correctness gate.**
+//! **The DSE weight-rot guard correctness gate.**
 //!
 //! The dual steepest-edge (DSE) leaving rule prices each row by a reference edge weight
 //! `w[i] ≈ ‖B⁻ᵀeᵢ‖²`, maintained cheaply by the Forrest–Goldfarb rank-1 recurrence. That recurrence
 //! accumulates round-off ("rot"); once a weight drifts far enough from its true `ρᵀρ`, CHUZR keeps
 //! re-choosing the same row (the *re-choose storm* — greenbea 20.67 rechooses/iter, 25fv47 12.99).
-//! The **#22 weight-rot guard** (`Options::dual_dse_smart_refresh`, default **off**) periodically
+//! The **weight-rot guard** (`Options::dual_dse_smart_refresh`, default **off**) periodically
 //! does an **exact whole-vector recompute** of the weights, discarding the rot, on HiGHS's 3-layer
 //! schedule: (1) **divergence** — the worst cheap-vs-exact weight ratio exceeds `DSE_DIVERGENCE_RATIO_MAX`
 //! (9); (2) **periodic** — at least every `max(25, m/100)` pivots; (3) **refactorize** — once per
@@ -16,7 +16,7 @@
 //! an **iteration-efficiency** lever, **not** bit-identical. The only correctness contract is the one
 //! that matters for any pricing change: it must reach the **same optimum**. This gate is the
 //! correctness floor under the lever; it does **not** assert iteration or wall counts
-//! (REQ-CORRECT-05 bars those) — only that the lever is **off by default**, that turning it on
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars those) — only that the lever is **off by default**, that turning it on
 //! **reaches the same optimum** as DSE-without-the-guard (and as Dantzig and the primal), and — as a
 //! non-iter *observation* — that the guard **actually fires** (`dse_recomputes > 0`) on a rot-prone
 //! instance, so the same-optimum claim is not vacuously about a run where no recompute ever happened.
@@ -36,11 +36,11 @@
 //!   non-vacuous observation) and still lands on the published optimum, identical to DSE-without-it.
 //!   `#[ignore]` for **speed** (large Netlib LP), run in the `--run-ignored` lane.
 //!
-//! Presolve is pinned **off** on every dual solve here (#27): tier-gated presolve otherwise reduces
+//! Presolve is pinned **off** on every dual solve here: tier-gated presolve otherwise reduces
 //! the model before the driver runs, shadowing exactly the DSE path under test (the footgun that
 //! broke three `dual_driver_gate` tests). Every assertion is **observable** — status, objective,
 //! feasibility, and the public `dse_recomputes` diagnostic — never the driver's internal weight
-//! vector (a valid-but-implementation-specific representation; REQ-CORRECT-05).
+//! vector (a valid-but-implementation-specific representation; REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 
 mod common;
 
@@ -96,12 +96,12 @@ fn build(
     }
 }
 
-/// Solve `lp` with the **dual** + **steepest-edge** driver, presolve pinned **off** (#27), and the
-/// #22 weight-rot guard set to `smart`. Only these fields are forced — every other tolerance/cap is
+/// Solve `lp` with the **dual** + **steepest-edge** driver, presolve pinned **off**, and the
+/// weight-rot guard set to `smart`. Only these fields are forced — every other tolerance/cap is
 /// `Options::default()`, so the gate measures *the guard alone* against the otherwise-identical
 /// DSE-without-it run (`smart = false`).
 ///
-/// `exact_on_accept` is pinned **off** (the pre-ADR-0052 recurrence input): this gate exists to
+/// `exact_on_accept` is pinned **off** (the pre-ADR-0052 (the accepted leaving row's exact DSE weight feeds the recurrence) recurrence input): this gate exists to
 /// prove the guard fires on a *rotting* recurrence and holds the optimum, and under the ADR 0052
 /// carry the rot it guards against no longer forms (greenbea's recomputes 4 → 0, so ROT-3's
 /// non-vacuity arm would read "the lever did not fire" — true, and beside the point). Pinning the
@@ -184,10 +184,10 @@ fn dual_feasible_min_nontrivial() -> (Lp, f64) {
 // =================================================================================================
 
 /// **ROT-1.** On the dual-feasible fixtures and the cold Netlib roots (afiro/adlittle), DSE with the
-/// #22 weight-rot guard reaches the **same optimum** as DSE without it, as dual+Dantzig, and as the
+/// weight-rot guard reaches the **same optimum** as DSE without it, as dual+Dantzig, and as the
 /// primal oracle, and the point is feasible. A recompute changes *which* leaving row is chosen, so a
 /// broken recompute would show up here as a wrong objective, a stall (`IterationLimit`), or a false
-/// status — never as "a different but still-optimal vertex" (a legitimate tie, REQ-CORRECT-05, which
+/// status — never as "a different but still-optimal vertex" (a legitimate tie, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.), which
 /// is why this asserts the objective + status, never the vertex or the pivot count).
 #[test]
 fn rot_smart_refresh_reaches_same_optimum_fast() {
@@ -253,22 +253,22 @@ fn rot_smart_refresh_reaches_same_optimum_fast() {
 }
 
 // =================================================================================================
-// ROT-2 — the lever is now part of the compiled carry (#16).
+// ROT-2 — the lever is now part of the compiled carry.
 // =================================================================================================
 
-/// **ROT-2 (updated by #16).** `dual_dse_smart_refresh` is now `true` in `Options::default()`: the
-/// user-approved #16 promotion flipped the compiled default to the dual + DSE + bound-flip +
-/// cheaper-#22 arm (the [[2026-06-14-cheaper-dse-22-396]] verified win, re-confirmed on the broad-9
+/// **ROT-2 (updated by).** `dual_dse_smart_refresh` is now `true` in `Options::default()`: the
+/// user-approved promotion flipped the compiled default to the dual + DSE + bound-flip +
+/// cheaper-arm (the 2026-06-14-cheaper-dse-22-396 (cheaper- (DSE smart-refresh with the periodic floor raised 25→250, divisor 100→25): the FIRST verified lever to BEAT the carry. Single-binary within-run broad-9 ABBA r=4, all-9 Optimal both arms — B (DSE+cheaper-) is 0.918× the carry on wall (8.2% faster). degen3 0.58× (3.37→1.95s) + 25fv47 0.58× carry it past the honest greenbea 1.42× / scfxm2 1.33× losses. recomputes cheap (greenbea 376→72, 25fv47 125→39) and ≈ refactorize-tied. Moves our standing 7.34× → 6.64× HiGHS. Ships default-off opt-in; NOT yet the carry (greenbea regression is factor-2-critical — needs a robustness + presolve-on follow-up).) verified win, re-confirmed on the broad-9
 /// wall ABBA — within-run B/A 0.842× vs the Dantzig carry, all-9 Optimal). It is no longer opt-in.
 /// The guard still pins the *intended* default loudly: if a careless edit ever flips it back off (or
 /// the carry regresses to Dantzig), this fails — the same protection ROT-2 always gave, now pointed
-/// at the new carry. The choice stays pluggable (ADR 0002): `solve_with*`/CLI select any other arm.
+/// at the new carry. The choice stays pluggable (ADR 0002 (Pluggable strategies)): `solve_with*`/CLI select any other arm.
 #[test]
 fn rot_smart_refresh_is_on_by_default() {
     assert!(
         Options::default().dual.dse.smart_refresh,
-        "the #22 DSE weight-rot guard (dual_dse_smart_refresh) is part of the compiled carry since \
-         #16 — it must be ON by default (the dual+DSE+cheaper-#22 arm, the verified broad-9 win)"
+        "the DSE weight-rot guard (dual_dse_smart_refresh) is part of the compiled carry since \
+         — it must be ON by default (the dual+DSE+cheaper-arm, the verified broad-9 win)"
     );
 }
 
@@ -276,14 +276,14 @@ fn rot_smart_refresh_is_on_by_default() {
 // ROT-3 — the guard fires + holds the optimum at scale (slow; #[ignore] for speed).
 // =================================================================================================
 
-/// **ROT-3.** On greenbea — the re-choose-storm instance the #22 guard exists for — smart-refresh
+/// **ROT-3.** On greenbea — the re-choose-storm instance the guard exists for — smart-refresh
 /// **actually recomputes the weights** (`dse_recomputes > 0`, the non-vacuous observation that the
 /// guard fired, NOT an iteration assert) and still reaches the published optimum, identical to
 /// DSE-without-the-guard. This is the at-scale correctness floor: the guard discards real rot on a
 /// real storm and does not change the answer. `#[ignore]` for **speed only** (a large Netlib LP,
 /// ~tens of seconds), mirroring the slow tiers in `dual_driver_gate.rs`; run with `--run-ignored`.
 #[test]
-#[ignore = "slow large Netlib LP (greenbea); run with --run-ignored to gate the at-scale #22 guard"]
+#[ignore = "slow large Netlib LP (greenbea); run with --run-ignored to gate the at-scale guard"]
 fn rot_smart_refresh_fires_and_holds_optimum_at_scale() {
     const OPT: f64 = -72_555_248.130;
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
@@ -310,7 +310,7 @@ fn rot_smart_refresh_fires_and_holds_optimum_at_scale() {
     common::assert_lever_fired(
         on.dse_recomputes,
         off.dse_recomputes,
-        "#22 smart-refresh on greenbea (the storm instance it exists for)",
+        "smart-refresh on greenbea (the storm instance it exists for)",
     );
 
     // Scale-relative band: greenbea's optimum ≈ −7.26e7, where an absolute few-e-6 band is meaningless

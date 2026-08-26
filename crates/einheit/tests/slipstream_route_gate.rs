@@ -1,4 +1,4 @@
-//! **#1545 — the slipstream size route's correctness gate, and since ADR 0043 the DEFAULT's gate.**
+//! **— the slipstream size route's correctness gate, and since ADR 0043 (the routed slipstream configuration is the default) the DEFAULT's gate.**
 //! A no-flag solve does not mean "engage the members"; it means "arm the members and let the size
 //! route decide". That introduces exactly the failure modes a routed knob always has, and each is
 //! pinned here on the real binary rather than on the source:
@@ -6,7 +6,7 @@
 //! - **the route is a null route** — it exists, it is consulted, and it says the same thing on every
 //!   model. A probe pool that collapses onto one decision must FAIL the gate, because a route that
 //!   never engages is the carry with extra steps and a route that always engages is the blanket arm
-//!   the [[2026-08-12-two-member-arm-20-cycle-gate|20-cycle gate]] already blocked;
+//!   the 2026-08-12-two-member-arm-20-cycle-gate (The two-member arm's 20-cycle promotion-grade reads, presolve ON: Sprint 1.0049, Cruise 0.9840, with the node leg a formal WIN at both tiers (0.9924 / 0.9498 against its own null) and formal LOSSes on Sprint's sparse leg and Cruise's dense + degenerate legs. The blanket arm is blocked by the worse-on-a-leg blocker; the size route is increment 6, with the mechanism itself confirmed.) already blocked;
 //! - **routed OUT is not actually the carry** — the whole promise of routing out is that the solve
 //!   is byte-for-byte what `--no-slipstream` does, so the objective bits, the iteration count and
 //!   both member counters are compared against an off-switch run of the same instance;
@@ -40,7 +40,7 @@ use std::process::Command;
 /// pool routed out and the non-vacuity assertion below had nothing to find: the gate passed while
 /// testing nothing. Its `.forge.json` sidecar carries the exact family, substrate, seed and knobs,
 /// so it is re-mintable; the `clock-probe-alpha1` fixture is the same pattern for the refactor-clock
-/// unit. A routing probe is not a timing, so this is outside the ADR-0025 fit-on-forge firewall.
+/// unit. A routing probe is not a timing, so this is outside the ADR-0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) fit-on-forge firewall.
 const POOL: [&str; 8] = [
     "afiro.mps",
     "adlittle.mps",
@@ -211,7 +211,7 @@ fn force_engages_below_the_break_even() {
 /// together, so a pin on either one disarms it for both: `--no-chuzr-set` on a model the route would
 /// engage leaves member 2 at its compiled `false` as well. Pre-flip that was invisible (both were
 /// already off); now it means naming one member opts the solve out of the *configuration*, not just
-/// out of that member. Pinned here rather than left to be rediscovered — see ADR 0043's off-switch
+/// out of that member. Pinned here rather than left to be rediscovered — see ADR 0043 (the routed slipstream configuration is the default)'s off-switch
 /// table for the spelling that keeps the other member.
 #[test]
 fn naming_a_member_disarms_the_route() {
@@ -230,7 +230,7 @@ fn naming_a_member_disarms_the_route() {
     // The negative pin is the same rule in the other direction: `--no-chuzr-set` keeps the member
     // off whatever the route would have said. Asserted on the engage probe — the one pool model
     // this router DOES engage — so a pass tests the pin rather than the route happening to agree.
-    // (Before the #1567 re-fit this assertion lived on greenbea, which the re-fitted route now
+    // (Before the re-fit this assertion lived on greenbea, which the re-fitted route now
     // sends to the carry; the pin needs an engaged model or it proves nothing.)
     let pinned_off = run("slipstream-engage-probe.mps", &["--no-chuzr-set"]);
     assert_eq!(get(&pinned_off, "stats.slipstream"), "1");

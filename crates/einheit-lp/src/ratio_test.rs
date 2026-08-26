@@ -1,4 +1,4 @@
-//! Ratio test — the pluggable leaving-variable rule (ADR 0002).
+//! Ratio test — the pluggable leaving-variable rule (ADR 0002 (Pluggable strategies)).
 //!
 //! Once [`pricing`](crate::pricing) has chosen the **entering** variable `q` and its direction, the
 //! ratio test decides how far `q` can move before a basic variable hits a bound — the **step
@@ -8,14 +8,14 @@
 //! near-singular basis the [`basis`](crate::basis) factorization can no longer rebuild.
 //!
 //! The driver depends on the [`RatioTest`] trait, not a fixed rule, and is **statically dispatched**
-//! over it on the hot path (ADR 0002, zero-cost), mirroring the [`Pricing`](crate::pricing::Pricing)
+//! over it on the hot path (ADR 0002 (Pluggable strategies), zero-cost), mirroring the [`Pricing`](crate::pricing::Pricing)
 //! seam (Dantzig/Devex). Two rules ship:
 //!
 //! - [`Standard`] — exact minimum ratio with a **largest-pivot tiebreak**: pass 1 finds the minimum
 //!   blocking step `t_max`; pass 2 picks, among the rows tied within a tiny relative slack of
 //!   `t_max`, the one with the biggest `|α_i|`. This is the prior milestone 1–3 behaviour, now
 //!   behind the seam, and the correctness **oracle** (any min-ratio row is a valid leave, so the
-//!   tiebreak never changes the optimum). The **compiled default** (ADR 0003: no default change
+//!   tiebreak never changes the optimum). The **compiled default** (ADR 0003 (Benchmark harness orchestration): no default change
 //!   without a measured win — [`Harris`] is iteration-flat on our current tier, so it stays opt-in).
 //! - [`Harris`] — the **Harris two-pass** test (Harris 1973). Pass 1 finds the largest step
 //!   admissible when every bound is **expanded** by the feasibility tolerance; pass 2 picks, among
@@ -29,7 +29,7 @@
 //! ## Semantics, not policy
 //!
 //! The ratio test only chooses *among valid leaving rows*; it never changes the optimum (correctness
-//! REQ-CORRECT-05). The driver snaps the leaving variable exactly onto its bound after the step. The
+//! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The driver snaps the leaving variable exactly onto its bound after the step. The
 //! entering variable's own opposite-bound flip (a bound *cap*, not a basic breakpoint) is handled
 //! here; long-step bound flipping through *basic* breakpoints is a separate, later technique and is
 //! **not** done here.
@@ -97,7 +97,7 @@ pub enum RatioOutcome {
     },
 }
 
-/// The leaving-variable rule (ADR 0002 pluggable strategy). Implementors choose *which valid
+/// The leaving-variable rule (ADR 0002 (Pluggable strategies) pluggable strategy). Implementors choose *which valid
 /// blocking row leaves*; they must never select a row that is not actually blocking, and the step
 /// they return must keep the basis feasible to within [`RatioView::feas_tol`].
 ///
@@ -221,7 +221,7 @@ fn largest_pivot_within(view: &RatioView, t_max: f64, slack: f64) -> Option<(usi
 // ---------------------------------------------------------------------------------------------
 
 /// The **Harris two-pass ratio test** (Harris 1973). Selectable behind the seam; [`Standard`] is the
-/// compiled default (ADR 0003 — Harris is iteration-flat on our current tier, so no default change
+/// compiled default (ADR 0003 (Benchmark harness orchestration) — Harris is iteration-flat on our current tier, so no default change
 /// without a measured win).
 ///
 /// Pass 1 (**relaxed**): expand every basic variable's bound *outward* by the feasibility tolerance
@@ -358,10 +358,10 @@ const EXPAND_RESET_INTERVAL: u64 = 10_000;
 /// The cost is a bounded loss of feasibility: a returned step may overrun a true bound by up to the
 /// current `δ`. EXPAND keeps `δ < feas_tol` across the whole drift interval (the schedule is anchored
 /// to `feas_tol` above) and the driver's periodic reset prevents unbounded accumulation, so the
-/// returned solution stays feasible to within `feas_tol` (REQ-CORRECT-02). Selectable behind the
+/// returned solution stays feasible to within `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)). Selectable behind the
 /// [`RatioTest`] seam via [`solve_with_ratio_test`](crate::simplex::solve_with_ratio_test);
-/// [`Standard`] remains the compiled default (ADR 0003). See the `ratio-test-techniques` concept
-/// page (`wiki/concepts/lp-solver/ratio-test-techniques.md`).
+/// [`Standard`] remains the compiled default (ADR 0003 (Benchmark harness orchestration)). See the `ratio-test-techniques` concept
+/// page (`Ratio-test techniques — Once the simplex picks an entering variable, the ratio test picks the leaving...`).
 #[derive(Debug, Clone, Copy)]
 pub struct Expand {
     /// Steps taken since the last reset (drives the drift; see [`EXPAND_RESET_INTERVAL`]).
@@ -465,7 +465,7 @@ impl RatioTest for Expand {
         // method makes forward progress and breaks the cycle without dropping to slow Bland. The
         // leaving variable ends at most `δ` past its *true* bound — a bounded violation `≤ δ < feas`,
         // which the periodic [`reset`](Self::reset) (the driver calls it on every refactorize) keeps
-        // from accumulating past `feas_tol` (REQ-CORRECT-02). The floor only ever *raises* a sub-δ
+        // from accumulating past `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)). The floor only ever *raises* a sub-δ
         // step, capped at `θ_relax`, so a non-degenerate step (already ≥ θ_min) is returned unchanged.
         let t = if leave.is_some() && chosen_delta != 0.0 {
             let theta_min = (self.delta(feas) / chosen_delta.abs()).min(theta_relax);
@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn expand_step_never_overruns_the_exact_min_ratio_by_more_than_feas() {
         // Even at maximum drift (δ = feas), the returned *true* step never overruns the exact min
-        // ratio by more than `feas` — the feasibility-bounded contract (REQ-CORRECT-02). Two rows,
+        // ratio by more than `feas` — the feasibility-bounded contract (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)). Two rows,
         // a clean non-degenerate min ratio; drive δ to its cap first.
         let col = [-2.0, -1.0];
         let value = [0.0, 0.0];

@@ -1,10 +1,10 @@
-//! The **primal simplex driver** carved out of the `Solver` loop (issue #563): the two-phase
+//! The **primal simplex driver** carved out of the `Solver` loop: the two-phase
 //! primal (phase 1 drives out bound infeasibility, phase 2 optimizes), the pricing entry
 //! (`price`/`reduced_cost`, delegating to the pluggable [`Pricing`] rule with the Bland
 //! override), and the primal ratio test + entering bound-flip. Additional `impl Solver`
 //! methods, moved verbatim; the loop in [`super`] and the dual driver call the shared
-//! `phase2`/`price`/`reduced_cost`/feasibility helpers unchanged. See [[simplex-driver]],
-//! [[pricing]], [[ratio-test]].
+//! `phase2`/`price`/`reduced_cost`/feasibility helpers unchanged. See Simplex driver — the iteration loop that ties the einheit-lp together: choose entering variable, ratio test, pivot, repeat.,
+//! Pricing — choosing the entering variable each simplex iteration: which non-basic variable would most improve the objective if it entered the basis., Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound..
 
 use super::*;
 
@@ -28,10 +28,10 @@ impl<
             // `primal_infeasibility` already measures each violation against the relative bar
             // (`bound_violation_tol`); a strictly-positive sum means some variable is still violating
             // beyond its own tolerance. Comparing the relative sum to a bare `feas` would re-introduce
-            // the absolute bar #33 fixes, so terminate as soon as the (already relatively-screened)
+            // the absolute bar fixes, so terminate as soon as the (already relatively-screened)
             // sum is zero.
             if self.core.singular_basis {
-                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+                return Some(Status::IterationLimit); // mid-solve singular refactorize
             }
             if self.primal_infeasibility() <= 0.0 {
                 return None; // feasible — hand off to phase 2
@@ -60,8 +60,8 @@ impl<
             let y = self.core.btran(&phase1_cost);
             let Some((q, dir)) = self.price(&phase1_cost, &y) else {
                 // No improving direction, but the basis may be eta-chain-drifted: the reduced-cost
-                // scan can spuriously find no entering on stale factors (#241, the primal mirror of
-                // the dual #14 safeguard). Never declare Infeasible off a non-fresh basis — refactorize
+                // scan can spuriously find no entering on stale factors (the primal mirror of
+                // the dual safeguard). Never declare Infeasible off a non-fresh basis — refactorize
                 // and retry; only conclude on exact, freshly-factorized data.
                 match self.phase1_handle_no_progress() {
                     Some(status) => return Some(status),
@@ -72,49 +72,49 @@ impl<
             let col = self.core.ftran_col(q);
             let col = self.refactorize_if_drifted(q, col);
             if self.core.singular_basis {
-                return Some(Status::IterationLimit); // mid-solve singular refactorize (#210)
+                return Some(Status::IterationLimit); // mid-solve singular refactorize
             }
             if !self.phase1_step(q, dir, &col) {
                 // Could not make progress (no blocking var and infeasibility cannot fall). On a drifted
                 // basis this can be a spurious ratio-test failure, so apply the same fresh-factors gate
-                // before concluding infeasible (#241).
+                // before concluding infeasible.
                 match self.phase1_handle_no_progress() {
                     Some(status) => return Some(status),
                     None => continue, // refactorized → retry on fresh data
                 }
             }
-            self.core.recycle_col(col); // #1025: hand the entering column back to the pool
+            self.core.recycle_col(col); // hand the entering column back to the pool
             self.core.iters += 1;
         }
     }
 
-    /// **#241 safeguard — primal phase-1 "no progress / no entering".** The primal mirror of the dual
-    /// [`dual_handle_no_entering`](Self::dual_handle_no_entering) (#14): never declare `Infeasible`
+    /// **safeguard — primal phase-1 "no progress / no entering".** The primal mirror of the dual
+    /// [`dual_handle_no_entering`](Self::dual_handle_no_entering): never declare `Infeasible`
     /// off a drifted basis. The phase-1 "no improving entering" / "ratio test cannot reduce
     /// infeasibility" signal is only trustworthy on **fresh, from-scratch factors** — an over-long eta
     /// chain can make the reduced-cost scan or the ratio test spuriously stall on a genuinely feasible
-    /// LP (the false-`Infeasible` lottery, #241). Returns:
+    /// LP (the false-`Infeasible` lottery). Returns:
     /// - `None` ⇒ the loop should `continue` — the factors were drifted, so we refactorized, resynced
     ///   the basic values, and the next loop turn re-prices on exact data (the stall often dissolves).
     /// - `Some(Status::Infeasible)` ⇒ on **fresh** factors (`eta_count() == 0`) the phase-1 objective
     ///   is still at a minimum with residual infeasibility — the genuine certificate (the phase-1 LP's
     ///   optimum is strictly positive ⇒ no feasible point for the original).
-    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize (#210) — exit safely.
+    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize — exit safely.
     ///
     /// HiGHS's pillars 1+2 (read the verdict only off a fresh `rebuild()` with `update_count == 0`)
     /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
-    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once #223 adds primal
-    /// perturbation, so the strip belongs here (`2026-06-12-highs-primal-phase1-infeasibility-guard-trace`).
+    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once adds primal
+    /// perturbation, so the strip belongs here (`2026-06-12-highs-primal-phase1-infeasibility-guard-trace (**HiGHS primal phase-1 infeasibility guard + anti-cycling** (source-trace milestone): the primal analog of the dual safeguard. HiGHS declares infeasibility only past a four-pillar guard — a fresh-rebuild gate (no pending flips or refactor), forcing a fresh factorization before the check, stripping bound shifts/perturbations and re-looping before declaring, and a taboo basis change downgrading the result to Unknown rather than Infeasible. Anti-cycling is a Devex reference-weight reset, not Bland's rule.)`).
     fn phase1_handle_no_progress(&mut self) -> Option<Status> {
         // Pillars 1+2: if any eta updates have accumulated since the last from-scratch factor, the
         // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
         // conclusion is drawn on non-fresh factors.
         if self.core.basis_fact.eta_count() > 0 {
-            // #731: uncategorized primal no-progress drift-retry refactorize — count for the partition.
+            // uncategorized primal no-progress drift-retry refactorize — count for the partition.
             self.core.other_refactorizes += 1;
             self.refactorize_basis();
             if self.core.singular_basis {
-                return Some(Status::IterationLimit); // singular refactorize (#210): exit safely
+                return Some(Status::IterationLimit); // singular refactorize: exit safely
             }
             self.core.recompute_basic_values();
             return None; // continue: re-price / retry on the fresh basis
@@ -139,12 +139,12 @@ impl<
     /// A purely *absolute* tolerance (`feas`) is too strict on ill-conditioned or badly-scaled LPs:
     /// the achievable residual on a basic variable of magnitude `M`, recovered through a basis of
     /// condition `κ`, is on the order of `κ · ε · M` — which can exceed `feas` even though the point
-    /// is genuinely feasible (the [[scaling]] concept page; issue #33). On the #33 Vandermonde system
+    /// is genuinely feasible (the Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning. concept page;). On the Vandermonde system
     /// the solver stalls at a violation of `1.3e-7` on a variable of magnitude `~40`: above the
     /// absolute `1e-7` bar, so the feasible vertex is falsely rejected as `Infeasible` — but only
     /// `~3e-9` *relative*, comfortably inside this bar (`1e-7 · 41 ≈ 4e-6`). Scaling (part 2) is the
     /// deeper fix; this relative bar is the cheap, immediate one, and the two compose
-    /// ([[scaling#scaling-vs-relative-tolerances]]). For a well-scaled variable near magnitude 1 the
+    /// (Same page as 'scaling' above, specifically its scaling-vs-relative-tolerances section — resolve with the same gloss; the anchor fragment itself is dropped along with the wikilink syntax.). For a well-scaled variable near magnitude 1 the
     /// bar is `≈ 2·feas`, so it does not loosen the common case meaningfully.
     pub(super) fn bound_violation_tol(&self, v: f64, lo: f64, hi: f64) -> f64 {
         // Infinite bounds are never violated, so they must not inflate the scale (an `inf` bound
@@ -241,18 +241,18 @@ impl<
         self.primal.pricer.reset(self.core.ntot);
         // Discard any accumulated ratio-test tolerance drift entering phase 2 (no-op except EXPAND).
         self.primal.ratio.reset();
-        // #1677: every from-scratch refactorize inside this loop (the eta-budget rebuild in
+        // every from-scratch refactorize inside this loop (the eta-budget rebuild in
         // `apply_step`, the drift guard, a singular repair) resyncs `x_B` from fresh factors, and on
         // an ill-conditioned model the resynced basics can sit outside their boxes by more than the
         // tolerance — the chain's drift made real. This loop's contract is a primal-feasible basis,
         // so each such rebuild is followed by a feasibility read and, if needed, a phase-1 re-entry
-        // before pricing on (the #1710 singular-repair case generalized: pilot87's cleanup walked
-        // 691 pivots into a vertex the #1715 audit then rejected).
+        // before pricing on (the singular-repair case generalized: pilot87's cleanup walked
+        // 691 pivots into a vertex the audit then rejected).
         let mut refactorizes_seen = self.core.refactorizes;
         let mut optimal_rounds = 0u32;
         loop {
             if self.core.singular_basis {
-                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+                return Status::IterationLimit; // mid-solve singular refactorize
             }
             if self.hit_resource_limit() {
                 return Status::IterationLimit;
@@ -275,7 +275,7 @@ impl<
             self.core.cost = cost;
 
             let Some((q, dir)) = entering else {
-                // #1677: price says optimal — but the maintained `x_B` may have drifted from the
+                // price says optimal — but the maintained `x_B` may have drifted from the
                 // vertex the factors describe. Resync and read feasibility once; a drifted-out
                 // vertex goes back through phase 1 (bounded rounds, so two tolerances cannot make
                 // the loop ping-pong), otherwise this is the optimum.
@@ -298,9 +298,9 @@ impl<
             let repairs_before = self.core.singular_repairs;
             let col = self.refactorize_if_drifted(q, col);
             if self.core.singular_basis {
-                return Status::IterationLimit; // mid-solve singular refactorize (#210)
+                return Status::IterationLimit; // mid-solve singular refactorize
             }
-            // #1710: a drift refactorize that REPAIRED a singular basis moved the vertex (structurals
+            // a drift refactorize that REPAIRED a singular basis moved the vertex (structurals
             // evicted to bounds, logicals seated), and this loop's contract is a primal-feasible
             // basis. Re-establish it through phase 1 before pricing on — the entering column is
             // stale against the repaired basis either way.
@@ -322,7 +322,7 @@ impl<
                         return Status::Optimal; // degenerate stall handled by Bland inside price
                     }
                     if self.core.singular_basis {
-                        // Mid-step singular refactorize inside `apply_step` (#210): same hole as
+                        // Mid-step singular refactorize inside `apply_step`: same hole as
                         // the dual loop — `notify_pricer`'s pivot-row BTRAN would walk the dead
                         // factorization; exit before it exactly as the loop top would.
                         return Status::IterationLimit;
@@ -334,7 +334,7 @@ impl<
                     self.primal.ratio.on_step();
                 }
             }
-            self.core.recycle_col(col); // #1025: hand the entering column back to the pool
+            self.core.recycle_col(col); // hand the entering column back to the pool
             self.core.iters += 1;
         }
     }
@@ -357,7 +357,7 @@ impl<
                 let VarStatus::Nonbasic(at) = self.core.status[k] else {
                     continue;
                 };
-                // #1677: judged at the per-variable tolerance (`dual_tol`), expressed by scaling
+                // judged at the per-variable tolerance (`dual_tol`), expressed by scaling
                 // the reduced cost up by `tol / dual_tol[k]` — the same read the final check takes.
                 let d = self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
                 let dir = match at {
@@ -373,7 +373,7 @@ impl<
         }
 
         // Fill the pricer's view: reduced cost per variable + a nonbasic-status projection.
-        // #1677: the reduced cost is scaled up by `tol / dual_tol[k]` so the pricer's single
+        // the reduced cost is scaled up by `tol / dual_tol[k]` so the pricer's single
         // tolerance reads as the per-variable one — a wide-reach column's 1e-8 counts as the
         // candidate it is; the pricer's Devex score then weighs that scaled magnitude, which is
         // pricing in the column-scaled space the tolerance is defined in.
@@ -407,7 +407,7 @@ impl<
     // --- Ratio test (leaving variable) -----------------------------------------------------
 
     /// Bounded-variable primal ratio test for phase 2 — chooses the step length and the leaving
-    /// variable through the pluggable [`RatioTest`] seam (ADR 0002, ratio-test). Determines how far
+    /// variable through the pluggable [`RatioTest`] seam (ADR 0002 (Pluggable strategies), ratio-test). Determines how far
     /// the entering variable `q` can move in direction `dir` before a basic variable hits a bound or
     /// `q` reaches its own opposite bound (a bound flip).
     ///
@@ -415,7 +415,7 @@ impl<
     /// indexed by basis row) into reused scratch, builds a [`RatioView`], and lets the strategy pick
     /// the leave. The default [`Standard`] rule is the exact min-ratio test with a largest-pivot
     /// tiebreak; either way the choice never changes the optimum (any valid blocking row is a legal
-    /// leave, correctness REQ-CORRECT-05). The driver then snaps the leaving variable exactly onto
+    /// leave, correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The driver then snaps the leaving variable exactly onto
     /// its bound in [`apply_step`](Self::apply_step).
     fn primal_ratio_test(&mut self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
         // Project the basic variables' values and boxes onto per-row scratch slices the strategy
@@ -460,16 +460,16 @@ impl<
         }
     }
 
-    // --- #1203 start-construction (crash) --------------------------------------------------
+    // --- start-construction (crash) --------------------------------------------------
 
-    /// **#1203 primal start-construction — the structural crash.** Rebuild the all-logical starting
+    /// **primal start-construction — the structural crash.** Rebuild the all-logical starting
     /// basis (`s` basic, every structural nonbasic at a bound) into a **nonsingular structural crash
     /// basis** by seating structural columns into a triangular / spanning-forest structure, and
     /// return how many were seated (the [`crash_seated`](crate::simplex) non-vacuity count). Called
     /// from [`run`](Self::run) under `--driver primal --start-crash` **before** the first
     /// factorization; the caller then factorizes the result and recomputes the basic values.
     ///
-    /// **The mechanism ([[2026-07-24-racing-charter-node-shape-1203]]).** Our own primal from the
+    /// **The mechanism (2026-07-24-racing-charter-node-shape-1203 (Racing charter (build-gate entry) for the rung-1 node-shape method race — a primal + start- construction configuration raced beside the dual carry on network-like node roots. The prize is measured, not argued: on the merged ic97 root GLOP's shipped primal solves in 0 iterations (its from-scratch start basis lands on an optimal vertex; all-lower is infeasible, so it is genuine basis construction, robust to initial_basis NONE|TRIANGULAR), where our dual pays 558 iterations. The crash-start-1199 config matrix proved this is a METHOD-SHAPE fact, not a dual lever — GLOP's own dual pays 546-630 iters (bracketing our 558), so a dual-lane crash ceilings at ~2% and was refused pre- build; the prize re-routes here. The injection census gives the exact mechanism: on our all-slack handoff, dual feasibility FORCES the 43 c<0 boxed columns to Upper (no third choice on a boxed column), injecting sum|x|=317 that knocks 504/523 basics out of box; the 558-iter phase-2 walks it back, while GLOP's structural crash basis seats the same 43 at Lower (their optimal-tree position) and is optimal at iteration 0. Our OWN primal is worse (970 iters, 899 in phase-1) — the start construction is the load-bearing half, not the method flip. Field-proven ceiling: Bixby 2002 Table 15 — best-of-three (primal/dual/barrier) beats any single algorithm 3.3-8.9x because each wins a significant fraction of models; the degen4 dualize arc is a 5x method-shape lever on one model. Honest bound: the node leg is ~5 cells of the Cruise SGM and node-cell wins barely move the suite headline — the real prize is the worst Cruise leg closing where the shape fires + the MILP node workload ahead (B&B feeds the LP engine cold node roots all day). Rung-1 (both drivers already ship in-tree); built pluggable/default-off, carry sacrosanct; debt owner LP Specialist.)).** Our own primal from the
     /// all-logical (all-slack) start pays a huge phase-1 arc on network-like node roots (`ic97` 970
     /// iters, 899 in phase 1): the all-lower point is deeply primal-infeasible (`ic97` 522/1046 rows
     /// violated) because *no* structural absorbs the row activity. Seating structural columns into a
@@ -482,7 +482,7 @@ impl<
     /// **The construction (a nonsingular triangular crash — the classic Hellerman–Rarick / LTSF
     /// singleton cascade, bootstrapped by a network spanning forest).** The greedy "seat every column
     /// in some free row" transversal is *not* rank-safe: on `ic97` it seats a linearly-dependent
-    /// basis whose #322 exact rank-completion repair costs ~4 s (a 1046-row exact elimination). This
+    /// basis whose exact rank-completion repair costs ~4 s (a 1046-row exact elimination). This
     /// construction is **nonsingular by construction** instead, so the factorize is a normal cheap LU
     /// and the repair never fires. Each column tracks its **free-row count** (support rows, within
     /// [`CRASH_PIVOT_TOL`], still covered by their slack). Two seat rules, driven by a work-queue that
@@ -497,8 +497,8 @@ impl<
     ///
     /// A column whose free-count never falls to 1 or 2 stays nonbasic at its bound (exactly the
     /// all-logical seat), so the crash only ever *improves* on all-slack. Same-optimum by construction
-    /// — the crash changes only the starting vertex (REQ-CORRECT-05); the caller's factorization +
-    /// #322 repair remain the correctness backstop for any residual dependency, and the
+    /// — the crash changes only the starting vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)); the caller's factorization +
+    /// repair remain the correctness backstop for any residual dependency, and the
     /// [`crash_seated`](crate::simplex) gate reads `singular_repairs == 0` to confirm the construction
     /// stayed rank-safe.
     pub(super) fn construct_crash_start(&mut self) -> usize {
@@ -515,7 +515,7 @@ impl<
         // **pure 2-entry** columns (arity 2), the only ones a graphic-matroid forest keeps
         // independent; a higher-arity column with an entry in an already-covered row is NOT a graph
         // edge (its covered-row component can coincide with another column's and inject a dependency,
-        // the #1203 `singular_repairs` bug), so it only ever seats through the upper-triangular
+        // the `singular_repairs` bug), so it only ever seats through the upper-triangular
         // singleton rule once the cascade drops its free-count to 1.
         let mut arity = vec![0u32; n];
         let mut row_cols: Vec<Vec<usize>> = vec![Vec::new(); m];
@@ -532,7 +532,7 @@ impl<
         // Union-find over rows for the forest cycle test (path-halving find + size-agnostic union).
         let mut uf: Vec<usize> = (0..m).collect();
         // Seed the queue with every column already eligible (free-count 1 or 2), ascending index for
-        // determinism (ADR 0003). Covering a row re-enqueues its neighbours as they become eligible.
+        // determinism (ADR 0003 (Benchmark harness orchestration)). Covering a row re-enqueues its neighbours as they become eligible.
         let mut queue: VecDeque<usize> = (0..n)
             .filter(|&j| free_count[j] == 1 || free_count[j] == 2)
             .collect();
@@ -605,13 +605,13 @@ impl<
 
     /// Seat structural column `j` basic in `row`, displacing that row's logical (`n + row`) to a
     /// finite bound (or 0 if free). The crash only ever pivots an **uncovered** row, whose basic
-    /// variable is still its own logical by the all-logical-start invariant. A #1203 helper for
+    /// variable is still its own logical by the all-logical-start invariant. A helper for
     /// [`construct_crash_start`](Self::construct_crash_start).
     fn crash_seat(&mut self, j: usize, row: usize) {
         let logical = self.core.n + row;
         debug_assert_eq!(
             self.core.basis[row], logical,
-            "#1203: a free row's basic variable must still be its logical slack"
+            ": a free row's basic variable must still be its logical slack"
         );
         let at = if self.core.lo[logical].is_finite() {
             NonbasicAt::Lower
@@ -627,7 +627,7 @@ impl<
     }
 }
 
-/// Union-find `find` with path halving — the #1203 crash's forest cycle test (rows as nodes).
+/// Union-find `find` with path halving — the crash's forest cycle test (rows as nodes).
 fn uf_find(uf: &mut [usize], mut x: usize) -> usize {
     while uf[x] != x {
         uf[x] = uf[uf[x]];
@@ -636,7 +636,7 @@ fn uf_find(uf: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Union-find `union` (attach the root of `a`'s tree under `b`'s root) for the #1203 crash forest.
+/// Union-find `union` (attach the root of `a`'s tree under `b`'s root) for the crash forest.
 fn uf_union(uf: &mut [usize], a: usize, b: usize) {
     let ra = uf_find(uf, a);
     let rb = uf_find(uf, b);

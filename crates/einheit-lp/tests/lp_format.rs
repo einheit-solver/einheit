@@ -108,7 +108,7 @@ fn ranged_rows_and_free_var() {
 }
 
 /// `Binary` gives a `[0, 1]` box and `VarType::Binary`; `General` records `VarType::Integer` but
-/// leaves the column's bounds alone (#926) — the LP relaxation stays unchanged.
+/// leaves the column's bounds alone — the LP relaxation stays unchanged.
 #[test]
 fn binary_and_general_sections() {
     let lp = parse_lp(
@@ -224,7 +224,7 @@ End
     assert!(err.line.is_some(), "error should be line-tagged: {err}");
 }
 
-// --- integrality (#926) ---------------------------------------------------------------------------
+// --- integrality ---------------------------------------------------------------------------
 
 /// A pure LP (no integrality section) parses to an all-continuous `col_type`.
 #[test]

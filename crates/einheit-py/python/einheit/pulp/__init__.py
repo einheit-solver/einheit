@@ -28,7 +28,7 @@ real MPS ``OBJSENSE`` section. PuLP's default writes the sense as a ``*SENSE:`` 
 which einheit's parser ignores — it would silently minimize a maximize model. The
 explicit ``OBJSENSE`` is what makes maximize models correct.
 
-**Scope / gaps (issue #22):** einheit solves **linear programs** today — no integer or
+**Scope / gaps:** einheit solves **linear programs** today — no integer or
 binary variables, no SOS/quadratic terms, and duals/reduced costs are not yet surfaced
 by the bindings. A model with integrality is **rejected** with a clear error rather than
 silently relaxed, matching the einheit.pyomo backend. Relax integrality (or drop the
@@ -96,7 +96,7 @@ class EinheitSolver(LpSolver):
     """PuLP solver backend that solves a model with the einheit LP solver.
 
     Use like any other PuLP solver: ``prob.solve(EinheitSolver())``. LP only — a model
-    with integer/binary variables is rejected (issue #22 documents the gap); relax
+    with integer/binary variables is rejected (documents the gap); relax
     integrality to solve the continuous relaxation.
     """
 
@@ -144,7 +144,7 @@ class EinheitSolver(LpSolver):
         for var in lp.variables():
             if var.cat != LpContinuous:
                 raise ValueError(
-                    "einheit solves linear programs only (issue #22): variable "
+                    "einheit solves linear programs only: variable "
                     f"{var.name!r} is {var.cat}. Relax integrality (cat='Continuous') "
                     "to solve the continuous relaxation with einheit."
                 )

@@ -12,8 +12,8 @@
 //! stats.gap=0               # --stats: relative remaining gap (0 on optimal)
 //! stats.lp_iters=245        # --stats: total simplex iterations across node LPs
 //! stats.lp_dse_recomputes=9 # --stats: DSE recomputes across the node stream (either kernel)
-//! stats.lp_dse_batched_recomputes=9  # --stats: the #922 batched kernel's share (#964 routing)
-//! stats.dive_solves=0       # --stats: LP solves spent by the rounding dive (#1002; 0 = off/idle)
+//! stats.lp_dse_batched_recomputes=9 # --stats: the batched kernel's share (routing)
+//! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
@@ -27,29 +27,29 @@
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
 //!   cap, never a false claim.
-//! - `--mip-gap FRAC` (#979): stop once the relative gap closes to `FRAC` (e.g. `0.02`), exiting
+//! - `--mip-gap FRAC`: stop once the relative gap closes to `FRAC` (e.g. `0.02`), exiting
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
 //!   Default `0` = solve to the exact proof.
-//! - `--heur-fp` (#998): run the root feasibility pump when the root LP is fractional and no
+//! - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no
 //!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
-//! - `--brancher most-fractional|pseudocost` (#1001): the branching rule. Default
-//!   `pseudocost` (the carry since the #1024 ship-gate flip — a SCOPED 2%-gap-standing win,
+//! - `--brancher most-fractional|pseudocost`: the branching rule. Default
+//!   `pseudocost` (the carry since the ship-gate flip — a SCOPED 2%-gap-standing win,
 //!   B/A wall SGM 0.8462 on the curated Sprint-10; NOT demonstrated at proven optimum):
 //!   learns per-column per-side LP-bound degradations from every solved child and ranks
 //!   candidates by the product rule (average-pseudocost init, no strong-branching warmup —
-//!   reliability branching is #1052). `most-fractional` is the stateless baseline arm.
-//! - `--dive` (#1002): enable the inline rounding-dive primal heuristic (default OFF — the carry
+//!   reliability branching is). `most-fractional` is the stateless baseline arm.
+//! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
-//! - `--dse-reopt-per-row-below M` (#964): route the DSE recompute of node **re-solves** to the
+//! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
-//! - `--output silent|familiar|fancy` (#1011): the human solve log, on **stderr** (stdout stays
+//! - `--output silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `silent` — the default and the bench
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
 //!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (nps as the frame rate) for
@@ -60,7 +60,7 @@
 //!   original model regardless.
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
-//! format, anything else (incl. `.mps`) as MPS — both honor integrality markers (#926). Those same
+//! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
 //! markers are what [auto-detection](super::detect) routes on, so `einheit <an integer model>`
 //! lands here.
 
@@ -85,7 +85,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve",
 ];
 
-/// The `--output` mode (#1011): which [`Reporter`] the solve is monomorphized with.
+/// The `--output` mode: which [`Reporter`] the solve is monomorphized with.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
     Silent,
@@ -142,7 +142,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
-            // #964 narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
+            // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
             // recompute kernel (default off — the shipped batched default stands everywhere).
             "--dse-reopt-per-row-below" => {
                 let v = it
@@ -230,7 +230,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         _ => super::load_with(path, super::mps_format_from_args(args)?)?,
     };
 
-    // Dispatch (#1001 × #1011): brancher AND reporter are both monomorphized in — six paths
+    // Dispatch (×): brancher AND reporter are both monomorphized in — six paths
     // through one helper. `silent` stays the zero-reporting path (`solve_mip_with`); the other
     // two ride `solve_mip_reported` and get their `on_done` here (the driver never owns the
     // reporter's end-of-life).
@@ -272,7 +272,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.wall_secs={}", sol.wall_secs);
         println!("stats.gap={}", sol.gap);
         println!("stats.lp_iters={}", sol.lp_iters);
-        // #964: the node-stream DSE recompute totals — the narrow-reopt routing bar's public
+        // the node-stream DSE recompute totals — the narrow-reopt routing bar's public
         // non-vacuity observables (batched pinned to the root share when the bar fires).
         println!("stats.lp_dse_recomputes={}", sol.lp_dse_recomputes);
         println!(

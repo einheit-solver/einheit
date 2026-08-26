@@ -7,8 +7,8 @@ dependencies = []
 readme = "README.md"
 
 # Optional modeling-layer backends. `pip install einheit[pyomo]` pulls Pyomo so
-# `import einheit.pyomo` registers the SolverFactory("einheit") backend (issue #23);
-# `pip install einheit[pulp]` pulls PuLP so `einheit.pulp.EinheitSolver` works (issue #22).
+# `import einheit.pyomo` registers the SolverFactory("einheit") backend;
+# `pip install einheit[pulp]` pulls PuLP so `einheit.pulp.EinheitSolver` works.
 [project.optional-dependencies]
 pyomo = ["pyomo>=6.8"]
 pulp = ["pulp>=2.7"]

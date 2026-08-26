@@ -1,11 +1,11 @@
 //! The [`Harris`] two-pass ratio test at the `solve()` level: it and the [`Standard`]
 //! exact-min-ratio oracle must reach the **same optimum** on every model (they only choose *which*
-//! valid leaving row, never the optimum — correctness REQ-CORRECT-05). These drive both rules
+//! valid leaving row, never the optimum — correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). These drive both rules
 //! through the public `solve_with_ratio_test` entry point and compare objectives + feasibility,
 //! including a degenerate model where many rows tie at a vertex (the case the relaxed pass is
 //! designed for) and an ill-conditioned one (tiny vs huge coefficients) where the largest-pivot
-//! choice keeps the basis well-conditioned. [[ratio-test]], [[ratio-test-techniques]],
-//! [[numerical-stability]].
+//! choice keeps the basis well-conditioned. Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound., Ratio-test techniques — once simplex picks an entering variable, the ratio test picks the leaving one; the concept-level survey of how (Harris, EXPAND, bound-flipping).,
+//! Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
 
 mod common;
 

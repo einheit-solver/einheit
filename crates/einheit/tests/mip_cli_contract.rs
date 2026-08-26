@@ -3,7 +3,7 @@
 //! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
 //! `sol.<var>=` lines in original-model space.
 //!
-//! The instance carries a MARKER INTORG block, so it is also what #1083's auto-detection routes to
+//! The instance carries a MARKER INTORG block, so it is also what's auto-detection routes to
 //! the MIP engine — `tests/cli_auto_detect.rs` owns that half.
 
 use std::collections::HashMap;
@@ -87,8 +87,8 @@ fn raw(args: &[&str]) -> (bool, String) {
     (out.status.success(), merged)
 }
 
-/// **`--brancher` is load-bearing for gates, not ergonomics** (milp, #1083): it is the lever-OFF
-/// oracle arm of the pseudocost correctness gate and the A arm of the #1052 reliability-branching
+/// **`--brancher` is load-bearing for gates, not ergonomics** (milp): it is the lever-OFF
+/// oracle arm of the pseudocost correctness gate and the A arm of the reliability-branching
 /// ABBA. Renamed, dropped, or quietly re-defaulted, both go vacuous **and print green**. So pin all
 /// three of the ways it could rot:
 ///
@@ -168,7 +168,7 @@ fn solution_lines_are_name_keyed_original_space() {
 
 #[test]
 fn time_limit_flag_reaches_the_solver_config() {
-    // The #952 shape: the cap is a solver CONFIG PARAMETER — the binary itself reports the
+    // The shape: the cap is a solver CONFIG PARAMETER — the binary itself reports the
     // budget stop as a status token, no external process kill involved.
     let kv = run(&["--time-limit", "0.000000001"]);
     assert!(
@@ -186,7 +186,7 @@ fn time_limit_flag_reaches_the_solver_config() {
 
 #[test]
 fn mip_gap_flag_reaches_the_solver_and_reports_gaplimit_honestly() {
-    // #979: the gap limit is a native solver config. On this instance the exact proof must
+    // the gap limit is a native solver config. On this instance the exact proof must
     // branch past an incumbent-with-open-bound state, so a 50% gap stops there; either way the
     // answer is never wrong and a gaplimit status carries a within-limit residual gap.
     let kv = run(&["--mip-gap", "0.5", "--stats"]);
@@ -210,7 +210,7 @@ fn mip_gap_flag_reaches_the_solver_and_reports_gaplimit_honestly() {
 
 #[test]
 fn stats_block_carries_the_node_stream_dse_counters() {
-    // #964: the narrow-reopt routing bar's non-vacuity observables are part of the pinned
+    // the narrow-reopt routing bar's non-vacuity observables are part of the pinned
     // contract — both keys present and consistent (batched is a share of the total).
     let kv = run(&["--stats"]);
     let total: u64 = kv["stats.lp_dse_recomputes"].parse().expect("u64");

@@ -1,4 +1,4 @@
-//! **The #513 dual positive-edge same-optimum gate + hard-tier roster.**
+//! **The dual positive-edge same-optimum gate + hard-tier roster.**
 //!
 //! The dual positive-edge rule (Omer, Towhidi & Soumis 2015) is a **degeneracy filter on the
 //! dual leaving-row choice** (`dual_choose_leaving` / CHUZR): among the leaving candidates the exact-DSE
@@ -14,8 +14,8 @@
 //!
 //! Turning it on **changes the pivot sequence** (which leaving row CHUZR picks) — so this is an
 //! **iteration-efficiency** lever, **non-bit-identical** (it reorders pivots / reassociates
-//! floating-point), and the #482 exact-`==` reachable-set gate does **not** apply. The only correctness
-//! contract is the [[methodology]] **same-optimum oracle** (REQ-CORRECT-01/05): the reported optimum is
+//! floating-point), and the exact-`==` reachable-set gate does **not** apply. The only correctness
+//! contract is the Benchmarking methodology — how raw runs are turned into trustworthy comparisons. **same-optimum oracle** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): the reported optimum is
 //! a property of the *instance*, not the run, so the lever may take a different path and land a
 //! different optimal vertex, but it MUST reach the **same objective** as the lever-off carry and a
 //! feasible, objective-consistent point. We never assert exact `==`, the iteration count, or a specific
@@ -32,13 +32,13 @@
 //! * **PE-2 — the lever is default-off** ([`positive_edge_is_off_by_default`]): `Options::default()
 //!   .dual_positive_edge == false`. It is an opt-in degeneracy lever (it changes the pivot path and is
 //!   only a candidate win on the degenerate tier) — this catches a careless default flip, the same
-//!   protection the #22 ROT-2 gate gives its lever.
+//!   protection the ROT-2 gate gives its lever.
 //! * **PE-3 — hard-tier roster** ([`carry_matches_primal_and_published_*`]): on the worst-conditioned
 //!   broad-9 Netlib instances (greenbea / 25fv47 / 80bau3b / degen3) the **carry** (dual + DSE) reaches
 //!   the **same objective** as the independent **primal** driver AND the **published high-precision
 //!   optimum** (Hager LP-DASA, 10⁻¹², *not* the stale Netlib `readme` — see the anchor note). This is
 //!   the cross-check oracle: dual == primal == published. `#[ignore]`'d for speed (minutes-long large
-//!   solves), run by the nightly `--run-ignored` job (#521/#522).
+//!   solves), run by the nightly `--run-ignored` job.
 //! * **PE-4 — the filter fires + holds the optimum at scale** ([`positive_edge_overrides_and_holds_optimum_at_scale`]):
 //!   on greenbea (the degenerate instance the rule exists for) positive-edge **actually overrides** a
 //!   DSE leaving pick (`positive_edge_overrides > 0`, the non-vacuous observation that the filter
@@ -46,11 +46,11 @@
 //!   lever-off carry. Without this arm the same-optimum gate is **vacuous**: if the filter never fired,
 //!   ON ≡ OFF and "same optimum" is trivially true. `#[ignore]`'d for speed; nightly `--run-ignored` lane.
 //!
-//! Presolve is pinned **off** on every solve here (#27): tier-gated presolve otherwise reduces the model
+//! Presolve is pinned **off** on every solve here: tier-gated presolve otherwise reduces the model
 //! before the driver runs, shadowing exactly the dual leaving-row path under test. Every assertion is
 //! **observable** — status, objective, feasibility, and the public `positive_edge_overrides` diagnostic
 //! — never the driver's internal `w` vector or compatibility partition (a valid-but-implementation-
-//! specific representation; REQ-CORRECT-05).
+//! specific representation; REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 
 mod common;
 
@@ -66,15 +66,15 @@ use einheit_lp::simplex::{
 use einheit_lp::solution::{Solution, Status};
 
 // NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
-// counter the #513 design surfaces (the dual leaving-row filter's "how often it overrode the DSE pick").
+// counter the design surfaces (the dual leaving-row filter's "how often it overrode the DSE pick").
 // It is `0` whenever the lever is off (a guard-only counter), strictly positive only on a run where the
 // filter engaged. The counter is maintained unconditionally (not behind a profiling feature) so this
 // gate reads it in plain `--release`. See `positive-edge-design`.
 
 // =================================================================================================
 // Arm constructors — every field forced is the one the arm is *about*; the rest is `Options::default()`
-// (the #16 dual+DSE carry), so the gate measures the positive-edge lever alone against the otherwise
-// byte-identical carry. Presolve is pinned off on all of them (#27).
+// (the dual+DSE carry), so the gate measures the positive-edge lever alone against the otherwise
+// byte-identical carry. Presolve is pinned off on all of them.
 // =================================================================================================
 
 /// The carry with positive-edge **armed** at an explicit preference factor `psi`, presolve off. `psi` is
@@ -180,23 +180,23 @@ fn positive_edge_reaches_same_optimum_fast() {
 }
 
 // =================================================================================================
-// PE-2 — the lever is now the COMPILED DEFAULT (promoted #562, was default-off pre-promotion).
+// PE-2 — the lever is now the COMPILED DEFAULT (promoted, was default-off pre-promotion).
 // =================================================================================================
 
-/// **PE-2 (inverted by the #562 promotion).** `dual_positive_edge` is now **on** in `Options::default()`:
-/// the verified broad-9 wall win (0.855×, #561) promoted positive-edge from an opt-in lever to the
+/// **PE-2 (inverted by the promotion).** `dual_positive_edge` is now **on** in `Options::default()`:
+/// the verified broad-9 wall win (0.855×) promoted positive-edge from an opt-in lever to the
 /// compiled carry. The contract is the mirror of what it was — this guards the carry from a *silent
 /// UN-arming*: if a careless edit flips the default back off (or the promotion is accidentally reverted),
-/// this fails loudly here, the same #16 default-flip drift-trap discipline. (Pre-promotion this asserted
+/// this fails loudly here, the same default-flip drift-trap discipline. (Pre-promotion this asserted
 /// the lever was OFF; post-promotion it asserts ON — flipped, not deleted, so the protection points at
-/// the new carry.) The choice stays pluggable (ADR 0002): `solve_with*` / the CLI may still disable it
+/// the new carry.) The choice stays pluggable (ADR 0002 (Pluggable strategies)): `solve_with*` / the CLI may still disable it
 /// explicitly (`dual_positive_edge: false`, or arm-but-observe-only via `psi ≥ 1` — see PE-2b).
 #[test]
 fn positive_edge_is_on_by_default() {
     assert!(
         Options::default().dual.positive_edge.enabled,
-        "#513 dual positive-edge is the COMPILED CARRY since the #562 promotion (verified 0.855× broad-9 \
-         wall win, #561) — it must be ON by default; a silent un-arming (revert to false) must fail here"
+        "dual positive-edge is the COMPILED CARRY since the promotion (verified 0.855× broad-9 \
+         wall win) — it must be ON by default; a silent un-arming (revert to false) must fail here"
     );
 }
 
@@ -209,7 +209,7 @@ fn positive_edge_is_on_by_default() {
 /// non-vacuity proof PE-4 gives on greenbea, but on **every CI push** rather than only the nightly
 /// `#[ignore]` lane. Measured at the committed head (19ee040): `positive_edge_overrides = 20` ON, `0`
 /// OFF, both `Optimal` at the published `225494.96…`. We assert only that the filter **fired** (`> 0`),
-/// never the exact count (REQ-CORRECT-05 — the count is a run property), plus the same optimum.
+/// never the exact count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — the count is a run property), plus the same optimum.
 ///
 /// This makes the whole same-optimum gate non-vacuous in the **fast** tier: without it, a regression
 /// that quietly stopped the filter from ever firing would only be caught nightly. PE-4 keeps the
@@ -224,7 +224,7 @@ fn positive_edge_fires_fast_tier_adlittle() {
     assert_lever_fired(
         on.positive_edge_overrides,
         off.positive_edge_overrides,
-        "#513 positive-edge on adlittle (the small degenerate fast-tier trigger)",
+        "positive-edge on adlittle (the small degenerate fast-tier trigger)",
     );
     // The filter changed the pivot path but not the answer.
     assert_same_optimum("adlittle positive-edge", &lp, &off, &on, FeasBand::Relative);
@@ -286,15 +286,15 @@ fn positive_edge_psi_one_is_observe_only() {
 //
 // Big-magnitude optima use a *relative* band (`assert_close_rel` / `assert_feasible_and_consistent_rel`):
 // a flat 1e-6 absolute band is the wrong tool when the objective runs to ~1e7 and row activities to
-// ~1e4 (it would falsely reject a point correct to ~1e-12 relative — the #33 pitfall). degen3 is small
-// magnitude → absolute band. `#[ignore]`'d for speed; nightly `--run-ignored` job (#521/#522).
+// ~1e4 (it would falsely reject a point correct to ~1e-12 relative — the pitfall). degen3 is small
+// magnitude → absolute band. `#[ignore]`'d for speed; nightly `--run-ignored` job.
 
 /// Cross-check one hard-tier instance: the dual carry, the primal oracle, and the published optimum all
-/// agree (objective + feasibility), never a vertex or iteration count (REQ-CORRECT-05).
+/// agree (objective + feasibility), never a vertex or iteration count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 #[track_caller]
 fn roster(name: &str, file: &str, published: f64, band: FeasBand) {
     let lp = parse_mps(&fixture(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-    let dual = carry_positive_edge_off(&lp); // the shipped carry (the #513 lever is default-off)
+    let dual = carry_positive_edge_off(&lp); // the shipped carry (the lever is default-off)
     let primal = primal_oracle(&lp);
 
     assert_eq!(
@@ -309,7 +309,7 @@ fn roster(name: &str, file: &str, published: f64, band: FeasBand) {
     );
 
     // dual == primal == published, on the same band as the published check (so a large-magnitude
-    // optimum is judged on its *relative* residual, the #33 pitfall). Both points feasible +
+    // optimum is judged on its *relative* residual, the pitfall). Both points feasible +
     // objective-consistent in the original space; never a vertex or iteration count.
     match band {
         FeasBand::Absolute => {
@@ -350,7 +350,7 @@ fn roster(name: &str, file: &str, published: f64, band: FeasBand) {
 /// greenbea — published −7.255_525_039_16e7 (Hager LP-DASA, 10⁻¹²), the worst-conditioned broad-9 LP and
 /// the degeneracy instance positive-edge targets. Relative band (large magnitude).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn carry_matches_primal_and_published_greenbea() {
     roster(
         "greenbea",
@@ -363,7 +363,7 @@ fn carry_matches_primal_and_published_greenbea() {
 /// 25fv47 — published 5.501_845_888_29e3 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` agrees here).
 /// Relative band (large row activities).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn carry_matches_primal_and_published_25fv47() {
     roster("25fv47", "25fv47.mps", 5_501.845_888_29, FeasBand::Relative);
 }
@@ -371,7 +371,7 @@ fn carry_matches_primal_and_published_25fv47() {
 /// 80bau3b — published 9.872_241_924_09e5 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` value is stale).
 /// Relative band (large magnitude).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn carry_matches_primal_and_published_80bau3b() {
     roster(
         "80bau3b",
@@ -384,7 +384,7 @@ fn carry_matches_primal_and_published_80bau3b() {
 /// degen3 — published ≈ −987.294, a heavily *degenerate* LP (the anti-cycling stress case, and the
 /// natural positive-edge showcase). Small magnitude → absolute band.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
 fn carry_matches_primal_and_published_degen3() {
     roster(
         "degen3",
@@ -408,10 +408,10 @@ fn carry_matches_primal_and_published_degen3() {
 /// pick) and `off == 0` (`positive_edge_overrides` is a **guard-only** counter — the lever-OFF arm is a
 /// true control), so ON vs OFF genuinely differ in the leaving-row path and the same-optimum check below
 /// is non-trivial. This is an *observation that the override happened*, NOT an iteration-count assertion
-/// (REQ-CORRECT-05 bars iteration/wall asserts). `#[ignore]`'d for **speed** (a large Netlib LP); run
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars iteration/wall asserts). `#[ignore]`'d for **speed** (a large Netlib LP); run
 /// with `--run-ignored`.
 #[test]
-#[ignore = "slow large Netlib LP (greenbea); run with --run-ignored to gate the at-scale #513 filter"]
+#[ignore = "slow large Netlib LP (greenbea); run with --run-ignored to gate the at-scale filter"]
 fn positive_edge_overrides_and_holds_optimum_at_scale() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
     let on = carry_positive_edge_on(&lp);
@@ -433,7 +433,7 @@ fn positive_edge_overrides_and_holds_optimum_at_scale() {
     assert_lever_fired(
         on.positive_edge_overrides,
         off.positive_edge_overrides,
-        "#513 positive-edge on greenbea (the degenerate instance it exists for)",
+        "positive-edge on greenbea (the degenerate instance it exists for)",
     );
 
     // Same optimum — the degeneracy filter is invisible to the answer. Relative band (greenbea's optimum

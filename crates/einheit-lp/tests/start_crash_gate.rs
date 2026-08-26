@@ -1,9 +1,9 @@
-//! **#1203 primal start-construction (crash) — correctness gate.** With [`Options::start_crash`] on
+//! **primal start-construction (crash) — correctness gate.** With [`Options::start_crash`] on
 //! under the [`Driver::Primal`] driver, the solve replaces the all-logical starting basis with a
 //! nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
 //! cascade) before the first factorization. The crash changes the starting vertex and so the pivot
 //! path, but must
-//! never change the answer — a same-optimum path change (REQ-CORRECT-05), not byte-identity — so it
+//! never change the answer — a same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), not byte-identity — so it
 //! uses the two-arm same-optimum + non-vacuity gate, not the exact-`==` reachable-set test.
 //!
 //! The two arms:
@@ -13,7 +13,7 @@
 //!   and exactly `0` with it off — proving the construction genuinely fired and seated a nonzero
 //!   number of structural columns.
 //!
-//! Default-off + primal-only (the node-shape method race, charter #1203): the dual carry never reads
+//! Default-off + primal-only (the node-shape method race, charter): the dual carry never reads
 //! the flag, pinned here. The node-ladder wall verdict lives in the `node-shape-race-1203`
 //! experiment, never in this gate.
 
@@ -125,7 +125,7 @@ fn crash_fires_and_holds_the_optimum_on_a_difference_constraint_lp() {
 
 /// **Non-vacuity + rank-safety at scale (a large network).** A 2000-node difference-constraint LP:
 /// the crash must build a large spanning-forest basis (`crash_seated` in the hundreds+), reach the
-/// carry's optimum, and — critically — do so with **zero #322 singular repairs**, i.e. the
+/// carry's optimum, and — critically — do so with **zero singular repairs**, i.e. the
 /// construction is nonsingular *by construction* (a rank-deficient crash basis is the ~4 s
 /// exact-repair regression this whole design exists to avoid). Fast because network LPs solve fast.
 #[test]
@@ -142,7 +142,7 @@ fn crash_is_rank_safe_and_holds_optimum_at_scale() {
     );
     assert_eq!(
         on.singular_repairs, 0,
-        "the crash construction must be nonsingular BY CONSTRUCTION — a #322 singular repair here \
+        "the crash construction must be nonsingular BY CONSTRUCTION — a singular repair here \
          means the seating went rank-deficient (the ~4 s exact-repair regression this avoids)"
     );
     assert_same_optimum("diffcon-2000", &lp, &off, &on, FeasBand::Absolute);
@@ -163,7 +163,7 @@ fn crash_is_rank_safe_and_holds_optimum_at_scale() {
 fn default_and_dual_carry_never_crash() {
     assert!(
         !Options::default().start_crash,
-        "#1203: the primal start-construction crash is default-off (carry sacrosanct)"
+        ": the primal start-construction crash is default-off (carry sacrosanct)"
     );
     let lp = difference_constraint_lp(48);
     // The shipped default (dual carry) never crashes.
@@ -206,7 +206,7 @@ fn default_and_dual_carry_never_crash() {
 // NOTE — the crash is a *primal-driver* start-construction, so its correctness at scale is gated on
 // **network shapes** (`difference_constraint_lp`, fast under the primal) rather than the large
 // ill-conditioned Netlib LPs (25fv47/greenbea) where the *primal driver itself* is pathologically
-// slow (the dual carry's turf). Correctness on the **real node-LP corpus** (the #1186 cached ladder)
+// slow (the dual carry's turf). Correctness on the **real node-LP corpus** (the cached ladder)
 // is validated by the node-shape-race-1203 ABBA harness, which asserts every arm reaches the same
 // optimum and the crash arm fires zero singular repairs across the whole ladder — that is the
 // node-instance same-optimum coverage the charter's gate calls for.

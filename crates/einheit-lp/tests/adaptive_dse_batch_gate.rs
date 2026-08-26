@@ -1,7 +1,7 @@
-//! **The #1278 instance-adaptive DSE-recompute lever gate** — same-optimum + non-vacuity for the first
+//! **The instance-adaptive DSE-recompute lever gate** — same-optimum + non-vacuity for the first
 //! instance-adaptive unit (the lever-gate skill's two arms).
 //!
-//! The predictor only *chooses between* the two already-gated #922 kernel paths (both are
+//! The predictor only *chooses between* the two already-gated kernel paths (both are
 //! shipped-correct), so the correctness question is narrow: arming `adaptive_dse_batch` must not
 //! change the answer, and the non-vacuity question is the one a router owes — that the prediction
 //! *fired* (recorded on [`Solution::adaptive_dse_batch`]) and that it can *differ from the static
@@ -75,7 +75,7 @@ fn tree_is_not_constant_over_the_probe_pool() {
     assert!(
         routes.iter().any(|&r| r) && routes.iter().any(|&r| !r),
         "the fitted tree routes every probe the same way ({routes:?}) — a constant predictor is \
-         vacuous; re-fit or re-scope before shipping (#1278)"
+         vacuous; re-fit or re-scope before shipping "
     );
 }
 
@@ -109,7 +109,7 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
         );
         assert_eq!(predicted.status, Status::Optimal);
 
-        // Same optimum: the predictor may change the path, never the answer (REQ-CORRECT-05).
+        // Same optimum: the predictor may change the path, never the answer (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
         // The shared oracle also checks the point is feasible + objective-consistent.
         assert_same_optimum(
             &format!("probe-{}x{}", lp.num_rows(), lp.nnz()),

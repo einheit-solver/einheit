@@ -26,9 +26,9 @@
 //! coefficients in *constraint-addition order*, the same order the MPS parser sees rows. This is the
 //! contract the round-trip test in this module checks.
 //!
-//! Generalist scope (issue #54, part of #12): this is **model construction only** — it touches the
-//! [`Lp`] data, never the solver. See `wiki/architecture/problem-model.md` and
-//! `wiki/requirements/models.md` (REQ-MODEL-01..04).
+//! Generalist scope (part of): this is **model construction only** — it touches the
+//! [`Lp`] data, never the solver. See `Problem model — The in-memory linear program every part of the einheit-lp shares — what the...` and
+//! `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.` (REQ-MODEL-01 (Support mixed-integer linear programs: a linear objective subject to linear constraints.)..04).
 
 use crate::model::{Lp, VarType};
 // Re-exported so a caller can write `use einheit_lp::builder::{LpBuilder, Sense};` without reaching
@@ -297,7 +297,7 @@ impl LpBuilder {
             row_lower,
             row_upper,
             // The builder currently produces only continuous variables (integrality is declared by
-            // the MPS/LP parsers, #926); the native integer-modelling API is #12.
+            // the MPS/LP parsers); the native integer-modelling API is.
             col_type: vec![VarType::Continuous; n],
             col_names,
             row_names,

@@ -7,7 +7,7 @@
 //! sum holding one term of `1e18` and three of `−16` stores `−1e18` exactly and loses the
 //! `−48`; subtracting the huge term back out then reads `0` where the truth is `−48`. On
 //! pilot87 that residual was a bound: presolve fixed a variable at `0` whose optimum is `13.4`
-//! and turned a feasible model infeasible (#1690). Neumaier's running compensation `c` keeps
+//! and turned a feasible model infeasible. Neumaier's running compensation `c` keeps
 //! the low-order parts the naive sum drops, so `(sum − huge) + c` recovers `−48` to full
 //! precision (`sum − huge` is exact by Sterbenz once `huge` is the dominant term).
 

@@ -1,4 +1,4 @@
-//! **#1156 append Forrest-Tomlin-update scheme — the cert-each-arm correctness gate** (the #1027 pattern:
+//! **append Forrest-Tomlin-update scheme — the cert-each-arm correctness gate** (the pattern:
 //! the challenger scheme is certified against the `DenseInverse` oracle through genuine update
 //! chains, beside the carry whose own certification is the existing `sparse_equivalence` /
 //! `uleg_diagonal_structure` suites).
@@ -8,7 +8,7 @@
 //! pivot, the pivotal row's partial BTRAN as a product-form eta — AND swaps the four solves' U
 //! legs to sequence-order scatters. NOT bit-identical to the carry even at a fresh factor (the
 //! scatter U legs reassociate the FP sums), so the gate is the two-arm same-optimum +
-//! non-vacuity shape ([[lever-gate]]), never byte identity:
+//! non-vacuity shape (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.), never byte identity:
 //!
 //! * **Transcription oracle** — random well-conditioned bases driven through real update chains
 //!   (including forced re-pivots of *appended* columns — the tombstone/appended-store paths a
@@ -399,7 +399,7 @@ fn append_reaches_same_optimum_on_the_fast_roster() {
 fn no_flag_default_is_the_carry() {
     assert!(
         !Options::default().ft_scheme_append,
-        "#1156: the append scheme must stay a default-off race arm"
+        ": the append scheme must stay a default-off race arm"
     );
     assert_eq!(SparseLu::new(4).ft_scheme_name(), "carry");
     assert_eq!(

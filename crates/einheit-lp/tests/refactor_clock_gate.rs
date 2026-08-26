@@ -1,7 +1,7 @@
-//! **#1131 synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs
+//! **synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs
 //! base-fill rebuild condition beside the eta-count budget) is **the compiled default at α = 2**
-//! since ADR 0017; [`SparseLu::refactor_clock_off`] / `--refactor-clock off` reach the disarmed
-//! pre-#1131 carry (the A arm of history). More/earlier rebuilds change the FT-update chains → a
+//! since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default); [`SparseLu::refactor_clock_off`] / `--refactor-clock off` reach the disarmed
+//! pre-carry (the A arm of history). More/earlier rebuilds change the FT-update chains → a
 //! different (legitimately moving) pivot path, so the flip earned the two-arm same-optimum +
 //! non-vacuity gate + the Sprint ABBA (B/A 0.9362); the wall verdict lives in the experiment,
 //! never here.
@@ -15,8 +15,8 @@ use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve_with};
 use einheit_lp::solution::{Solution, Status};
 
-/// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017),
-/// `Some(Some(a))` = an explicit ratio, `Some(None)` = disarmed (the pre-#1131 carry).
+/// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)),
+/// `Some(Some(a))` = an explicit ratio, `Some(None)` = disarmed (the pre-carry).
 fn solve_arm(lp: &Lp, clock: Option<Option<f64>>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -65,7 +65,7 @@ fn band_lp(n: usize) -> Lp {
 }
 
 /// **Non-vacuity + same-optimum.** A tight clock (α = 0.05: rebuild once the eta file carries 5%
-/// of the base fill) must force strictly more rebuilds than the DISARMED pre-#1131 carry — the
+/// of the base fill) must force strictly more rebuilds than the DISARMED pre-carry — the
 /// public `refactorizes` counter is the observable — while the objective stays that carry's
 /// optimum.
 #[test]
@@ -86,7 +86,7 @@ fn tight_clock_fires_and_holds_the_optimum() {
     assert_same_optimum("band-60", &lp, &disarmed, &clocked, FeasBand::Absolute);
 }
 
-/// **Default-pinning (ADR 0017).** The no-flag default must behave exactly as an explicit α = 2 —
+/// **Default-pinning (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)).** The no-flag default must behave exactly as an explicit α = 2 —
 /// identical status/objective/iterations/rebuilds — so a silent re-default cannot make the ABBA's
 /// two arms the same lever (the default-flip drift trap).
 #[test]
@@ -103,7 +103,7 @@ fn no_flag_default_is_the_alpha_2_clock() {
     assert_eq!(default_arm.refactorizes, explicit.refactorizes);
 }
 
-/// **Same-optimum, fast roster**: the shipped clocked default vs the disarmed pre-#1131 carry.
+/// **Same-optimum, fast roster**: the shipped clocked default vs the disarmed pre-carry.
 #[test]
 fn clock_reaches_same_optimum_on_the_fast_roster() {
     for name in ["afiro.mps", "adlittle.mps", "maximize.mps"] {

@@ -1,4 +1,4 @@
-//! **The anchored column store (#1136) — correctness gate.** With [`Options::u_anchor`] on, the
+//! **The anchored column store — correctness gate.** With [`Options::u_anchor`] on, the
 //! maintained `u_col_adj` labels its per-column lists by **base row id** (the row's *anchor*, which
 //! the bump permutation never moves) instead of by U-position, drops the sorted-order invariant, and
 //! deletes by swap-with-last. The FT commit's class-3 relabel sweep then has nothing to rewrite and
@@ -214,7 +214,7 @@ fn anchor_fires_and_is_bit_identical_through_an_ft_chain() {
 }
 
 /// **The colscatter consumer, which is default-off and would otherwise never run under the lever.**
-/// `lu_ftran`'s column-scatter U back-solve (#663/#1155) is the one consumer that reads the store's
+/// `lu_ftran`'s column-scatter U back-solve is the one consumer that reads the store's
 /// **value lane** and its labels together, and the anchored arm drops a `u_perm` gather there. It
 /// ships default-off, so every other arm in this file leaves that code path cold. Turning it on in
 /// both arms isolates the label frame: colscatter-vs-dot-product reassociates (that is

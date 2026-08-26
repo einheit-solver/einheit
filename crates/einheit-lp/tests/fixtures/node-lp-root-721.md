@@ -1,9 +1,9 @@
-# `node-lp-root-*.mps` — #721 root-LP convergence fixtures
+# `node-lp-root-*.mps` — root-LP convergence fixtures
 
 Three MIPLIB-2017 **root LP relaxations** that einheit fails to solve (it hits the iteration
 cap, `Status::IterationLimit`) while HiGHS, GLOP, and CBC all solve them — the first
-einheit-vs-field *robustness* gap surfaced by the node-LP tier ([[node-lp-benchmark]], #695).
-They drive the RED-on-`main` regression `tests/root_lp_convergence_721.rs`, which the #721
+einheit-vs-field *robustness* gap surfaced by the node-LP tier (The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation.).
+They drive the RED-on-`main` regression `tests/root_lp_convergence_721.rs`, which the
 math fix flips GREEN.
 
 | fixture                                  | instance              | rows×cols (root) | LP-relaxation optimum       |
@@ -17,11 +17,11 @@ math fix flips GREEN.
 Each is the MIP's **continuous relaxation** with **all integrality stripped** (a pure LP) and
 **no branching bound-changes** (the depth-0 *root* node) — exactly the LP the node-LP gate
 solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator
-(design [[node-lp-benchmark]] §3): `passModel` → `changeColsIntegrality → kContinuous` →
-`writeModel`, HiGHS as the single canonical, solver-independent generator. `einheit-lp`'s own
+(design The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation. §3): load the model, strip every column's integrality to continuous, and write it back out —
+HiGHS as the single canonical, solver-independent generator. `einheit-lp`'s own
 simplex never reads integrality markers, so for this crate's tests the stripping step is a
 no-op — the raw MIPLIB MPS *is* the root relaxation (see `examples/fetch_test_instances`, which
-downloads `seymour`/`uct-subprob` this same way for the #1226 crash-safety gate).
+downloads `seymour`/`uct-subprob` this same way for the crash-safety gate).
 
 ## Known optima (the GREEN ground truth)
 

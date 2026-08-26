@@ -1,8 +1,8 @@
-//! **#1193 parallel-row merge — correctness gate.** The generalized (all-row-type) parallel-row
+//! **parallel-row merge — correctness gate.** The generalized (all-row-type) parallel-row
 //! merge ([`DefaultPresolve::parallel_rows`] / `--presolve-parallel-rows`): proportional
 //! same-support row pairs fold by bound intersection — the rule the equality-only
 //! dependent-equation pass cannot apply to inequality twins (ic97_potential's root carries 523
-//! such pairs; `2026-07-22-glop-iteration-split`). Same-optimum class, two-arm gate:
+//! such pairs; `2026-07-22-glop-iteration-split (Increment 2: GLOP iteration counts vs ours on the sampled node ladder split the remaining node-leg gap into three named classes. fhnw-binpack4-4 + tr12-30: ITERATION PARITY (we take 1-5% FEWER pivots) — their gap is pure per-solve mechanics (fixed slice + tiny-m per-iter costs). exp-1-500-5-5: 2.6-2.8x GLOP's iterations; binkar10_1: 1.4-1.7x — cold-start path gaps. ic97_potential: a PRESOLVE-DEPTH CHASM — GLOP finishes the root in 0 iterations (d5: 23) where our presolve leaves 1046 rows and the solve grinds 582 cold pivots.)`). Same-optimum class, two-arm gate:
 //!
 //! * **Same-optimum** — both arms reach the identical optimum end-to-end on a crafted
 //!   duplicate-inequality fixture and the fixture roster.
@@ -132,7 +132,7 @@ fn parallel_rows_reach_the_same_optimum_on_the_roster() {
     }
 }
 
-/// **Default pinning** — since the #1193 flip the no-flag shipped config IS the merge-ON arm,
+/// **Default pinning** — since the flip the no-flag shipped config IS the merge-ON arm,
 /// bit-for-bit; `parallel_rows(false)` remains the reachable A arm of history.
 #[test]
 fn shipped_default_is_the_merge_on_arm() {
@@ -145,7 +145,7 @@ fn shipped_default_is_the_merge_on_arm() {
     assert_eq!(noflag.model.num_rows(), on.model.num_rows());
     assert_eq!(
         noflag.model.val, on.model.val,
-        "reduced matrix must be byte-identical to the ON arm (#1193 flip)"
+        "reduced matrix must be byte-identical to the ON arm (flip)"
     );
     assert!(
         off.model.num_rows() > noflag.model.num_rows(),

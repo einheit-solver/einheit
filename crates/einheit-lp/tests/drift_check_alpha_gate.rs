@@ -1,9 +1,9 @@
-//! **#1151 alpha cross-check drift signal — correctness gate.** With
+//! **alpha cross-check drift signal — correctness gate.** With
 //! [`Options::drift_check_alpha`] on, the dual spine's per-pivot drift guard is the same scalar
 //! cross-check HiGHS runs (pivot element row-wise vs column-wise,
 //! `||α_col|−|α_row|| > 1e-7·min(|α_col|,|α_row|)` after ≥1 eta) instead of the carry's
 //! O(nnz B) FTRAN-residual sweep. Refactorize timing may move on instances where either signal
-//! fires, so the lever is a same-optimum path change (REQ-CORRECT-05) — never byte-identity in
+//! fires, so the lever is a same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity in
 //! general; on an instance where **neither** signal fires the two arms are bit-identical (the
 //! check is a pure read). Non-vacuity is proven deterministically through the
 //! [`DebugSeams::drift_alpha_tol`] seam (a negative tolerance force-fires the predicate on every
@@ -61,7 +61,7 @@ fn quiet_check_leaves_the_path_untouched() {
     }
 }
 
-/// **Default-pinning (ADR 0020).** The no-flag default must be the alpha cross-check arm —
+/// **Default-pinning (ADR 0020 (the alpha cross-check is the dual spine's drift signal)).** The no-flag default must be the alpha cross-check arm —
 /// bit-identical to an explicit `drift_check_alpha: true` — so a silent re-default cannot make
 /// an ABBA's two arms the same lever (the default-flip drift trap). An explicit `false` /
 /// `--no-drift-check-alpha` remains the A-arm of history (the residual sweep), still reachable.
@@ -69,7 +69,7 @@ fn quiet_check_leaves_the_path_untouched() {
 fn no_flag_default_is_the_alpha_arm() {
     assert!(
         Options::default().drift_check_alpha,
-        "ADR 0020: the #1151 alpha cross-check is the shipped default"
+        "ADR 0020 (the alpha cross-check is the dual spine's drift signal): the alpha cross-check is the shipped default"
     );
     let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
     let default_arm = solve(

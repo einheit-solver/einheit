@@ -1,18 +1,18 @@
 //! **Scaling must preserve a solve's STATUS** — `Infeasible` / `Unbounded` are proofs about the
-//! instance (REQ-CORRECT-04), and geometric-mean scaling is a strictly-positive diagonal
+//! instance (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)), and geometric-mean scaling is a strictly-positive diagonal
 //! transform `A[i][j] → row[i]·A[i][j]·col[j]` that leaves the feasible region and the recession
 //! cone unchanged. So a scaled solve MUST return the *same* status as the unscaled solve, and the
 //! *correct* one: scaling may never turn an infeasible model into a bogus "optimal", nor an
 //! unbounded one into a false proof (the soul's *honest and exact* — "when Einheit claims optimal,
 //! it is optimal"). This guards the whole scaling choke point (unscale of the primal / recession
-//! ray included), which the #818 campaign gate never exercises — it only runs `Optimal` instances.
+//! ray included), which the campaign gate never exercises — it only runs `Optimal` instances.
 //!
 //! The instances are **decoupled by construction**: the infeasibility / unboundedness lives in
 //! well-scaled rows (coefficients ~1, so the *unscaled* solve proves the status cleanly and the test
 //! is not measuring a conditioning failure), while a separate tiny-coefficient row supplies the
 //! coefficient-magnitude spread that makes the scaler actually **engage** — asserted here as a
 //! non-vacuity guard so the scaled arm can never silently degrade to the unscaled one. Correctness
-//! only, never the pivot path (REQ-CORRECT-05); [[scaling]], [[numerical-stability]].
+//! only, never the pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)); Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning., Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
 
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::scaling::{GeometricMean, Scaler};
@@ -92,7 +92,7 @@ fn assert_status_preserved_under_scaling(lp: &Lp, want: Status, label: &str) {
         scaled.status
     );
 
-    // ...and with the shipped gated default (`GeometricMean::default`, the #682 default-on carry).
+    // and with the shipped gated default (`GeometricMean::default`, the default-on carry).
     // If its residual gate declines it solves unscaled — either way the status must be `want`.
     let scaled_default = solve_with_scaler(lp, &opts, &GeometricMean::default());
     assert_eq!(

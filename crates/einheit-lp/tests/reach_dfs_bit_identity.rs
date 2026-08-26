@@ -1,7 +1,7 @@
-//! **The reach_dfs bit-identity gate** (#482) — the durable regression net for the
+//! **The reach_dfs bit-identity gate** — the durable regression net for the
 //! cursor-based Gilbert–Peierls reachability DFS.
 //!
-//! #482 rewrote [`SparseLu::reach_dfs`] from a per-descent child re-scan (`O(deg²)` per
+//! rewrote [`SparseLu::reach_dfs`] from a per-descent child re-scan (`O(deg²)` per
 //! node) to a cursor walk over a once-materialized child run (`O(nnz)`), introducing the
 //! reused [`Reach::child_buf`] state. The PR's correctness claim is **bit-identity**: the
 //! traversal still "descends the first not-yet-seen child," so the `topo` finish order is
@@ -32,7 +32,7 @@
 //!    most likely.
 //!
 //! Asserts only on the *output vector* (`index` support + `values`), never on `topo`'s
-//! internal order, how many nodes the DFS touched, or which path engaged (REQ-CORRECT-05):
+//! internal order, how many nodes the DFS touched, or which path engaged (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)):
 //! the gate fixes the observable answer, not the traversal mechanics. If a future change to
 //! `reach_dfs` alters the reachable set (a real correctness regression), determinism alone
 //! still holds but the triangular exact-match arm catches it.
@@ -99,7 +99,7 @@ impl BasisColumns for DenseBasis {
 
 /// A random **sparse, well-conditioned** basis: strong unit-ish diagonal plus a few small
 /// off-diagonals, so a sparse RHS reaches a non-trivial — but still sparse — set (the
-/// hyper-sparse reachability case #482 actually accelerates). Mirrors
+/// hyper-sparse reachability case actually accelerates). Mirrors
 /// `sparse_equivalence.rs::sparse_basis`.
 fn sparse_basis(rng: &mut Rng, m: usize) -> DenseBasis {
     let mut b = DenseBasis::zeros(m);
@@ -173,7 +173,7 @@ fn assert_bit_identical(a: &SparseVec, b: &SparseVec, what: &str) {
             b.values[i],
         );
     }
-    // Support as a set (order-free, REQ-CORRECT-05): the index may carry explicit zeros in any
+    // Support as a set (order-free, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)): the index may carry explicit zeros in any
     // order, but the set of recorded positions must be identical run to run.
     let mut sa: Vec<u32> = a.index.clone();
     let mut sb: Vec<u32> = b.index.clone();
@@ -258,7 +258,7 @@ fn interleaved_distinct_rhs_do_not_corrupt_child_buf() {
 /// exactly `{k}` and value `1/B[k][k]`. The sparse reachability output must equal the dense output
 /// **bit-for-bit at the support** (the single division is the same op on both paths).
 ///
-/// **Root-cause of the former `#[ignore]` (#501).** A whole-array `to_bits()` compare tripped on a
+/// **Root-cause of the former `#[ignore]`.** A whole-array `to_bits()` compare tripped on a
 /// *signed-zero* artifact, **not** a solver bug or a reproducibility gap. The dense FTRAN's
 /// column-scatter back-solve computes `out[k] = acc / diag[k]` at **every** step `k`, including the
 /// off-support ones where `acc == 0.0`; on the diagonal fixture half the pivots are negative
@@ -270,7 +270,7 @@ fn interleaved_distinct_rhs_do_not_corrupt_child_buf() {
 /// so `0.0 / 1.0 == +0.0`.) The fix asserts exact bit-identity on the **true support** (where the
 /// answer lives) and asserts zero-VALUE (`== 0.0`, which equates `±0.0`) off-support — keeping this
 /// an exact-`==` arm on the answer without binding a signed-zero technicality the dense path injects.
-/// (REQ-CORRECT-05 — assert the answer, never an off-support signed-zero artifact.)
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — assert the answer, never an off-support signed-zero artifact.)
 #[test]
 fn diagonal_sparse_equals_dense_bit_for_bit() {
     let mut rng = Rng(0x_4820_0003_0618_2026);

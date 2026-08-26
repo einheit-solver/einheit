@@ -3,7 +3,7 @@
     The unit — einheit's mark. A genuine 5x5 window of netlib/afiro's constraint
     matrix behind a hairline frame: a sparsity pattern, not a picture of one.
     Generated from the same data as the site component; see
-    web/packages/landing/src/components/mark.tsx and wiki/design/design-language.md.
+    the landing site's React component that renders this mark, and the design-language notes explaining the rationale.
     Do not redraw by hand.
   -->
   <rect x="3.25" y="3.25" width="93.5" height="93.5" rx="12" fill="none" stroke="#ffffff" stroke-width="4.5"/>

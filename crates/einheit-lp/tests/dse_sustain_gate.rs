@@ -1,6 +1,6 @@
-//! **The #844 sustain (trusted-recurrence DSE schedule) correctness gate.**
+//! **The sustain (trusted-recurrence DSE schedule) correctness gate.**
 //!
-//! `Options::dual_dse_sustain` (default **off**) reshapes the #22/#396 weight-maintenance schedule
+//! `Options::dual_dse_sustain` (default **off**) reshapes the/weight-maintenance schedule
 //! around the Forrest–Goldfarb recurrence to HiGHS's: the layer-3 refactorize-tied exact recompute
 //! and the periodic floor are disabled (the divergence>9 trigger stays as the only reset), and the
 //! rank-1 sweep is never skipped on a refactorized pivot (a drift rebuild re-forms `τ` against the
@@ -9,26 +9,26 @@
 //! removes (`m` BTRANs per reset) can pay — a below-bar solve is **byte-identical** to the carry.
 //!
 //! Changing the refresh schedule changes the pivot sequence (Category-B) — the correctness contract
-//! is **same optimum**, never iteration/wall counts (REQ-CORRECT-05). Every assertion here is
+//! is **same optimum**, never iteration/wall counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Every assertion here is
 //! observable: status, objective, feasibility, and the public `dse_recomputes`/`iters` diagnostics.
 //!
 //! ## What each gate proves
 //!
 //! * **SUS-1 — default-off** ([`sustain_is_off_by_default`]): `Options::default().dual_dse_sustain
-//!   == false`. Sustain is an opt-in challenger; the carry keeps the #22/#396 schedule.
+//!   == false`. Sustain is an opt-in challenger; the carry keeps the/schedule.
 //! * **SUS-2 — below-bar byte-identity** ([`sustain_below_bar_is_byte_identical`]): on small
 //!   instances (`m < 600`: afiro, adlittle) the armed flag must change **nothing** — identical
 //!   status, bit-identical objective, identical iteration count and recompute count. This is the
 //!   certifiable zero-fire guarantee of the economics gate.
 //! * **SUS-3 — same optimum + fires above the bar** ([`sustain_fires_and_reaches_same_optimum`]):
-//!   on 25fv47 (`m = 821 > 600`, a #396 storm instance) sustain actually engages — strictly fewer
+//!   on 25fv47 (`m = 821 > 600`, a storm instance) sustain actually engages — strictly fewer
 //!   exact recomputes than the carry, which still performs some (non-vacuity on both sides) — and
 //!   reaches the same optimum, point feasible.
 //! * **SUS-4 — the storm instance at scale (slow, `#[ignore]`)**
 //!   ([`sustain_holds_optimum_at_scale`]): greenbea (the m-BTRAN recompute storm sustain exists
 //!   for): recomputes strictly fewer, same optimum as the carry, feasible. `--run-ignored` lane.
 //!
-//! Presolve is pinned **off** on every solve here (#27), so the gate measures the schedule alone.
+//! Presolve is pinned **off** on every solve here, so the gate measures the schedule alone.
 
 mod common;
 
@@ -40,7 +40,7 @@ use einheit_lp::simplex::{
 };
 use einheit_lp::solution::{Solution, Status};
 
-/// Solve `lp` with the dual + DSE carry, presolve pinned off (#27), toggling only `dual_dse_sustain`.
+/// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only `dual_dse_sustain`.
 /// Everything else is `Options::default()`, so the pair isolates the schedule change.
 fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
     solve(
@@ -65,17 +65,17 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
 // SUS-1 — default-off.
 // =================================================================================================
 
-/// **SUS-1 (updated by the #844 promotion).** `dual_dse_sustain` is `true` in `Options::default()`:
+/// **SUS-1 (updated by the promotion).** `dual_dse_sustain` is `true` in `Options::default()`:
 /// the verified Sprint ABBA (v2 bar-600, ON B/A 0.9202, all same-optimum, tester-certified) promoted the
 /// trusted-recurrence schedule to the compiled carry. The guard now pins the *intended* default
 /// loudly — a careless flip back to the recompute schedule fails here. The choice stays pluggable
-/// (`--no-dse-sustain` selects the pre-#844 schedule).
+/// (`--no-dse-sustain` selects the pre-schedule).
 #[test]
 fn sustain_is_on_by_default() {
     assert!(
         Options::default().dual.dse.sustain,
-        "dual_dse_sustain is part of the compiled carry since the #844 promotion — it must be ON \
-         by default (the verified Sprint ABBA win); the pre-#844 schedule stays selectable"
+        "dual_dse_sustain is part of the compiled carry since the promotion — it must be ON \
+         by default (the verified Sprint ABBA win); the pre-schedule stays selectable"
     );
 }
 
@@ -126,7 +126,7 @@ fn sustain_below_bar_is_byte_identical() {
 // SUS-3 — above the bar: engages (non-vacuity) + same optimum.
 // =================================================================================================
 
-/// **SUS-3.** On 25fv47 (`m = 821`, a #396 storm instance) sustain must actually change the
+/// **SUS-3.** On 25fv47 (`m = 821`, a storm instance) sustain must actually change the
 /// schedule — strictly fewer exact recomputes than the carry, which itself performs some (so the
 /// same-optimum claim is not vacuous on either side) — and land on the same optimum, feasible.
 #[test]

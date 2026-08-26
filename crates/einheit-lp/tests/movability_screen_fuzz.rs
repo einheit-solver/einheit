@@ -1,4 +1,4 @@
-//! **#1432 — the movability screen's randomized differential fuzz (`lever-gate` arm 3).**
+//! **— the movability screen's randomized differential fuzz (`lever-gate` arm 3).**
 //!
 //! The screen *reasons about the model* — it decides candidacy from `lo == hi` — and `lever-gate`
 //! requires a randomized differential sweep for exactly that class of rule. Fixture arms prove the
@@ -20,7 +20,7 @@ use einheit_lp::{Lp, Status};
 
 /// Both arms **pin** the screen instead of inheriting it from `Options::default()`.
 ///
-/// A differential fuzz is only evidence while its two arms actually differ. When ADR 0039 flipped
+/// A differential fuzz is only evidence while its two arms actually differ. When ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) flipped
 /// the default to `true`, an unpinned `carry()` would have returned the screened configuration too,
 /// and this sweep would have compared a configuration against itself — reporting "no divergence"
 /// across thousands of LPs while testing nothing at all. That failure is silent and reads exactly
@@ -204,7 +204,7 @@ fn sweep(seeds: std::ops::Range<u64>) -> (usize, usize) {
 #[test]
 fn differential_sweep_ci_sized() {
     let (checked, fired) = sweep(1..600);
-    eprintln!("#1432 fuzz: {checked} LPs checked, {fired} contained a fixed nonbasic source");
+    eprintln!("fuzz: {checked} LPs checked, {fired} contained a fixed nonbasic source");
     assert!(
         fired * 4 >= checked,
         "corpus is too weak to be evidence: only {fired} of {checked} models contained a fixed \
@@ -216,6 +216,6 @@ fn differential_sweep_ci_sized() {
 #[ignore = "manual: long differential sweep — run explicitly for the gate"]
 fn differential_sweep_long() {
     let (checked, fired) = sweep(1..8000);
-    eprintln!("#1432 fuzz LONG: {checked} LPs checked, {fired} contained a fixed nonbasic source");
+    eprintln!("fuzz LONG: {checked} LPs checked, {fired} contained a fixed nonbasic source");
     assert!(fired * 4 >= checked, "corpus too weak: {fired}/{checked}");
 }

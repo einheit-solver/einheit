@@ -1,10 +1,10 @@
 //! **Presolve round-trip correctness gate** — the safety prerequisite for wiring
-//! presolve DEFAULT-ON (#27/#15).
+//! presolve DEFAULT-ON.
 //!
-//! The contract ([[presolve]]: "must be reversible … must preserve correctness",
-//! REQ-CORRECT-01/02): for *every* model, presolve must reach the **same observable
+//! The contract (Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.: "must be reversible … must preserve correctness",
+//! REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02): for *every* model, presolve must reach the **same observable
 //! outcome** as a plain, no-presolve solve of the original. Enabling presolve by
-//! default (#27) must change *speed*, never the *answer*. This gate proves it on
+//! default must change *speed*, never the *answer*. This gate proves it on
 //! **three independent paths** that must agree:
 //!
 //! 1. **no-presolve solve** (`PresolveMode::Off`) — the baseline oracle.
@@ -24,17 +24,17 @@
 //! * **Infeasible** — oracle `Infeasible` ⇒ presolve proves it: either presolve returns
 //!   [`PresolveStatus::Infeasible`] (no solve), **or** the reduced model solves
 //!   `Infeasible`; presolve-on `solve()` reports `Infeasible`. Never a bogus optimum
-//!   (REQ-CORRECT-04).
+//!   (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
 //! * **Unbounded** — oracle `Unbounded` ⇒ both presolve paths stay `Unbounded` (presolve
 //!   keeps the open direction). Never parked at a finite point.
 //!
-//! The roster reuses the **#219 adversarial fixtures** (Beale cycling, the
-//! highly-degenerate assignment, the #33 ill-conditioned Vandermonde, free columns,
+//! The roster reuses the **adversarial fixtures** (Beale cycling, the
+//! highly-degenerate assignment, the ill-conditioned Vandermonde, free columns,
 //! equality-heavy systems, the infeasible/unbounded cases) plus the known-optima
 //! Netlib instances and the hard tier — the exact places a *reduction* could quietly
 //! corrupt the answer. Asserts only the observable outcome (status / objective /
 //! original-space feasibility), never which reductions fired, in what order, or
-//! which optimal vertex the reduced solve lands on (REQ-CORRECT-05).
+//! which optimal vertex the reduced solve lands on (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 
 mod common;
 
@@ -53,7 +53,7 @@ const NEG_INF: f64 = f64::NEG_INFINITY;
 
 /// How tightly the postsolved point's feasibility is judged in the **original**
 /// variable space: an absolute band for well-scaled rows, a magnitude-relative band
-/// for the large-magnitude / ill-conditioned fixtures (the #33 Vandermonde reaches
+/// for the large-magnitude / ill-conditioned fixtures (the Vandermonde reaches
 /// row activities `~6700`, where a flat `1e-6` would itself reject a feasible point).
 #[derive(Clone, Copy)]
 enum FeasBand {
@@ -162,7 +162,7 @@ struct ViaPresolve {
 }
 
 /// Run `presolve → solve(reduced) → postsolve` and return the verdict. When presolve
-/// proves infeasibility it short-circuits with no solve (matching what #27 will do
+/// proves infeasibility it short-circuits with no solve (matching what will do
 /// internally); otherwise the reduced model is solved and the primal point lifted
 /// back to the original space. The reduced objective already carries the original
 /// optimum (fixed columns' contribution is folded into `obj_offset`), so it passes
@@ -214,7 +214,7 @@ fn via_presolve(lp: &Lp) -> ViaPresolve {
 /// fixture (or a regressed *oracle*) fails loudly instead of silently weakening the
 /// gate. Then `via` and `presolve_on` are each checked to reproduce that outcome:
 /// status + objective for every class, plus original-space feasibility on the Optimal
-/// point. Objective/status only — never which optimal vertex (REQ-CORRECT-05).
+/// point. Objective/status only — never which optimal vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 #[track_caller]
 fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
     let raw = no_presolve_solve(lp);
@@ -252,7 +252,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
             }
             // Third leg: the production presolve-on path agrees with both — same status,
             // same optimum, and a feasible original-space point (it postsolves
-            // internally). This is what default-on presolve (when enabled) must guarantee — pinned on here regardless of the #285 default flip.
+            // internally). This is what default-on presolve (when enabled) must guarantee — pinned on here regardless of the default flip.
             assert_eq!(
                 presolve_on.status,
                 Status::Optimal,
@@ -276,7 +276,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
                 "{name}: oracle (no-presolve solve) must be Infeasible for an Infeasible-class fixture",
             );
             // Either arm is a valid proof: presolve proved it directly, OR the reduced
-            // model solves Infeasible. Never a bogus optimum (REQ-CORRECT-04).
+            // model solves Infeasible. Never a bogus optimum (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
             let proved_infeasible = match (&via.presolve_status, &via.solution) {
                 (PresolveStatus::Infeasible, _) => true,
                 (PresolveStatus::Reduced, Some(sol)) => sol.status == Status::Infeasible,
@@ -292,7 +292,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
             );
             // Third leg: the presolve-on path must report Infeasible too (whether presolve
             // proved it structurally or the reduced solve did). A bogus Optimal/Unbounded
-            // here would mean presolve-on changed the answer (REQ-CORRECT-04).
+            // here would mean presolve-on changed the answer (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
             assert_eq!(
                 presolve_on.status,
                 Status::Infeasible,
@@ -327,7 +327,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
     }
 }
 
-// --- The fast-tier roster: adversarial (#219) + known-optima, all three classes. ---
+// --- The fast-tier roster: adversarial + known-optima, all three classes. ---
 
 /// The highly-degenerate 3×3 assignment fixture (diagonal optimum) — many degenerate
 /// pivots, so a reduction that perturbs the basis path surfaces here.
@@ -352,7 +352,7 @@ fn assignment_fixture() -> Lp {
     build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows)
 }
 
-/// The #33 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10) — postsolve
+/// The 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10) — postsolve
 /// feasibility must be judged on the **relative** band here.
 fn vandermonde_fixture() -> Lp {
     let m = 12usize;
@@ -376,7 +376,7 @@ fn vandermonde_fixture() -> Lp {
 /// so the table also documents what each fixture exercises.
 fn fast_roster() -> Vec<(&'static str, Lp, Expect)> {
     vec![
-        // --- Optimal class (adversarial #219 fixtures) ---
+        // --- Optimal class (adversarial fixtures) ---
         // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free).
         (
             "free_var_finite",
@@ -446,7 +446,7 @@ fn fast_roster() -> Vec<(&'static str, Lp, Expect)> {
             assignment_fixture(),
             Expect::Optimal(FeasBand::Absolute),
         ),
-        // #33 ill-conditioned Vandermonde (κ ≈ 1e10) — relative feasibility band.
+        // ill-conditioned Vandermonde (κ ≈ 1e10) — relative feasibility band.
         (
             "vandermonde_ill_conditioned",
             vandermonde_fixture(),
@@ -595,7 +595,7 @@ fn roundtrip_preserves_greenbea() {
 }
 
 // =================================================================================================
-// Tier-gate tests for `PresolveMode::Auto` (#321).
+// Tier-gate tests for `PresolveMode::Auto`.
 //
 // These are fast unit-level checks; they do NOT run a benchmark. Their job is to assert:
 //   1. The Auto gate fires exactly at the row threshold — no off-by-one.
@@ -779,19 +779,19 @@ fn off_suppresses_presolve_above_threshold() {
 }
 
 // =================================================================================================
-// Fill-cap optimum-preservation gate (#6) — the HARD-STOP on shipping ANY non-strict aggregator
+// Fill-cap optimum-preservation gate — the HARD-STOP on shipping ANY non-strict aggregator
 // fill cap (the cap=5 ship and the opt-in `--presolve-fill-cap N` knob).
 //
 // The strict-default gate above proves the *shipped* reduction set (doubletons-only, aggregator
 // OFF) is answer-preserving. This gate extends that guarantee to the **aggregator under looser
-// fill discipline** — the lever #491/#500 measure. The aggregator folds implied-free columns the
+// fill discipline** — the lever/measure. The aggregator folds implied-free columns the
 // strict `cap = 0` rejects (denser LU, more reduction); a looser cap must still land the *same*
 // optimum, never silently drop a binding box and fabricate a feasible answer.
 //
 // Anchored to the **no-presolve ORACLE** (not pairwise cap equality): each discipline must
 // reproduce the TRUE optimum (status + objective@OPT_TOL + original-space feasibility), so three
 // caps agreeing on a shared *wrong* answer cannot pass. Asserts only the observable outcome, never
-// which substitutions fired or in what order (REQ-CORRECT-01/02/04/05, [[presolve]] reversibility).
+// which substitutions fired or in what order (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02/04/05, Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time. reversibility).
 // =================================================================================================
 
 /// A presolve+postsolve round trip on `lp` with the **aggregator enabled under an explicit fill
@@ -833,7 +833,7 @@ fn via_presolve_fill(lp: &Lp, fill: FillRules) -> ViaPresolve {
 /// outcome for `lp` — exactly what [`assert_roundtrip_preserves`] asserts for the strict path, but
 /// on [`via_presolve_fill`] and with the discipline tagged into every failure message so a regression
 /// names the cap that broke it. Optimal ⇒ same objective + an original-space-feasible postsolved
-/// point; Infeasible ⇒ proved (never a fabricated optimum — REQ-CORRECT-04); Unbounded ⇒ stays
+/// point; Infeasible ⇒ proved (never a fabricated optimum — REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)); Unbounded ⇒ stays
 /// unbounded. No third (`presolve_on`) leg: the aggregator is opt-in, never reached by `solve()`'s
 /// `Auto`/`On` path, so the production cross-check belongs to the strict gate above.
 #[track_caller]
@@ -880,7 +880,7 @@ fn assert_fill_cap_preserves(name: &str, lp: &Lp, expect: Expect, fill: FillRule
             );
             // A looser cap that folds a binding box away must NOT turn infeasible into a feasible
             // optimum — either presolve proves infeasibility, or the reduced solve does
-            // (REQ-CORRECT-04).
+            // (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
             let proved_infeasible = match (&via.presolve_status, &via.solution) {
                 (PresolveStatus::Infeasible, _) => true,
                 (PresolveStatus::Reduced, Some(sol)) => sol.status == Status::Infeasible,
@@ -914,8 +914,8 @@ fn assert_fill_cap_preserves(name: &str, lp: &Lp, expect: Expect, fill: FillRule
 }
 
 /// The fill disciplines the gate sweeps every fixture across: the **strict** default (`cap = 0`,
-/// the shipped neutral fold), the **cap=5** ship candidate (#500), and the **cap=10** HiGHS-grade
-/// looser cap (#491). Each must land the same oracle optimum — that is the whole guarantee a
+/// the shipped neutral fold), the **cap=5** ship candidate, and the **cap=10** HiGHS-grade
+/// looser cap. Each must land the same oracle optimum — that is the whole guarantee a
 /// non-strict cap needs before it can ship or be exposed as an opt-in knob.
 fn fill_disciplines() -> Vec<FillRules> {
     vec![
@@ -955,7 +955,7 @@ fn fill_cap_preserves_outcome_fast_tier() {
 ///   fold must carry the fixed contribution into the objective offset, not drop it.
 /// * **implied-free bounded pivot** — a column whose only binding is the equality is substituted
 ///   out (`z = 5 − x`); it must be reconstructed exactly on postsolve.
-/// * **binding-box-infeasible** (REQ-CORRECT-04) — a substitution `y = 10 − x` that ignored y's box
+/// * **binding-box-infeasible** (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)) — a substitution `y = 10 − x` that ignored y's box
 ///   would fabricate a feasible optimum from an infeasible model (max `x+y = 7 < 10`); the oracle is
 ///   `Infeasible` and every cap must still prove it (verified: presolve proves it structurally).
 #[test]
@@ -980,7 +980,7 @@ fn fill_cap_preserves_forcing_and_boxed_fixtures() {
 
     // Binding-box-infeasible: the equality x + y = 10 with boxes x ≤ 3, y ≤ 4 is infeasible
     // (max x+y = 7 < 10). A substitution y = 10 − x that forgot y's box would report a bogus
-    // optimum; every cap must keep it Infeasible (REQ-CORRECT-04).
+    // optimum; every cap must keep it Infeasible (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
     let binding_box_infeasible = build(
         Sense::Minimize,
         &[1.0, 1.0],
@@ -1028,10 +1028,10 @@ fn fill_cap_preserves_adlittle() {
     }
 }
 
-// --- Hard tier (slow) — re-assert in-suite what #491's correctness table verified at scale: the
+// --- Hard tier (slow) — re-assert in-suite what the correctness table verified at scale: the
 //     cap=10 HiGHS-grade aggregator lands the published optimum on the hard broad-9 instances.
 //     This is where the looser cap is GENUINELY exercised: greenbea has implied-free columns the
-//     strict `cap = 0` rejects but cap=10 folds (the reduction-reachability gap #491 measured), so
+//     strict `cap = 0` rejects but cap=10 folds (the reduction-reachability gap measured), so
 //     a wrong fold under the loose cap surfaces here, not on the small fast fixtures (which fold
 //     identically at every cap). Behind `#[ignore]` like the strict hard-tier round trips; run with
 //     `--run-ignored all`. ---

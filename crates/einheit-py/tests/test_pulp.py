@@ -95,7 +95,7 @@ def test_unbounded_model_reports_unbounded() -> None:
 
 def test_integer_variable_is_rejected_not_silently_relaxed() -> None:
     # einheit is LP-only; an integer variable must raise, not silently solve the
-    # relaxation (issue #22). The error names the variable and the fix.
+    # relaxation. The error names the variable and the fix.
     prob = pulp.LpProblem("integer", pulp.LpMaximize)
     n = pulp.LpVariable("n", lowBound=0, upBound=3, cat="Integer")
     prob += n

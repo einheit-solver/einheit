@@ -1,4 +1,4 @@
-//! Gate for the #1011 Reporter output seam: the hooks fire in order with sane payloads (a
+//! Gate for the Reporter output seam: the hooks fire in order with sane payloads (a
 //! counting probe reporter), every mode returns the SAME answer as the plain path (output may
 //! never change the solve), and `Silent` stays the untouched default. The zero-cost property
 //! itself is structural (`R::ACTIVE = false` makes the hook sites statically dead), so what's

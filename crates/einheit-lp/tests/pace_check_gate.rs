@@ -1,7 +1,7 @@
-//! **#1646 correctness gate — the post-handoff pace check trips early and lands the same optimum.**
+//! **correctness gate — the post-handoff pace check trips early and lands the same optimum.**
 //!
-//! Companion to [`boundflip_handoff_budget_fallback_721`], whose fixture and fallback machinery this
-//! lever rides: the pace check judges the #721 post-handoff loop's *pace* and shrinks the abandon cap
+//! Companion to [`boundflip_handoff_budget_fallback`], whose fixture and fallback machinery this
+//! lever rides: the pace check judges the post-handoff loop's *pace* and shrinks the abandon cap
 //! to the current iteration when the loop cannot finish inside the window at its trailing
 //! infeasibility-removal rate — so the existing bound-flip → cost-shift fallback fires *early*
 //! instead of after the whole abandon window is spent (atrato: 8158 grind pivots → a trip at 2000).
@@ -10,7 +10,7 @@
 //!
 //! The shipped constants (sample every 100 committed pivots, judge after a 1000-pivot warmup over a
 //! 1000-pivot trailing window) need a ≥ 2000-pivot post-handoff loop, unreachable on a tiny CI
-//! fixture (the #721 transportation fixture grinds ~55). The [`DebugSeams::pace_check_consts`] seam
+//! fixture (the transportation fixture grinds ~55). The [`DebugSeams::pace_check_consts`] seam
 //! substitutes tiny constants so the trip is reachable; the degenerate fixture's flat
 //! primal-infeasibility count makes the trailing rate non-positive, which the projection rule trips
 //! unconditionally.
@@ -36,7 +36,7 @@ use einheit_lp::solution::{Solution, Status};
 /// (often rising) infeasibility count, so the first judged sample reads rate ≤ 0 and trips.
 const GATE_CONSTS: (u64, u64, u64) = (2, 4, 4);
 
-/// The #721 fixture: a heavily primal-degenerate boxed `n×n` uniform-cost transportation LP — the
+/// The fixture: a heavily primal-degenerate boxed `n×n` uniform-cost transportation LP — the
 /// post-handoff dual loop walks a long degenerate stretch before certifying, which is the grind the
 /// pace check exists to cut short. Optimum `n`.
 fn boxed_degenerate_transportation(n: usize) -> Lp {
@@ -96,7 +96,7 @@ fn dual_solve_arming(
                 pace_check_consts: consts,
                 ..DebugSeams::default()
             },
-            // ADR 0053: the perturbed handoff dissolves the fixture's degenerate grind, so the pace
+            // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve): the perturbed handoff dissolves the fixture's degenerate grind, so the pace
             // check has nothing to trip on under the shipped default — pinned to the pre-flip
             // carry so this gate keeps judging the pace-check mechanism itself.
             dual: DualConfig {
@@ -110,7 +110,7 @@ fn dual_solve_arming(
 }
 
 /// **The load-bearing gate.** With the pace check armed at gate constants, the degenerate grind must
-/// trip it (`pace_check_trip_iter > 0`), the #721 fallback must engage, and the solve must land the
+/// trip it (`pace_check_trip_iter > 0`), the fallback must engage, and the solve must land the
 /// carry's optimum — never a false `IterationLimit`, never a different answer.
 #[test]
 fn pace_check_trips_and_lands_the_same_optimum() {
@@ -131,20 +131,20 @@ fn pace_check_trips_and_lands_the_same_optimum() {
     assert_eq!(
         challenger.status,
         Status::Optimal,
-        "the pace-check trip must hand off to the #721 cost-shift fallback and reach Optimal, \
+        "the pace-check trip must hand off to the cost-shift fallback and reach Optimal, \
          not a false IterationLimit (got {:?})",
         challenger.status,
     );
     assert!(
         challenger.pace_check_trip_iter > 0,
         "non-vacuity: the pace check never tripped (trip_iter == 0) — the gate is judging the \
-         plain #721 path, not the lever; check the consts seam is wired",
+         plain path, not the lever; check the consts seam is wired",
     );
     assert_close(
         challenger.objective,
         carry.objective,
         OPT_TOL,
-        "pace-check (via #721 fallback) optimum vs the carry",
+        "pace-check (via fallback) optimum vs the carry",
     );
     assert_feasible_and_consistent(&lp, &challenger);
 }
@@ -174,10 +174,10 @@ fn pace_check_never_trips_at_production_constants() {
     );
 }
 
-/// **#1659 peak-armed window gate.** Same fixture, same seam constants, the peak-armed variant: the
+/// **peak-armed window gate.** Same fixture, same seam constants, the peak-armed variant: the
 /// flat census sets its peak at the first sample and never raises it, so the judged region opens
 /// `window` pivots later and the rate-≤-0 projection trips through the streak — earlier than the
-/// fixed-warmup path, and landing the same optimum via the same #721 fallback.
+/// fixed-warmup path, and landing the same optimum via the same fallback.
 #[test]
 fn peak_arming_trips_and_lands_the_same_optimum() {
     let lp = boxed_degenerate_transportation(10);
@@ -186,7 +186,7 @@ fn peak_arming_trips_and_lands_the_same_optimum() {
     assert_eq!(
         v2.status,
         Status::Optimal,
-        "the peak-armed trip must reach Optimal via the #721 fallback (got {:?})",
+        "the peak-armed trip must reach Optimal via the fallback (got {:?})",
         v2.status,
     );
     assert!(
@@ -205,7 +205,7 @@ fn peak_arming_trips_and_lands_the_same_optimum() {
         v2.objective,
         carry.objective,
         OPT_TOL,
-        "peak-armed pace check (via #721 fallback) optimum vs the carry",
+        "peak-armed pace check (via fallback) optimum vs the carry",
     );
     assert_feasible_and_consistent(&lp, &v2);
 }

@@ -1,4 +1,4 @@
-//! Correctness gate for the #1002 rounding-dive lever (the lever-gate pattern: a same-optimum
+//! Correctness gate for the rounding-dive lever (the lever-gate pattern: a same-optimum
 //! oracle + a non-vacuity arm). The dive changes the *path* to the answer — earlier incumbents,
 //! earlier pruning — but must never change the *answer*: candidates pass the same original-model
 //! verification as any leaf, so the optimum reported with the dive ON must match the lever-OFF

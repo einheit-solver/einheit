@@ -1,9 +1,9 @@
-//! The `compound` route's lever gate (#1559) — the instance-adaptive dual-pricer choice.
+//! The `compound` route's lever gate — the instance-adaptive dual-pricer choice.
 //!
 //! `compound` picks the pricer once, before the first pivot: `hard` is the shipped
 //! `DualSteepestEdge` carry, `soft` is `DualDevex`. The choice is made on the grid and held for the
 //! race because it *cannot* be revisited —
-//! [[2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve]] measured entering Devex
+//! 2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.) measured entering Devex
 //! at pivot 525 of a solve at **11.16x** the carry on a cell where entering it at pivot 0 **wins**
 //! at 0.80x.
 //!
@@ -20,11 +20,11 @@
 //!
 //! **It currently fails and is `#[ignore]`d for that reason**, with the finding recorded rather than
 //! silenced: the corpus holds no labeled evidence near any suite instance, so the evidence fence
-//! refuses every deviation and the router is a safe constant. Re-enable on #1583. See that test's
+//! refuses every deviation and the router is a safe constant. Re-enable on. See that test's
 //! own doc comment for the full reasoning.
 //!
-//! Refs #1559. Pre-registration:
-//! [[2026-08-13-compound-pricer-route-1559/hypothesis]].
+//! Pre-registration:
+//! 2026-08-13-compound-pricer-route-1559 (Hypothesis — `compound`, the pricer chosen on the grid).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -128,7 +128,7 @@ fn the_route_is_off_by_default_and_records_nothing() {
 /// a plumbing bug. A `soft` route runs a different pricer, which is entitled to finish at a
 /// *different vertex of the same optimal face*, so it is held to a relative tolerance instead
 /// (`seymour` disagreed with the carry by 3e-13 relative for exactly this reason —
-/// [[2026-08-12-dse-abandonment-switch-increment-5]]). Asserting bits on a `soft` route would fail
+/// 2026-08-12-dse-abandonment-switch-increment-5 (Slipstream increment 5 — the per-role density sensor and the DSE→Devex abandonment switch land as `--dse-abandon`, default-off. The criterion works: it fires on exactly the cells where Devex is the better pricer and stays silent on the controls. The mid-solve DELIVERY does not: on fastxgemm-n2r6s0t2 entering Devex at pivot 525 costs 11.16x the carry while entering it at pivot 0 WINS at 0.80x. The switch is therefore NOT a slipstream member; the destination is, and the follow-up is an instance-adaptive route.)). Asserting bits on a `soft` route would fail
 /// the gate for being correct.
 #[test]
 fn the_armed_route_is_recorded_and_reaches_the_carry_optimum() {
@@ -243,7 +243,7 @@ fn an_explicit_edge_weight_stands_the_route_down() {
 /// committed fixtures is shaped like `fastxgemm-n2r6s0t2` or `CMS750_4`, so a `compound-soft-probe`
 /// may have to be minted from a corpus row inside the fitted evidence box.
 #[test]
-#[ignore = "known-failure(#1559): may need a soft-side probe fixture minted from the fitted evidence box"]
+#[ignore = "known-failure: may need a soft-side probe fixture minted from the fitted evidence box"]
 fn the_pool_exercises_both_compounds() {
     let mut seen_hard = false;
     let mut seen_soft = false;
@@ -267,13 +267,13 @@ fn the_pool_exercises_both_compounds() {
 }
 
 /// Locate a benchmark-cache model. Worktrees do not carry the gitignored test instance cache, so
-/// the main checkout is probed too — `<main>/.claude/worktrees/<branch>` puts it three levels up.
+/// the main checkout is probed too — `<main>/worktrees/<branch>` puts it three levels up.
 ///
 /// The fixtures this reads (`fastxgemm-n2r6s0t2`, `CMS750_4`, `kakapo`, `qap10` node-LP dives) are
 /// not in `einheit-lp`'s public `fetch_test_instances` manifest — they are node-LP dive artifacts,
 /// not raw public-archive downloads, and the one test that reads them is independently `#[ignore]`d
-/// for a routing reason unrelated to cache availability (`known-failure(#1594)` below). Repointed
-/// to the shared `EINHEIT_TEST_CACHE` convention (public-mirror phase 4, #1829) for consistency
+/// for a routing reason unrelated to cache availability (`known-failure` below). Repointed
+/// to the shared `EINHEIT_TEST_CACHE` convention (public-mirror phase 4) for consistency
 /// with every other cache-resolution site, even though nothing currently populates this specific
 /// subdirectory publicly.
 fn cache_model(rel: &str) -> Option<PathBuf> {
@@ -295,7 +295,7 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-/// **The acceptance assertion from #1559**: the route must beat the #1545 mid-solve criterion's
+/// **The acceptance assertion from**: the route must beat the mid-solve criterion's
 /// 4-of-5 on the cells that criterion was measured against — `soft` where Devex from pivot 0 wins,
 /// `hard` everywhere it does not.
 ///
@@ -303,12 +303,12 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
 /// |---|---|---|
 /// | fastxgemm-n2r6s0t2 | 0.83x win | `soft` |
 /// | CMS750_4 | 0.648x win | `soft` |
-/// | seymour | 1.98x **loss** | `hard` — the cell the #1545 criterion gets wrong |
+/// | seymour | 1.98x **loss** | `hard` — the cell the criterion gets wrong |
 /// | greenbea | 1.019x | `hard` |
 /// | degen3 | 0.991x | `hard` |
 ///
 /// These are read from the benchmark cache, never fitted to: they are the *deployment* test, and
-/// ADR 0025 keeps the suites verdict-only. If the fit needs them to pass, the corpus is what gets
+/// ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) keeps the suites verdict-only. If the fit needs them to pass, the corpus is what gets
 /// widened — never the tree.
 ///
 /// **Currently FAILING, and ignored for that reason — not because the assertion is wrong.** The
@@ -319,12 +319,12 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
 /// because it never leaves it.
 ///
 /// It is ignored rather than deleted or weakened so it fails again the moment it should stop:
-/// **re-enable it when #1583 lands labeled evidence near the suites**, and treat a red result then
+/// **re-enable it when lands labeled evidence near the suites**, and treat a red result then
 /// as a real finding about the route. Weakening this assertion to make it pass would be the exact
-/// move [[2026-08-13-fit-and-the-red-gate]] forbids. Full evidence in that page and the
+/// move 2026-08-13-fit-and-the-red-gate (The fit trains cleanly — 623 labeled rows, carry recall 0.916 against a 0.60 floor — and the gate is RED for a reason no re-fit can touch: every suite instance is SILENT in the corpus (ceiling 0 of 16), so the evidence fence refuses every deviation and the router is a CONSTANT on the suite. All five acceptance cells route `hard`. Safe, and vacuous. A corpus problem, not a fit problem.) forbids. Full evidence in that page and the
 /// experiment's `verdict.md`.
 #[test]
-#[ignore = "known-failure(#1594): the two prize cells route carry because the fitted \
+#[ignore = "known-failure: the two prize cells route carry because the fitted \
            BOUNDARY says so, not because the fence refuses — re-enable when the corpus \
            carries soft evidence in the leaf they land in"]
 fn the_five_increment_5_cells_route_as_measured() {

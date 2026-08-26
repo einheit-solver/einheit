@@ -1,11 +1,11 @@
-//! **From-scratch LU factorization** carved out of `SparseLu` (issue #563): the bucketed
+//! **From-scratch LU factorization** carved out of `SparseLu`: the bucketed
 //! Markowitz pivot search (count-bucket linked lists, column stats, the threshold-stable
-//! `choose_pivot` with the #49 candidate cap + exact-mode argmin certifier) and the
+//! `choose_pivot` with the candidate cap + exact-mode argmin certifier) and the
 //! `factorize_with` / `dependent_pivots_impl` driver methods. Move-only; the free Markowitz
 //! types/fns are module-private here, the two `SparseLu` methods are `pub(super)` so the
 //! `impl Basis` refactorize/dependent_pivots wrappers in [`super`] call them. The constants
 //! (`PIVOT_THRESHOLD`, `ZERO_PIVOT`, `DEFAULT_SEARCH_LIMIT`) live in [`super`].
-//! See [[basis-factorization]], [[markowitz-candidate-limit]].
+//! See Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., Markowitz candidate-limit (bounded pivot search) — threshold Markowitz picks the pivot minimizing fill among a capped candidate set, not an exhaustive search..
 
 use super::*;
 use crate::unchecked::IndexUnchecked;
@@ -13,10 +13,10 @@ use crate::unchecked::IndexUnchecked;
 /// "Not linked / list end" sentinel for [`CountLinks`].
 const NO_LINK: usize = usize::MAX;
 
-/// **#1505 INVERT phase clock** — where a from-scratch LU rebuild's nanoseconds actually go, split
+/// **INVERT phase clock** — where a from-scratch LU rebuild's nanoseconds actually go, split
 /// into the setup that *prepares* the elimination and the elimination itself.
 ///
-/// [[2026-08-12-lu-rebuild-cost-anatomy/verdict]] ended the rebuild-cost chain at "~196 ns per
+/// 2026-08-12-lu-rebuild-cost-anatomy (Hypothesis — is the expensive rebuild an ordering defect?) ended the rebuild-cost chain at "~196 ns per
 /// elimination step", a figure derived by dividing the *whole* rebuild by `m` — i.e. by attributing
 /// every nanosecond of [`BumpInvert::invert`] to the elimination loop. `invert` is three phases and
 /// only one of them eliminates: the flat-CSR build (Phase A), the triangular peel (Phase B), and the
@@ -25,7 +25,7 @@ const NO_LINK: usize = usize::MAX;
 /// the ~1 MB of O(m) zero-initialized vectors the constructors mint on *every* rebuild — because
 /// that is exactly the slice a hoisted reuse buffer could remove and nothing else.
 ///
-/// **#1536 extends it one level down.** The phase split showed the bump's elimination loop runs on
+/// **extends it one level down.** The phase split showed the bump's elimination loop runs on
 /// ~4.7% of the steps at ~1825 ns each, and `ELIM_NANOS` covers [`markowitz_eliminate_flat`] whole —
 /// so it cannot say whether that per-step constant is the bucketed pivot search or the elimination
 /// arithmetic. The `SEARCH_*` accumulators split it: a nanos subset for the search, plus counters for
@@ -36,7 +36,7 @@ const NO_LINK: usize = usize::MAX;
 /// pivot), so the contention that would rule this out on a hot path does not exist. Counters are
 /// monotonic for the process; a single-solve CLI run reads them directly.
 ///
-/// **Measurement only, so it is gated.** Per `CLAUDE.md` §"Instrumentation must compile out of
+/// **Measurement only, so it is gated.** Per `the project's instrumentation-gating convention: pure-measurement counters and profiling must compile out of a default release build entirely (zero cost when off, not merely a cheap branch) — gate the scan itself, not just the increment.` §"Instrumentation must compile out of
 /// release" the whole module — statics, `Instant` pairs, and the `fetch_add`s — is absent from a
 /// default release build. The [`invert_phase!`] macro wraps a *region* rather than guarding an
 /// increment, so with the feature off there is no clock read to elide: the expansion is the region's
@@ -72,7 +72,7 @@ pub(super) mod invert_profile {
     pub(super) static STEPS: AtomicU64 = AtomicU64::new(0);
     pub(super) static PEELED: AtomicU64 = AtomicU64::new(0);
 
-    /// **#1536 pivot-search anatomy** — the six counters that split [`ELIM_NANOS`]'s per-step cost
+    /// **pivot-search anatomy** — the six counters that split [`ELIM_NANOS`]'s per-step cost
     /// into the bucketed search and the elimination arithmetic. Counters, not clocks: the decisive
     /// statistic is *how much structure the search walks*, and a per-level timer would cost more than
     /// the level it timed.
@@ -87,7 +87,7 @@ pub(super) mod invert_profile {
     /// `m + 1`-long bucket heads; **it is not**, and this counter is what settled that: the early exit
     /// bounds the trip count by `1 + ⌈√(best score)⌉`, i.e. by the Markowitz score of the pivot picked
     /// and never by the dimension. Measured on the staircase ladder it is ~3 levels per search, flat
-    /// in `m` ([[2026-08-12-markowitz-pivot-search-scan/verdict]]).
+    /// in `m` (2026-08-12-markowitz-pivot-search-scan (Hypothesis — is the bump's 1825 ns per step an O(m) sweep over empty count-bucket levels?)).
     pub(super) static SEARCH_LEVELS: AtomicU64 = AtomicU64::new(0);
     /// The largest single-search level count — the tail check, since a mean of 3 could hide occasional
     /// searches that walk `m`. Measured max is 5 at every rung of the ladder.
@@ -108,7 +108,7 @@ pub(super) mod invert_profile {
     /// arithmetic split itself. Two clock reads per **bump** step (~17k per solve at m=6988 against a
     /// ~31 ms `elim` total), so unlike a per-peel-step timer this one is ~2% of the phase it splits
     /// rather than comparable to it. Secondary to the counters, and its distortion is checked by
-    /// re-reading `elim` ns per bump step against the un-timed #1537 figure.
+    /// re-reading `elim` ns per bump step against the un-timed figure.
     pub(super) static SEARCH_NANOS: AtomicU64 = AtomicU64::new(0);
 
     /// Add `by` to one accumulator.
@@ -171,7 +171,7 @@ macro_rules! invert_phase {
     ($acc:ident, $body:block) => {{ $body }};
 }
 
-/// **#1771 density trace** — measurement only, behind `iter-profile` AND the
+/// **density trace** — measurement only, behind `iter-profile` AND the
 /// `EINHEIT_DENSITY_TRACE` env var: per elimination step, the live-window size, its nnz, and the
 /// step's wall nanos, folded into density bands and printed at the end of every
 /// [`markowitz_eliminate_flat`]. Answers the dense-window sizing question directly — *what share
@@ -229,7 +229,7 @@ mod density_trace {
 /// Doubly-linked **count buckets** (Suhl–Suhl / MA48 / HiGHS lineage — markowitz-candidate-limit):
 /// `head[k]` chains the live ids whose count is exactly `k`, so the pivot search visits candidates
 /// in ascending-count order instead of sweeping the whole active submatrix (the sweep profiled at
-/// ~94% of refactorize self-time, #49). Every count change is an O(1) relink, piggybacked on the
+/// ~94% of refactorize self-time). Every count change is an O(1) relink, piggybacked on the
 /// call sites that already maintain the counts; the lists are a pure function of the elimination
 /// history, so the search stays deterministic.
 struct CountLinks {
@@ -320,7 +320,7 @@ struct ColStats {
     /// The dirty columns, as a worklist (deduped via `dirty`); drained every step.
     dirty_cols: Vec<usize>,
     /// Count buckets over the live columns, keyed by the exact `cnt[j]` — the column side of the
-    /// bucketed pivot search (#49 Part 2). Relinked on every count change; a pivoted-out column is
+    /// bucketed pivot search (Part 2). Relinked on every count change; a pivoted-out column is
     /// unlinked. Columns that never had a live entry are never linked.
     links: CountLinks,
 }
@@ -445,7 +445,7 @@ impl ColStats {
         }
     }
 
-    /// [`repair`](Self::repair) for the #1027 flat-CSC kernel: the identical lazy max recompute, but
+    /// [`repair`](Self::repair) for the flat-CSC kernel: the identical lazy max recompute, but
     /// sourcing the live rows from the flat CSR arena instead of the `Vec<Vec>` active submatrix.
     /// Same rows, same order (rows `0..m`, each in stored column order), same float compares — so the
     /// repaired `max`/`max_cnt` are bit-identical to [`repair`](Self::repair)'s (the byte-identity
@@ -516,7 +516,7 @@ impl ColStats {
 
 /// Whether a live entry may be the pivot: a real value (not denormal junk) that passes the
 /// relative stability threshold against its column's exact live max — byte-for-byte the same
-/// predicate the full sweep applied (numerical-stability; the τ-guarantee is untouched by #49).
+/// predicate the full sweep applied (numerical-stability; the τ-guarantee is untouched by).
 #[inline]
 fn admissible(v: f64, col_max: f64, tau: f64) -> bool {
     let mag = v.abs();
@@ -551,7 +551,7 @@ impl ScanMarks {
 }
 
 /// Choose the elimination pivot by **bucketed Markowitz search** (Suhl–Suhl / MA48 / HiGHS
-/// lineage — markowitz-candidate-limit, #49 Part 2). Walk the column and row count buckets in
+/// lineage — markowitz-candidate-limit, Part 2). Walk the column and row count buckets in
 /// ascending count order, score only the candidates reached, and stop once no unexamined entry
 /// can win: after the count-`k` buckets are exhausted, every unexamined entry lies in a column
 /// *and* a row of count `> k`, so its score is at least `k²` — the walk ends when
@@ -568,10 +568,10 @@ impl ScanMarks {
 /// on knife-edge bases, while capping levels ≥ 2 only trades fill.) The cap still trades exact
 /// score minimality for a hard bound on search cost; the chosen pivot is always threshold-stable,
 /// but *which* minimal pivot is found then depends on bucket order, so the cap is a pivot-order
-/// change gated separately (#49).
+/// change gated separately.
 ///
 /// Ties on the score break to the lowest row index, then the lowest column index — the pinned
-/// deterministic tie-break from the #49 sign-off. Returns `None` when no live entry passes the
+/// deterministic tie-break from the sign-off. Returns `None` when no live entry passes the
 /// stability threshold; the caller falls back to the full largest-magnitude sweep (rare, and
 /// exactly the old in-sweep fallback choice).
 #[allow(clippy::too_many_arguments)] // the search's flattened state; `tau` rides beside `limit`
@@ -692,7 +692,7 @@ fn choose_pivot(
     best.map(|(_, i, j, v)| (i, j, v))
 }
 
-/// Debug-only #49 validation bar: the exact-mode bucketed pick must be the global argmin of
+/// Debug-only validation bar: the exact-mode bucketed pick must be the global argmin of
 /// `(score, row, col)` over the threshold-passing live entries — recomputed here by the very
 /// exhaustive sweep the buckets replaced — proving the `k²` early-exit bound and the bucket
 /// maintenance correct, not just fast (the search-cost twin of [`ColStats::assert_consistent`]).
@@ -741,8 +741,8 @@ fn assert_exact_pick(
 /// `row_step`/`col_step` sized `m`, overwritten in full).
 ///
 /// Byte-identity across kernels is byte-identity *here*: same pivot sequence + same elimination
-/// arithmetic + the #626 off-diagonal `u_rows`/`diag` split ⇒ bit-identical arrays (the
-/// [[factorize-byte-identity-contract|byte-identity contract]]).
+/// arithmetic + the off-diagonal `u_rows`/`diag` split ⇒ bit-identical arrays (the
+/// The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).).
 pub(super) struct FactorArrays<'a> {
     /// Original basis row chosen as pivot at step `k`.
     pub(super) piv_row: &'a mut Vec<usize>,
@@ -754,13 +754,13 @@ pub(super) struct FactorArrays<'a> {
     pub(super) col_step: &'a mut Vec<usize>,
     /// L multipliers below the pivot at step `k` (step-indexed after the final remap).
     pub(super) l_cols: &'a mut FlatRows,
-    /// U pivot row at step `k`, **off-diagonal only** (the pivot lives in `diag[k]`, #626).
+    /// U pivot row at step `k`, **off-diagonal only** (the pivot lives in `diag[k]`).
     pub(super) u_rows: &'a mut FlatRows,
     /// Diagonal pivot value at step `k`.
     pub(super) diag: &'a mut Vec<f64>,
 }
 
-/// The pluggable **from-scratch INVERT kernel** (ADR 0002 static seam, #1027 Phase 0): factor the `m`
+/// The pluggable **from-scratch INVERT kernel** (ADR 0002 (Pluggable strategies) static seam, Phase 0): factor the `m`
 /// basis columns into `L`/`U` in elimination order, writing the [`FactorArrays`]. Everything around
 /// it — FTRAN/BTRAN, the Forrest–Tomlin update, the transpose adjacency, `u_perm` — stays on
 /// [`SparseLu`] and reads the arrays this produces, so a challenger kernel is a **drop-in factorize
@@ -768,13 +768,13 @@ pub(super) struct FactorArrays<'a> {
 ///
 /// **Cold seam.** `invert` runs once per refactorize, never on the FTRAN/BTRAN hot path, so the
 /// backend is selected through a trait object at **zero hot-path cost** (the hot path never dispatches
-/// through it) — the [[0004-hot-path-zero-overhead|hot-path-zero-overhead]] bar holds by construction.
-/// The shipped default is [`MarkowitzInvert`]; the #1027 flat-CSC INVERT plugs in default-off,
-/// byte-identical by the [[factorize-byte-identity-contract|byte-identity contract]].
+/// through it) — the ADR 0004 (Hot-path zero-overhead policy) bar holds by construction.
+/// The shipped default is [`MarkowitzInvert`]; the flat-CSC INVERT plugs in default-off,
+/// byte-identical by the The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry)..
 pub(super) trait InvertKernel {
     /// Factor `cols` (the `m` basis columns) into the pre-cleared `out`, using the Markowitz
     /// `search_limit` (`None` = exact bucketed — the shipped carry). Returns `false` on a **singular**
-    /// basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the #322
+    /// basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the
     /// exact-retry / repair. The kernel owns its working submatrix and scratch; it writes only `out`.
     fn invert(
         &mut self,
@@ -793,7 +793,7 @@ pub(super) trait InvertKernel {
 
 /// The incumbent **bucketed-Markowitz** INVERT — the shipped carry (exact `search_limit = None` by
 /// default). A zero-sized marker: it owns no persistent state, allocating its working submatrix per
-/// call exactly as the pre-seam `factorize_with` did (byte-identical). The #1027 flat-CSC kernel is
+/// call exactly as the pre-seam `factorize_with` did (byte-identical). The flat-CSC kernel is
 /// where the persistent row/column store + cache layout live (perf, Phase 1).
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct MarkowitzInvert;
@@ -887,13 +887,13 @@ impl InvertKernel for MarkowitzInvert {
             // Score (r−1)(c−1) estimates the fill; among entries that pass the relative threshold
             // |a| ≥ τ·col_max[j] (sparsity/stability dial) take the smallest score, found by the
             // bucketed ascending-count search (`choose_pivot`) instead of a full sweep of the
-            // active submatrix (the sweep was ~94% of refactorize self-time, #49). If *no* entry
+            // active submatrix (the sweep was ~94% of refactorize self-time). If *no* entry
             // passes — a near-singular submatrix where the threshold is too strict — fall back to
             // the largest-magnitude live entry (pure partial pivoting) so a nonsingular basis
             // always factors; only a row with no live entry left is truly singular
             // (numerical-stability). The fallback sweep is the old in-sweep fallback, on demand.
             if row_links.head[0] != NO_LINK {
-                return false; // empty live row → singular basis (the #322 exact-retry lives in `refactorize`)
+                return false; // empty live row → singular basis (the exact-retry lives in `refactorize`)
             }
             let picked = choose_pivot(
                 &rows,
@@ -928,7 +928,7 @@ impl InvertKernel for MarkowitzInvert {
                 fallback
             });
             let Some((pr, pc, pval)) = pivot else {
-                return false; // no nonzero pivot anywhere → singular (#322 exact-retry in `refactorize`)
+                return false; // no nonzero pivot anywhere → singular (exact-retry in `refactorize`)
             };
 
             // --- the pivot row becomes a U row; spread it (minus the pivot col) into `dense` ---
@@ -1044,7 +1044,7 @@ impl InvertKernel for MarkowitzInvert {
             out.col_step[pc] = step;
             out.diag.push(pval);
             // Stash the U row + L col; remap original indices to elimination steps afterward.
-            // **#626: the diagonal pivot `(pc, pval)` lives in `diag[k]` ONLY — it is EXCLUDED from the
+            // **: the diagonal pivot `(pc, pval)` lives in `diag[k]` ONLY — it is EXCLUDED from the
             // stored `u_rows[k]`, which now holds strictly off-diagonal entries.** This makes the U-solve
             // back-loops branchless (no per-element `step != k` test that loads-then-skips the diagonal).
             // Every `u_rows` consumer already skipped the diagonal, so excluding it is bit-identical.
@@ -1072,8 +1072,8 @@ impl InvertKernel for MarkowitzInvert {
     }
 }
 
-/// The **#1124 peel + bump INVERT** — the same two-phase build shape as a challenger [`InvertKernel`]
-/// arm (Phase 2 of the #1027 charter, default-off behind `EINHEIT_FACTORIZE=bump`).
+/// The **peel + bump INVERT** — the same two-phase build shape as a challenger [`InvertKernel`]
+/// arm (Phase 2 of the charter, default-off behind `EINHEIT_FACTORIZE=bump`).
 ///
 /// HiGHS's own INVERT is two-phase: one pass peels the **triangular part** of the basis —
 /// column singletons and row singletons, eliminated **arithmetic-free** — and a second runs
@@ -1086,7 +1086,7 @@ impl InvertKernel for MarkowitzInvert {
 /// incumbent's `(score, row, col)` tie-break order, so the pivot sequence differs (same LU up to
 /// permutation, same solve semantics). Gated **same-optimum** (`invert_kernel_bump_gate` — the
 /// dense `Bᵨ = L·U` reconstruction check + the cross-kernel solver arms), never fingerprinted.
-/// The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the #1027 store — no
+/// The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the store — no
 /// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove,
 /// and the bump phase runs the ONE proven flat elimination loop ([`markowitz_eliminate_flat`],
 /// shared with `flat_csc_invert`) over the remainder.
@@ -1174,7 +1174,7 @@ impl InvertKernel for BumpInvert {
             let mut l_scratch: Vec<(usize, f64)> = Vec::new();
             let mut u_offdiag_scratch: Vec<(usize, f64)> = Vec::new();
 
-            // Unchecked-index precondition (#1023): every id below — worklist pops, adjacency entries,
+            // Unchecked-index precondition: every id below — worklist pops, adjacency entries,
             // row payload columns — is a row/col id `< m` by construction (the build scattered only
             // such ids), and `col_count`/`row_live`/`out.row_step`/`out.col_step` all have length `m`.
             while let Some(pivot) = {
@@ -1361,7 +1361,7 @@ impl InvertKernel for BumpInvert {
     }
 }
 
-/// [`choose_pivot`] for the #1027 flat-CSC kernel: the identical bucketed Markowitz search, reading
+/// [`choose_pivot`] for the flat-CSC kernel: the identical bucketed Markowitz search, reading
 /// the active submatrix from the flat CSR arena (`rows: &FlatRows`) instead of the `Vec<Vec>`
 /// incumbent. Every candidate visited, every score computed, and every `(score, row, col)` tie-break
 /// is byte-for-byte the incumbent's — the only change is that `rows[i].len()` becomes
@@ -1385,7 +1385,7 @@ fn choose_pivot_flat(
     // (score, row, col, value); the tuple order is the pinned tie-break.
     let mut best: Option<(usize, usize, usize, f64)> = None;
     let mut examined = 0usize;
-    // #1536 search anatomy, `iter-profile` only: locals folded into the atomics once per call. The
+    // search anatomy, `iter-profile` only: locals folded into the atomics once per call. The
     // declarations are gated together with the increments, so a default release build carries no
     // accumulator to maintain and no branch to skip.
     #[cfg(feature = "iter-profile")]
@@ -1404,7 +1404,7 @@ fn choose_pivot_flat(
         }
 
         // --- columns of live count k ---
-        // Unchecked-index precondition (#1023): bucket-walk ids and adjacency entries are live
+        // Unchecked-index precondition: bucket-walk ids and adjacency entries are live
         // row/col ids `< m`; `r`/`w` index the list's own slice (`w <= r < len`).
         let mut j = stats.links.head.iget(k);
         while j != NO_LINK {
@@ -1503,7 +1503,7 @@ fn choose_pivot_flat(
     best.map(|(_, i, j, v)| (i, j, v))
 }
 
-/// [`assert_exact_pick`] for the flat-CSC kernel — the same debug-only #49 validation bar (the
+/// [`assert_exact_pick`] for the flat-CSC kernel — the same debug-only validation bar (the
 /// exact-mode pick must be the global argmin of `(score, row, col)` over the threshold-passing live
 /// entries), recomputed by the exhaustive sweep over the flat arena. This is the teeth of the
 /// byte-identity claim: it fails at the exact step where a flat pick diverges from the reference
@@ -1548,12 +1548,12 @@ fn assert_exact_pick_flat(
     }
 }
 
-/// The **#1027 flat-CSC INVERT body** — the real Phase-1 kernel (the [`FlatCscInvert`] backend
+/// The **flat-CSC INVERT body** — the real Phase-1 kernel (the [`FlatCscInvert`] backend
 /// delegates here). Algorithmically identical to [`MarkowitzInvert::invert`]: the same bucketed
 /// exact-Markowitz pivot search, the same threshold/partial-pivot fallback ladder, the same
 /// ascending-row elimination with the `dense`-spread `nv = v − mult·dense[j]` arithmetic in stored
-/// order, and the same #626 off-diagonal `u_rows`/`diag` split — so it produces **bit-identical**
-/// factor arrays (the [[factorize-byte-identity-contract|byte-identity contract]], certified by the
+/// order, and the same off-diagonal `u_rows`/`diag` split — so it produces **bit-identical**
+/// factor arrays (the The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry)., certified by the
 /// `flat_csc` differential gate and the two-arm `refactor-gate`).
 ///
 /// **The one change is the store.** The active submatrix lives in a **flat CSR arena** ([`FlatRows`],
@@ -1561,7 +1561,7 @@ fn assert_exact_pick_flat(
 /// `Vec<Vec<(usize, f64)>>`. Every row scan — the pivot search, the column probe, the elimination —
 /// then walks contiguous arena memory instead of chasing `m` separate heap allocations (the
 /// pointer-chase the profiling isolated). The lazy column→rows adjacency is the flat `u32` CSC
-/// arena ([`FlatLists`], #1091) — same order, half the bytes per entry, one allocation.
+/// arena ([`FlatLists`]) — same order, half the bytes per entry, one allocation.
 ///
 /// [`FlatCscInvert`]: super::flat_csc::FlatCscInvert
 pub(super) fn flat_csc_invert(
@@ -1610,7 +1610,7 @@ pub(super) fn flat_csc_invert(
 
     // Incremental column stats + lazy column→rows adjacency + row/column count buckets, built from
     // the flat rows in the same insert order the `Vec<Vec>` layout used. The adjacency is the flat
-    // `u32` CSC arena (#1091): same order, half the bytes per entry, one allocation instead of `m`.
+    // `u32` CSC arena: same order, half the bytes per entry, one allocation instead of `m`.
     // Pre-sized per column from the pass-1 counts (plus slack), so the build and the first fill
     // entries land with no relocation; a column that outgrows its slot relocates to the arena tail,
     // exactly as its `Vec` would have reallocated.
@@ -1682,7 +1682,7 @@ fn markowitz_eliminate_flat(
     tau: f64,
     out: &mut FactorArrays<'_>,
 ) -> bool {
-    // Unchecked-index precondition (#1023): every row/col id this loop touches is `< m` by
+    // Unchecked-index precondition: every row/col id this loop touches is `< m` by
     // construction (build-scattered ids, bucket-walk survivors, adjacency entries), and all the
     // id-indexed arrays — `row_live`, `dense`, `in_row`, `out.row_step`, `out.col_step` — have
     // length `m`. Asserted once here; the `iget`/`iset` sites cite this.
@@ -1750,7 +1750,7 @@ fn markowitz_eliminate_flat(
         if row_links.head[0] != NO_LINK {
             return false; // empty live row → singular basis
         }
-        // #1536: `SEARCH_NANOS` is a strict subset of the caller's `ELIM_NANOS`, so the pair gives
+        // `SEARCH_NANOS` is a strict subset of the caller's `ELIM_NANOS`, so the pair gives
         // the search-vs-arithmetic split of the bump's per-step cost. Two clock reads per bump step
         // — the bump is a few hundred of `m` steps, so this is ~2% of the phase it splits, unlike a
         // per-peel-step timer.
@@ -1908,7 +1908,7 @@ fn markowitz_eliminate_flat(
         out.row_step.iset(pr, step);
         out.col_step.iset(pc, step);
         out.diag.push(pval);
-        // #626: the diagonal `(pc, pval)` lives in `diag[step]` ONLY — `u_rows` is strictly off-diag.
+        // the diagonal `(pc, pval)` lives in `diag[step]` ONLY — `u_rows` is strictly off-diag.
         u_off.clear();
         for &(j, v) in &u_row {
             if j != pc {
@@ -1930,7 +1930,7 @@ fn markowitz_eliminate_flat(
 
 impl SparseLu {
     /// Factor the basis columns using the given Markowitz `search_limit` (`None` = exact). The body of
-    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **#322 exact-retry**:
+    /// the from-scratch factorization; [`Basis::refactorize`] wraps it with the **exact-retry**:
     /// the capped (cap8) search can pick a worse pivot order whose fill/cancellation drives entries to
     /// numerical zero, producing a *false* singular on a basis that has full rank — exact Markowitz
     /// factors the same basis fine (measured: 25fv47-cap8). So `refactorize` retries here with `None`
@@ -1940,7 +1940,7 @@ impl SparseLu {
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
     ) -> bool {
-        // #1376: a refactorize replaces the factor the stash was formed under (the drift guard can
+        // a refactorize replaces the factor the stash was formed under (the drift guard can
         // fire between the entering FTRAN and the update) — retire it.
         self.spike_stash_armed.set(false);
         self.spike_stash_valid.set(false);
@@ -1967,14 +1967,14 @@ impl SparseLu {
         self.l_col_adj.clear();
         if m == 0 {
             self.factorized = true;
-            self.ap_reset_after_refactorize(); // #1156: empty sequence state, kept consistent
+            self.ap_reset_after_refactorize(); // empty sequence state, kept consistent
             return true;
         }
-        // #1027 Phase 0: run the from-scratch INVERT through the pluggable `InvertKernel` seam. The
+        // Phase 0: run the from-scratch INVERT through the pluggable `InvertKernel` seam. The
         // kernel fills the pre-cleared factor arrays (the `FactorArrays` view over our own storage);
         // the solves, the Forrest–Tomlin update, and the transpose adjacency below all stay here
         // and read what it produces. The shipped default is `MarkowitzInvert`; a challenger backend
-        // (#1027 Phase 1 flat-CSC) plugs in default-off, byte-identical by the byte-identity contract.
+        // (Phase 1 flat-CSC) plugs in default-off, byte-identical by the byte-identity contract.
         // The factor arrays were cleared in the preamble above; the kernel fills them.
         let mut out = FactorArrays {
             piv_row: &mut self.piv_row,
@@ -1989,17 +1989,17 @@ impl SparseLu {
             .kernel
             .invert(m, cols, search_limit, self.pivot_threshold.get(), &mut out)
         {
-            return false; // singular basis (the #322 exact-retry lives in `refactorize`)
+            return false; // singular basis (the exact-retry lives in `refactorize`)
         }
         // Build the transpose (column) adjacency the hyper-sparse back-solves traverse. Pure
         // structure derived from the now-step-indexed row views; the numeric values stay in the row
         // views. O(nnz(L)+nnz(U)) once per refactorize, off the Markowitz hot loop.
         self.build_transpose_adj();
-        // #1131: cache the fresh fill for the synthetic clock's denominator (base_lu_nnz is an
+        // cache the fresh fill for the synthetic clock's denominator (base_lu_nnz is an
         // O(m) sum — computed once per cold rebuild here, never per pivot).
         self.base_fill = self.base_lu_nnz();
         self.factorized = true;
-        // #1156: the append scheme's pivot sequence resets to the identity over the fresh factor
+        // the append scheme's pivot sequence resets to the identity over the fresh factor
         // (no-op under the carry).
         self.ap_reset_after_refactorize();
         #[cfg(debug_assertions)]
@@ -2007,10 +2007,10 @@ impl SparseLu {
         true
     }
 
-    /// **#322 basis repair — rank-completion pivot detection.** On a *singular* basis `B`, identify
+    /// **basis repair — rank-completion pivot detection.** On a *singular* basis `B`, identify
     /// the rank-completion pivots `(position, row)`: the **redundant basis-column positions** to evict
     /// and the **unpivotable rows** whose logical `−e_row` should replace them (rank-completion with
-    /// logicals, [[basis-factorization]]).
+    /// logicals, Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.).
     ///
     /// Runs a self-contained **exact** Gaussian elimination over the active submatrix (Markowitz
     /// minimum-degree order, the same relative admissibility test the factorization uses). Each
@@ -2021,7 +2021,7 @@ impl SparseLu {
     /// unit columns at the `k` missing rows.
     ///
     /// Determinism comes from the exact order — the failure the first attempt hit
-    /// (`2026-06-12-basis-repair-322` "Mechanism A cascade") was re-factoring under the **capped**
+    /// (`2026-06-12-basis-repair-322 (basis repair: logical rank-completion cascades (cap8 re-factorize picks different dependent row each pass); exact-retry fixes factorization-order false-singulars but NOT 25fv47-cap8 (singular under exact too — path-dependent at simplex level). Shipped exact-retry safety net; full fix deferred.)` "Mechanism A cascade") was re-factoring under the **capped**
     /// search, which picks a different pivot order each pass and flags a different row each time. The
     /// second attempt (evict the *dependent row's own position*) left the basis singular because that
     /// column was a needed pivot elsewhere; pairing the **redundant column** with the **missing row**
@@ -2033,7 +2033,7 @@ impl SparseLu {
     ///
     /// Inherent helper behind the [`Basis::dependent_pivots`] trait forwarder below.
     ///
-    /// `deadline` bounds the O(m³) exact elimination (#1226): when a resource deadline is armed and
+    /// `deadline` bounds the O(m³) exact elimination: when a resource deadline is armed and
     /// reached, the search returns `None` mid-way, and the caller treats that exactly like an
     /// unrepairable singular (stops with the resource-limit status). When `deadline` is `None` (a
     /// library caller with no limit) or is never reached, the result is byte-identical to the
@@ -2077,7 +2077,7 @@ impl SparseLu {
         let mut missing_rows: Vec<usize> = Vec::new();
 
         for _ in 0..m {
-            // #1226: bound the exact repair by the solve's resource deadline. This outer loop runs up
+            // bound the exact repair by the solve's resource deadline. This outer loop runs up
             // to `m` times and each pass is O(m²) (the Markowitz search plus the elimination spread),
             // so the O(m³) worst case is *unbounded* by `max_iters` — a deadline check here caps the
             // overrun at one pass. Read only when a deadline is armed (`None` short-circuits) and only
@@ -2235,7 +2235,7 @@ impl SparseLu {
 
 #[cfg(test)]
 mod bump_tests {
-    //! **#1124 BumpInvert gate — kernel level.** Byte-identity does NOT hold (the peel reorders
+    //! **BumpInvert gate — kernel level.** Byte-identity does NOT hold (the peel reorders
     //! singleton pivots), so the arm is the dense reconstruction oracle: the factor arrays must
     //! satisfy `B[piv_row[i]][piv_col[j]] = (L·U)[i][j]` on every basis — random dense-ish
     //! (exercises the bump), triangular (all-peel; the arithmetic-free claim is checked exactly:

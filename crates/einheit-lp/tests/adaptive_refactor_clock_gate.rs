@@ -1,15 +1,15 @@
-//! **The #1336 instance-adaptive refactorize-clock lever gate** — same-optimum + non-vacuity for the three-class
+//! **The instance-adaptive refactorize-clock lever gate** — same-optimum + non-vacuity for the three-class
 //! synthetic-clock router (the lever-gate skill's two arms).
 //!
 //! The predictor only *chooses among* α values the clock already supports — every one of them a
-//! shipped-correct path since ADR 0017 — so the correctness question is narrow: arming
+//! shipped-correct path since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) — so the correctness question is narrow: arming
 //! `adaptive_refactor_clock` must not change the answer. The non-vacuity question is the one a
 //! router owes, and for THIS knob it has a sharper form than "the route was recorded". The clock
 //! runs on every update regardless, so a recorded route is a firing canary, not proof the knob
 //! changed work: two α values can produce the identical refactorize schedule. The arm below
 //! therefore demands a probe where the router leaves the shipped constant **and** the refactorize
 //! count moves — the same rule the training labels are screened on
-//! ([[2026-07-31-a-label-needs-non-vacuity]], #1319).
+//! (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work) — a training label needs non-vacuity: don't label a row where the knob changed no work).
 //!
 //! The probe pool must land INSIDE the fitted per-class evidence boxes, or every probe abstains to
 //! the constant and the gate is vacuous through no fault of the router. The two `clock-probe-*.mps`
@@ -124,7 +124,7 @@ fn a_deviating_route_actually_changes_the_refactorize_schedule() {
     // exist a probe where the router leaves the shipped constant AND the solver's own refactorize
     // count moves. Recording a route proves only that the predictor ran; two alpha values can
     // produce the identical schedule, so only the count proves the knob changed WORK — the same
-    // quantity the training labels are screened on ([[2026-07-31-a-label-needs-non-vacuity]], #1319).
+    // quantity the training labels are screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
     let mut deviating = 0usize;
     let mut count_moved = 0usize;
     for (name, lp) in probe_pool() {
@@ -148,7 +148,7 @@ fn a_deviating_route_actually_changes_the_refactorize_schedule() {
         count_moved > 0,
         "{deviating} probe(s) routed away from the shipped constant, but not one changed the \
          refactorize count — the router is firing without changing any work, which is exactly the \
-         vacuous label the #1319 screen refuses."
+         vacuous label the screen refuses."
     );
 }
 
@@ -169,7 +169,7 @@ fn same_optimum_with_the_router_armed_and_the_route_recorded() {
             "{name}: armed must solve"
         );
 
-        // Same optimum: the router may change the path, never the answer (REQ-CORRECT-05). The
+        // Same optimum: the router may change the path, never the answer (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The
         // shared oracle also checks the point is feasible and objective-consistent.
         assert_same_optimum(&name, &lp, &carry, &predicted, FeasBand::Absolute);
 

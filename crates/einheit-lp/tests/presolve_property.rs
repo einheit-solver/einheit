@@ -4,13 +4,13 @@
 //! binary fuzzes the *whole* presolve→solve→postsolve round trip against the
 //! plain-solve oracle on many random LPs, so a reduction or postsolve-mapping bug
 //! that no hand case happens to hit still surfaces. The invariant is the presolve
-//! contract ([[presolve]]: "must be reversible … must preserve correctness"):
+//! contract (Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.: "must be reversible … must preserve correctness"):
 //!
 //! * **Objective agreement** — `solve(presolve(lp))` postsolved reaches the *same
-//!   optimum* as `solve(lp)` (REQ-CORRECT-01). The optimum is an instance property;
+//!   optimum* as `solve(lp)` (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)). The optimum is an instance property;
 //!   the reduction must not move it.
 //! * **Original-space feasibility** — the postsolved `x` is feasible and
-//!   objective-consistent against the **untouched** model (REQ-CORRECT-02), never
+//!   objective-consistent against the **untouched** model (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)), never
 //!   merely against the reduced one. A postsolve that incorrectly restores a
 //!   fixed/folded column lands an infeasible or inconsistent point here.
 //!
@@ -18,7 +18,7 @@
 //! (boxed columns ⇒ a finite optimum ⇒ the correct status is always `Optimal`),
 //! plus a denser, tighter variant that gives presolve more singleton rows / fixable
 //! columns to actually reduce. Asserts on objective and feasibility only, never on
-//! which reductions fired or in what order (REQ-CORRECT-05).
+//! which reductions fired or in what order (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 
 mod common;
 

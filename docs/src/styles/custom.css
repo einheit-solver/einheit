@@ -18,7 +18,7 @@
  * faces is not "close to" the landing, it is a different system wearing the same logo. Recognition
  * across the two surfaces is worth more than a marginal reading gain on one.
  *
- * COLOUR: none. See wiki/design/colour.md — einheit has no accent hue, so emphasis is weight, size
+ * COLOUR: none. See Cited from docs/src/styles/custom.css as the source of the monochrome colour decision. Design-layer page. — einheit has no accent hue, so emphasis is weight, size
  * and rule. The electric-cyan/steel duotone this file was built around is gone.
  *
  * Dark is the default. Light is a full design, not an inversion.
@@ -66,7 +66,7 @@
   /*
    * MONOCHROME. The duotone this file was built around — electric cyan for "the
    * value that runs", steel blue for structure — is gone, and the tokens are the
-   * ones in wiki/design/colour.md.
+   * ones in Cited from docs/src/styles/custom.css as the source of the monochrome colour decision. Design-layer page.
    *
    * The two-channel trace was a good idea for a console and the wrong idea for
    * this product: einheit has NO accent hue, because on a maximum-contrast page
@@ -479,7 +479,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   color: var(--sl-color-white);
 }
 
-/* Ink on ground, both ways round — see [[colour]]. The near-black and near-white
+/* Ink on ground, both ways round — see Colour — einheit has no accent hue; emphasis is weight, size and rule, not colour.. The near-black and near-white
    these carried are cyan-era leftovers, and a near-black on a pure white button
    is exactly the off-ground the palette refuses. */
 .act-go {
@@ -754,7 +754,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 
 /*
  * Satoshi carries the name and the headings; Plex carries everything the reader
- * is actually reading. See the note at the top of this file, and [[typefaces]].
+ * is actually reading. See the note at the top of this file, and Typefaces — which face is used where in Einheit's outward-facing surfaces, and why the registry holds more than are currently in use..
  *
  * Only these. Body copy, labels, tables and code stay on Plex — a docs site set
  * end-to-end in a display-weight geometric sans is harder to read for longer,

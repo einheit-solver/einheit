@@ -1,9 +1,9 @@
-//! **The append FT-update scheme** (#1156, dual-store phase 3) — the raced challenger
+//! **The append FT-update scheme** (dual-store phase 3) — the raced challenger
 //! beside the carry's bump retriangularization. It implements the Forrest–Tomlin update (Forrest &
 //! Tomlin 1972) in an append-only form, the same approach HiGHS takes; the design
 //! decision — sequence-end semantics, append-only pivot sequence + tombstone lookup, rather than a
-//! hand-derived bounded-window hybrid — is recorded in the #1156 experiment's
-//! `2026-07-20-kernel-design-decision` page.
+//! hand-derived bounded-window hybrid — is recorded in the experiment's
+//! `2026-07-20-kernel-design-decision (Increment-2 design decision (recorded before the kernel is written): adopt the append scheme's sequence-end semantics wholesale (pivot to the end of the pivot sequence, append-only with tombstone lookup) rather than inventing a bounded-window no-fill hybrid on paper. The oracle property suite parameterized over both schemes is the algebra's proof; the hybrid is a follow-up experiment only if the wholesale adoption's rotation/indirection costs show in the micro-gate.)` page.
 //!
 //! ## The scheme
 //!
@@ -25,8 +25,8 @@
 //! The identity `E·U' = Û` (elementary row-eta `E = I + e_r gᵀ`, `g_j = −d_p·ρ̂_j`; `U'` the
 //! deleted-and-appended factor; `Û` the column-replaced one) makes this exact — **U never gains
 //! fill from an update**. The carry's bump retriangularization is what injects the chain-monotone
-//! fill the #1143 probes measured as the entire U-leg premium (1.76×/2.49×/3.6× at K=1/25/~170);
-//! the trade is a growing eta stream, bounded by the same eta budget / #1131 synthetic clock.
+//! fill the probes measured as the entire U-leg premium (1.76×/2.49×/3.6× at K=1/25/~170);
+//! the trade is a growing eta stream, bounded by the same eta budget / synthetic clock.
 //!
 //! ## Frames (what stays frozen)
 //!
@@ -36,7 +36,7 @@
 //! ever relabelled: `piv_row`/`piv_col`/`row_step`/`col_step` stay frozen, `u_perm` stays identity
 //! (never composed), and the entering variable keeps the leaving variable's basis identity exactly
 //! as the carry's bookkeeping does. The **column stores** are the maintained dual store
-//! (`u_col_adj` + value lane, #1154) for base positions and [`SparseLu::ap_spike_cols`] for appended
+//! (`u_col_adj` + value lane) for base positions and [`SparseLu::ap_spike_cols`] for appended
 //! ones; the **row store** is `u_rows` itself, its entry ids readable as *column pivot-row ids*
 //! (base column `s` has pivot row `s`, so the base entries are already in that vocabulary — the
 //! live-column bijection keeps the id space unambiguous).
@@ -55,8 +55,8 @@
 //!
 //! NOT bit-identical to the carry even at a fresh factor (the U legs run sequence-order
 //! column/row scatters — a different FP association), so the scheme is same-optimum-gated
-//! (`ft_scheme_append_gate`), never fingerprint-gated. See [[basis-factorization]],
-//! [[ft-update-design]], the #27 charter.
+//! (`ft_scheme_append_gate`), never fingerprint-gated. See Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.,
+//! Forrest-Tomlin update design — how lp einheit realizes the FT basis update., the charter.
 
 use super::*;
 use crate::unchecked::IndexUnchecked;
@@ -92,7 +92,7 @@ impl SparseLu {
         }
     }
 
-    /// One **append-scheme** basis update (#1156): replace the basis column of the variable
+    /// One **append-scheme** basis update: replace the basis column of the variable
     /// leaving at row `leaving` with the raw entering column, by sequence-end delete/append plus a
     /// product-form pivotal-row eta — zero U fill, no elimination arithmetic. Returns `false`
     /// (factorization untouched) when the new pivot `d_p·α` is numerically unusable; the driver
@@ -168,10 +168,10 @@ impl SparseLu {
         }
 
         // Scheme-internal transcription contract (debug builds): ρ̂ᵀs must reproduce the pivot α
-        // (the ADR 0020 identity read through the update's own inputs — with ρ̂_r = 1/d_p and
+        // (the ADR 0020 (the alpha cross-check is the dual spine's drift signal) identity read through the update's own inputs — with ρ̂_r = 1/d_p and
         // f_j = −ρ̂_j·d_p, ρ̂ᵀs = (s_r − Σ f_j·s_j)/d_p). Binds the freshly computed ρ̂, the spike,
         // and the caller's α to the SAME basis in one shot; scoped past numerically degenerate
-        // pivots, where both readings are cancellation noise (the #1156 seam finding).
+        // pivots, where both readings are cancellation noise (the seam finding).
         #[cfg(debug_assertions)]
         {
             let mut dot = spike[r];
@@ -183,14 +183,14 @@ impl SparseLu {
                 let band = 1e-5 * alpha.abs().max(alpha_row.abs());
                 debug_assert!(
                     (alpha_row - alpha).abs() <= band,
-                    "#1156 append contract violated: rho-hat^T s = {alpha_row} vs alpha = {alpha}"
+                    "append contract violated: rho-hat^T s = {alpha_row} vs alpha = {alpha}"
                 );
             }
         }
 
         // --- COMMIT (all mutation from here; the bails above left the factorization untouched) ---
 
-        // **#1136 — the invariant that makes this scheme safe under the ANCHORED column store.**
+        // **— the invariant that makes this scheme safe under the ANCHORED column store.**
         // Two mutations below read `u_col_adj` in the carry's frame: the pivotal-row delete calls
         // `FlatAdj::remove`, a binary search that assumes the sorted invariant the anchored store
         // drops, and the pivotal-column delete feeds an adjacency label straight to `u_rows` as a
@@ -201,7 +201,7 @@ impl SparseLu {
         // reach this path, this fires instead of silently corrupting a column list.
         debug_assert!(
             !self.u_anchor || self.u_perm.iter().enumerate().all(|(i, &b)| i == b),
-            "#1136: the append scheme's u_col_adj mutations assume label == U-position == base, \
+            ": the append scheme's u_col_adj mutations assume label == U-position == base, \
              which holds only while u_perm is the identity — it is not, and the anchored store is on"
         );
 
@@ -266,7 +266,7 @@ impl SparseLu {
         self.ft_etas.push(r, &mults);
         self.ap_updates.set(self.ap_updates.get() + 1);
 
-        // Hand every pooled buffer back (the #1025 discipline — the hot cadence allocates nothing
+        // Hand every pooled buffer back (the discipline — the hot cadence allocates nothing
         // once warm).
         self.ft_mults = mults;
         self.ft_spike = spike;
@@ -329,7 +329,7 @@ impl SparseLu {
     // tombstone skips and `ap_seq_pivots` as the diagonal. No `u_perm` gathers anywhere: the
     // scheme never permutes the U side, so everything lives in one (base-step) frame.
     //
-    // **#1023/#696 unchecked accesses**: every index below is a base row id (`< m`, by
+    // **/unchecked accesses**: every index below is a base row id (`< m`, by
     // factorization construction — the same writer-side invariant `solve.rs` documents), a
     // sequence position (`< ap_seq_rows.len()`, the loop bound), or `piv_row`/`piv_col[k]` with
     // `k < m`; the entry `debug_assert!`s pin the buffer lengths once per solve.

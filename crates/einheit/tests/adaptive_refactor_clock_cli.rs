@@ -1,4 +1,4 @@
-//! **#1336 instance-adaptive refactorize-clock CLI plumbing** — the binary-level complement to the einheit-lp
+//! **instance-adaptive refactorize-clock CLI plumbing** — the binary-level complement to the einheit-lp
 //! gate (`adaptive_refactor_clock_gate.rs`). The unit gate proves the router routes and preserves
 //! the optimum in-process; this test proves the flags reach the **binary** and the routed α
 //! surfaces on `stats.adaptive.refactor_clock`:

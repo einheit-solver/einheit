@@ -1,6 +1,6 @@
-//! **#1553 / ADR 0044 synthetic phase-1 stall budget — correctness gate.** The shipped default
+//! **/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) synthetic phase-1 stall budget — correctness gate.** The shipped default
 //! abandons the SYNTHETIC bound-flip phase-1 loop once it has made `PHASE1_STALL_CAP = 64`
-//! consecutive pivot attempts that commit nothing, and re-solves through the #16 cost-shift
+//! consecutive pivot attempts that commit nothing, and re-solves through the cost-shift
 //! fallback. It changes the answer *path* on the cells that abandon, so the oracle is
 //! same-optimum, never bit-identity.
 //!
@@ -26,7 +26,7 @@
 //! ## The arms
 //!
 //! 1. [`the_compiled_default_arms_the_budget`] — the default pin. `--no-phase1-stall-budget` is the
-//!    A arm of any re-race of ADR 0044, and it only reaches the pre-flip carry while the compiled
+//!    A arm of any re-race of ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause), and it only reaches the pre-flip carry while the compiled
 //!    default is `true`.
 //! 2. [`abandoning_keeps_the_optimum`] — same-optimum + non-vacuity (`on > 0 && off == 0`) with the
 //!    cap forced to 1.
@@ -39,12 +39,12 @@
 //! speak for one.
 //!
 //! A fourth arm, `the_shipped_cap_fires_once_on_a_real_grinder`, watched the **shipped** cap of 64
-//! fire on `mushroom-best`. It is **retired (2026-08-20, #1749)**: measured across the ladder's 76
+//! fire on `mushroom-best`. It is **retired (2026-08-20)**: measured across the ladder's 76
 //! committed members, all 93 Netlib LPs and `mushroom-best` itself, the largest
 //! `max_stall_since_commit` anywhere is **2** — the cap cannot be reached, so the arm had nowhere
 //! to point. The mechanism stays gated by arm 2 (which forces the cap to 1); what is no longer
 //! gated is whether 64 is ever *reached*, now recorded on
-//! [[0044-phase1-stall-budget-default|ADR 0044]] as a property of the solver rather than asserted
+//! ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) as a property of the solver rather than asserted
 //! of a fixture. The rationale sits above the retired arm's former position.
 
 mod common;
@@ -98,14 +98,14 @@ fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
     solve(lp, &opts)
 }
 
-/// **The default pin.** ADR 0044 promoted the budget; the assertion that it is still promoted is
+/// **The default pin.** ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) promoted the budget; the assertion that it is still promoted is
 /// what keeps `--no-phase1-stall-budget` meaning "the pre-flip carry" rather than "the default,
 /// spelled twice".
 #[test]
 fn the_compiled_default_arms_the_budget() {
     assert!(
         Options::default().phase1_stall_budget,
-        "#1553 / ADR 0044: the synthetic phase-1 stall budget is the shipped default",
+        "/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause): the synthetic phase-1 stall budget is the shipped default",
     );
     assert_eq!(
         Options::default().debug.phase1_stall_cap,
@@ -182,11 +182,11 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
 // shipped 64 actually fire, because no committed fixture stalls that long — the healthy high-water
 // mark is 1 everywhere. So the one thing the promotion changed on the default path had no
 // checked-in coverage at all, and the only thing that exercised it was a shell script beside a
-// standing run ([[2026-08-14-cruise-standing-post-stall-budget]]).
+// standing run (2026-08-14-cruise-standing-post-stall-budget (Hypothesis — the stall budget cashes to the booked standing)).
 //
 // This closes that. `mushroom-best` stalls 8577 attempts without the budget, so at the compiled
 // cap it abandons exactly once, and the two arms must agree on the optimum. Both halves matter:
-// the abandon is the promoted behaviour, and the escape is what any re-race of ADR 0044 measures
+// the abandon is the promoted behaviour, and the escape is what any re-race of ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) measures
 // against.
 //
 // **Resolved from the benchmark cache, and a miss is a FAILURE, not a skip** — a gate that quietly
@@ -195,7 +195,7 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
 //
 // ---
 //
-// **RETIRED 2026-08-20 (#1749). The grind this arm needs no longer happens anywhere we measure.**
+// **RETIRED 2026-08-20. The grind this arm needs no longer happens anywhere we measure.**
 //
 // `mushroom-best` was chosen because it stalled **8577 consecutive commitless attempts**, so the
 // compiled cap of 64 abandoned exactly once. Measured on the shipped binary, presolve ON:
@@ -211,7 +211,7 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
 // bound. There is nowhere to re-point this arm: no instance in any measured corpus can satisfy it.
 //
 // **Retired rather than relocated**, per
-// [[2026-08-20-a-guard-at-zero-reports-extinction-not-erosion]] — a canary moved to a fixture that
+// 2026-08-20-a-guard-at-zero-reports-extinction-not-erosion (A non-vacuity guard written as `counter > 0` stays green while its coverage collapses by 97%. It reports extinction, never erosion. Assert a margin floor against the measured value instead.) — a canary moved to a fixture that
 // only technically passes is worse than an honest deletion, because it stops asking the question
 // while looking like it still does.
 //
@@ -219,9 +219,9 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
 // forces the cap to 1, so the abandon fires by construction and the same-optimum guarantee is gated
 // exactly as before; `the_shipped_cap_stays_out_of_a_healthy_solve` keeps the negative pin. What is
 // lost is the evidence that the **shipped value 64** is reachable in practice — and that is now a
-// recorded fact on [[0044-phase1-stall-budget-default|ADR 0044]] rather than a test, because it is
+// recorded fact on ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) rather than a test, because it is
 // a statement about the solver, not about a fixture.
 //
 // **The cap itself is kept.** It is a safety net, not a performance lever: inert costs nothing, and
 // it catches the regression that brings the pathology back. Same reading of the soul that kept
-// [[0010-batched-dse-recompute-default|ADR 0010]]'s dormant kernel.
+// ADR 0010 (The batched B⁻ᵀ DSE-recompute is the shipped default)'s dormant kernel.

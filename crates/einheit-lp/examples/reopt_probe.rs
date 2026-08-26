@@ -1,4 +1,4 @@
-//! **#925/#142 warm-vs-cold node probe.** Drive a synthetic branching chain on a real instance and
+//! **/warm-vs-cold node probe.** Drive a synthetic branching chain on a real instance and
 //! measure the [`reoptimize`] warm path against a cold re-solve of the identical node bounds — the
 //! acceptance measurement of the LP↔B&B contract ("warm reopt measurably faster than a cold resolve
 //! on a MIPLIB-easy node") and the honest per-node observables that go with it (iters, phase-1 skip,

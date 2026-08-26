@@ -1,21 +1,21 @@
-//! # einheit-mip — the single-racer branch-and-bound core (#928)
+//! # einheit-mip — the single-racer branch-and-bound core
 //!
 //! The first working MILP solver: **one racer, no fabric** — a clean correctness baseline before
-//! concurrency lands ([[bnb-search]], `wiki/planning/2026-07-10-bnb-core-build.md`). A node is a
+//! concurrency lands (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
 //! **bound-delta** from its parent, never a model copy; solving a node is the stateless
 //! [`reoptimize`](einheit_lp::reoptimize) dual warm-start on the shared root [`Lp`](einheit_lp::Lp)
-//! (the LP↔B&B contract, [[lp-reopt-contract]] / #925).
+//! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
 //!
-//! v1 boundaries, deliberate ([[2026-07-10-bnb-core-build]]):
+//! v1 boundaries, deliberate (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)):
 //! * **Presolve OFF, everything on the original model** — einheit-lp's presolve is not MIP-sound
 //!   (its column substitution eliminates variables B&B must branch on), so `x` is original-space
 //!   throughout and incumbents verify directly against the un-reduced instance.
 //! * **Most-fractional branching**, best-bound + local plunge node selection — both pluggable
-//!   seams (ADR [[0002-pluggable-strategies]], static dispatch), carry defaults only.
+//!   seams (ADR ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
 //! * No cuts, no heuristics, no conflict analysis, no racing — each is a later, measurement-pulled
-//!   ingredient ([[2026-07-10-einheit-mip-build-plan]]).
+//!   ingredient (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
 pub mod brancher;
 pub mod cuts;
@@ -39,7 +39,7 @@ use einheit_lp::{Driver, Options, PresolveMode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MipStatus {
     /// Solved to a **proven** optimum within tolerances — the incumbent is verified feasible on
-    /// the original model and no open node can beat it ([[milp-methodology]]: we race to proven,
+    /// the original model and no open node can beat it (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.: we race to proven,
     /// gap = 0, never to a default residual gap).
     Optimal,
     /// Proven to have no integer-feasible point.
@@ -56,7 +56,7 @@ pub enum MipStatus {
     NodeLimit,
     /// The relative gap closed to [`MipOptions::mip_gap`] before the exact proof did: the
     /// incumbent is verified feasible and proven within that gap of the optimum — and that is
-    /// **all** we claim (soul: "when it cannot prove something, it says so plainly"; #979). The
+    /// **all** we claim (soul: "when it cannot prove something, it says so plainly";). The
     /// field's solvers report a gap-limit stop as "optimal" under their own gap parameter — we
     /// don't: `optimal` stays reserved for the exact proof, and the benchmark harness maps this
     /// token to its solved-within-gap bar explicitly.
@@ -92,13 +92,13 @@ pub struct MipOptions {
     pub node_limit: Option<u64>,
     /// Relative MIP gap limit: stop as soon as
     /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
-    /// [`MipStatus::GapLimit`] with the honest residual gap (#979). `0.0` (the default) means
+    /// [`MipStatus::GapLimit`] with the honest residual gap. `0.0` (the default) means
     /// solve to the **exact** proof — the search behaves exactly as without the parameter. A
     /// native solver config, mirroring the field's own relative-gap stop condition (HiGHS, SCIP,
-    /// and CBC each expose one under their own name), never an external kill (#952). The stop is a *global* check beside
+    /// and CBC each expose one under their own name), never an external kill. The stop is a *global* check beside
     /// the time/node budgets; pruning (never-over-prune) is untouched.
     pub mip_gap: f64,
-    /// Run the root **feasibility pump** ([`fp`], #998) when the root LP is fractional and no
+    /// Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no
     /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
     /// nothing prunes). Default **off** (lever-promotion protocol: default-off until the
     /// ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
@@ -109,7 +109,7 @@ pub struct MipOptions {
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
     /// (bounds and row activities; see [`incumbent`]).
     pub feas_tol: f64,
-    /// Enable the inline rounding dive (#1002) — the first primal heuristic, DEFAULT OFF (the
+    /// Enable the inline rounding dive — the first primal heuristic, DEFAULT OFF (the
     /// carry is untouched until the lever wins its gate). While no incumbent exists, a bounded
     /// most-roundable fixing walk probes for one from the root (and periodically thereafter), so
     /// pruning can start before the tree happens to bottom out integral on its own. Candidates go
@@ -157,24 +157,24 @@ pub struct MipSolution {
     /// optimal, ≤ [`MipOptions::mip_gap`] on a gap-limit stop, `inf` when no incumbent bounds it.
     pub gap: f64,
     /// Branch-and-bound nodes solved (root + every reoptimize) — the MIP analogue of iterations;
-    /// a diagnostic, never the verdict ([[milp-methodology]]).
+    /// a diagnostic, never the verdict (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.).
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
     pub lp_iters: u64,
     /// Total DSE weight recomputes across the root + node + dive LP stream (either kernel) —
     /// summed from each LP [`Solution`](einheit_lp::Solution)'s `dse_recomputes`.
     pub lp_dse_recomputes: u64,
-    /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the #922 batched kernel
-    /// serviced. The public non-vacuity observable for the #964 narrow-reopt DSE routing bar
+    /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the batched kernel
+    /// serviced. The public non-vacuity observable for the narrow-reopt DSE routing bar
     /// (`Options::dse_reopt_per_row_below`): with the bar armed and the model below it, every
     /// re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
     pub lp_dse_batched_recomputes: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
-    /// node LP — the non-vacuity observable for #998; `0` on a heuristics-off run.
+    /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
-    /// LP reoptimizations spent by the rounding dive (#1002); `0` when the dive is off (or never
+    /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never
     /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
     /// tree-size diagnostic (a dive is a probe, not search).
     pub dive_solves: u64,

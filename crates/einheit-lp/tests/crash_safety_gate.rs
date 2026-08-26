@@ -1,13 +1,13 @@
-//! **#1226 crash-safety — the bounded repair + the pre-loop resource cap, correctness gate.**
+//! **crash-safety — the bounded repair + the pre-loop resource cap, correctness gate.**
 //!
-//! The #1203 primal crash can leave the solve with a singular basis two ways, and before #1226 each
+//! The primal crash can leave the solve with a singular basis two ways, and before each
 //! could run *past the resource cap*:
 //!
 //! 1. **Startup** — the crash basis is singular the moment it is factorized. Fixed by abandoning it
-//!    to the all-logical (all-slack) start (`crash_abandoned`), a cheap plain-primal solve — no #322
+//!    to the all-logical (all-slack) start (`crash_abandoned`), a cheap plain-primal solve — no
 //!    exact repair at all. (Gated end-to-end below and in [`start_crash_gate`].)
 //! 2. **Mid-solve** — the crash basis factorizes fine at startup but a later refactorize goes
-//!    singular, invoking the #322 exact rank-completion repair ([`Basis::dependent_pivots`]). That
+//!    singular, invoking the exact rank-completion repair ([`Basis::dependent_pivots`]). That
 //!    exact elimination is O(m³) and was **unbounded by `max_iters`/`time_limit`** (seymour-class node
 //!    LPs: ~40–100 s past a 5 s cap). This is not a crash quirk — the same repair path is reachable
 //!    from *every* driver on a big enough LP, so bounding it is fixing the resource-cap contract.
@@ -15,7 +15,7 @@
 //!    and nowhere else** — that arm is deterministic and instance-free, and is the whole of this
 //!    file's repair coverage. No end-to-end arm can carry it: doing so would require an instance
 //!    that is still pathologically slow, which is a property of the instance, not of the contract
-//!    (#1405).
+//!
 //!
 //! The fix threads the solve's resource `deadline` into `dependent_pivots`: reached, the analysis
 //! returns `None` and the driver stops with the resource-limit status, exactly like an unrepairable
@@ -23,14 +23,14 @@
 //! limit) or one never reached returns the byte-identical result of the unbounded search, so the
 //! shipped carry is untouched (the broad-9 `refactor-gate` proves whole-solve byte-identity).
 //!
-//! A third defect #1226 fixes is a pure contract bug independent of the crash: `hit_resource_limit`
+//! A third defect fixes is a pure contract bug independent of the crash: `hit_resource_limit`
 //! was consulted **only at the simplex-loop tops**, so a solve whose cap is spent during the pre-loop
 //! setup (crash construction / factorize / abandon) was not honored until the loops ran. The pre-loop
 //! check restores the contract on that path.
 //!
 //! The Status taxonomy deliberately collapses the time cap and the iteration cap into one
 //! `IterationLimit` ("resource cap hit, no answer") — a distinct `TimeLimit` is tracked as a
-//! follow-up in #1229, not this gate.
+//! follow-up in, not this gate.
 
 mod common;
 
@@ -83,7 +83,7 @@ impl BasisColumns for RankDeficientBasis {
     }
 }
 
-/// **The heart of #1226 — the deadline bound on the exact repair.** On a genuinely rank-deficient
+/// **The heart of — the deadline bound on the exact repair.** On a genuinely rank-deficient
 /// basis the analysis returns a non-empty pivot set; an already-expired deadline makes it bail
 /// (`None`, so the driver stops with the resource-limit status); and a deadline that is armed but
 /// never reached returns the **byte-identical** set the unbounded (`None`) search returns — the bound
@@ -127,7 +127,7 @@ fn bounded_repair_bails_on_an_expired_deadline_and_is_invisible_otherwise() {
     );
 }
 
-/// **The pre-loop resource-cap contract (#1226 defect 3).** A solve whose resource cap is already
+/// **The pre-loop resource-cap contract (defect 3).** A solve whose resource cap is already
 /// spent before the simplex loops must stop with the resource-limit status having done no iterations
 /// — on both the plain path and the crash path (whose construction/factorize runs entirely in the
 /// pre-loop setup). `max_iters == 0` is the deterministic, timing-free way to present an exhausted cap
@@ -184,21 +184,21 @@ fn resource_cap_is_honored_before_the_simplex_loops() {
 // not HiGHS's fixtures — so this end-to-end arm is `#[ignore]`'d and run locally with
 // `--run-ignored`.
 //
-// **What this arm is, and is not (#1405).** It is integration plumbing for the crash path on large
+// **What this arm is, and is not.** It is integration plumbing for the crash path on large
 // real node LPs: the crash constructs a basis, the solve reaches the true optimum, and the
-// startup-singular case abandons. It is **NOT** coverage of the #1226 deadline bound — that lives in
+// startup-singular case abandons. It is **NOT** coverage of the deadline bound — that lives in
 // the deterministic mechanism arm above and cannot be carried here.
 //
 // It used to assert that uct-subprob stopped at the resource-limit status under a 5 s cap, on the
 // premise that its mid-solve repair wedged for ~40 s. That assertion was **never true on the tree
-// that shipped it**: run at 873419d0, the #1230 commit that introduced this gate, it fails with the
-// identical `left: Optimal, right: IterationLimit` it fails with today. #1230's own fix un-wedged the
+// that shipped it**: run at 873419d0, the commit that introduced this gate, it fails with the
+// identical `left: Optimal, right: IterationLimit` it fails with today. That commit's own fix un-wedged the
 // instance before the gate reached main, and the hard tier's absence from PR CI let it land red. It
 // pinned a SYMPTOM of one instance's incidental slowness; when the slowness went, the assertion had
 // nothing left to describe. Re-pointed at what is unconditionally true instead.
 
 /// The node-LP cache dir, resolving the main checkout when we run inside a linked worktree (which
-/// does not carry the gitignored test cache). Resolution lives in `common` (#1291).
+/// does not carry the gitignored test cache). Resolution lives in `common`.
 fn node_lp_cache() -> Option<std::path::PathBuf> {
     common::cache_dirs("node-lp-work")
         .into_iter()
@@ -210,7 +210,7 @@ fn node_lp_cache() -> Option<std::path::PathBuf> {
 fn crash_path_holds_the_optimum_on_the_large_node_lps() {
     let Some(cache) = node_lp_cache() else {
         panic!(
-            "#1226 wedge gate: node-LP cache not found — run `cargo run -p einheit-lp \
+            "wedge gate: node-LP cache not found — run `cargo run -p einheit-lp \
              --example fetch_test_instances` before running this ignored gate"
         );
     };
@@ -269,7 +269,7 @@ fn crash_path_holds_the_optimum_on_the_large_node_lps() {
 
     // NON-VACUITY, and it is the point: assert the crash was ENTERED, not merely that the answer
     // looked right. Without this the arm passes unchanged if the crash silently stops constructing
-    // anything — the plain path would still reach the optimum and nothing would notice (#1405).
+    // anything — the plain path would still reach the optimum and nothing would notice.
     assert!(
         crashed.crash_seated > 0,
         "uct-subprob: the crash seated no columns — this arm exercised no crash path at all"
@@ -285,7 +285,7 @@ fn crash_path_holds_the_optimum_on_the_large_node_lps() {
         "uct-subprob: the no-crash oracle must reach a proven optimum"
     );
     // The crash may land a different optimal vertex, so compare the OBJECTIVE and feasibility, never
-    // the point (REQ-CORRECT-05). `Relative` because this is a large-magnitude MIPLIB relaxation.
+    // the point (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). `Relative` because this is a large-magnitude MIPLIB relaxation.
     common::assert_same_optimum(
         "uct-subprob",
         &uct,
@@ -296,7 +296,7 @@ fn crash_path_holds_the_optimum_on_the_large_node_lps() {
     assert!(
         elapsed < Duration::from_secs(60),
         "uct-subprob: the crash solve took {elapsed:?} — it completes in ~1 s on the shipped carry, \
-         so this is a real slowdown, not the pre-#1226 wedge (whose bound is gated deterministically \
+         so this is a real slowdown, not the pre-wedge (whose bound is gated deterministically \
          by bounded_repair_bails_on_an_expired_deadline_and_is_invisible_otherwise)"
     );
 }

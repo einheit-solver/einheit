@@ -1,13 +1,13 @@
-//! Root cutting planes (#999, [[cutting-planes]] · [[cut-management]] · ADR
-//! [[0056-root-cut-pool-by-reference]]): tighten the root [[lp-relaxation]] with **globally
+//! Root cutting planes (Cutting planes — valid inequalities added to tighten the LP relaxation: constraints that cut off the current fractional solution without excluding any integer feasible point. · Cut management — the component that separates and manages cutting planes to strengthen the LP relaxation. · ADR
+//! ADR 0056 (the node LP view is (original model + global cut pool by reference))): tighten the root The LP relaxation of a MIP — drops the integrality requirement, so every MIP optimum is bounded by its LP relaxation's optimum. with **globally
 //! valid** inequalities before the tree starts — the field-proven lever on the curated Sprint's
-//! weak-root cells (the #999 scoping's measured table: SCIP's cut loop alone takes b-ball's root
+//! weak-root cells (the scoping's measured table: SCIP's cut loop alone takes b-ball's root
 //! gap 20.0% → 2.3% and carries binkar10_1 inside the 2% band at the root).
 //!
 //! Phase A (this module, LP-side-independent): the MIR core ([`mir`]), the single-row c-MIR
 //! candidate source (original rows, no aggregation), selection ([`manager`]) and the frozen pool
 //! ([`pool`]). The root separation loop itself lands with the LP contract's surface 5
-//! (add-rows-and-reoptimize, [[lp-reopt-contract]]) and is **default-off until its ship-gate**
+//! (add-rows-and-reoptimize, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis.) and is **default-off until its ship-gate**
 //! (lever-promotion protocol); GMI (tableau rows through the same MIR core) follows once the
 //! tableau-row surface exists.
 

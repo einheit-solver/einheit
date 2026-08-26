@@ -1,6 +1,6 @@
-//! **#925 surface 3 gate — the complete basis status export.**
+//! **surface 3 gate — the complete basis status export.**
 //!
-//! `Solution::var_status` is the warm-start state a B&B node stores and restores (#142): for every
+//! `Solution::var_status` is the warm-start state a B&B node stores and restores: for every
 //! variable (structurals then logicals, `ntot = n + m`) whether it is basic or at which bound it
 //! sits. `basic_vars` alone loses the nonbasic side — with a *boxed* variable parked at its upper
 //! bound, restoring "nonbasic" without the bound is a different (wrong) point. This gate pins:

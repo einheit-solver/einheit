@@ -6,16 +6,16 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 publish = false
-description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bound core, #928)."
+description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bound core)."
 
 [lib]
 name = "einheit_mip"
 
 [dependencies]
 # The LP relaxation engine: every node solve is a dual warm-start `reoptimize` on einheit-lp
-# (the LP↔B&B contract, wiki/architecture/einheit-mip/lp-reopt-contract.md).
+# (the LP↔B&B contract, The LP↔B&B reoptimization contract — The seam every B&B node hangs on: what einheit-lp exposes so the bnb-search core can...).
 einheit-lp = { path = "../einheit-lp" }
-# Exact rational arithmetic for the #999 ROOT cut derivation (`cuts::mir`): an f64 is a dyadic
+# Exact rational arithmetic for the ROOT cut derivation (`cuts::mir`): an f64 is a dyadic
 # rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an
 # RHS safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.
 # Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.

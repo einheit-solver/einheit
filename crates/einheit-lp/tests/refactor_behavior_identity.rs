@@ -1,19 +1,19 @@
-//! **The #563 refactor behavior-identity gate** — the regression net that PROVES the
+//! **The refactor behavior-identity gate** — the regression net that PROVES the
 //! `simplex.rs` / `sparse_lu.rs` module split changed *no* solver behavior.
 //!
-//! #563 is a **pure structural refactor**: a behavior-preserving module split of the two
+//! is a **pure structural refactor**: a behavior-preserving module split of the two
 //! oversized solver files, with the strict constraint of **zero algorithm change and
-//! bit-identical solver output** (task #3). That constraint is far stronger than the
+//! bit-identical solver output** (task). That constraint is far stronger than the
 //! tolerance-equal "same optimum" bar most of the suite uses ([`common::assert_same_optimum`]
 //! — for levers that legitimately reorder pivots / reassociate FP): a module *move* sums the
 //! exact same terms in the exact same order, so every observable of a solve must be **equal to
 //! the bit**, not merely within `OPT_TOL`. This gate asserts that, the way
-//! [`reach_dfs_bit_identity`] does for the #482 DFS rewrite.
+//! [`reach_dfs_bit_identity`] does for the DFS rewrite.
 //!
 //! ## What it pins
 //!
 //! For each instance it solves with the **carry** config ([`Options::default`] — the compiled
-//! default the binary runs with no flags, #16: dual + DSE steepest + bound-flip + cheaper-#22)
+//! default the binary runs with no flags,: dual + DSE steepest + bound-flip + cheaper-)
 //! and asserts the **full behavior fingerprint** against a golden value captured on `main`
 //! **before** the refactor:
 //!
@@ -30,7 +30,7 @@
 //! dropped resync, a different pivot, a changed refactorize cadence — moves at least one of
 //! these and fails loudly. Wall-timing fields (`wall_secs`, the `#[cfg(feature="stats")]`
 //! `*_nanos` counters) are deliberately **not** in the fingerprint: they are the only
-//! legitimately non-deterministic part of a run (REQ-CORRECT-05), so the gate asserts on
+//! legitimately non-deterministic part of a run (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), so the gate asserts on
 //! *behavior*, never on timing.
 //!
 //! ## Tiers (instance availability)
@@ -53,7 +53,7 @@
 //! These goldens are the **pre-refactor** baseline. The refactor MUST NOT touch them — a chunk
 //! that needs them changed is, by definition, not behavior-preserving and must be rejected.
 //! They are only ever re-captured after a *deliberate, measured* algorithm change lands on
-//! `main` (a lever promotion), never as part of #563. Re-capture with the sibling
+//! `main` (a lever promotion), never as part of. Re-capture with the sibling
 //! `_capture_fingerprint` harness on the new `main` and replace the whole table in one commit
 //! with a message citing the algorithm change that justified it.
 
@@ -103,35 +103,35 @@ struct Golden {
 
 /// The golden table — carry-config fingerprints, captured by [`capture_fingerprints`] at the
 /// deliberate lever promotions that changed the carry's behavior. **Re-captured wholesale when the
-/// library `solve` started honouring `Options::scale`** (#1837): the promoted #682 residual-gated
+/// library `solve` started honouring `Options::scale`**: the promoted residual-gated
 /// geometric-mean scaling had been read only by the CLI, so these goldens — captured through
 /// `einheit_lp::solve` — pinned an *unscaled* library path the standings never measured. `solve`
 /// now composes presolve → `solve_scaled(GeometricMean)` → carry exactly as the CLI does, and every
 /// cell where the residual gate fires takes the scaled pivot path — **5 of 11 goldens move**:
 /// afiro (iters 16 → 18), sctap2 (391 → 376), ganges (634 → 556), czprob (822 → 640), ship08l
 /// (632 → 640); adlittle, scfxm2, degen3, 25fv47, 80bau3b and greenbea are byte-identical (the gate
-/// declines: their spread stays ill-conditioned after scaling, as the #682 verdict recorded for
+/// declines: their spread stays ill-conditioned after scaling, as the verdict recorded for
 /// greenbea/25fv47/scfxm2). **Worst objective drift 1.2e-15 relative** (ganges, 9 ulp; the other
 /// four movers bit-identical) — last-bit noise from a different pivot order, not a moved optimum.
-/// Same-optimum pinned by `options_scale_gate_1837` (scaled vs unscaled objective on a model the
-/// gate accepts); `scale: false` keeps the pre-#1837 library path reachable, and the CLI's
+/// Same-optimum pinned by `options_scale_gate` (scaled vs unscaled objective on a model the
+/// gate accepts); `scale: false` keeps the pre-library path reachable, and the CLI's
 /// behaviour is unchanged (it always scaled).
 /// (Prior: **re-captured wholesale at the
-/// #1704 dual-feasibility repair**: the dual ratio test now prices a wrong-signed reduced cost at
+/// dual-feasibility repair**: the dual ratio test now prices a wrong-signed reduced cost at
 /// breakpoint 0, a wrong-signed entering takes a zero step and a cost shift, and every recompute
 /// flips/shifts what it exposes (plus the `Ta` pivot-tolerance schedule and the BFRT group
 /// backoff), so every dual solve whose maintained duals ever drifted wrong-signed takes a
 /// different path — **8 of 11 goldens move**: 25fv47 (iters 2685 → **1190** past a 1704-pivot
-/// handoff attempt the #1646 pace check now abandons), czprob (943 → 882), sctap2 (358 → 390),
+/// handoff attempt the pace check now abandons), czprob (943 → 882), sctap2 (358 → 390),
 /// greenbea (2574 → 2561), ganges (649 → 641), adlittle (91 → 87), scfxm2 (701 → 706), 80bau3b
 /// (3160 → 3214); afiro, ship08l and degen3 are byte-identical.
 /// **Worst objective drift 2.7e-14 relative** (25fv47, 120 ulp; the rest ≤ 20 ulp) — last-bit noise
 /// from a different pivot order, not a moved optimum. Same-optimum certified by
 /// `dual_infeasibility_repair_gate` and the Cruise/Tempo safety probe
-/// ([[2026-08-19-dual-infeasibility-repair]]); there is no escape flag — the carry did not keep
+/// (2026-08-19-dual-infeasibility-repair (The dual loop must keep dual feasibility — dano3mip's 13× is an amplifier, not a shape)); there is no escape flag — the carry did not keep
 /// dual feasibility, which is a bug, not a lever.
 /// (Prior: **re-captured wholesale at the
-/// DSE exact-on-accept default flip** (ADR 0052): the accepted leaving row's exact `ρᵀρ` now feeds
+/// DSE exact-on-accept default flip** (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)): the accepted leaving row's exact `ρᵀρ` now feeds
 /// the Forrest–Goldfarb recurrence, the same write HiGHS makes in its own row-choice step, so every DSE solve that used to rot
 /// takes a different pivot path — **6 of 11 goldens move**: greenbea (iters 2530 → 2645, rechooses
 /// 4 → 0, recomputes 5 → 0), degen3 (2118 → 2007, 2 → 0, 6 → 0), 25fv47 (2677 → 2695, 13 → 1,
@@ -142,7 +142,7 @@ struct Golden {
 /// other four bit-identical) — last-bit noise from a different pivot order, not a moved optimum.
 /// Same-optimum certified by `dse_exact_on_accept_gate`; `--no-dse-exact-on-accept` keeps the
 /// pre-flip carry reachable.
-/// (Prior: **the slack-absorption default flip**, #1446: zero-cost singleton columns are now folded into their
+/// (Prior: **the slack-absorption default flip**,: zero-cost singleton columns are now folded into their
 /// row's bounds, so every instance carrying them solves a narrower model — **8 of 11 goldens move on
 /// at least one field** (sctap2 830 → 366 iterations, greenbea 2611 → 2530, 25fv47 2754 → 2677,
 /// 80bau3b 3313 → 3282, scfxm2 797 → 766, ganges 896 → 878, plus **adlittle and czprob whose
@@ -150,7 +150,7 @@ struct Golden {
 /// afiro, ship08l and degen3 are byte-identical. **Worst objective drift 1.5e-15 relative** —
 /// last-bit noise from a shorter path, not a moved optimum; `--presolve-absorb-slack off` keeps the
 /// pre-flip carry reachable.
-/// (Prior: **the movability-screen default flip**, ADR 0039: the screen refuses ratio-test candidacy to fixed
+/// (Prior: **the movability-screen default flip**, ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)): the screen refuses ratio-test candidacy to fixed
 /// nonbasics, which changes the entering pick and therefore the path on any instance that has them —
 /// so unlike a narrowly-scoped flip, **8 of the 11 goldens move** (greenbea 3326 → 2611, 80bau3b
 /// 3930 → 3313, czprob 1269 → 1097, degen3 2201 → 2118, 25fv47 2767 → 2754, scfxm2 835 → 797,
@@ -160,29 +160,29 @@ struct Golden {
 /// objective would be the failure this table exists to prevent. Same-optimum certified by
 /// `movability_screen_gate` (two boundary fixtures, firing pair, mutation-validated) and a 7,999-LP
 /// differential fuzz; `--dual-movability-screen off` keeps the pre-flip carry reachable.
-/// (Prior: **the duplicate-column merge default flip**, ADR 0037: the merge folds objective-consistent
+/// (Prior: **the duplicate-column merge default flip**, ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor): the merge folds objective-consistent
 /// duplicate-column pairs on instances at or above the `DUP_COLS_MIN_ROWS = 1200` floor, so exactly
 /// the three goldens with merges move — greenbea (141 merges, iters 3665 → 3326), 80bau3b
 /// (3986 → 3930), ganges (916 → 909) — while degen3 (above the floor, zero duplicate pairs) and
 /// every below-floor instance are byte-identical to the prior capture. Same-optimum certified by
 /// `presolve_dup_cols_gate` (incl. the postsolve-totality arm); `--presolve-dup-cols off` keeps the
-/// pre-flip carry reachable. (Prior: ADR 0018 drain-cursor flip — order-dependent fill-cap
+/// pre-flip carry reachable. (Prior: ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0)) drain-cursor flip — order-dependent fill-cap
 /// admissibility moved ganges 7 rows further reduced, certified by `presolve_drain_gate`,
-/// `--presolve-drain rescan` the escape; ADR 0017 synthetic-clock flip — the eta-nnz-vs-fill
+/// `--presolve-drain rescan` the escape; ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) synthetic-clock flip — the eta-nnz-vs-fill
 /// refactorize clock at α=2 re-times the rebuild cadence, certified by `refactor_clock_gate`,
-/// `--refactor-clock off` the escape. Earlier captures: ADR 0016 bump-kernel flip, ADR 0011
-/// presolve-regime flip, #844 sustain, #967 batched-DSE-recompute.)))))
+/// `--refactor-clock off` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
+/// presolve-regime flip, sustain, batched-DSE-recompute.)))))
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
-/// **Re-captured wholesale at the #1768 Admit revert, 2026-08-20** — ADR 0057's `Admit` half
+/// **Re-captured wholesale at the Admit revert, 2026-08-20** — ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day)'s `Admit` half
 /// returned a wrong optimum on sierra/d2q06c and came back out the same day; the shipped
 /// config is now ungated + layer Off, so the affected entries move again (afiro back to the
 /// ungated-Off path).
-/// (Prior: **re-captured wholesale at the #1738 returned-point fix, 2026-08-20** — the finish no
+/// (Prior: **re-captured wholesale at the returned-point fix, 2026-08-20** — the finish no
 /// longer resyncs after the audit, so the returned `x` is the twice-refined point the audit
 /// certified. Only `x_hash` moved, on every entry; iterations, bases, objective bits and all
 /// counters are byte-identical — exactly the signature of a post-solve-only change.)
 /// (Prior: **re-captured wholesale at the cap-8 Markowitz default promotion, 2026-08-20**
-/// (the 2026-08-20-markowitz-cap-dense-bump experiment; Cruise 0.9401 same-binary ABBA) —
+/// (the 2026-08-20-markowitz-cap-dense-bump (Hypothesis — the exact Markowitz search is fill-adverse on dense bumps) experiment; Cruise 0.9401 same-binary ABBA) —
 /// the default pivot search moved from exact to the cap at DEFAULT_SEARCH_LIMIT = 8, so the
 /// pivot order, iterations, fill and vertex hashes legitimately moved on every entry.)
 const GOLDENS: &[Golden] = &[
@@ -508,7 +508,7 @@ fn main_checkout_root_resolves_a_linked_worktree() {
         std::thread::current().id(),
     ));
     let main_root = scratch.join("einheit");
-    let worktree = main_root.join(".claude/worktrees/some-branch");
+    let worktree = main_root.join("worktrees/some-branch");
     std::fs::create_dir_all(&worktree).expect("create scratch worktree");
     std::fs::create_dir_all(main_root.join(".git")).expect("create scratch .git");
     std::fs::write(
@@ -640,8 +640,8 @@ fn assert_behavior_identical(name: &str, sol: &Solution) {
 /// Solve `name` with the carry config and run the full fingerprint gate.
 ///
 /// **A missing instance FAILS by default.** A skip that passes is a vacuous green wearing the
-/// colour of a real one, and the failure is not merely theoretical: the #1027 cert hid 5 of 12
-/// instances that way, and a `#1034` gate run did the same while its PR body asserted "nothing
+/// colour of a real one, and the failure is not merely theoretical: the cert hid 5 of 12
+/// instances that way, and a `` gate run did the same while its PR body asserted "nothing
 /// skipped its way to a pass".
 ///
 /// The default is the demand — not an opt-in — because **a byte-identity claim must not be
@@ -780,7 +780,7 @@ fn ship08l_behavior_identical() {
 // Known-optimum anchor — the golden objective is pinned to the BIT above, but the golden itself
 // must agree with the instance's *published* optimum, else the gate would happily freeze a wrong
 // answer. This ties the goldens to high-precision reference optima so a future re-capture can't
-// silently bless a drifted optimum. (REQ-CORRECT-01.)
+// silently bless a drifted optimum. (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.).)
 //
 // Two tolerance regimes, by objective magnitude:
 //   * CI tier (afiro/adlittle, |obj| ≲ 2e5) — an ABSOLUTE `OPT_TOL` (1e-6) against the Netlib
@@ -843,7 +843,7 @@ fn goldens_match_published_optima() {
 /// **The `_capture_fingerprint` harness, kept in-file.** Prints a paste-ready `Golden { … }`
 /// block for every table instance, solved with the CURRENT carry config (`Options::default()`).
 /// Run it ONLY when a deliberate, measured, certified algorithm change lands (a lever
-/// promotion — e.g. the #844 sustain default flip) and replace the whole `GOLDENS` table in one
+/// promotion — e.g. the sustain default flip) and replace the whole `GOLDENS` table in one
 /// commit citing that change; never as part of a refactor (see the module doc). `#[ignore]` so
 /// it never runs in a normal lane: `cargo nextest run --test refactor_behavior_identity
 /// capture_fingerprints --run-ignored all --no-capture`.

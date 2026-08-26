@@ -1,6 +1,6 @@
-//! **#1115 eta-budget override — correctness gate.** The chainable
+//! **eta-budget override — correctness gate.** The chainable
 //! [`SparseLu::eta_budget`] combinator (+ `--eta-budget K`) makes the refactorize-vs-drift axis
-//! constructible below the 200 default (#512 only ever measured upward). The override changes the
+//! constructible below the 200 default (only ever measured upward). The override changes the
 //! refactorize cadence → different FT-update chains → a different (legitimately moving) pivot
 //! path, so it earns the two-arm same-optimum + non-vacuity gate; the wall verdict lives in the
 //! experiment's Sprint ABBA, never here.

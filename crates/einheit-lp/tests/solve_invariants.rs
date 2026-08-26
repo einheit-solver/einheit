@@ -4,14 +4,14 @@
 //! seeded generator produces many *feasible, bounded* LPs (boxed variables, so a
 //! finite optimum always exists), and for each we assert the invariants that
 //! must hold on **every** run regardless of which optimal vertex the solver
-//! returns (REQ-CORRECT-05):
+//! returns (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)):
 //!
 //! * status is `Optimal` (a boxed LP with a feasible interior is never
 //!   infeasible/unbounded);
 //! * the returned `x` is feasible — bounds and rows within tolerance
-//!   (REQ-CORRECT-02);
+//!   (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.));
 //! * the reported objective equals `cᵀx + c₀` recomputed from the model
-//!   (REQ-CORRECT-01);
+//!   (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.));
 //! * re-solving the same instance yields the same *objective value* (a property
 //!   of the instance, not the run) even though the vertex may differ.
 //!

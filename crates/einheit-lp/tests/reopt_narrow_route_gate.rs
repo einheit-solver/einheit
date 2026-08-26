@@ -1,6 +1,6 @@
-//! **The #964 narrow-reopt DSE routing gate** ([[lever-gate]]): `Options::dse_reopt_per_row_below`
+//! **The narrow-reopt DSE routing gate** (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): `Options::dse_reopt_per_row_below`
 //! routes the DSE weight recompute of a warm [`reoptimize`] re-solve to the **per-row** carry
-//! kernel when the model is narrow (`m < bar`), leaving the #922 batched default everywhere else.
+//! kernel when the model is narrow (`m < bar`), leaving the batched default everywhere else.
 //! The two kernels compute the same `‖B⁻ᵀeᵢ‖²` within ≤1 ulp (the `dse_recompute_batched_gate`
 //! kernel oracle owns that), so the routing flip is same-optimum, never byte-identical — except
 //! where the rule does NOT fire, which must be **exactly** the carry (same code path, hint never

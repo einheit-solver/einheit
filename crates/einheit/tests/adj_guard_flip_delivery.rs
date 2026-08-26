@@ -1,4 +1,4 @@
-//! **#1215 default-flip CLI-delivery canary (#1196 lesson).** ADR 0021 promotes the paired
+//! **default-flip CLI-delivery canary (lesson).** ADR 0021 (the aggregator gate's revert arm drains multi-substitution (the fixpoint-drip fix)) promotes the paired
 //! configuration (`ft_update_column_u` + `adj_guard_consumption`) to the compiled default. A default
 //! flip only matters if the **no-flag** path — the binary the ABBA and every user actually run —
 //! delivers it. Unit/gate tests that arm the config with explicit flags cannot prove that: they would
@@ -62,19 +62,19 @@ fn run_stats_counter(fixture: &str, extra: &[&str], counter: &str) -> (bool, u64
     (optimal, patches)
 }
 
-/// **ADR 0023's guard is delivered where it still exists — under `--no-u-anchor`.**
+/// **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is delivered where it still exists — under `--no-u-anchor`.**
 ///
-/// **This assertion was re-scoped at the ADR 0036 flip, and that is an expectation change, not a
+/// **This assertion was re-scoped at the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip, and that is an expectation change, not a
 /// pin — read it before trusting it.** The test used to assert that the *no-flag default* fires the
 /// consumption-aware guard. It no longer can, and the reason is structural rather than a
-/// regression: the anchored column store is the default since ADR 0036, and its `patch_adj` has **no
+/// regression: the anchored column store is the default since ADR 0036 (the maintained column store is labelled by anchor, not by U-position), and its `patch_adj` has **no
 /// width term to trade**, so it never evaluates the guard at all. `adj_guard_relaxed_patches` is
-/// therefore `0` on the default path *by construction* — ADR 0036 **supersedes** ADR 0023's guard
+/// therefore `0` on the default path *by construction* — ADR 0036 **supersedes** ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard
 /// wherever the anchored store is on, and leaves it live only under `--no-u-anchor`.
 ///
-/// So this canary now pins ADR 0023's claim in ADR 0023's surviving configuration: with
+/// So this canary now pins ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s claim in ADR 0023's surviving configuration: with
 /// `--no-u-anchor` the guard fires (`> 0`), and with the full old carry it does not (`== 0`,
-/// non-vacuous). ADR 0036's own delivery is pinned by
+/// non-vacuous). ADR 0036 (the maintained column store is labelled by anchor, not by U-position)'s own delivery is pinned by
 /// [`anchored_store_no_flag_delivery`] below, so no coverage is lost — the two ADRs now have one
 /// canary each.
 #[test]
@@ -86,7 +86,7 @@ fn no_flag_default_delivers_the_guard() {
         assert!(
             fired > 0,
             "{f}: with the anchored store off, the flipped guard default must fire \
-             (adj_guard_relaxed_patches > 0) — proof ADR 0023 still reaches the binary; got 0"
+             (adj_guard_relaxed_patches > 0) — proof ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default) still reaches the binary; got 0"
         );
 
         let (opt_carry, carry) = run_stats(
@@ -109,7 +109,7 @@ fn no_flag_default_delivers_the_guard() {
     }
 }
 
-/// **ADR 0036's delivery canary — the surface-1 check, as a test rather than only a cert step.**
+/// **ADR 0036 (the maintained column store is labelled by anchor, not by U-position)'s delivery canary — the surface-1 check, as a test rather than only a cert step.**
 /// `main.rs` can hard-code its own arg defaults independently of `Options::default()`, so a library
 /// flip need not reach the binary; and nothing else in the suite can see that, because every other
 /// test constructs `Options` directly. The no-flag binary must commit under the anchored store, and
@@ -124,7 +124,7 @@ fn anchored_store_no_flag_delivery() {
         assert!(
             anchored > 0,
             "{f}: the flipped default must COMMIT under the anchored store with NO flags \
-             (anchor_updates > 0) — proof the ADR 0036 flip reached the binary; got 0"
+             (anchor_updates > 0) — proof the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip reached the binary; got 0"
         );
 
         let (opt_off, off) = run_stats_counter(f, &["--no-u-anchor"], "stats.anchor_updates=");

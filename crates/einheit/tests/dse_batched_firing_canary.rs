@@ -1,10 +1,10 @@
-//! **The #12 batched DSE-recompute FIRING CANARY — binary-level non-vacuity for the #922 flip.**
+//! **The batched DSE-recompute FIRING CANARY — binary-level non-vacuity for the flip.**
 //!
 //! The unit-level correctness gate ([`dse_recompute_batched_gate`](../dse_recompute_batched_gate.rs))
-//! proves the #922 blocked B⁻ᵀ kernel *computes the right norms* and *fires at the unit level*
+//! proves the blocked B⁻ᵀ kernel *computes the right norms* and *fires at the unit level*
 //! (`btran_row_norms` returns `true` when armed). But it arms the lever by toggling the
 //! [`SparseLu`](einheit_lp::basis::SparseLu) cell directly in-process — so it **cannot** prove the
-//! three things the #922 flip actually depends on:
+//! three things the flip actually depends on:
 //!
 //!   1. that the CLI flags (`--dse-recompute-batched` / `--no-dse-recompute-batched`) are **plumbed
 //!      through to the timed release binary** (a lever that never reaches the binary the ABBA times
@@ -26,7 +26,7 @@
 //!
 //! We assert only `> 0` / `== 0`, **never a specific count**: `dse_recomputes` legitimately differs
 //! across arms (25fv47: 30 OFF vs 32 ON) under the ≤1-ulp path drift the batched kernel introduces —
-//! asserting equality would bake in the run-to-run nondeterminism REQ-CORRECT-05 explicitly rejects.
+//! asserting equality would bake in the run-to-run nondeterminism REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) explicitly rejects.
 //! This is the "non-vacuity on the timed binary" complement to the unit gate; the same-optimum
 //! guarantee is the sibling gate's job ([`dse_recompute_batched_gate::same_optimum_fast_netlib`]).
 
@@ -35,7 +35,7 @@ use std::process::Command;
 
 /// Filesystem path to a fixture under `einheit-lp/tests/fixtures/` — the subprocess needs the path,
 /// whereas the shared `common::fixture` helper returns the file *contents*. The canary lives beside
-/// the `einheit` binary (#1083 — the CLI moved here when the two binaries were unified) while the
+/// the `einheit` binary (— the CLI moved here when the two binaries were unified) while the
 /// fixtures stay with the LP crate that owns them.
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -50,7 +50,7 @@ fn fixture_path(name: &str) -> PathBuf {
 /// Which batched-recompute arm to drive the CLI into.
 #[derive(Clone, Copy)]
 enum Arm {
-    /// No flag — exercise the **shipped default** (batched-ON since the #922 flip).
+    /// No flag — exercise the **shipped default** (batched-ON since the flip).
     Default,
     /// Explicit `--dse-recompute-batched` (re-affirms the default; keeps ABBA arms symmetric).
     On,
@@ -108,12 +108,12 @@ fn run_stats(fixture: &str, arm: Arm) -> Stats {
         recomputes: recomputes.unwrap_or_else(|| {
             panic!("{fixture}: stats.dse_recomputes absent from --stats stdout:\n{stdout}")
         }),
-        // A missing counter here is the failure mode this whole canary exists to catch: the #922
+        // A missing counter here is the failure mode this whole canary exists to catch: the
         // firing discriminator must be UNGATED so it prints on the default binary the ABBA times.
         batched_recomputes: batched_recomputes.unwrap_or_else(|| {
             panic!(
                 "{fixture}: stats.dse_batched_recomputes absent from the default build's --stats \
-                 output — the #922 firing counter must be ungated (not behind #[cfg(feature=\
+                 output — the firing counter must be ungated (not behind #[cfg(feature=\
                  \"stats\")]):\n{stdout}"
             )
         }),
@@ -126,8 +126,8 @@ fn run_stats(fixture: &str, arm: Arm) -> Stats {
 ///
 /// `min_recomputes` is a **margin floor**, not a count. The distinction matters: this file refuses
 /// to assert an exact count because `dse_recomputes` legitimately drifts by a ulp-path pivot or two
-/// between arms, and pinning equality would bake in the nondeterminism REQ-CORRECT-05 rejects. But
-/// `> 0` proved to be no guard at all — it stayed satisfied while ADR 0052 walked 25fv47 from 30-32
+/// between arms, and pinning equality would bake in the nondeterminism REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) rejects. But
+/// `> 0` proved to be no guard at all — it stayed satisfied while ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) walked 25fv47 from 30-32
 /// recomputes to exactly 1, one pivot from vacuity, and nothing said a word. A floor set well below
 /// the measured value catches the erosion while there is still room to react.
 #[track_caller]
@@ -156,8 +156,8 @@ fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
         "{fixture}: OFF dse_recomputes must be >= {min_recomputes} (the non-vacuity MARGIN, not \
          just > 0), else the batched==0 canary is VACUOUS or about to be — the recompute is the \
          thing the batched kernel services, so a fixture that has stopped storming it certifies \
-         nothing. got {}. See [[2026-08-20-does-the-batched-kernel-still-fire/verdict]]: this \
-         assertion was `> 0` and ADR 0052 walked 25fv47 from 30-32 recomputes down to 1 without \
+         nothing. got {}. See 2026-08-20-does-the-batched-kernel-still-fire (Does the batched DSE-recompute kernel still fire on the instances it was promoted on?): this \
+         assertion was `> 0` and ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) walked 25fv47 from 30-32 recomputes down to 1 without \
          anyone noticing, because 1 still satisfies `> 0`.",
         off.recomputes,
     );
@@ -182,12 +182,12 @@ fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
         on.batched_recomputes,
     );
 
-    // The #922 FLIP TOOK: the no-flag shipped default now fires the batched kernel (was the carry
+    // The FLIP TOOK: the no-flag shipped default now fires the batched kernel (was the carry
     // pre-flip). A default that quietly reverted to per-row would be a silent un-ship — this catches
     // it (default-flip-drift-trap-16).
     assert!(
         dflt.batched_recomputes > 0,
-        "{fixture}: the SHIPPED DEFAULT (no flag) must fire the batched kernel after the #922 flip; \
+        "{fixture}: the SHIPPED DEFAULT (no flag) must fire the batched kernel after the flip; \
          dse_batched_recomputes must be > 0, got {} — the default-ON flip did not take",
         dflt.batched_recomputes,
     );
@@ -201,7 +201,7 @@ fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
 /// the below-bar layer-3 recompute still runs by design. They prove the CLI plumbing and the kernel
 /// branch, not that the lever does anything on the instances it ships for. That is the heavy tier's
 /// job — and the heavy tier is the one that was `#[ignore]`d and failing for a month while this one
-/// stayed green ([[2026-08-20-does-the-batched-kernel-still-fire/verdict]]).
+/// stayed green (2026-08-20-does-the-batched-kernel-still-fire (Does the batched DSE-recompute kernel still fire on the instances it was promoted on?)).
 #[test]
 fn batched_recompute_fires_by_default_and_never_when_disabled() {
     for f in ["afiro.mps", "adlittle.mps"] {
@@ -212,8 +212,8 @@ fn batched_recompute_fires_by_default_and_never_when_disabled() {
 /// Heavy tier — proves the batched kernel fires **above** `DSE_SUSTAIN_MIN_ROWS = 600`, the regime
 /// its size-gated economics ship for. The only tier that tests the lever where it is meant to work.
 ///
-/// It used to name the three instances the #922 ABBA timed — `25fv47`, `greenbea`, `degen3` — and
-/// that is no longer possible. [[0052-dse-exact-on-accept-default|ADR 0052]] removed the DSE weight
+/// It used to name the three instances the ABBA timed — `25fv47`, `greenbea`, `degen3` — and
+/// that is no longer possible. ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) removed the DSE weight
 /// rot at source, and with it the recompute this kernel exists to service. Measured 2026-08-20 over
 /// every repo fixture (`dse_recomputes`, default arm):
 ///
@@ -233,7 +233,7 @@ fn batched_recompute_fires_by_default_and_never_when_disabled() {
 /// guard one pivot from silence is not a guard.
 ///
 /// `node-lp-root-sct2` replaces all three, and **the tier's claim narrows honestly with it: it now
-/// proves the batched kernel fires above the sustain bar, NOT that it fires across the #922 ABBA's
+/// proves the batched kernel fires above the sustain bar, NOT that it fires across the ABBA's
 /// cross-section.** That cross-section can no longer support the claim, and keeping the old sentence
 /// over a new fixture would be the same vacuity one level up.
 ///

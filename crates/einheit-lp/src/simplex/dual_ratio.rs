@@ -1,24 +1,24 @@
-//! The **dual ratio test** carved out of the dual driver (issue #563): the smallest-ratio test
-//! with the #359 large-alpha pivot-quality band and the #140/#582 bound-flipping (BFRT) long
+//! The **dual ratio test** carved out of the dual driver: the smallest-ratio test
+//! with the large-alpha pivot-quality band and the/bound-flipping (BFRT) long
 //! step, plus the boxed-flip helpers the BFRT drives. Additional `impl Solver` methods, moved
 //! verbatim; the dual driver in [`super::dual`] calls the ratio tests through `pub(super)`.
-//! See [[ratio-test]], [[dual-bfrt]].
+//! See Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound., Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test..
 //!
-//! #1023: the per-CHUZC hot loops here index `alpha`/`d`/`status`/`x`/`lo`/`hi` through the
+//! the per-CHUZC hot loops here index `alpha`/`d`/`status`/`x`/`lo`/`hi` through the
 //! debug-checked [`IndexUnchecked`] accessors — every index is in range by construction (a nonbasic
 //! variable id `< ntot`, a basis row `< m`, a pivot-row support entry, a breakpoint slot `< len`),
 //! so the release build drops the per-element bounds check while debug/CI keeps the `debug_assert`.
 
 use super::*;
 
-/// **#1165** router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
+/// **** router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
 /// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
 /// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
 /// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
 /// wall cost.
 const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 
-/// **#1165** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
+/// **** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
 /// the regime after a phase change).
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
@@ -34,12 +34,12 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
-    /// **#1704 — the dual ratio test's pivot tolerance** (HiGHS its candidate-admission step's
+    /// **— the dual ratio test's pivot tolerance** (HiGHS its candidate-admission step's
     /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
     /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
     /// because a long eta chain makes the projected row less trustworthy and a near-zero pivot
     /// taken late in it is how a basis goes singular (dano3mip: `α_pq = −1.02e-7` at update ~180
-    /// against the carry's flat `1e-7` guard, a singular basis, and a 275 s #322 repair). With
+    /// against the carry's flat `1e-7` guard, a singular basis, and a 275 s repair). With
     /// wrong-signed reduced costs now entering first at breakpoint 0, the flat guard was no
     /// longer enough: the ratio-0 group is exactly where tiny pivots collect.
     fn dual_pivot_tolerance(&self) -> f64 {
@@ -53,7 +53,7 @@ impl<
         }
     }
 
-    /// The **dual ratio test** (#131 spine): given the bound the leaving variable snaps to, the
+    /// The **dual ratio test** (spine): given the bound the leaving variable snaps to, the
     /// signed primal infeasibility `delta_p = bound_p − x_p`, the leaving row's pivotal row `α_pj`,
     /// and the reduced costs `d̄_j`, choose the entering variable `q` that bounds the dual step while
     /// keeping every reduced cost valid-signed (dual feasibility).
@@ -74,10 +74,10 @@ impl<
     /// primal direction, and the primal step `t = |delta_p / α_pq|` that snaps `x_p` exactly onto its
     /// bound. `None` ⇒ no eligible column ⇒ dual unbounded ⇒ primal infeasible.
     ///
-    /// **#308:** `alpha` must be the pivot row [`project_pivot_row`](SimplexCore::project_pivot_row) just
+    /// **:** `alpha` must be the pivot row [`project_pivot_row`](SimplexCore::project_pivot_row) just
     /// filled — when the sparse scatter produced it (`alpha_dense == false`) the scan walks only the
     /// recorded `alpha_touched` support instead of all `ntot` entries, bit-identically (see the
-    /// branch comment in the body; the same gating the #50 reduced-cost update uses).
+    /// branch comment in the body; the same gating the reduced-cost update uses).
     pub(super) fn dual_ratio_test(
         &self,
         leave_at: NonbasicAt,
@@ -97,10 +97,10 @@ impl<
 
         // Under Bland anti-cycling, break ratio ties by **lowest column index** (the first `j`
         // reaching the minimum ratio), not by largest pivot — the entering half of the dual Bland rule
-        // that, with the lowest-index leaving row, guarantees termination (#185).
+        // that, with the lowest-index leaving row, guarantees termination.
         let bland = self.dual_bland_active();
 
-        // #359 large-alpha: a wider Harris pivot-quality band, off the Bland path (Bland's lowest-index
+        // large-alpha: a wider Harris pivot-quality band, off the Bland path (Bland's lowest-index
         // rule must stand). Two passes over the same candidate set — find `t_min`/`maxα`, then enter the
         // largest-pivot candidate within the relative band `τ·(1+t_min)` that clears the stable-pivot
         // floor `min(0.1·maxα, 1)`. Falls through to the exact single-pass test when no such candidate
@@ -115,12 +115,12 @@ impl<
         }
 
         let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
-        // #308: when the sparse scatter filled `alpha`, its live support is exactly
-        // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the #50
+        // when the sparse scatter filled `alpha`, its live support is exactly
+        // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the
         // reduced-cost update relies on) and the `|a| ≤ feas` guard would skip them anyway, so
         // the candidate set is unchanged. `alpha_touched` ascends in `j` (the scatter is sorted
         // by `(j, rank)` key), so the incumbent-keeping tiebreaks — largest-pivot and the Bland
-        // lowest-index rule (#185) — resolve identically to the full ascending sweep:
+        // lowest-index rule — resolve identically to the full ascending sweep:
         // bit-identical entering choice, O(|support|) instead of O(ntot).
         //
         // The dense sweep stays valid for ANY `alpha` (zeros are guard-skipped), so the walk is
@@ -181,7 +181,7 @@ impl<
         Some((q, dir, t))
     }
 
-    /// **#359 large-alpha entering selection — HiGHS's Harris pivot-quality pass.** Returns the entering
+    /// **large-alpha entering selection — HiGHS's Harris pivot-quality pass.** Returns the entering
     /// `q` chosen by the *relaxed* rule, or `None` to defer to the exact smallest-ratio test (no candidate
     /// improves on it). Two passes over the eligible nonbasics in the pivotal row (same eligibility/sign
     /// as [`dual_consider_entering`]):
@@ -264,7 +264,7 @@ impl<
         best.map(|(j, _)| j)
     }
 
-    /// **#140 bound-flipping ratio test (BFRT) — the dual long step.** The drop-in replacement for
+    /// **bound-flipping ratio test (BFRT) — the dual long step.** The drop-in replacement for
     /// [`dual_ratio_test`](Self::dual_ratio_test) when [`DualRatioConfig::bound_flip`] is on. Same inputs;
     /// returns the entering `(q, dir, t)` **plus a flip set** `(j, new_side)` of *boxed* nonbasics to
     /// move to their opposite bound. On a non-boxed instance the flip set is always empty and the
@@ -291,7 +291,7 @@ impl<
     ///
     /// Returns `(q, flip_set)` — the entering variable and the boxed nonbasics to flip — or `None`
     /// exactly when the standard test would (no eligible entering variable — the dual no-entering signal
-    /// the #14 safeguard handles). The caller applies the flips, refreshes `x_B`, then computes the
+    /// the safeguard handles). The caller applies the flips, refreshes `x_B`, then computes the
     /// pivot's `(dir, t)` from the **residual** leaving-row motion (the flips have already absorbed part
     /// of `delta_p`), so the step length is never taken against the pre-flip `delta_p`.
     pub(super) fn dual_ratio_test_bfrt(
@@ -311,7 +311,7 @@ impl<
         };
 
         // Bland disables the long step: a single smallest-ratio pivot (lowest-index tiebreak) is what
-        // guarantees termination (#185). Reuse the standard test verbatim — no flips.
+        // guarantees termination. Reuse the standard test verbatim — no flips.
         if self.dual_bland_active() {
             let (q, _dir, _t) = self.dual_ratio_test(leave_at, delta_p, alpha, d)?;
             return Some((q, Vec::new()));
@@ -325,7 +325,7 @@ impl<
         let ip_t0 = std::time::Instant::now();
         let total_delta = delta_p.abs();
         let mut breakpoints: Vec<(usize, f64, f64)> = Vec::new(); // (j, ratio, |α_pj|)
-        // #1176: the standard test's incumbent, maintained inline over the identical candidate
+        // the standard test's incumbent, maintained inline over the identical candidate
         // walk (same guards, same ascending-`j` order, same ratio/pivot expressions), so the
         // empty-flip deferral below returns it in O(1) instead of re-scanning the row — the
         // fallback re-test measured 9.6% of csched007's wall on 85% of its pivots
@@ -333,7 +333,7 @@ impl<
         // hard-false: BFRT already early-returned to the standard test under Bland above, so
         // this closure never runs there.
         let mut std_best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
-        // #1176 walk-skip: the smallest collected ratio — the walk's first-group anchor,
+        // walk-skip: the smallest collected ratio — the walk's first-group anchor,
         // tracked here so the pre-walk band check below needs no sort. Same bits as the sorted
         // head (ratios are `.abs()`-nonnegative, so `<` and `total_cmp` agree).
         let mut t_min = f64::INFINITY;
@@ -342,9 +342,9 @@ impl<
                 return;
             };
             if a.abs() <= pivot_tol {
-                return; // below the pivot tolerance (near-singular guard, #1704 `Ta`)
+                return; // below the pivot tolerance (near-singular guard, `Ta`)
             }
-            // #1432 census (feature `stats`): the pivot row's usable nonbasic support, and how much
+            // census (feature `stats`): the pivot row's usable nonbasic support, and how much
             // of it is FIXED. Counted BEFORE the screen deliberately, so the census still reports the
             // population that was *present* even when the screen refuses it. That ordering is what
             // makes the firing observable work: screen ON reads `bfrt_scanned_fixed > 0` (fixed
@@ -362,7 +362,7 @@ impl<
                         .set(self.dual.bfrt_scanned_fixed.get() + 1);
                 }
             }
-            // #1432 movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
+            // movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
             // dual sign condition — its reduced cost may take any sign at optimality — and the ratio
             // it would contribute bounds the step against a wall that is not there. `SCREENS_FIXED`
             // is monomorphized, so the carry (`DualBfrtRatio`) compiles this away entirely and pays
@@ -395,7 +395,7 @@ impl<
             if ratio < t_min {
                 t_min = ratio;
             }
-            // #1432 census (feature `stats`): this candidate was ADMITTED to the list. If it is
+            // census (feature `stats`): this candidate was ADMITTED to the list. If it is
             // fixed, HiGHS's its fixed-variable exclusion would have kept it out entirely.
             #[cfg(feature = "stats")]
             if self.core.lo.iget(j) == self.core.hi.iget(j) {
@@ -416,7 +416,7 @@ impl<
         };
         let sparse_alpha =
             !self.core.alpha_dense && self.core.alpha_touched.len() * 4 <= self.core.ntot;
-        // #1577 probe: the arm and its trip count, recorded before the walk so an early exit
+        // probe: the arm and its trip count, recorded before the walk so an early exit
         // inside `collect` cannot under-report what the loop was asked to visit.
         #[cfg(feature = "iter-profile")]
         {
@@ -446,7 +446,7 @@ impl<
             .set(self.dual.ip_collect_nanos.get() + ip_t0.elapsed().as_nanos() as u64);
         #[cfg(feature = "iter-profile")]
         let ip_t1 = std::time::Instant::now();
-        // #1432 census (feature `stats`): did a FIXED variable take the minimum ratio? `std_best` is
+        // census (feature `stats`): did a FIXED variable take the minimum ratio? `std_best` is
         // the standard test's incumbent — the smallest-ratio pick with the largest-pivot tiebreak — so
         // this is exactly the case where the spurious wall bound the dual step and changed the
         // entering choice. Share measures wasted list length; this measures behaviour.
@@ -464,9 +464,9 @@ impl<
             }
         }
         if breakpoints.is_empty() {
-            return None; // no eligible entering — the dual no-entering signal (#14)
+            return None; // no eligible entering — the dual no-entering signal
         }
-        // #1165 probe (feature `stats`): total vs consumed sizes the lazy order's removed tail
+        // probe (feature `stats`): total vs consumed sizes the lazy order's removed tail
         // (the probe that motivated the heap form below). Compiles out of release.
         #[cfg(feature = "stats")]
         {
@@ -519,21 +519,21 @@ impl<
             )
         };
 
-        // 2. Walk breakpoints smallest-ratio first. #1165: the probe measured a 96.6–98.5%
+        // 2. Walk breakpoints smallest-ratio first.: the probe measured a 96.6–98.5%
         //    sorted-but-unconsumed tail on the tail-dominated heavies (~3–8 of ~90–260 consumed
         //    per pivot), so the full sort is replaced by a **lazy partial order**: heapify O(k),
         //    pop exactly what the walk and its band lookahead need. The heap's total key —
         //    ratio by `total_cmp`, ties by index — reproduces the retired stable sort's order
         //    bit-for-bit (collection ascends `j`), so the walk below sees the identical prefix
-        //    and every pick is byte-identical (the #19/#83 refactor-gate class). An exhausted
+        //    and every pick is byte-identical (the/refactor-gate class). An exhausted
         //    walk (csched007's long flip runs) pops everything — the sort's cost, no worse.
-        // #1165 router: both arms produce the bit-identical ascending order (the debug
+        // router: both arms produce the bit-identical ascending order (the debug
         // differential below proves the heap arm against the sort arm every call), so the choice
         // is answer-neutral — pick by the consumed-fraction regime. Low EWMA ⇒ lazy heap (the
         // ~97%-tail heavies); high ⇒ one bulk sort (csched007's ~72%-consumed long-flip runs,
         // where per-pop overhead loses — its first ABBA cell read 1.13 under heap-always).
         let bp_total = breakpoints.len();
-        // #1176 walk-skip pre-check: the walk stops at its FIRST group whenever that group holds
+        // walk-skip pre-check: the walk stops at its FIRST group whenever that group holds
         // a non-boxed member — and a first-group stop takes no flips, so its entering pick is
         // discarded in favour of the fused deferral below. Both facts are decidable from the
         // unsorted breakpoints in one O(k) pass: band membership (`ratio ≤ t_min + band`, the
@@ -544,7 +544,7 @@ impl<
         // order, so those calls keep the walk. `consumed` gets the identical band count the walk
         // would report, so the router EWMA sees the same fraction. Debug builds run the full walk
         // instead and assert this prediction against it (the differential net).
-        // #1704: the first group's bound is the band bound tightened to the group's own
+        // the first group's bound is the band bound tightened to the group's own
         // `Td`-bounded reach — the walk's exact expression (`group_bound` below), so the
         // prediction and the walk agree member for member.
         let g1_band = t_min + feas * (1.0 + t_min);
@@ -563,7 +563,7 @@ impl<
             }
         }
         let g1_skip = !cfg!(debug_assertions) && g1_nonboxed;
-        // #1176 walk-skip probe (feature `stats`): a skipped call is a first-group non-boxed
+        // walk-skip probe (feature `stats`): a skipped call is a first-group non-boxed
         // stop — the walk's own stop-site counter never runs for it.
         #[cfg(feature = "stats")]
         if g1_skip {
@@ -583,7 +583,7 @@ impl<
             std::collections::BinaryHeap::new();
         // `ordered` is the ascending prefix the walk reads: lazily popped under the heap arm,
         // the whole sorted array under the sort arm (same slices, same group logic either way).
-        // A #1176-skipped call builds neither — it flows straight to the empty-flip deferral.
+        // A-skipped call builds neither — it flows straight to the empty-flip deferral.
         let mut ordered: Vec<(usize, f64, f64)> = Vec::new();
         if !g1_skip {
             if use_heap {
@@ -603,17 +603,17 @@ impl<
         let mut flips: Vec<(usize, NonbasicAt)> = Vec::new();
         let mut absorbed = 0.0_f64;
         let mut entering: Option<usize> = None;
-        // #1704 pivot-quality backoff (the same group backoff HiGHS runs): the walk's flipped groups,
+        // pivot-quality backoff (the same group backoff HiGHS runs): the walk's flipped groups,
         // as `(ordered range, flips index where the group's flips begin)`, so the stopping group
         // can be backed off to an earlier one whose largest pivot clears the stability floor.
         let mut groups: Vec<((usize, usize), usize)> = Vec::new();
         // The stopping group's range in `ordered`; `None` until the walk stops (or exhausts).
         let mut stop_group: Option<(usize, usize)> = None;
-        // An exhausted walk consumed everything (both arms); a #1176-skipped call consumed
+        // An exhausted walk consumed everything (both arms); a-skipped call consumed
         // exactly the first band group — the same count the walk would have reported.
         let mut consumed = if g1_skip { g1_end } else { bp_total };
         let mut idx = 0;
-        // The condition is deliberately loop-invariant: the #1176 skip decision is made once,
+        // The condition is deliberately loop-invariant: the skip decision is made once,
         // before the walk; the walk itself always exits via `break`.
         #[allow(clippy::while_immutable_condition)]
         while !g1_skip {
@@ -624,7 +624,7 @@ impl<
                     Some(std::cmp::Reverse(BfrtBp(bp))) => ordered.push(bp),
                     None => {
                         // Every breakpoint consumed — the long-step tail below decides.
-                        // #1176 walk-skip probe: an exhausted walk needed the full order.
+                        // walk-skip probe: an exhausted walk needed the full order.
                         #[cfg(feature = "stats")]
                         self.dual
                             .bfrt_multi_group
@@ -657,7 +657,7 @@ impl<
                     .position(|bp| bp.1 > group_ratio + band)
                     .map_or(ordered.len(), |off| idx + off)
             };
-            // #1704: tighten the band group to its `Td`-bounded reach (the same tie-group
+            // tighten the band group to its `Td`-bounded reach (the same tie-group
             // tightening HiGHS runs): the group's bound is the least `ratio_k + feas/|α_k|`
             // over the band members, so every member the entering passes crosses its sign by at
             // most `feas` on the reduced-cost axis — the relative band alone let a member overshoot
@@ -695,7 +695,7 @@ impl<
                 .sum();
 
             if !all_boxed || absorbed + group_absorb >= total_delta {
-                // #1176 walk-skip probe: which class stopped this walk (see the field docs).
+                // walk-skip probe: which class stopped this walk (see the field docs).
                 #[cfg(feature = "stats")]
                 {
                     let cnt = if idx != 0 {
@@ -742,7 +742,7 @@ impl<
             for (k, (got, want)) in ordered.iter().zip(reference.iter()).enumerate() {
                 assert!(
                     got.0 == want.0 && got.1.to_bits() == want.1.to_bits(),
-                    "#1165 lazy order diverged at prefix pos {k}: got (j={}, r={}), want (j={}, r={})",
+                    "lazy order diverged at prefix pos {k}: got (j={}, r={}), want (j={}, r={})",
                     got.0,
                     got.1,
                     want.0,
@@ -750,7 +750,7 @@ impl<
                 );
             }
         }
-        // #1176 walk-skip differential net (debug builds run the full walk instead of skipping):
+        // walk-skip differential net (debug builds run the full walk instead of skipping):
         // a predicted first-group non-boxed stop must be exactly what the walk did — no flips,
         // and the consumed prefix equal to the pre-check's band count (which pins the EWMA
         // fraction the release skip feeds). Asserted on every call the prediction fires for.
@@ -758,18 +758,18 @@ impl<
         if g1_nonboxed {
             assert!(
                 flips.is_empty() && consumed == g1_end,
-                "#1176 walk-skip prediction diverged: flips={} consumed={consumed} band={g1_end}",
+                "walk-skip prediction diverged: flips={} consumed={consumed} band={g1_end}",
                 flips.len()
             );
         }
-        // #1165 router feedback: fold this call's consumed fraction into the regime EWMA (the
+        // router feedback: fold this call's consumed fraction into the regime EWMA (the
         // stopping group's end, or everything on an exhausted walk — identical semantics in
         // both arms). Deterministic; answer-neutral (it only picks the cheaper arm next call).
         let frac = consumed as f64 / bp_total as f64;
         self.dual.bfrt_frac_ewma.set(
             K_BFRT_FRAC_DECAY * self.dual.bfrt_frac_ewma.get() + (1.0 - K_BFRT_FRAC_DECAY) * frac,
         );
-        // #1165 probe (feature `stats`): consumed-vs-total across both arms.
+        // probe (feature `stats`): consumed-vs-total across both arms.
         #[cfg(feature = "stats")]
         self.dual
             .bfrt_bp_consumed
@@ -794,14 +794,14 @@ impl<
             entering = Some(last_j);
         }
 
-        // #1704 pivot-quality backoff — the same backoff HiGHS runs. A near-zero pivot is never
+        // pivot-quality backoff — the same backoff HiGHS runs. A near-zero pivot is never
         // chosen even where it is the smallest ratio: the entering group must hold a pivot that
         // clears `min(0.1·max|α|, 1)` over the walked candidates, else the step backs off to the
         // previous group — un-flipping it and entering its largest-|α| member — until one does
         // (the group carrying `max|α|` always qualifies). The carry had no floor here: with
         // wrong-signed reduced costs now priced at breakpoint 0 and entering FIRST, a ratio-0
         // group of tiny pivots would otherwise be taken blind (dano3mip: one such pivot reached a
-        // singular basis whose #322 repair cost 250 s). Backing off trades the bounded dual
+        // singular basis whose repair cost 250 s). Backing off trades the bounded dual
         // infeasibility of the skipped group for a stable pivot — exactly the trade HiGHS makes,
         // and the skipped group's members are repaired by the recompute-time correction.
         if let Some((gs, ge)) = stop_group {
@@ -871,7 +871,7 @@ impl<
         if flips.is_empty() {
             #[cfg(feature = "iter-profile")]
             let ip_t2 = std::time::Instant::now();
-            // #1176: under the default config the deferral is the incumbent the collect already
+            // under the default config the deferral is the incumbent the collect already
             // maintained — no re-scan. A non-default large-alpha config (`pivot_growth`) keeps the
             // full re-test: its Harris band is not replayed by the inline incumbent.
             let q = if self.core.opts.dual.ratio.pivot_growth.is_none() {
@@ -886,7 +886,7 @@ impl<
                     assert_eq!(
                         std_best.map(|b| b.0),
                         re_test,
-                        "#1176 fused fallback diverged from the standard ratio test"
+                        "fused fallback diverged from the standard ratio test"
                     );
                 }
                 std_best.map(|b| b.0)
@@ -913,7 +913,7 @@ impl<
         ))
     }
 
-    /// **#140.** The opposite-bound side variable `k` would flip to in a BFRT long step, or `None` if it
+    /// **.** The opposite-bound side variable `k` would flip to in a BFRT long step, or `None` if it
     /// is **not boxed** (no finite opposite bound to flip to: free, one-sided, or fixed). A boxed
     /// nonbasic at its lower bound flips to upper and vice versa; the flip changes its primal value by
     /// `±(hi − lo)` while it stays nonbasic.
@@ -931,7 +931,7 @@ impl<
         }
     }
 
-    /// **#140.** The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
+    /// **.** The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
     /// a single bound flip of `k` injects into the leaving row is `α_pk · width`.
     fn box_width(&self, k: usize) -> f64 {
         if self.core.lo.iget(k).is_finite() && self.core.hi.iget(k).is_finite() {
@@ -941,7 +941,7 @@ impl<
         }
     }
 
-    /// **#140.** Apply a BFRT flip set: move each boxed nonbasic `(j, new_at)` to its opposite bound and
+    /// **.** Apply a BFRT flip set: move each boxed nonbasic `(j, new_at)` to its opposite bound and
     /// fold the resulting primal-value changes into `x_B` through **one** aggregated FTRAN. A flip is a
     /// primal-value change on a variable that stays **nonbasic**, so the basis matrix `B` is unchanged
     /// (no factor update, no eta) — the only work is `col_BFRT = B⁻¹·Σⱼ(Δxⱼ·aⱼ)` and `x_B −= col_BFRT`.
@@ -956,7 +956,7 @@ impl<
             return true;
         }
         // Aggregate Σⱼ Δxⱼ·aⱼ into one RHS, where Δxⱼ = value(new_at) − x[j].
-        // #1387: pooled buffers. This used to allocate two `vec![0.0; m]` per call — two mallocs and
+        // pooled buffers. This used to allocate two `vec![0.0; m]` per call — two mallocs and
         // two O(m) memsets on every bound-flip step, where HiGHS reuses a reusable sparse workspace. `bfrt_rhs` is
         // restored to all-zero by clearing exactly the rows the previous call touched.
         let mut rhs = std::mem::take(&mut self.core.bfrt_rhs);
@@ -967,7 +967,7 @@ impl<
         touched.clear();
         debug_assert!(
             rhs.iter().all(|&v| v == 0.0),
-            "#1387 bfrt_rhs must be all-zero on entry — the touched list missed a row"
+            "bfrt_rhs must be all-zero on entry — the touched list missed a row"
         );
         let mut deltas: Vec<(usize, NonbasicAt, f64)> = Vec::with_capacity(flips.len());
         for &(j, new_at) in flips {
@@ -1015,7 +1015,7 @@ impl<
         }
         // One FTRAN: col_BFRT = B⁻¹·rhs, then x_B −= col_BFRT (the basic values absorb the flips).
         //
-        // **#1387 sparse arm.** The aggregate of a handful of flipped columns is typically very
+        // **sparse arm.** The aggregate of a handful of flipped columns is typically very
         // sparse, yet the carry forces a DENSE `O(m)` solve plus a dense `O(m)` fold — which is why
         // this stage measures 3.5-12.9x HiGHS's own BFRT-solve count, where a reusable sparse workspace carries the
         // sparsity. Route it the way `ftran_col` already routes the entering column, and fold over
@@ -1064,7 +1064,7 @@ impl<
             for (i, &c) in col_bfrt.iter().enumerate() {
                 *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
             }
-            // #1163: the folded rows join the CHUZR candidate set (membership only — superset
+            // the folded rows join the CHUZR candidate set (membership only — superset
             // semantics; a separate gated pass so the disabled carry pays nothing above).
             if self.dual.chuzr_set_enabled {
                 for (i, &c) in col_bfrt.iter().enumerate() {
@@ -1079,7 +1079,7 @@ impl<
             self.core.status.iset(j, VarStatus::Nonbasic(new_at));
             self.core.x.iset(j, new_val);
         }
-        // #1387: hand the pooled buffers back. `touched` carries this call's written rows so the
+        // hand the pooled buffers back. `touched` carries this call's written rows so the
         // next entry can restore all-zero in O(touched) instead of O(m).
         self.core.bfrt_rhs = rhs;
         self.core.bfrt_col = col_bfrt;
@@ -1088,7 +1088,7 @@ impl<
     }
 }
 
-/// **#1165** the BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
+/// **** the BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
 /// `total_cmp`, ties by index `j` — exactly the retired stable sort's order (collection ascends
 /// `j`; ratios are `|·|.max(0.0)`, so no ±0/NaN ambiguity). Min-heap via `Reverse`.
 struct BfrtBp((usize, f64, f64));

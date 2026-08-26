@@ -2,7 +2,7 @@
 //! the budget stops ([`MipOptions::time_limit`] / [`MipOptions::node_limit`]) and the pinned CLI
 //! contract. The invariant under test everywhere: a status of `Optimal` is only ever a **proven**
 //! optimum, and a budget stop is reported as itself — never as a false claim
-//! ([[milp-methodology]]; the #952 redesign: the time limit is a solver config parameter).
+//! (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.; the redesign: the time limit is a solver config parameter).
 
 use einheit_lp::{Lp, LpBuilder, Sense, VarType};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
@@ -109,8 +109,8 @@ fn lp_infeasible_root_is_infeasible() {
 
 #[test]
 fn time_limit_stops_cleanly_and_never_claims_optimal() {
-    // An expired budget must surface as TimeLimit — the internal config parameter (#952
-    // redesign), not a kill; whatever is reported alongside is the verified incumbent or NaN.
+    // An expired budget must surface as TimeLimit — the internal config parameter
+    // is due for a redesign, not a kill; whatever is reported alongside is the verified incumbent or NaN.
     let opts = MipOptions {
         time_limit: Some(1e-9),
         ..MipOptions::default()
@@ -201,7 +201,7 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
 
 #[test]
 fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
-    // The #979 gap limit. On the knapsack the exact proof must drain the frontier; a 40% gap
+    // The gap limit. On the knapsack the exact proof must drain the frontier; a 40% gap
     // stops as soon as a verified incumbent is proven within 40% of the best open bound.
     let exact = solve_mip(&knapsack(), &MipOptions::default());
     assert_eq!(exact.status, MipStatus::Optimal);

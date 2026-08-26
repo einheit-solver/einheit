@@ -1,11 +1,11 @@
 //! MPS parser: read an MPS file into an [`Lp`].
 //!
-//! MPS is the format MIPLIB and Netlib ship in (REQ-MODEL-04). We accept the common fixed/free
+//! MPS is the format MIPLIB and Netlib ship in (REQ-MODEL-04 (Parse MPS (the format MIPLIB ships in) and, ideally, LP format.)). We accept the common fixed/free
 //! hybrid: section headers (`NAME ROWS COLUMNS RHS RANGES BOUNDS ENDATA`), row senses
 //! `N L G E`, bound types `UP LO FX FR MI PL BV` (plus the integer variants `UI LI`), and ranged
 //! rows. The objective is the first `N` row; extra `N` rows (free rows) are ignored.
 //!
-//! **Two record layouts, chosen by [`MpsFormat`], because no single rule reads both** (#1676):
+//! **Two record layouts, chosen by [`MpsFormat`], because no single rule reads both**:
 //!
 //! * [`MpsFormat::Free`] splits each record on ASCII whitespace. This is what modern exporters
 //!   (MIPLIB, HiGHS, Gurobi) write, and it tolerates records that ignore column alignment
@@ -22,14 +22,14 @@
 //! free-form and some only as fixed-column, so the layout is a **parameter** (`--mps-format` on the
 //! CLI), with `Auto` as a convenience rather than a claim to have solved it.
 //!
-//! **Integrality is captured** (#926): a column inside a `MARKER INTORG/INTEND`
+//! **Integrality is captured**: a column inside a `MARKER INTORG/INTEND`
 //! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Lp::col_type`] as
 //! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`). This only fills the
 //! type vector — the column's **bounds are unchanged**, so the LP relaxation the simplex solves is
-//! byte-identical; the branch-and-bound layer is the sole consumer of `col_type` (REQ-MODEL-02).
+//! byte-identical; the branch-and-bound layer is the sole consumer of `col_type` (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
 //!
-//! Implemented by `math-engineer` (issue #4, milestone 1). See
-//! `wiki/architecture/file-formats.md` and `wiki/requirements/models.md`.
+//! Implemented by `math-engineer` (milestone 1). See
+//! `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`.
 
 use std::collections::HashMap;
 
@@ -119,7 +119,7 @@ struct ColData {
     upper: Option<f64>,
     /// True once a `BOUNDS` record has touched this column (decides the default lower bound).
     bounded: bool,
-    /// Declared integrality (#926): [`Continuous`](VarType::Continuous) unless an `INTORG`/`INTEND`
+    /// Declared integrality: [`Continuous`](VarType::Continuous) unless an `INTORG`/`INTEND`
     /// block or a `BV`/`UI`/`LI` bound marks it. `BV` is [`Binary`](VarType::Binary); the rest are
     /// [`Integer`](VarType::Integer). Only affects the model's type vector — bounds are unchanged.
     var_type: VarType,
@@ -470,7 +470,7 @@ impl Parser {
         let col_idx = self.ensure_col(col_name);
         self.last_col = Some(col_idx);
 
-        // A column whose COLUMNS record falls inside an `INTORG`/`INTEND` block is integer (#926).
+        // A column whose COLUMNS record falls inside an `INTORG`/`INTEND` block is integer.
         if self.in_integer_block {
             self.cols[col_idx].mark_integer();
         }
@@ -612,7 +612,7 @@ impl Parser {
                 col.upper = Some(1.0);
                 col.var_type = VarType::Binary;
             }
-            // Integer-typed bounds (#926): mark the column integer; the numeric bound is unchanged.
+            // Integer-typed bounds: mark the column integer; the numeric bound is unchanged.
             "UI" => {
                 col.upper = Some(value()?);
                 col.mark_integer();
@@ -707,7 +707,7 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
-            // Per-column integrality (#926): continuous unless an INTORG/INTEND block or a BV/UI/LI
+            // Per-column integrality: continuous unless an INTORG/INTEND block or a BV/UI/LI
             // bound marked it. Bounds are unchanged, so the LP relaxation is byte-identical.
             col_type,
             col_names,
@@ -956,7 +956,7 @@ ENDATA
         assert!(err.message.contains("NOPE"), "got: {}", err.message);
     }
 
-    // --- integrality (#926) -----------------------------------------------------------------------
+    // --- integrality -----------------------------------------------------------------------
 
     /// A small MIP: `A` is integer (INTORG/INTEND block), `B` is binary (`BV`), `C` is a general
     /// integer with an explicit upper bound (`UI`), `Y` is a plain continuous column.
@@ -1020,7 +1020,7 @@ ENDATA
         assert_eq!(lp.num_integer_vars(), 0);
     }
 
-    /// The core correctness property (REQ-MODEL-02): marking integrality must NOT move any bound —
+    /// The core correctness property (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)): marking integrality must NOT move any bound —
     /// the LP relaxation the simplex solves is byte-identical to the marker-stripped continuous
     /// model. We compare `MIP` against the same file with the INTORG/INTEND markers removed and the
     /// `BV` replaced by the equivalent explicit `[0,1]` box (so the continuous model matches).
@@ -1059,7 +1059,7 @@ ENDATA
         assert!(!lp.has_integer_vars());
     }
 
-    // ── #1676: the two things free-form cannot represent ──────────────────────────────────────
+    // ──: the two things free-form cannot represent ──────────────────────────────────────
     //
     // Both of these are legal fixed-column MPS that HiGHS reads, both appear in the Netlib set,
     // and both are UNREADABLE free-form — not slightly wrong, but rejected or mis-assigned. They
@@ -1211,7 +1211,7 @@ ENDATA
 /// reads (name, sense, objective + offset, matrix, row and column bounds; integrality as `MARKER`
 /// lines). Names come from the model when present and are generated (`c<j>` / `r<i>`) otherwise.
 ///
-/// A diagnostic seam (#1634): the CLI's `--presolve-dump <path>` writes the **presolved** model so
+/// A diagnostic seam: the CLI's `--presolve-dump <path>` writes the **presolved** model so
 /// another solver can be handed the exact reduced LP einheit walked. Not a hot path.
 #[must_use]
 pub fn write_mps(lp: &Lp) -> String {

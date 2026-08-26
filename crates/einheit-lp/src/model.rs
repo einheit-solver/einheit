@@ -6,8 +6,8 @@
 //! which turns every constraint kind (`≤`, `≥`, `=`, ranged) and every bound kind into the same
 //! two numbers. Infinite bounds are [`f64::INFINITY`] / [`f64::NEG_INFINITY`].
 //!
-//! See `wiki/architecture/einheit-lp/lp-data-layout.md` and `wiki/requirements/models.md`
-//! (REQ-MODEL-01..04).
+//! See `LP data layout — Mechanical sympathy for the einheit-lp (REQ-PERF-02 (Hot data structures (node store, LP working set, factorization) are laid out to stream through CPU cache; validated by profiling (cache-miss rate tracked over time).), engine-mindset): the simplex inner loop...` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`
+//! (REQ-MODEL-01 (Support mixed-integer linear programs: a linear objective subject to linear constraints.)..04).
 
 /// Optimization sense of the objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,7 +19,7 @@ pub enum Sense {
     Maximize,
 }
 
-/// The declared **integrality** of a variable (#926). Recorded per column in [`Lp::col_type`].
+/// The declared **integrality** of a variable. Recorded per column in [`Lp::col_type`].
 ///
 /// This is *inert for the LP relaxation*: the continuous simplex reads only the objective, matrix,
 /// and bounds — never the type — so relaxing a model is exactly solving it with every column treated
@@ -83,7 +83,7 @@ pub struct Lp {
     /// Per-row upper bounds, length `m` (may be [`f64::INFINITY`]).
     pub row_upper: Vec<f64>,
 
-    // --- integrality (#926) ---
+    // --- integrality ---
     /// Per-variable declared [`VarType`], index-aligned with [`Self::obj`] and the column bounds.
     /// **Inert for the LP relaxation** — the simplex never reads it; only the branch-and-bound layer
     /// does. All-[`Continuous`](VarType::Continuous) means a pure LP.
@@ -121,7 +121,7 @@ impl Lp {
         self.val.len()
     }
 
-    /// Whether variable `j` is declared integer or binary (#926) — i.e. a branch-and-bound
+    /// Whether variable `j` is declared integer or binary — i.e. a branch-and-bound
     /// candidate. `false` for a continuous variable. An empty `col_type` (a model built before the
     /// integrality field was populated) reads every column as continuous.
     #[must_use]
@@ -140,7 +140,7 @@ impl Lp {
         self.col_type.iter().any(|t| t.is_integer())
     }
 
-    /// How many variables are declared integer or binary (#926).
+    /// How many variables are declared integer or binary.
     #[must_use]
     pub fn num_integer_vars(&self) -> usize {
         self.col_type.iter().filter(|t| t.is_integer()).count()

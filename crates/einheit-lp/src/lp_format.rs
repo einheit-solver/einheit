@@ -2,18 +2,18 @@
 //!
 //! LP format is the human-readable algebraic sibling of [MPS](crate::mps): an objective and
 //! constraints written as linear expressions (`obj: 2 x1 + 3 x2`, `c1: x1 + x2 <= 4`) rather than
-//! MPS's section-of-coefficients tables. We read the common CPLEX/Gurobi subset (REQ-MODEL-04,
-//! `wiki/architecture/file-formats.md`) and produce the **same** canonical [`Lp`] `parse_mps`
+//! MPS's section-of-coefficients tables. We read the common CPLEX/Gurobi subset (REQ-MODEL-04 (Parse MPS (the format MIPLIB ships in) and, ideally, LP format.),
+//! `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...`) and produce the **same** canonical [`Lp`] `parse_mps`
 //! does — two-sided ranged rows, bounded columns, CSC — so the two readers are interchangeable.
 //!
 //! Structure mirrors [`crate::mps`]: a line-tagged [`LpError`], a section state machine, and a
 //! `finish` that assembles the CSC [`Lp`]. Integrality (`General`/`Binary` sections) is **captured**
-//! into [`Lp::col_type`] (#926) — `Binary` boxes to `[0, 1]`, `General`/`Integer` records
+//! into [`Lp::col_type`] — `Binary` boxes to `[0, 1]`, `General`/`Integer` records
 //! [`Integer`](VarType::Integer) — but the column's bounds are otherwise unchanged, so the simplex
 //! still solves the byte-identical [LP relaxation](crate); branch-and-bound consumes `col_type`
-//! (REQ-MODEL-02).
+//! (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
 //!
-//! Generalist IO (issue #52, part of #12). See `wiki/architecture/file-formats.md`.
+//! Generalist IO (part of). See `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...`.
 
 use std::collections::HashMap;
 
@@ -101,7 +101,7 @@ struct ColData {
     lower: Option<f64>,
     /// Upper bound; `None` until overridden.
     upper: Option<f64>,
-    /// Declared integrality (#926): [`Continuous`](VarType::Continuous) unless a `General`/`Integer`
+    /// Declared integrality: [`Continuous`](VarType::Continuous) unless a `General`/`Integer`
     /// section ([`Integer`](VarType::Integer)) or a `Binary` section ([`Binary`](VarType::Binary))
     /// marks it. Only fills the type vector — bounds are untouched.
     var_type: VarType,
@@ -482,7 +482,7 @@ impl Parser {
     }
 
     /// Mark variables in a `General`/`Binary` block. Records the integrality in the column's
-    /// [`VarType`] (#926) — `Binary` for a `Binary` block, `Integer` for `General`/`Integer` — and,
+    /// [`VarType`] — `Binary` for a `Binary` block, `Integer` for `General`/`Integer` — and,
     /// for a binary, applies the `[0, 1]` box if the file did not give explicit bounds. Bounds are
     /// otherwise untouched, so the LP relaxation is unchanged.
     fn mark_integrals(&mut self, block: &[Token], binary: bool) -> Result<(), LpError> {
@@ -623,7 +623,7 @@ impl Parser {
             col_upper,
             row_lower,
             row_upper,
-            // Per-column integrality (#926): continuous unless a General/Integer or Binary section
+            // Per-column integrality: continuous unless a General/Integer or Binary section
             // marked it. Bounds are unchanged, so the LP relaxation is byte-identical.
             col_type,
             col_names,

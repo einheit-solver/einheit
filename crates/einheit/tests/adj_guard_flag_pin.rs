@@ -1,5 +1,5 @@
-//! **#1215 flag-pinning — the consumption-aware guard must not be silently inert.** The relaxed patch
-//! guard (`--adj-guard-consumption`) is tuned for the #1136 Commit B column-driven delete
+//! **flag-pinning — the consumption-aware guard must not be silently inert.** The relaxed patch
+//! guard (`--adj-guard-consumption`) is tuned for the Commit B column-driven delete
 //! (`--ft-update-column-u`), the every-update consumer; it is a no-op without it. A *silently* inert
 //! flag is the exact flag-pinning trap: a future ABBA passes the guard alone and measures
 //! carry-vs-carry ≈ 1.00×. So the CLI **rejects** the orphan form loudly (non-zero exit), and this
@@ -33,7 +33,7 @@ fn run_lp(args: &[&str]) -> std::process::Output {
 
 /// **The orphan form is rejected.** The guard on with the delete off must exit non-zero with a message
 /// naming the missing flag — never a silent success a future ABBA could mistake for a carry-vs-carry
-/// wash. Post-flip (ADR 0023, both default ON) the orphan is reached by turning the delete off while
+/// wash. Post-flip (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), both default ON) the orphan is reached by turning the delete off while
 /// the guard stays default-on: `--no-ft-update-column-u` alone. This is exactly the mistake the
 /// flag-pinning rule guards against once the default carries both flags.
 #[test]
@@ -55,9 +55,9 @@ fn orphan_adj_guard_consumption_is_rejected() {
 /// (all explicit off) must each solve, not trip the orphan guard — the old A-arm stays reachable
 /// post-flip (default-flip-drift-trap-16).
 ///
-/// **The old-carry arm grew a third flag at the ADR 0036 flip.** `u_anchor` is default-ON and also
+/// **The old-carry arm grew a third flag at the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip.** `u_anchor` is default-ON and also
 /// requires `--ft-update-column-u`, so `--no-ft-update-column-u --no-adj-guard-consumption` now
-/// orphans it and is correctly rejected. The invocation changed, not the expectation: the pre-#1136
+/// orphans it and is correctly rejected. The invocation changed, not the expectation: the pre-
 /// carry is still reachable, it is just spelled with all three off-switches.
 #[test]
 fn both_directions_are_accepted() {

@@ -1,9 +1,9 @@
 # nextest configuration.
 #
 # The `nightly` profile exists because `#[ignore]` carries more than one meaning in this repo and
-# `--run-ignored all` cannot tell them apart (#1741). The overwhelming majority of ignores mean
+# `--run-ignored all` cannot tell them apart. The overwhelming majority of ignores mean
 # "slow hard-tier arm, dark on PRs, run it nightly" — that is the nightly job's whole purpose
-# (#521). A handful mean something else, and running those in CI is what kept the job red for
+# A handful mean something else, and running those in CI is what kept the job red for
 # 62 consecutive runs from 2026-06-20 without a single green.
 #
 # The convention, enforced by `scripts/check-ignored-tests.py` (prek + CI):
@@ -14,12 +14,12 @@
 #
 # Anything excluded here MUST carry the matching prefix in its `#[ignore]` reason, and anything
 # carrying one MUST be excluded here. The guard fails the commit when the two halves disagree —
-# the same class of bug as #1665's fetcher and pinner disagreeing about a value one writes and
+# the same class of bug as a fetcher and a pinner disagreeing about a value one writes and
 # the other reads.
 
 [profile.nightly]
 # Report the WHOLE failure list, never the first one. Under the default fail-fast the job stopped
-# at 42 of 708 tests, so every arm it exists for (#521's hard-tier same-optimum oracles, the
+# at 42 of 708 tests, so every arm it exists for (the nightly job's hard-tier same-optimum oracles, the
 # fill-cap optimum-preservation gate) went unrun while the job looked like it had checked them.
 fail-fast = false
 

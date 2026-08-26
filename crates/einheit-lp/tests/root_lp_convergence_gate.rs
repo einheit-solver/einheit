@@ -1,10 +1,10 @@
-//! Root-LP convergence regression (#721) — the first einheit-vs-field *robustness*
-//! gap surfaced by the node-LP tier ([[node-lp-benchmark]], #695).
+//! Root-LP convergence regression — the first einheit-vs-field *robustness*
+//! gap surfaced by the node-LP tier (The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation.).
 //!
 //! Three MIPLIB-2017 root **LP relaxations** used to drop out of the node-LP frozen
 //! subset because einheit hit the iteration cap (`Status::IterationLimit`) on them
 //! while HiGHS, GLOP, *and* CBC all solved them to optimality (cross-checked below).
-//! The #721 fix (the BoundFlip→CostShift post-handoff early-abandon fallback,
+//! The fix (the BoundFlip→CostShift post-handoff early-abandon fallback,
 //! `dual_phase1_bound_flip`) makes einheit reach each instance's optimum too; this
 //! module is the **permanent regression** guarding against re-introduction:
 //!
@@ -19,25 +19,25 @@
 //! adapters (`_highs_run` / `_ortools_run`). CBC reports `iters=0`, the
 //! known Clp-via-pywraplp reporting quirk, not a no-op solve.)
 //!
-//! **History.** This started as a RED-on-`main` regression: before #721 einheit returned
+//! **History.** This started as a RED-on-`main` regression: before einheit returned
 //! `IterationLimit` on all three, so the `<inst>_root_lp_reaches_known_optimum` tests
 //! FAILED on the carry, and a companion `root_lps_currently_hit_iteration_cap` witness
 //! pinned the present terminal status (so the RED was provably the convergence gap, not a
-//! parse error or a false Optimal at a wrong objective). With the #721 fix landed the
+//! parse error or a false Optimal at a wrong objective). With the fix landed the
 //! three tests are GREEN and the witness was **deleted** in the same change (it asserted
 //! the now-fixed bug); the three GREEN tests are the permanent regression that re-fails if
 //! the BoundFlip-handoff degenerate-grind ever returns.
 //!
-//! Correctness, never a specific run (REQ-CORRECT-01/05): we assert only the reported
+//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): we assert only the reported
 //! *objective* is the instance's true LP optimum (a property of the instance, not the
 //! run) and that the returned point is feasible + objective-consistent — never a
 //! vertex, an iteration count, or output ordering.
 //!
 //! These are large solves (qap10's root LP takes HiGHS ~32k iterations), so each test
 //! is `#[ignore]`'d like the hard-tier `solve_known_optima` Netlib guards and runs
-//! under the nightly `cargo nextest --run-ignored all` job (#521/#522). Invoke locally
+//! under the nightly `cargo nextest --run-ignored all` job. Invoke locally
 //! with `--run-ignored all` (or `--ignored`), e.g.
-//! `cargo nextest run -p einheit-lp --run-ignored all root_lp_convergence_721`.
+//! `cargo nextest run -p einheit-lp --run-ignored all root_lp_convergence_gate`.
 
 mod common;
 
@@ -50,16 +50,16 @@ use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
 /// The node-LP gate's solvability budget (the benchmark harness's cross-solver-suite
-/// `MAX_ITERS`): the very cap that produced the #721 drops. A finite cap (not the
+/// `MAX_ITERS`): the very cap that produced the drops. A finite cap (not the
 /// 1M `Options::default()` value) keeps the RED solve bounded, and it is generous
 /// enough — the field solves all three in ≤ ~32k iterations — that a genuine
 /// convergence fix is what flips the test GREEN, not extra iteration headroom.
 const GATE_MAX_ITERS: u64 = 200_000;
 
 /// A **generous** wall cap for the GREEN correctness tests. Larger than the gate's 120 s
-/// so a correct-but-not-blazing #721 fix still passes — the GREEN
+/// so a correct-but-not-blazing fix still passes — the GREEN
 /// tests gate on *correctness* (Optimal at the known optimum), not on matching the
-/// field's wall; a wall regression is a separate concern (the node-LP standing, #695),
+/// field's wall; a wall regression is a separate concern (the node-LP standing),
 /// not a reason to keep this regression RED. The field solves all three in ≤ ~32k iters,
 /// so a genuine convergence fix lands far inside this bound.
 const GREEN_TIME_LIMIT_S: f64 = 600.0;
@@ -87,7 +87,7 @@ fn solve_root_lp_carry(
 }
 
 // =================================================================================================
-// GREEN goal — RED on `main`, flips GREEN with the #721 fix.
+// GREEN goal — RED on `main`, flips GREEN with the fix.
 // =================================================================================================
 //
 // Each asserts the carry reaches the cross-checked LP-relaxation optimum and lands a feasible,
@@ -95,9 +95,9 @@ fn solve_root_lp_carry(
 // `status == Optimal` assertion FAILS — this is the regression the fix turns green.
 
 /// `neos-5107597-kakapo` — LP-relaxation optimum `0.0` (field-cross-checked). Optimum is exactly
-/// zero → absolute band. RED today (einheit `IterationLimit`); GREEN after #721.
+/// zero → absolute band. RED today (einheit `IterationLimit`); GREEN after.
 #[test]
-#[ignore = "slow large root LP (#721); run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
 fn kakapo_root_lp_reaches_known_optimum() {
     let (lp, sol) = solve_root_lp_carry(
         "node-lp-root-neos-5107597-kakapo.mps",
@@ -108,7 +108,7 @@ fn kakapo_root_lp_reaches_known_optimum() {
         sol.status,
         Status::Optimal,
         "neos-5107597-kakapo root LP must solve Optimal (HiGHS/GLOP/CBC all do); \
-         einheit returns {:?} today — the #721 convergence gap",
+         einheit returns {:?} today — the convergence gap",
         sol.status,
     );
     assert_close(
@@ -121,9 +121,9 @@ fn kakapo_root_lp_reaches_known_optimum() {
 }
 
 /// `qap10` — LP-relaxation optimum `332.566_227_653_671` (field-cross-checked). A genuinely hard
-/// root LP (HiGHS needs ~32k iterations). RED today (einheit `IterationLimit`); GREEN after #721.
+/// root LP (HiGHS needs ~32k iterations). RED today (einheit `IterationLimit`); GREEN after.
 #[test]
-#[ignore = "slow large root LP (#721); run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
 fn qap10_root_lp_reaches_known_optimum() {
     let (lp, sol) =
         solve_root_lp_carry("node-lp-root-qap10.mps", GATE_MAX_ITERS, GREEN_TIME_LIMIT_S);
@@ -131,7 +131,7 @@ fn qap10_root_lp_reaches_known_optimum() {
         sol.status,
         Status::Optimal,
         "qap10 root LP must solve Optimal (HiGHS/GLOP/CBC all do); \
-         einheit returns {:?} today — the #721 convergence gap",
+         einheit returns {:?} today — the convergence gap",
         sol.status,
     );
     assert_close_rel(
@@ -144,9 +144,9 @@ fn qap10_root_lp_reaches_known_optimum() {
 }
 
 /// `sct2` — LP-relaxation optimum `-231.116_963_819_466_6` (field-cross-checked). RED today
-/// (einheit `IterationLimit`); GREEN after #721.
+/// (einheit `IterationLimit`); GREEN after.
 #[test]
-#[ignore = "slow large root LP (#721); run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
 fn sct2_root_lp_reaches_known_optimum() {
     let (lp, sol) =
         solve_root_lp_carry("node-lp-root-sct2.mps", GATE_MAX_ITERS, GREEN_TIME_LIMIT_S);
@@ -154,7 +154,7 @@ fn sct2_root_lp_reaches_known_optimum() {
         sol.status,
         Status::Optimal,
         "sct2 root LP must solve Optimal (HiGHS/GLOP/CBC all do); \
-         einheit returns {:?} today — the #721 convergence gap",
+         einheit returns {:?} today — the convergence gap",
         sol.status,
     );
     assert_close_rel(
@@ -167,15 +167,15 @@ fn sct2_root_lp_reaches_known_optimum() {
 }
 
 // =================================================================================================
-// Current-failure witness — REMOVED with the #721 fix (was: GREEN on `main`, asserting the bug).
+// Current-failure witness — REMOVED with the fix (was: GREEN on `main`, asserting the bug).
 // =================================================================================================
 //
 // The `root_lps_currently_hit_iteration_cap` witness (asserting all three returned
 // `Status::IterationLimit` on the un-fixed carry) was deleted in the same change that landed the
-// #721 fix, per the tester's annotation and the "remove the bug-witness when the bug is fixed"
+// fix, per the tester's annotation and the "remove the bug-witness when the bug is fixed"
 // discipline — the three `*_reaches_known_optimum` GREEN tests above now cover these instances, and
 // keeping a witness that asserts the (now-fixed) iteration-cap behaviour would re-fail or assert a
-// bug the solver no longer has. The fix (the #721 bound-flip→cost-shift early-abandon fallback,
+// bug the solver no longer has. The fix (the bound-flip→cost-shift early-abandon fallback,
 // `dual_phase1_bound_flip`) makes the carry reach each instance's published LP optimum; that the
 // status is no longer `IterationLimit` is exactly what those GREEN tests assert.
 

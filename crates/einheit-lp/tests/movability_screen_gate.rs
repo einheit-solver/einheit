@@ -1,8 +1,8 @@
-//! **#1432 — the movability screen's correctness gate.**
+//! **— the movability screen's correctness gate.**
 //!
 //! The screen refuses ratio-test candidacy to fixed nonbasics (`lo == hi`). A variable that cannot
 //! move imposes no dual sign condition, so the ratio it would contribute bounds the dual step
-//! against a wall that does not exist ([[2026-08-05-movability-screen]]).
+//! against a wall that does not exist (2026-08-05-movability-screen (The movability screen)).
 //!
 //! **The boundary these arms exist for.** Screening can EMPTY a candidate list, and an empty list is
 //! the dual no-entering signal — read downstream as primal infeasible. That is the one place this
@@ -10,14 +10,14 @@
 //! nonbasic with `α_rj ≠ 0` in the leaving row is fixed, that row cannot change, so infeasibility is
 //! real) is written in the experiment page; **this file tests it rather than trusting it**, because
 //! the dual pin nearly shipped `Optimal 0.0` on an unbounded model off exactly that kind of
-//! reasoning-instead-of-testing (#1410).
+//! reasoning-instead-of-testing.
 
 use einheit_lp::simplex::{self, DualRatioConfig, Options};
 use einheit_lp::{Lp, Status};
 
 /// Both arms **pin** the screen rather than inheriting it from `Options::default()`.
 ///
-/// This is not ceremony. When the screen was promoted to the carry (ADR 0039), `Options::default()`
+/// This is not ceremony. When the screen was promoted to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))), `Options::default()`
 /// flipped from `false` to `true` — and an unpinned `carry()` would have silently started returning
 /// the *screened* configuration. Every differential arm below would then have compared ON against ON
 /// and gone on passing while proving nothing. The one arm keyed to the screen's own observable (the
@@ -37,13 +37,13 @@ fn with_screen(on: bool) -> Options {
     }
 }
 
-/// The pre-#1432 behaviour — fixed nonbasics admitted to the ratio test. Named `carry()` for the
-/// history it refers to; since ADR 0039 the *shipped* carry is [`screened`].
+/// The pre-behaviour — fixed nonbasics admitted to the ratio test. Named `carry()` for the
+/// history it refers to; since ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) the *shipped* carry is [`screened`].
 fn carry() -> Options {
     with_screen(false)
 }
 
-/// The lever — identical but for the screen. Since ADR 0039 this is the shipped default.
+/// The lever — identical but for the screen. Since ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) this is the shipped default.
 fn screened() -> Options {
     with_screen(true)
 }
@@ -205,17 +205,17 @@ fn the_screen_fires_and_preserves_the_optimum() {
     );
 }
 
-/// **CARRY GUARD — the screen is ON by default (ADR 0039).**
+/// **CARRY GUARD — the screen is ON by default (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))).**
 ///
 /// It was promoted on the ship-gate ABBA (Sprint cross-section 0.9099, Cruise 0.9452, every cell
-/// `obj_ok`, A-arm validity control clean) — see the `2026-08-05-movability-screen` experiment. This
+/// `obj_ok`, A-arm validity control clean) — see the `2026-08-05-movability-screen (The movability screen)` experiment. This
 /// guard now runs the other way: a default flip is the quiet way a carry lever silently reverts, and
 /// the win is large enough that losing it unnoticed would be expensive.
 #[test]
 fn the_screen_is_on_in_the_shipped_default() {
     assert!(
         Options::default().dual.ratio.movability_screen,
-        "the movability screen is the carry (ADR 0039) — flipping it off gives back a measured \
+        "the movability screen is the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))) — flipping it off gives back a measured \
          9% of Sprint wall"
     );
 }
@@ -223,7 +223,7 @@ fn the_screen_is_on_in_the_shipped_default() {
 /// **FIRING ARM — the observable that no vacuous fixture can fake (feature `stats`).**
 ///
 /// The same-optimum arms above pass whether or not the screen fires, so on their own they prove
-/// nothing about the lever. This one is keyed to the screen's *own* observable, using the #1432
+/// nothing about the lever. This one is keyed to the screen's *own* observable, using the
 /// census counters that sit deliberately BEFORE the screen in the collect closure:
 ///
 /// - `bfrt_scanned_fixed > 0` — fixed candidates really were present in pivot rows (the fixture is

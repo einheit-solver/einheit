@@ -1,4 +1,4 @@
-//! Acceptance test for the native [`LpBuilder`](einheit_lp::builder::LpBuilder) (issue #54): a model
+//! Acceptance test for the native [`LpBuilder`](einheit_lp::builder::LpBuilder): a model
 //! built in code is **identical** to the same model parsed from MPS — same matrix (CSC), bounds,
 //! names, sense, and objective offset — and solves to the same optimum. This is the contract that
 //! lets the bindings and bridges stop hand-assembling CSC or round-tripping through files.

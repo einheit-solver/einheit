@@ -1,20 +1,20 @@
 //! **Solve fingerprint** — a stable, dependency-free hash of a solve's *behavior*, so two runs can
 //! be compared bit-for-bit without inlining thousand-element vectors.
 //!
-//! This is the shared home of the FNV-1a hashing the **#563 refactor behavior-identity gate**
+//! This is the shared home of the FNV-1a hashing the **refactor behavior-identity gate**
 //! (`tests/refactor_behavior_identity.rs`) pins the final `x` vertex and `basic_vars` with, lifted
 //! out of that test so the CLI can emit the *same* hashes under `--fingerprint`. That lets a
-//! **cross-binary** correctness gate (the benchmark harness's campaign gate, #818) compare a carry binary
-//! against a lever binary field-for-field — the byte-identity arm a perf brick (#683, semantics
+//! **cross-binary** correctness gate (the benchmark harness's campaign gate) compare a carry binary
+//! against a lever binary field-for-field — the byte-identity arm a perf brick (semantics
 //! unchanged) must pass, distinct from the tolerance-equal same-optimum arm a path-changing lever
-//! (#682 scaling) passes.
+//! (scaling) passes.
 //!
-//! The hashes are **not** a correctness invariant on their own (REQ-CORRECT-05: which optimal
+//! The hashes are **not** a correctness invariant on their own (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.): which optimal
 //! vertex a run returns may legitimately vary — only the objective *value* is invariant). They are
 //! a *sameness* probe: a lever that claims to change nothing must reproduce them exactly; a lever
 //! that legitimately changes the path is checked on the objective, never on these.
 
-/// FNV-1a offset basis. Identical to the constant the #563 gate hashes with, so the CLI
+/// FNV-1a offset basis. Identical to the constant the gate hashes with, so the CLI
 /// `--fingerprint` output and the in-crate golden agree to the bit (asserted in
 /// `tests/fingerprint_fnv.rs`).
 pub const FNV_OFFSET: u64 = 1469598103934665603;

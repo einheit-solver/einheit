@@ -1,4 +1,4 @@
-//! **#1092 step 1 — is the #241 false-status class a cap defect, or an FP-stream lottery?**
+//! **step 1 — is the false-status class a cap defect, or an FP-stream lottery?**
 //!
 //! The bounded Markowitz search, as in HiGHS's kernel build, is built, measured,
 //! and switched off: `SparseLu` defaults to the **exact** unbounded search. It never shipped because
@@ -13,9 +13,9 @@
 //!
 //! Two things have changed since, which is why this is worth a probe rather than an argument:
 //!
-//! 1. **#241 is closed.**
-//! 2. **The carry moved.** That matrix ran under the *primal* default; #241 is scoped to *primal*
-//!    phase-1 declaration, while the shipped carry is now dual + DSE (#16) with presolve ON (#24).
+//! 1. **The primal false-Infeasible eta-budget lottery on greenbea is closed.**
+//! 2. **The carry moved.** That matrix ran under the *primal* default; is scoped to *primal*
+//!    phase-1 declaration, while the shipped carry is now dual + DSE with presolve ON.
 //!    The blocking failure mode may not be reachable on the path we actually ship.
 //!
 //! ## What this prints, and what it is *not*
@@ -28,7 +28,7 @@
 //!
 //! Read the output as:
 //!
-//! - **every cell OPTIMAL** — the #241 class is not reachable on this carry. The old block does not
+//! - **every cell OPTIMAL** — the class is not reachable on this carry. The old block does not
 //!   bind, and the cap becomes a measurement question for the harness.
 //! - **only capped cells red** — a genuine cap defect. It stays off; the flag stays a measurement
 //!   seam.
@@ -135,7 +135,7 @@ fn main() {
 
     println!();
     if red_cells.is_empty() {
-        println!("VERDICT: every cell reached the known optimum — the #241 class is NOT reachable");
+        println!("VERDICT: every cell reached the known optimum — the class is NOT reachable");
         println!("         on this carry, for any of these search modes.");
     } else {
         println!("VERDICT: {} red cell(s):", red_cells.len());

@@ -1,11 +1,11 @@
-//! Math's own correctness probe for **dual phase 1** (#141) — cost-shifting to dual feasibility
+//! Math's own correctness probe for **dual phase 1** — cost-shifting to dual feasibility
 //! and the lazy Farkas ray.
 //!
-//! Distinct from the tester's staged `dual_driver_gate.rs` (the observable #131 gate): this binary
+//! Distinct from the tester's staged `dual_driver_gate.rs` (the observable gate): this binary
 //! is the cold-root self-test. It drives **real LPs that are NOT dual-feasible at the slack basis**
 //! through `Options { driver: Driver::Dual, .. }` — so dual phase 1 must run cost-shifting first —
 //! and cross-checks value + feasibility against the primal oracle, plus checks the Farkas certificate
-//! on infeasible cold roots. See `wiki/architecture/einheit-lp/dual-simplex/dual-phase-1.md`.
+//! on infeasible cold roots. See `Dual phase 1 + Farkas ray (lp einheit) — design input — Status (landed). Dual phase 1 + the Farkas ray are implemented. Phase 1 makes the cold...`.
 
 mod common;
 
@@ -16,7 +16,7 @@ use einheit_lp::solution::Status;
 
 /// Solve `lp` with the dual driver (cold root ⇒ dual phase 1 runs).
 ///
-/// Presolve is pinned **off** (#27): these gates exercise the dual driver's cold phase-1
+/// Presolve is pinned **off**: these gates exercise the dual driver's cold phase-1
 /// cost-shifting on the **raw** model. Default-on presolve would reduce the model first, changing
 /// which path the cold dual runs (and shadowing it entirely on the structurally-infeasible cases).
 fn dual(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
@@ -212,11 +212,11 @@ fn dual_phase1_solves_the_cold_hard_tier_to_known_optima() {
     }
 }
 
-// --- Bound-flip dual phase 1 (#267) ---------------------------------------------------------
+// --- Bound-flip dual phase 1 ---------------------------------------------------------
 
 use einheit_lp::simplex::DualPhase1Mode;
 
-/// Solve `lp` with the dual driver using the **bound-flip** phase 1 (#267) — the synthetic-bound
+/// Solve `lp` with the dual driver using the **bound-flip** phase 1 — the synthetic-bound
 /// subproblem at the true costs, no cost shift, no post-handoff primal cleanup.
 fn dual_bf(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
     solve(
@@ -230,7 +230,7 @@ fn dual_bf(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
     )
 }
 
-/// **Bound-flip phase 1, cold real LPs.** The structural #267 fix must reach the SAME optima the
+/// **Bound-flip phase 1, cold real LPs.** The structural fix must reach the SAME optima the
 /// cost-shift dual and the primal oracle do — value is existential here (a wrong-optimum bug passes
 /// every status gate, so we assert the objective). Covers afiro/adlittle (cold Netlib). Passes with
 /// the bound-flip dual-infeasibility correction in place: the bound swap alone leaves `x_B = 0` inside every
@@ -312,7 +312,7 @@ fn dual_bound_flip_infeasible_is_still_proven() {
     );
 }
 
-/// **Bound-flip on the cold hard tier — the #267 acceptance.** The bound-flip dual must reach the
+/// **Bound-flip on the cold hard tier — the acceptance.** The bound-flip dual must reach the
 /// same published optima on the hard Netlib tier (greenbea is the headline: its cost-shift handoff
 /// pays a ~44% primal cleanup that this path eliminates). Slow; `#[ignore]`d like the cost-shift twin.
 #[test]
@@ -341,9 +341,9 @@ fn dual_bound_flip_solves_the_cold_hard_tier_to_known_optima() {
     }
 }
 
-// --- #223 anti-degeneracy cost perturbation -------------------------------------------------
+// --- anti-degeneracy cost perturbation -------------------------------------------------
 
-/// Solve `lp` with the dual driver and **cost perturbation on** (#223).
+/// Solve `lp` with the dual driver and **cost perturbation on**.
 fn dual_perturb(lp: &einheit_lp::model::Lp) -> einheit_lp::Solution {
     solve(
         lp,

@@ -1,4 +1,4 @@
-//! **#1545 the DSE→Devex abandonment switch — same-optimum gate + non-vacuity pin.** The switch
+//! **the DSE→Devex abandonment switch — same-optimum gate + non-vacuity pin.** The switch
 //! changes the pricer *mid-solve*, so it changes the pivot path and cannot be pinned bit-for-bit
 //! against the carry; what it owes instead is the pair every answer-path lever owes: the same
 //! optimum wherever it fires, and proof that it fired at all (`lever-gate`).
@@ -12,7 +12,7 @@
 //! parse rather than by a decision.
 //!
 //! Run against the built binary rather than the library, so what is pinned is the CLI's wiring —
-//! the layer where a flag most often reaches nothing (#1539 help-drift).
+//! the layer where a flag most often reaches nothing (help-drift).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -80,7 +80,7 @@ fn the_switch_fires_and_devex_takes_over() {
     );
     // The steepest-edge tax must be provably gone from the tail, not assumed gone. Both counters
     // are cumulative over the solve, so they can be non-zero from the DSE prefix; what a wrong
-    // wiring would show is the RECOMPUTE continuing to fire after the latch, which #1552 already
+    // wiring would show is the RECOMPUTE continuing to fire after the latch, which already
     // caught once via the ambiguous `!dse_weight.is_empty()` test.
     assert!(
         stat(&stdout, "stats.composition").contains("DualSteepestEdge"),
@@ -90,7 +90,7 @@ fn the_switch_fires_and_devex_takes_over() {
 }
 
 /// **Same optimum where it fires.** The switch reprices mid-solve, so the vertex and the pivot
-/// count may differ (REQ-CORRECT-05) — the objective may not.
+/// count may differ (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — the objective may not.
 #[test]
 fn the_fired_arm_reaches_the_carry_optimum() {
     let (carry, ok_a) = run_lp(FIRING_FIXTURE, &[]);

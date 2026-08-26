@@ -1,4 +1,4 @@
-//! **#1136 Commit B — column-driven FT-update delete bookkeeping, correctness gate.** With
+//! **Commit B — column-driven FT-update delete bookkeeping, correctness gate.** With
 //! [`Options::ft_update_column_u`] on, the carry FT update drops the leaving column from the
 //! above-bump rows by enumerating the maintained column store (`u_col_adj[bump_base]`) instead of
 //! scanning every above-window row. Per-row content is preserved (`remove_entry` left-shifts; the
@@ -22,11 +22,11 @@ fn solve_arm(lp: &Lp, col_u: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_update_column_u: col_u,
-        // Isolate Commit B: the #1215 consumption-aware guard is default-ON post-ADR-0023, so pin it
+        // Isolate Commit B: the consumption-aware guard is default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), so pin it
         // OFF here (else the col_u=false arm is an orphan config — guard on, delete off — and the arms
         // would measure paired-vs-carry, which is `adj_guard_consumption_gate`'s job, not this one).
         adj_guard_consumption: false,
-        // ADR 0036 adds a THIRD flag to that coupling: the anchored store is default-ON and also
+        // ADR 0036 (the maintained column store is labelled by anchor, not by U-position) adds a THIRD flag to that coupling: the anchored store is default-ON and also
         // requires `ft_update_column_u`, so the `col_u = false` arm would be the forbidden orphan
         // and trip the driver's invariant. Pin BOTH arms — this gate isolates the column-U delta
         // against the row-driven carry, which is a question about neither of the other two flags.
@@ -161,7 +161,7 @@ fn col_u_fires_and_is_bit_identical_through_an_ft_chain() {
 
 /// **Hard-tier bit-identity** (`#[ignore]`, run per chunk / nightly): a full solve of a deep-FT-chain
 /// instance under the column-driven update must reproduce the row-driven carry's objective **to the
-/// bit** and its iteration count — the same discrimination the #563 golden gate applies, but with the
+/// bit** and its iteration count — the same discrimination the golden gate applies, but with the
 /// lever on. Presolve on (the shipped shape).
 #[test]
 #[ignore = "hard tier — deep FT chains; run per chunk and nightly"]
@@ -171,8 +171,8 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
         let opts_off = Options {
             presolve: PresolveMode::On,
             ft_update_column_u: false,
-            adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023)
-            u_anchor: false,              // …and the anchored store (default-ON post-ADR-0036)
+            adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default))
+            u_anchor: false, // …and the anchored store (default-ON post-ADR-0036 (the maintained column store is labelled by anchor, not by U-position))
             ..Options::default()
         };
         let opts_on = Options {

@@ -1,11 +1,11 @@
-//! **A tolerance-level reduced cost on a wide-reach column is not an optimum (#1677).**
+//! **A tolerance-level reduced cost on a wide-reach column is not an optimum.**
 //!
 //! The dual feasibility tolerance is an objective *rate* per unit of `x_j`; a column whose
 //! coefficients are small moves its rows little per unit, so its feasible reach is large and a
 //! reduced cost inside the tolerance on it buys a large objective error. pilot87's default vertex
 //! sat 4.8e-4 (1.6e-6 relative) above the optimum the field reports on two columns with
 //! `|a| ~ 0.1`, `|d̄| ~ 1e-8` and reach 6e3 — past the Circuit's 1e-6 bar on a cell that had just
-//! started converging (#1704). HiGHS lands on the optimum because it prices in scaled space,
+//! started converging. HiGHS lands on the optimum because it prices in scaled space,
 //! where the same 1e-7 on `d̄_j·c_j` is `1e-7/c_j` in original units for a column with geometric
 //! mean magnitude `1/c_j`, and its unscaled refinement caps the other direction at 1e-7.
 //!
@@ -13,7 +13,7 @@
 //! judge column `j` at `optimality_tol / max(1, 1/√(max|a_ij|·min|a_ij|))` — the scaled-space
 //! tolerance where it tightens, never looser than the absolute one; the dual loop's own repairs
 //! keep the absolute tolerance. With it the returned point is refined once against the exact
-//! columns before the #1715 audit (`refine_basic_values`), and the primal cleanup re-reads its
+//! columns before the audit (`refine_basic_values`), and the primal cleanup re-reads its
 //! feasibility after every refactorize and at its optimum.
 //!
 //! * **DTR-1** ([`a_wide_reach_column_is_priced_at_its_scaled_tolerance`]): the mechanism, in-code
@@ -125,7 +125,7 @@ fn pilot87_reaches_the_reference() {
         assert_eq!(
             sol.status,
             Status::Optimal,
-            "pilot87 {presolve:?} must converge (#1704)"
+            "pilot87 {presolve:?} must converge "
         );
         let rel = (sol.objective - REFERENCE).abs() / REFERENCE;
         assert!(

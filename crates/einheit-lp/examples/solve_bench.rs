@@ -1,4 +1,4 @@
-//! **#1136 solve-side micro-bench — the matched-basis sibling of `factorize_bench`.**
+//! **solve-side micro-bench — the matched-basis sibling of `factorize_bench`.**
 //!
 //! `factorize_bench` times the *build* (`refactorize`). This times the *solves*: the two triangular
 //! kernels the dual loop pays on every pivot, at our own optimal basis.
@@ -6,9 +6,9 @@
 //! - **BTRAN** of a unit `e_p` — the pricing / DSE-validation shape (`ρ = B⁻ᵀe_p`).
 //! - **FTRAN** of an entering column `a_q` — the entering-column shape (`B⁻¹a_q`).
 //!
-//! Why this exists: [[2026-08-06-degen3-anatomy]] puts `tau_ftran + entering_ftran + project` at
-//! **~34% of degen3's wall**, and #1136's step 1 asks for the #852 per-solve latency probe re-run on
-//! the current carry. **Shares are attribution, not removability** — #830 attributed 67% of degen3's
+//! Why this exists: 2026-08-06-degen3-anatomy (degen3's cost anatomy at the post-screen carry — it is a SOLVE-SIDE cell. tau_ftran + entering_ftran + project is ~66 ms of ~195, plus chuzr 25 ms, while the FT update (the census's component on every heavy) is 9% and not the leader. That re-points the campaign's largest remaining target from the FT-update store discipline to its other half, hyper-sparse FTRAN/BTRAN. Shares are attribution, NOT removability — a related Markowitz result on this cell (67% attributed, ~7% recovered) is the cautionary case.) puts `tau_ftran + entering_ftran + project` at
+//! **~34% of degen3's wall**, and's step 1 asks for the per-solve latency probe re-run on
+//! the current carry. **Shares are attribution, not removability** — attributed 67% of degen3's
 //! factorize to Markowitz search and recovered ~7% — so a rewrite needs a matched-basis number
 //! before a charter, not after.
 //!
@@ -65,7 +65,7 @@ fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
 
 /// Parse a HiGHS `HiGHS_basis_file v2` into our basic-variable list.
 ///
-/// **Why this exists (#1136):** timing our kernels at *our own* optimal basis conflates two things —
+/// **Why this exists:** timing our kernels at *our own* optimal basis conflates two things —
 /// how fast the kernel is, and which basis the search walked to. HiGHS ends at a different basis, so
 /// any cross-solver kernel claim carries that confound. Reading HiGHS's basis lets us time **our**
 /// FTRAN/BTRAN on **HiGHS's** `B` and separate the two.
@@ -278,7 +278,7 @@ fn main() {
     let ftran_density = ftran_nnz_total as f64 / (qs.len().max(1) * warm) as f64 / m as f64;
 
     let backend = lu.invert_backend_name();
-    // #1136: the L dependency-DAG depth vs m — decides whether the back-Lᵀ solve's
+    // the L dependency-DAG depth vs m — decides whether the back-Lᵀ solve's
     // serial `for k in (0..m).rev()` is forced or is leaving parallelism unexploited.
     let depth = lu.l_level_depth();
     let fill = lu.base_lu_nnz();

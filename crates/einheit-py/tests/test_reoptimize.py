@@ -1,4 +1,4 @@
-"""Tests for ``einheit.reoptimize`` — the dual warm-start entry (#1494).
+"""Tests for ``einheit.reoptimize`` — the dual warm-start entry.
 
 The binding exists so a *Python-side* branch-and-bound can drive the same warm re-solve loop a real
 MIP search performs: hand a child node the parent's basis plus the node's bound changes, and the

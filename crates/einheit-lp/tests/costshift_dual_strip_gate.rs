@@ -1,27 +1,27 @@
-//! **The #1649 dual-side strip gate** — the cost-shift phase 1's fall-back path converges where
-//! the pre-#1649 one-shot strip grinds to the iteration cap.
+//! **The dual-side strip gate** — the cost-shift phase 1's fall-back path converges where
+//! the pre-one-shot strip grinds to the iteration cap.
 //!
 //! The incident: under `--dual-phase1 costshift` mcsched's Cruise node LP (`s0_d10`, presolve ON)
 //! ran 300 000 pivots to the cap and reported an objective the harness read as MISMATCH — while
 //! the *dual* loop converged fine (~3k pivots). The non-convergence is the **primal phase-2
-//! cleanup after the strip**: mcsched shifts only ONE phase-1 column (the #1659 census), but
-//! stripping the #223 perturbation over its 1263 zero-objective columns hands a massively
+//! cleanup after the strip**: mcsched shifts only ONE phase-1 column (the census), but
+//! stripping the perturbation over its 1263 zero-objective columns hands a massively
 //! dual-infeasible, degenerate basis to a Devex primal cleanup with no anti-degeneracy story. The
-//! cost-shift path is the fall-back the shipped bound-flip phase 1 retries through (#721), so a
+//! cost-shift path is the fall-back the shipped bound-flip phase 1 retries through, so a
 //! cell that cannot converge on it has no safety net.
 //!
-//! **The gate pins the SHIPPED composition — presolve → #682 geometric-mean scaling → the dual
+//! **The gate pins the SHIPPED composition — presolve → geometric-mean scaling → the dual
 //! carry — not the unscaled library `solve()`.** The grind is a property of the *scaled* solve
 //! (what the CLI binary and every harness run execute): on the unscaled model the same one-shot
 //! strip converges mcsched in ~15k pivots, which mid-diagnosis masqueraded as the incident having
-//! self-resolved under #1704/#1677. It had not — the unscaled path is simply a different
+//! self-resolved under/. It had not — the unscaled path is simply a different
 //! configuration. An arm run through plain `solve()` would be green with or without the strip and
 //! prove nothing.
 //!
 //! The fix (`Options::costshift_dual_strip`, default on): remove the shift AND the perturbation
 //! on the dual's own terms — bounded strip → repair (flip boxed wrong signs to their other bound,
 //! re-shift one-sided/free by `−d̄`) → re-solve rounds, so the primal cleanup inherits at most a
-//! small residual. `--no-costshift-dual-strip` is the pre-#1649 one-shot strip, kept as the A arm.
+//! small residual. `--no-costshift-dual-strip` is the pre-one-shot strip, kept as the A arm.
 //!
 //! Arms (the `lever-gate` two-arm shape plus the mechanism witness):
 //!
@@ -32,16 +32,16 @@
 //!   **relative**: the optimum's magnitude (~2e5) makes the absolute `OPT_TOL` band demand
 //!   ~12-digit agreement between independently pivoted solves — the documented false-FAIL
 //!   over-tightness, not a real wrong-answer hole.
-//! * **Mechanism witness** — the pre-#1649 path (`costshift_dual_strip: false`) grinds to the cap
+//! * **Mechanism witness** — the pre-path (`costshift_dual_strip: false`) grinds to the cap
 //!   on the same cell (measured: 26 978 primal-cleanup pivots at the 30k cap; 296 978 at 300k).
 //!   This proves the fixture exercises the mechanism (the same-optimum arm cannot be vacuously
 //!   green) and IS the red-without-the-fix run, permanently reachable through the off-switch.
 //! * **Fast PR-CI arm** — a hand-built LP forcing the strip's boxed-flip repair (the strip's `y`
 //!   move exposes a boxed column wrong-signed), so the strip provably engages (rounds ≥ 1, a
 //!   flip) at the true optimum. Runs in PR CI; the mcsched arms are `#[ignore]`'d slow solves
-//!   for the nightly `--run-ignored all` job (#521/#522).
+//!   for the nightly `--run-ignored all` job.
 //!
-//! Correctness, never a specific run (REQ-CORRECT-01/05): status, objectives, feasibility, and
+//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): status, objectives, feasibility, and
 //! guard-only counters — never iteration counts, a vertex, or pivot paths.
 
 mod common;
@@ -60,18 +60,18 @@ use einheit_lp::simplex::{
 use einheit_lp::solution::{Solution, Status};
 
 /// The incident cell: mcsched's Cruise node LP (a benchmark-cache node LP, mcsched s0_d10),
-/// HiGHS's as a fixture. Presolve ON — the configuration the #1649 cell failed under.
+/// HiGHS's as a fixture. Presolve ON — the configuration the cell failed under.
 fn mcsched_node_lp() -> Lp {
     parse_mps(&fixture("node-lp-mcsched-s0-d10.mps"))
         .expect("mcsched s0_d10 node LP must parse as a pure LP")
 }
 
-/// The witness cap. The pre-#1649 path runs 300k pivots without converging (the suite's cap), so
+/// The witness cap. The pre-path runs 300k pivots without converging (the suite's cap), so
 /// a 30k budget — measured to still cap (26 978 primal pivots and climbing) — bounds the RED
 /// arm's runtime while leaving the strip path (4 874 iters) generous headroom.
 const GATE_MAX_ITERS: u64 = 30_000;
 
-/// Solve through the **shipped composition**: presolve → the #682 gated geometric-mean scaling →
+/// Solve through the **shipped composition**: presolve → the gated geometric-mean scaling →
 /// the dual carry (Devex primal pricing for the cleanup) — what the CLI binary executes
 /// (`crates/einheit/src/cli/lp.rs`). The incident lives on the *scaled* solve; the unscaled
 /// library [`solve`] converges the same cell either way and would make every mcsched arm vacuous.
@@ -105,10 +105,10 @@ fn solve_carry(lp: &Lp) -> Solution {
     solve_shipped(lp, &opts)
 }
 
-/// Same-optimum + non-vacuity on the incident cell. RED before #1649 (the cost-shift arm hit the
+/// Same-optimum + non-vacuity on the incident cell. RED before (the cost-shift arm hit the
 /// iteration cap instead of Optimal); GREEN with the dual-side strip.
 #[test]
-#[ignore = "slow node-LP solves (#1649); run with --run-ignored all (nightly job #521/#522)"]
+#[ignore = "slow node-LP solves; run with --run-ignored all (nightly job/)"]
 fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     let lp = mcsched_node_lp();
     let oracle = solve_carry(&lp);
@@ -123,7 +123,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
         challenger.status,
         Status::Optimal,
         "cost-shift + dual-side strip must reach Optimal on mcsched, not {:?} — \
-         the #1649 fall-back convergence gap",
+         the fall-back convergence gap",
         challenger.status,
     );
     assert_close_rel(
@@ -146,7 +146,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     assert!(
         challenger.dual_strip_flips + challenger.dual_strip_reshifts > 0,
         "mcsched's strip rounds must have repaired at least one exposed wrong sign (the \
-         perturbation strip over its 1263 zero-objective columns is the #1649 mechanism); \
+         perturbation strip over its 1263 zero-objective columns is the mechanism); \
          zero repairs means the fixture no longer exercises it"
     );
     assert_eq!(
@@ -156,7 +156,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     );
 }
 
-/// The mechanism witness — the pre-#1649 one-shot strip (`--no-costshift-dual-strip`) hands the
+/// The mechanism witness — the pre-one-shot strip (`--no-costshift-dual-strip`) hands the
 /// whole stripped basis to the primal cleanup, which grinds mcsched past the cap on the shipped
 /// (scaled) composition. This IS the red-without-the-fix run, permanently reachable through the
 /// off-switch, and it proves the same-optimum arm above cannot pass vacuously: the fixture
@@ -164,21 +164,21 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
 /// configuration converges — do not "fix" this arm by switching it to `solve()`; that measures a
 /// composition the harness never runs.)
 #[test]
-#[ignore = "slow node-LP solve to the iteration cap (#1649); run with --run-ignored all"]
+#[ignore = "slow node-LP solve to the iteration cap; run with --run-ignored all"]
 fn one_shot_strip_grinds_mcsched_to_the_cap() {
     let lp = mcsched_node_lp();
     let sol = solve_costshift(&lp, false);
     assert_eq!(
         sol.status,
         Status::IterationLimit,
-        "the pre-#1649 one-shot strip is expected to grind mcsched's primal cleanup past the \
+        "the pre-one-shot strip is expected to grind mcsched's primal cleanup past the \
          {GATE_MAX_ITERS}-pivot cap on the shipped scaled composition; {:?} means the mechanism \
          moved — re-examine whether the dual-side strip is still load-bearing",
         sol.status,
     );
     assert_eq!(
         sol.dual_strip_rounds, 0,
-        "--no-costshift-dual-strip must keep the strip rounds off (the A arm is the pre-#1649 \
+        "--no-costshift-dual-strip must keep the strip rounds off (the A arm is the pre-\
          path) — nonzero means the off-switch no longer reaches it"
     );
 }

@@ -379,7 +379,7 @@ def test_farkas_ray_is_none_on_primal_driver() -> None:
 
 def test_farkas_ray_is_populated_on_dual_infeasible() -> None:
     # The dual driver must produce a non-empty Farkas ray on an infeasible model
-    # (#141 contract: Infeasible + dual driver => Some(ray)).
+    # (contract: Infeasible + dual driver => Some(ray)).
     lp = einheit.parse_lp(CONTRADICTORY_LP)
     sol = einheit.solve(lp, driver="dual")
     assert sol.status == "infeasible"

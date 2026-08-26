@@ -1,14 +1,14 @@
 //! Property tests for the **basis linear-algebra contract** that the
-//! [[basis-factorization]] must satisfy, independent of *how* it is implemented
-//! (dense `B⁻¹` today, sparse LU after milestone 3 — ADR 0002).
+//! Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis. must satisfy, independent of *how* it is implemented
+//! (dense `B⁻¹` today, sparse LU after milestone 3 — ADR 0002 (Pluggable strategies)).
 //!
 //! Every simplex iteration solves two systems against the basis `B`:
 //! **FTRAN** `B x = a` (forward) and **BTRAN** `Bᵀ y = c` (backward). Whatever
 //! factorization the solver carries, those solves must obey two invariants that
-//! are *properties of `B`*, not of the run (REQ-CORRECT-05):
+//! are *properties of `B`*, not of the run (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)):
 //!
 //! * **Residual bound** — the computed `x` satisfies `‖B x − a‖∞` small, and the
-//!   computed `y` satisfies `‖Bᵀ y − c‖∞` small ([[lp-numerics]] residual gate).
+//!   computed `y` satisfies `‖Bᵀ y − c‖∞` small (LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice. residual gate).
 //! * **Multiply-back is identity** — solving `B x = a` then forming `B x` returns
 //!   `a` (round-trip), and solving with the columns of `B` themselves as RHS
 //!   recovers the identity vectors `eⱼ`.
@@ -292,7 +292,7 @@ fn solving_against_own_columns_recovers_identity() {
 
 /// An **ill-conditioned** basis (entries spanning many orders of magnitude) is
 /// exactly where a naive solve loses digits and threshold pivoting earns its
-/// keep ([[lp-numerics]]). Partial pivoting must still return a solution whose
+/// keep (LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.). Partial pivoting must still return a solution whose
 /// residual is small *relative to the data scale*. We assert a scaled residual
 /// so the bound is meaningful across the magnitude spread, not an absolute one
 /// that a large pivot would trivially pass or a tiny one would fail.

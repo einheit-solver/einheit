@@ -1,4 +1,4 @@
-//! Feasibility pump — the no-incumbent breaker (#998, [[primal-heuristics]]).
+//! Feasibility pump — the no-incumbent breaker (Primal heuristics — methods that try to find good feasible solutions fast, without waiting for branch-and-bound to prove optimality.).
 //!
 //! The classic Fischetti–Glover–Lodi objective-feasibility pump, root-level v1: alternate between
 //! an **LP-feasible** point `x*` (a vertex of the relaxation) and an **integral** point `x̃`

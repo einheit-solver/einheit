@@ -1,7 +1,7 @@
-//! **#30 per-instance aggregator gate — correctness gate.** The gate
+//! **per-instance aggregator gate — correctness gate.** The gate
 //! ([`DefaultPresolve::aggregator_row_gate`]) keeps the aggressive aggregator reduction only where
 //! its **total** row-reduction fraction (`(rows_before − aggressive_rows) / rows_before`, read off the
-//! aggressive pass alone — #12) clears a threshold, and otherwise **reverts to the carry-strict
+//! aggressive pass alone —) clears a threshold, and otherwise **reverts to the carry-strict
 //! result** so a low-reduction instance takes zero risk. It
 //! changes *which reduced model the solver sees* per instance — a semantics choice, not a
 //! bit-identical edit — so it earns the two-arm lever gate:
@@ -15,7 +15,7 @@
 //!   below the achieved reduction KEEPS the aggressive model (fewer rows), one above it REVERTS to a
 //!   reduced model byte-identical to the carry's. A vacuous fixture (aggregator inert) fails loudly.
 //!
-//! The threshold itself (total-reduction, pre-registered T≈0.20, #30/#12) is calibrated by the
+//! The threshold itself (total-reduction, pre-registered T≈0.20,/) is calibrated by the
 //! decisive Sprint ABBA, not here; this gate pins the *mechanics* — keep/revert/same-optimum — on a
 //! deterministic CI-fast fixture.
 
@@ -60,7 +60,7 @@ fn build(
         col_upper: col_bounds.iter().map(|b| b.1).collect(),
         row_lower: rows.iter().map(|r| r.1).collect(),
         row_upper: rows.iter().map(|r| r.2).collect(),
-        col_type: Vec::new(), // #926: empty ⇒ every variable continuous (LP-relaxation default)
+        col_type: Vec::new(), // empty ⇒ every variable continuous (LP-relaxation default)
         col_names: (0..n).map(|j| format!("x{j}")).collect(),
         row_names: (0..m).map(|i| format!("c{i}")).collect(),
     }
@@ -137,9 +137,9 @@ fn gate_keeps_above_threshold_reverts_below_and_stays_same_optimum() {
     );
 
     let rows_before = lp.num_rows();
-    // The gate's TOTAL row-reduction discriminator (read off the aggressive pass alone — #12), NOT
+    // The gate's TOTAL row-reduction discriminator (read off the aggressive pass alone —), NOT
     // the incremental `(carry_rows − agg_rows)`: the sharper incremental signal needs a second strict
-    // presolve whose cost erases the win it protects (#12), and total ranks identically on Sprint.
+    // presolve whose cost erases the win it protects, and total ranks identically on Sprint.
     let achieved = (rows_before - agg_rows) as f64 / rows_before as f64;
     assert!(achieved > 0.0, "achieved reduction must be positive");
 
@@ -200,7 +200,7 @@ fn gate_none_is_the_ungated_configured_reduction() {
 /// the shipped carry (the safety floor: any instance can be made carry-identical by an impossible
 /// bar).
 ///
-/// **The bar used to be `1.0` and that stopped being impossible (#1446).** With zero-cost
+/// **The bar used to be `1.0` and that stopped being impossible.** With zero-cost
 /// singleton-column absorption on, the aggressive arm removes *every* row of this fixture — a 100%
 /// reduction — so `achieved >= 1.0` is MET, the gate KEEPS, and no revert happens. Measured:
 /// `reject_all` came back identical to `aggressive` (shape `(0,0,0)`, 1 substitution, 2 absorptions)

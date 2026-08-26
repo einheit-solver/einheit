@@ -1,13 +1,13 @@
-//! **#912 factorize-kernel micro-bench.** Times the from-scratch LU `refactorize` at our own
+//! **factorize-kernel micro-bench.** Times the from-scratch LU `refactorize` at our own
 //! optimal basis (presolve-off, the carry engine config), reporting the min-of-N per-rebuild wall
 //! and the fill `nnz(L)+nnz(U)`. Self-contained (no `.bas` needed) — the reusable before/after
-//! harness for any factorize-kernel change (the #27 dual-store rewrite, the #912 column
+//! harness for any factorize-kernel change (the dual-store rewrite, the column
 //! store, a hyper-sparse routing tweak, …). Min-of-N (not average) so a ~10% kernel change clears
 //! the scheduler-noise floor on the single-slot pueue box.
 //!
 //! Usage: `cargo run --release --example factorize_bench -- <instance.mps> [name]`
 //!
-//! `EINHEIT_MARKOWITZ_LIMIT=<N|exact>` selects the Markowitz candidate limit (#49/#1092) for the
+//! `EINHEIT_MARKOWITZ_LIMIT=<N|exact>` selects the Markowitz candidate limit for the
 //! **timed** factorization; unset means the shipped exact unbounded search. Both arms are the same
 //! binary, so no build difference can confound a ratio. The basis-finding solve stays exact
 //! regardless — see the comment at its call site for why that matters.
@@ -63,7 +63,7 @@ fn main() {
     let mps_path = &args[0];
     let name = args.get(1).cloned().unwrap_or_else(|| mps_path.clone());
 
-    // Optional Markowitz candidate limit (#49/#1092), read from `EINHEIT_MARKOWITZ_LIMIT` so both
+    // Optional Markowitz candidate limit, read from `EINHEIT_MARKOWITZ_LIMIT` so both
     // arms are the SAME binary — no build difference can confound the ratio. Unset or `exact` keeps
     // the shipped unbounded search. NOTE the cap changes the pivot ORDER, so unlike a byte-identical
     // layout lever the two arms legitimately produce different `fill`; the fill is reported per arm
@@ -76,7 +76,7 @@ fn main() {
         }
         _ => None,
     };
-    // The TIMED kernel arm (#1124): `EINHEIT_FACTORIZE_TIMED` selects the INVERT backend for the
+    // The TIMED kernel arm: `EINHEIT_FACTORIZE_TIMED` selects the INVERT backend for the
     // timed factorization ONLY (via the explicit `invert_backend` seam). The basis-finding solve
     // below always runs the shipped carry, so every arm times the SAME basis — the matched-basis
     // discipline, for the same reason the candidate limit is timed-arm-only. The process-wide
@@ -164,7 +164,7 @@ fn main() {
     }
 
     // Report the kernel the timed LU actually carries (reflection, never an assumption — the
-    // compiled default can move, ADR 0016).
+    // compiled default can move, ADR 0016 (The default INVERT backend is the peel+bump kernel)).
     let backend = lu.invert_backend_name();
     println!(
         "=== {name} === m={m} backend={backend} fill_nnz_LU={fill} factorize_ns={best_ns:.0} ({:.3} ms)",

@@ -9,7 +9,7 @@
 //!
 //! The gate matters more than usual here. The guard is not decoration: incremental `x_B` drift near
 //! the end of a long eta chain corrupts the ratio test into a *false* `Infeasible`/`Unbounded` on an
-//! ill-conditioned budget-capped solve (#186). So the seam's whole risk is that a cheaper cadence
+//! ill-conditioned budget-capped solve. So the seam's whole risk is that a cheaper cadence
 //! buys wall by giving up an answer — which is the one trade the soul forbids. A wall number for
 //! this knob is meaningless without the optimum assertion beside it.
 

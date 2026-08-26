@@ -1,8 +1,8 @@
-//! Status-correctness tests for [`einheit_lp::simplex::solve`] (REQ-CORRECT-04).
+//! Status-correctness tests for [`einheit_lp::simplex::solve`] (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
 //!
 //! `Infeasible` and `Unbounded` are *proofs* about the instance and must be
 //! reported distinctly from "no answer within limits" (`IterationLimit`). These
-//! are correctness properties of the instance, not of the run (REQ-CORRECT-05),
+//! are correctness properties of the instance, not of the run (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)),
 //! so each case is constructed so the status is unambiguous.
 
 mod common;
@@ -138,7 +138,7 @@ fn bounded_feasible_is_optimal_not_a_false_proof() {
     );
 }
 
-/// #342 guard rail: a solve whose wall-clock `time_limit` is already exhausted must exit with
+/// guard rail: a solve whose wall-clock `time_limit` is already exhausted must exit with
 /// `IterationLimit` (the "resource cap hit, no answer" status) at the first loop top — never a
 /// false Optimal/Infeasible, never a grind. An f64::MIN_POSITIVE deadline has provably passed by
 /// the time the loop first checks it, so this is deterministic without sleeping.
@@ -154,7 +154,7 @@ fn exhausted_time_limit_exits_iteration_limit() {
         &lp,
         &Options {
             time_limit: Some(f64::MIN_POSITIVE),
-            // #24 / ADR 0011: the default is now presolve-ON, which solves this trivial
+            // / ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): the default is now presolve-ON, which solves this trivial
             // single-variable LP structurally (no simplex, no cap ever bites → Optimal). This test
             // exercises the SIMPLEX resource-cap exit, so pin presolve OFF to force the simplex path.
             presolve: PresolveMode::Off,
@@ -168,7 +168,7 @@ fn exhausted_time_limit_exits_iteration_limit() {
     );
 }
 
-/// The negative control for the #342 time limit: a generous deadline must not perturb the solve —
+/// The negative control for the time limit: a generous deadline must not perturb the solve —
 /// same Optimal status as the uncapped run (the limit only ever *stops* work, never changes it).
 #[test]
 fn generous_time_limit_does_not_change_the_answer() {

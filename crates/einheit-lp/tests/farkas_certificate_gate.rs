@@ -2,7 +2,7 @@
 //! `Infeasible` must never certify a feasible LP.
 //!
 //! The dual declares `Infeasible` only when the no-entering ray passes
-//! [`farkas_ray_is_valid`] on fresh factors (the #14 safeguard). That proof used to drop every
+//! [`farkas_ray_is_valid`] on fresh factors (the safeguard). That proof used to drop every
 //! projected coefficient `|z_j| ≤ feas_tol` absolutely — including coefficients pointing at an
 //! **infinite** bound, whose presence is exactly what makes the reachable interval unbounded and
 //! the proof impossible (FC-1 is the 1×1 LP it certified). The fix follows HiGHS's approach: accumulate
@@ -14,7 +14,7 @@
 //! `Infeasible` under `--dual-perturb-bound-flip`; that status was **not** a certificate error.
 //! The rewritten proof still certified — with a gap of `12.68`, exact — because presolve had
 //! reduced the feasible pilot87 to a genuinely infeasible model (catastrophic cancellation in the
-//! propagation activity, #1690, gated in `presolve_activity_cancellation_gate.rs`). The solver
+//! propagation activity,, gated in `presolve_activity_cancellation_gate.rs`). The solver
 //! was proving the model it was given. FC-4 stays as the end-to-end reproducer for both fixes.
 //!
 //! * **FC-1** ([`dust_on_an_unbounded_column_is_not_a_certificate`]): the exact shape of the hole —
@@ -194,7 +194,7 @@ fn pilot87_is_never_declared_infeasible() {
     assert_ne!(
         sol.status,
         Status::Infeasible,
-        "pilot87 is feasible — an Infeasible here is a false certificate or a presolve-manufactured model (#1690)"
+        "pilot87 is feasible — an Infeasible here is a false certificate or a presolve-manufactured model "
     );
     if sol.status == Status::Optimal {
         assert!(

@@ -13,70 +13,70 @@ name = "einheit_lp"
 
 [features]
 # Profiling-only: record a per-call BTRAN result-density histogram + the sparse/dense routing
-# decision, dumped to stderr at solve end (#430 STEP-1). Default build is byte-for-byte unaffected —
+# decision, dumped to stderr at solve end (STEP-1). Default build is byte-for-byte unaffected —
 # all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
 btran-profile = []
 # Profiling-only: the symmetric sibling of `btran-profile` for the τ-FTRAN leg (`dse_form_tau` →
 # `ftran_sparse`). Records the per-call τ=B⁻¹ρ result-density histogram + the sparse/dense routing
-# decision (#581 — sizes the DSE per-pivot τ-tax: is τ intrinsically dense, or sparse-yet-forced-dense
-# like the #430 BTRAN misroute?). Behind `#[cfg(feature = "ftran-profile")]`, zero cost when off.
+# decision (— sizes the DSE per-pivot τ-tax: is τ intrinsically dense, or sparse-yet-forced-dense
+# like the BTRAN misroute?). Behind `#[cfg(feature = "ftran-profile")]`, zero cost when off.
 ftran-profile = []
-# Measurement-only (#15/#581 greenbea LANE-2 sizing): the two direct per-call wall timers
+# Measurement-only (/greenbea LANE-2 sizing): the two direct per-call wall timers
 # (from-scratch factorize + entering-column FTRAN) WITHOUT the heavy per-solve `ftran-profile`
 # inner instrumentation, so their per-op reading is a CLEAN cross-solver comparison (no differential
 # instrumentation overhead). The same code fires under `ftran-profile` too; this gate builds it alone.
 lane2-profile = []
-# Measurement-only (#1176): per-component wall timers inside the dual phase-2 loop (CHUZR, pivot-row
+# Measurement-only: per-component wall timers inside the dual phase-2 loop (CHUZR, pivot-row
 # projection, τ-FTRAN, BFRT collect / walk / empty-flip fallback, flip fold, entering FTRAN via
 # `lane2-profile`'s timer, pivot commit, reduced-cost update, DSE sweep), printed to stderr at solve
 # end — the per-pivot µs decomposition that sizes which component owns a per-iteration-cost cell
 # (csched007: iteration near-parity with HiGHS, so the 7.60× is ~all per-pivot work). Two `Instant`
 # reads per component per pivot; gated so the default release build is byte-for-byte clean.
 iter-profile = []
-# Measurement-only (#29): per-phase wall timers inside the presolve fixpoint (`run_default`), printed
+# Measurement-only: per-phase wall timers inside the presolve fixpoint (`run_default`), printed
 # to stderr at presolve end — sizes WHERE the aggregator candidate-search pass spends its time
-# (substitution scan vs dependent-equation rebuild vs propagate vs dominated) so the #28
+# (substitution scan vs dependent-equation rebuild vs propagate vs dominated) so the
 # perf-blocked aggregator can be sped toward HiGHS parity. Presolve runs once (off the simplex hot
 # path), so the timers are negligible; still gated so the default release build is byte-for-byte clean.
 presolve-profile = []
 # Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
-# scan/branch on the hot path (#532). Currently the #424 per-role validation-BTRAN density
-# instrumentation, which flipped from cold to always-on once #16 made dual+DSE the compiled default
+# scan/branch on the hot path. Currently the per-role validation-BTRAN density
+# instrumentation, which flipped from cold to always-on once made dual+DSE the compiled default
 # — under the DSE carry it ran a `len`/density/compare per CHUZR for measurement alone. Gated here so
 # the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
 # `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
 stats = []
-# Measurement-only (#14 LANE 1): dump the bound-flip phase-1 ENTRY structure (wrong-signed nonbasic
+# Measurement-only (LANE 1): dump the bound-flip phase-1 ENTRY structure (wrong-signed nonbasic
 # counts by true-bound class: fixed/boxed/lower-only/upper-only/free) plus a per-correct-and-resolve-
 # round line (flips, dual_loop iters, residual dual infeasibilities) to stderr — sizes the
 # dual-feasibility-crash lever (why 2720 greenbea OFF phase-1 pivots vs HiGHS's ~6-infeasibility
 # entry). Behind `#[cfg(feature = "phase1-probe")]`, zero cost when off.
 phase1-probe = []
-# Measurement-only (#24): DSE divergence-trip anatomy. Per trip-level CHUZR observation
+# Measurement-only: DSE divergence-trip anatomy. Per trip-level CHUZR observation
 # (ratio > the divergence bar): side/cheap/exact/at-floor + whether the candidate was already
 # repaired (rejected + written back) this CHUZR; and inside each full recompute (which computes
 # every exact weight anyway) a rot-breadth histogram (rows with cheap/exact ratio >2/>9/>100/>1e4,
 # max) — discriminates narrow rot (single-row repair suffices) from broad rot (full refresh
 # justified). Behind `#[cfg(feature = "dse-trip-probe")]`, zero cost when off.
 dse-trip-probe = []
-# Measurement-only (#669): at solve end, dump the FINAL U-factor row-length distribution (a histogram
+# Measurement-only: at solve end, dump the FINAL U-factor row-length distribution (a histogram
 # of `nnz(U[k,:])` over all steps k) + the L-factor mirror to stderr — the structural metric that
 # decides whether a loop-shape / constant-factor U-leg lever can bite (long U-rows = serial-reduction
-# chain to break; hyper-sparse 1-4-entry rows = nothing to break, the #457/#663 NO-GO regime). Walks
+# chain to break; hyper-sparse 1-4-entry rows = nothing to break, the/NO-GO regime). Walks
 # the private `u_rows` / `l_cols` once in `Drop`, never on the hot path; the default release build is
 # byte-for-byte unaffected (the scan compiles out entirely, like `ftran-profile`).
 ustruct-probe = []
-# Measurement-only (#830 degen3 FMA-gap): count the multiply-adds each triangular solve executes,
+# Measurement-only (degen3 FMA-gap): count the multiply-adds each triangular solve executes,
 # split by leg (L/U/eta) and path (dense/sparse), so `basis_probe` can quantify how many FMAs the
-# DENSE sweep does over the hyper-sparse REACHABLE minimum on a given basis — the #830 "6× more FMAs"
+# DENSE sweep does over the hyper-sparse REACHABLE minimum on a given basis — the "6× more FMAs"
 # question (over-processing structural zeros that hyper-sparse result-vector handling — Hall &
 # McKinnon 2005 — skips vs. per-FMA speed). A per-outer-step
 # `+= row.len()` (not a per-FMA increment), so it exactly counts the inner multiply-adds. Gated here so
 # the default release build is byte-for-byte unaffected (the field, the `+=`, and the accessor all
 # compile out entirely, like `ftran-profile`).
 solve-fma-count = []
-# Measurement-only (#1215): the wide-bump patch-economics probe. Adds an env-tunable override of the
-# #1145 adjacency-patch width guard (`EINHEIT_UCOLADJ_GUARD_MULT`, default 3.0 = the shipped
+# Measurement-only: the wide-bump patch-economics probe. Adds an env-tunable override of the
+# adjacency-patch width guard (`EINHEIT_UCOLADJ_GUARD_MULT`, default 3.0 = the shipped
 # `window_nnz × 3 ≤ nnz(U)`; `0` force-patches every width, a large value force-declines) plus a
 # per-FT-update bump-width histogram and whole-solve rebuild/read/staleness aggregates dumped in
 # `Drop`. The override keeps the store byte-identical to a rebuild at every multiple (the patch is a

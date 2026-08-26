@@ -1,4 +1,4 @@
-//! Integrality is a *model annotation only* — the LP relaxation must ignore it (#926).
+//! Integrality is a *model annotation only* — the LP relaxation must ignore it.
 //!
 //! The single load-bearing guarantee this file locks down: declaring variables `Integer`/`Binary`
 //! changes **nothing** about the continuous solve. Solving a model is, by definition, solving its

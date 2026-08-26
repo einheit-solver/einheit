@@ -129,10 +129,10 @@ pub fn objective_of(lp: &Lp, x: &[f64]) -> f64 {
     dot + lp.obj_offset
 }
 
-/// Assert a returned primal point is genuinely feasible (REQ-CORRECT-02): it
+/// Assert a returned primal point is genuinely feasible (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)): it
 /// respects every column bound and every row's `[lower, upper]` window, and the
 /// reported [`Solution::objective`] matches `cᵀx + c₀` recomputed from the model
-/// (REQ-CORRECT-01). Tolerant of `±∞` bounds.
+/// (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)). Tolerant of `±∞` bounds.
 ///
 /// Uses an **absolute** [`FEAS_TOL`] band on every bound/activity. This is the right
 /// oracle for well-scaled LPs (the common case), but it is *too strict* on
@@ -140,7 +140,7 @@ pub fn objective_of(lp: &Lp, x: &[f64]) -> f64 {
 /// `~κ·ε·M` through an ill-conditioned basis that can exceed `1e-6` while the point
 /// is genuinely feasible (`~1e-9` *relative*). For those, use
 /// [`assert_feasible_and_consistent_rel`] — the same check with the solver's own
-/// **relative** bar (`feas·(1 + |scale|)`, [`crate`]'s `bound_violation_tol`, #103).
+/// **relative** bar (`feas·(1 + |scale|)`, [`crate`]'s `bound_violation_tol`).
 #[track_caller]
 pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
     // Absolute policy: a fixed band regardless of the bound/activity magnitude.
@@ -150,10 +150,10 @@ pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
 /// Like [`assert_feasible_and_consistent`] but with a **relative** feasibility band,
 /// `FEAS_TOL·(1 + |scale|)`, where `scale` is the magnitude of the value and the bound
 /// it is compared against — mirroring the solver's own relative certification bar
-/// (`Solver::bound_violation_tol`, #103). Use this for **ill-conditioned or
-/// large-magnitude** LPs (e.g. the #33 Vandermonde, row activities `~6700`), where an
+/// (`Solver::bound_violation_tol`). Use this for **ill-conditioned or
+/// large-magnitude** LPs (e.g. the Vandermonde, row activities `~6700`), where an
 /// absolute `1e-6` band would itself falsely reject a genuinely feasible point — the
-/// very pitfall #33 is about. The objective consistency check stays relative to the
+/// very pitfall is about. The objective consistency check stays relative to the
 /// objective magnitude for the same reason.
 #[track_caller]
 pub fn assert_feasible_and_consistent_rel(lp: &Lp, sol: &Solution) {
@@ -236,9 +236,9 @@ pub enum FeasBand {
 
 /// **The same-optimum correctness oracle** — the shared gate for any lever that may change
 /// the *answer path* but must never change the *answer*, i.e. a **non-bit-identical** flip
-/// (it reorders pivots / reassociates floating-point, so the #482 exact-`==` reachable-set
-/// gate does not apply). The guarantee is the [[methodology]] "Correctness oracle"
-/// (REQ-CORRECT-01/05): the reported optimum is a property of the *instance*, not the run —
+/// (it reorders pivots / reassociates floating-point, so the exact-`==` reachable-set
+/// gate does not apply). The guarantee is the Benchmarking methodology — how raw runs are turned into trustworthy comparisons. "Correctness oracle"
+/// (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): the reported optimum is a property of the *instance*, not the run —
 /// so the lever may change iteration count, search path, even *which* optimal vertex is
 /// returned, but `challenger` must reach the **same objective** as the `oracle` (the
 /// lever-off carry) within [`OPT_TOL`], and both points must be feasible + objective-consistent
@@ -248,7 +248,7 @@ pub enum FeasBand {
 /// [`Solution`]s (the routing-flip consumer toggles a basis flag and runs `solve_with`; the
 /// presolve-rule consumer round-trips through `presolve → solve(reduced) → postsolve`), and
 /// this asserts only the observable outcome. Never asserts exact `==`, the iteration count,
-/// or a specific vertex (REQ-CORRECT-05 — the lever legitimately changes all three).
+/// or a specific vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — the lever legitimately changes all three).
 ///
 /// `oracle` is the lever-OFF carry (the trusted answer); `challenger` is the lever-ON arm.
 #[track_caller]
@@ -279,7 +279,7 @@ pub fn assert_same_optimum(
         &format!("{name}: challenger (lever ON) objective vs the oracle (lever OFF) optimum"),
     );
     // Both points feasible + objective-consistent in the original space (the challenger may
-    // land a different optimal vertex — REQ-CORRECT-05 — but it must be a real one).
+    // land a different optimal vertex — REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — but it must be a real one).
     match band {
         FeasBand::Absolute => {
             assert_feasible_and_consistent(lp, oracle);
@@ -309,16 +309,16 @@ pub fn assert_same_optimum(
 // `presolve_roundtrip_gate` — these lift the shared core):
 //
 //   1. **Guard-only counter** — the cleanest. A counter is nonzero *only* when the lever is on
-//      (`on > 0 && off == 0`). Use [`assert_lever_fired`]. Example: `dse_recomputes` (#22).
+//      (`on > 0 && off == 0`). Use [`assert_lever_fired`]. Example: `dse_recomputes`.
 //   2. **Counter shifts** — the metric is nonzero in both arms, but the lever moves it in a known
 //      direction (`on > off`). Use [`assert_metric_strictly_greater`]. Example: `sparse_btran_count`
-//      under the #430 reroute. Aggregate over a sweep so it is robust, not seed-fragile.
+//      under the reroute. Aggregate over a sweep so it is robust, not seed-fragile.
 //   3. **Structural reduction** — a presolve/model rule shrinks the problem on a fixture built to
 //      trigger it (`reduced < original`). Use [`assert_strictly_reduced`]. Example: parallel-rows /
-//      duplicate-column merge (#9).
+//      duplicate-column merge.
 //
 // **Make it robust, not seed-fragile.** A single random fixture may not trigger the lever; sum the
-// observable over a sweep of fixtures/seeds and assert on the aggregate (the #430 arm runs 40 trials
+// observable over a sweep of fixtures/seeds and assert on the aggregate (the arm runs 40 trials
 // and asserts the *total* sparse-route count rises), or hand-build a fixture that is guaranteed to
 // trigger it (the presolve arms). A non-vacuity arm that itself flakes is worse than none.
 
@@ -378,13 +378,13 @@ pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str)
 // all our work happens in worktrees. So a naive `<crate>/tests/cache` probe misses every time,
 // and a test that treats "instance absent" as "skip" then passes having asserted nothing — the
 // vacuous-coverage failure that reported `12 tests run: 12 passed` while silently skipping 5 of
-// 12 instances (#1093/#1094).
+// 12 instances.
 //
 // This lived as THREE independent copies with three different behaviours (one honoured the
 // override env var, two did not; one skipped, one panicked). That divergence is why it is here:
-// the per-file version of this fix is exactly what failed to hold (#1291).
+// the per-file version of this fix is exactly what failed to hold.
 //
-// **Public-mirror phase 4 (#1829).** The cache is test-OWNED — this crate's own `tests/cache/`,
+// **Public-mirror phase 4.** The cache is test-OWNED — this crate's own `tests/cache/`,
 // gitignored, populated by `examples/fetch_test_instances` from the public sources the instances
 // have always come from (Netlib, Mészáros, MIPLIB), never by reaching into private research
 // tooling. That fetcher is the only writer; that benchmarking is a separate, much larger corpus with its own

@@ -1,10 +1,10 @@
-//! **Forrest–Tomlin update + factor-structure rebuilds** carved out of `SparseLu` (issue #563):
+//! **Forrest–Tomlin update + factor-structure rebuilds** carved out of `SparseLu`:
 //! the per-pivot FT row-eta `ft_update` (spike L-solve, cyclic bump permutation, single-row
 //! elimination), the transpose/column adjacency builders the hyper-sparse solves traverse
-//! (`build_transpose_adj`, `rebuild_u_col_adj`, `rebuild_u_cols`), and the #626 off-diagonal
+//! (`build_transpose_adj`, `rebuild_u_col_adj`, `rebuild_u_cols`), and the off-diagonal
 //! debug invariant. Move-only; the `FtEtaFile` type itself stays in [`super`] (shared with the
 //! solves, which read the eta chain). Methods are `pub(super)` where `factorize`, the solves, or
-//! the `impl Basis` wrappers call them. See [[ft-update-design]], [[basis-factorization]].
+//! the `impl Basis` wrappers call them. See Forrest-Tomlin update design — how lp einheit realizes the FT basis update., Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis..
 
 use super::*;
 
@@ -26,10 +26,10 @@ impl SparseLu {
     }
 
     /// Rebuild `u_col_adj` from the current `u_rows` and mark it valid. `O(nnz(U))`. Runs at every
-    /// refactorize, and on demand when a chained sparse FTRAN finds the adjacency stale (#164 —
+    /// refactorize, and on demand when a chained sparse FTRAN finds the adjacency stale (—
     /// `&self` via the `RefCell`, since the solves are `&self`).
     ///
-    /// **Flat two-pass rebuild (#1145)**: count per column-step → offsets → fill with `k`
+    /// **Flat two-pass rebuild **: count per column-step → offsets → fill with `k`
     /// ascending (the per-column edge order is identical to the previous nested form's push
     /// order, so the reachability DFS — and the whole sparse solve — is byte-identical). All
     /// buffers (descriptors, arena, the cursor scratch) are retained across rebuilds: zero
@@ -37,7 +37,7 @@ impl SparseLu {
     /// insertions grow slots by tail relocation as needed.
     pub(super) fn rebuild_u_col_adj(&self) {
         let m = self.m;
-        // #1370 sizing probe: what one on-demand rebuild costs, against which the row-driven
+        // sizing probe: what one on-demand rebuild costs, against which the row-driven
         // above-window scan it would let the update skip has to be compared.
         #[cfg(feature = "iter-profile")]
         let rb_t = std::time::Instant::now();
@@ -48,7 +48,7 @@ impl SparseLu {
         adj.len.clear();
         adj.len.resize(m, 0);
         for k in 0..m {
-            // #626: `u_rows[k]` is off-diagonals only → every `s` is a genuine off-diagonal edge `s → k`.
+            // `u_rows[k]` is off-diagonals only → every `s` is a genuine off-diagonal edge `s → k`.
             for &s in self.u_rows.row_idx(k) {
                 adj.len[s as usize] += 1;
             }
@@ -67,7 +67,7 @@ impl SparseLu {
             let adj = &mut *adj;
             adj.cap.extend_from_slice(&adj.len);
         }
-        // Pass 2 — fill both lanes (#1154: the value lane rides the same cursors), `k` ascending,
+        // Pass 2 — fill both lanes (: the value lane rides the same cursors), `k` ascending,
         // via per-column cursors seeded from the slot offsets.
         adj.idx.clear();
         adj.idx.resize(acc as usize, 0);
@@ -100,7 +100,7 @@ impl SparseLu {
                 }
             }
         }
-        // #1215: a fresh rebuild packs exactly `acc` live edges (cap == len, no headroom yet).
+        // a fresh rebuild packs exactly `acc` live edges (cap == len, no headroom yet).
         adj.live = acc as usize;
         drop(cur);
         drop(adj);
@@ -110,16 +110,16 @@ impl SparseLu {
             .set(self.ftp_adj_rebuild_nanos.get() + rb_t.elapsed().as_nanos() as u64);
     }
 
-    /// **#1145 differential self-check (debug builds only)**: the incrementally-patched adjacency
+    /// **differential self-check (debug builds only)**: the incrementally-patched adjacency
     /// must equal a from-scratch rebuild — contents AND per-column order (the byte-identity
     /// invariant). Runs after every patched FT commit in debug builds, so the entire test suite
     /// doubles as the patch's correctness gate; release builds never execute it. Panics on
     /// divergence. The rebuild it compares against replaces the patched structure with identical
-    /// contents, so passing leaves the state unchanged in meaning. (#1136: base-column indexed,
+    /// contents, so passing leaves the state unchanged in meaning. (: base-column indexed,
     /// U-position row labels — the comparison is frame-agnostic.)
     #[cfg(debug_assertions)]
     pub(super) fn verify_u_col_adj_matches_rebuild(&self) {
-        // #1215: the maintained `live` counter must equal `Σ len[s]` (the invariant the
+        // the maintained `live` counter must equal `Σ len[s]` (the invariant the
         // consumption-aware guard trades on). Checked here before the rebuild resets it, so every
         // FT-exercising test also gates the counter's incremental maintenance.
         {
@@ -127,7 +127,7 @@ impl SparseLu {
             let sum_len: usize = adj.len.iter().map(|&l| l as usize).sum();
             assert_eq!(
                 adj.live, sum_len,
-                "u_col_adj.live diverged from Σ len[s] (#1215 counter maintenance)"
+                "u_col_adj.live diverged from Σ len[s] (counter maintenance)"
             );
         }
         // The anchored store's lists carry no order (append + swap-with-last), so the patch and a
@@ -140,7 +140,7 @@ impl SparseLu {
             let mut pairs: Vec<(u32, u64)> = idx
                 .iter()
                 .zip(val)
-                // #1154: compare the value lane by BIT pattern so a signed-zero / NaN slip cannot
+                // compare the value lane by BIT pattern so a signed-zero / NaN slip cannot
                 // hide behind float equality.
                 .map(|(&i, &v)| (i, v.to_bits()))
                 .collect();
@@ -162,7 +162,7 @@ impl SparseLu {
             assert_eq!(
                 want, &got,
                 "u_col_adj commit patch diverged from the rebuild at base column {s} \
-                 (label + #1154 value lane)"
+                 (label + value lane)"
             );
         }
     }
@@ -170,10 +170,10 @@ impl SparseLu {
     /// The FT elimination's walk over the bump window `(s, t]`: forward-eliminate the bump row
     /// against each shifted row (ascending U-position), clearing the bump row's entry in the shifted
     /// row's base column `bk` with that row's diagonal as pivot and recording one row-eta multiplier
-    /// keyed by `bk` (base — π-invariant, #1136). Fill lands in `acc` and is tracked in
+    /// keyed by `bk` (base — π-invariant). Fill lands in `acc` and is tracked in
     /// `acc_support`; `shifted_meta` collects the `(dest, diag)` pairs the commit rewrites.
     ///
-    /// **`RIDES` is #1403's selector and is a const, not a flag.** When true the walk also records
+    /// **`RIDES` is's selector and is a const, not a flag.** When true the walk also records
     /// the shifted rows' spike nonzeros into `shift_nz`, so the commit's append pass can read them
     /// instead of gathering this same window a second time. When false that recording — including
     /// the `sv != 0.0` test feeding it — does not exist in the monomorphization at all, so the
@@ -198,7 +198,7 @@ impl SparseLu {
             let bk = self.u_perm[k]; // base row of the shifted row at U-position k
             let sv = spike[bk]; // its spike sub-diagonal entry
             if RIDES && sv != 0.0 {
-                // #1403: `sv` is already in a register — the commit's append pass would otherwise
+                // `sv` is already in a register — the commit's append pass would otherwise
                 // re-gather it. Ascending `k` here IS the carry's append and class-2 insert order.
                 shift_nz.push((k as u32, bk as u32, sv));
             }
@@ -206,14 +206,14 @@ impl SparseLu {
             // row's NEW U-position, and the diag rewrite key.
             let dest = k - 1;
             let (ix, vx) = self.u_rows.row(k);
-            // #626: the diagonal lives in `diag[k]` (no longer scanned out of `u_rows[k]`).
+            // the diagonal lives in `diag[k]` (no longer scanned out of `u_rows[k]`).
             let diag_k = self.diag[k];
             shifted_meta.push((dest, diag_k));
             if acc[bk] != 0.0 && diag_k != 0.0 {
                 let f = acc[bk] / diag_k;
                 if f != 0.0 {
                     mults.push((bk, f));
-                    // #626/#1136: `u_rows[k]` is off-diagonals only, base column ids → no relabel and
+                    // /: `u_rows[k]` is off-diagonals only, base column ids → no relabel and
                     // no entry equals `bk` (the diagonal), so the old `c != dest` guard is dropped.
                     for (&cb, &val) in ix.iter().zip(vx) {
                         let c = cb as usize;
@@ -235,7 +235,7 @@ impl SparseLu {
         }
     }
 
-    /// One **Forrest–Tomlin** basis update (issue #14), replacing the leaving basis column with the
+    /// One **Forrest–Tomlin** basis update, replacing the leaving basis column with the
     /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
     /// one row eta to `R` ([`FtEtaFile`]), and patches the step↔original maps and the hyper-sparse transpose
@@ -248,29 +248,29 @@ impl SparseLu {
     pub(super) fn ft_update(&mut self, leaving: usize, entering_col: &[(usize, f64)]) -> bool {
         let m = self.m;
         debug_assert!(self.factorized, "FT update against an unfactorized basis");
-        // #1182 phase decomposition: one Instant per phase seam, accumulated into the ftp_*
+        // phase decomposition: one Instant per phase seam, accumulated into the ftp_*
         // cells and printed at drop. Compiles out of a default build with the feature.
         #[cfg(feature = "iter-profile")]
         let ftp_t = std::time::Instant::now();
 
         // --- spike₀ = L⁻¹ P a_q : forward-solve the base L against the raw entering column, in
         //     step space. (P maps original row → step via `row_step`.) ---
-        // #575: time just the malloc of the per-pivot spike (the alloc a hoisted buffer would remove).
+        // time just the malloc of the per-pivot spike (the alloc a hoisted buffer would remove).
         #[cfg(feature = "ftran-profile")]
         let a_t0 = std::time::Instant::now();
         let mut spike = std::mem::take(&mut self.ft_spike);
-        // **#1376.** The entering FTRAN already produced `R^-1 L^-1 P a_q` on its way to `B^-1 a_q`.
+        // **.** The entering FTRAN already produced `R^-1 L^-1 P a_q` on its way to `B^-1 a_q`.
         // When it stashed it, swap it in and skip the seed, the L walk, the eta pass AND the `O(m)`
         // zeroing below — all of which would recompute a vector we are holding. Falls back whenever
         // the stash is absent (sparse-routed entering solve, an intervening solve, a refactorize).
         let reused = self.ft_spike_reuse && self.spike_stash_valid.get();
         if reused {
             if self.spike_stash_is_sparse.get() {
-                // #1379 sparse route: the stash is a support, not a buffer — the seed, the `L` walk
-                // and the eta pass all go. #1381 removes the remaining `O(m)`: when the previous
+                // sparse route: the stash is a support, not a buffer — the seed, the `L` walk
+                // and the eta pass all go. removes the remaining `O(m)`: when the previous
                 // support is known, zero exactly those positions instead of the whole buffer. That
                 // is the half the sparse stash was missing when it lost alone
-                // ([[2026-08-02-sparse-spike-stash-refused]]), so the two ship as a pair.
+                // (2026-08-02-sparse-spike-stash-refused (Extending the ADR 0030 spike stash to the SPARSE-routed entering FTRAN takes the hit rate to 100% on every cell — 80bau3b goes 0% -> 100%, greenbea 64.6% -> 100% — and is REFUSED: Sprint 1.0073, Cruise 0.9979. A sparse-routed solve's recompute was already cheap (its L walk covers only the reachable set) while ft_update still pays the O(m) clear to stage the scatter, so the stash trades a cheap recompute for bookkeeping. The NODE leg is the exception and wins hard (0.9424 / 0.9604), which points at the real fix: clear only the previous support and make the whole update path O(nnz). Seam kept default-off; the carry is byte-for-byte ADR 0030.) (Extending the ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it) spike stash to the SPARSE-routed entering FTRAN takes the hit rate to 100% on every cell — 80bau3b goes 0% -> 100%, greenbea 64.6% -> 100% — and is REFUSED: Sprint 1.0073, Cruise 0.9979. A sparse-routed solve's recompute was already cheap (its L walk covers only the reachable set) while ft_update still pays the O(m) clear to stage the scatter, so the stash trades a cheap recompute for bookkeeping. The NODE leg is the exception and wins hard (0.9424 / 0.9604), which points at the real fix: clear only the previous support and make the whole update path O(nnz). Seam kept default-off; the carry is byte-for-byte ADR 0030.)), so the two ship as a pair.
                 let sparse_clear = self.ft_spike_sparse_clear
                     && self.ft_spike_prev_valid.get()
                     && spike.len() == m;
@@ -293,7 +293,7 @@ impl SparseLu {
                     #[cfg(debug_assertions)]
                     debug_assert!(
                         spike.iter().all(|&v| v == 0.0),
-                        "#1381: the tracked support did not cover every nonzero in the spike"
+                        ": the tracked support did not cover every nonzero in the spike"
                     );
                 } else {
                     spike.clear();
@@ -303,8 +303,8 @@ impl SparseLu {
                 for &(k, v) in stash.iter() {
                     spike[k as usize] = v;
                 }
-                // Record the new support for the next update's clear (#1381) and for THIS update's
-                // two spike scans (#1396) — one list, two consumers, so either lever arms it.
+                // Record the new support for the next update's clear and for THIS update's
+                // two spike scans — one list, two consumers, so either lever arms it.
                 if self.ft_spike_sparse_clear || self.ft_spike_scan_sparse {
                     let mut prev = self.ft_spike_prev_support.borrow_mut();
                     prev.clear();
@@ -313,8 +313,8 @@ impl SparseLu {
                 }
             } else {
                 std::mem::swap(&mut spike, &mut *self.spike_stash.borrow_mut());
-                debug_assert_eq!(spike.len(), m, "#1376 stash length must match m");
-                // #1381: the swapped-in buffer's support is not tracked — retire the arm so the
+                debug_assert_eq!(spike.len(), m, "stash length must match m");
+                // the swapped-in buffer's support is not tracked — retire the arm so the
                 // next clear falls back to `O(m)` rather than trusting a stale list.
                 self.ft_spike_prev_valid.set(false);
             }
@@ -327,7 +327,7 @@ impl SparseLu {
                 .set(self.spike_reuse_misses.get() + 1);
         }
         if !reused {
-            // #1381: the recompute's `L` walk and eta pass write fill positions that are not
+            // the recompute's `L` walk and eta pass write fill positions that are not
             // tracked, so the support is unknown afterwards — retire the arm.
             self.ft_spike_prev_valid.set(false);
             spike.clear();
@@ -347,7 +347,7 @@ impl SparseLu {
                     }
                 }
             }
-            // #1136: the spike stays in the **base** frame (no base→U gather) — the FT row etas below are
+            // the spike stays in the **base** frame (no base→U gather) — the FT row etas below are
             // base-indexed and `u_rows` entries are base column ids, so the whole update works in base.
             // --- spike = R⁻¹ spike₀: push through the existing FT row etas (forward),
             //     so the spike lives in U's frame (the replaced column is in `R·U`). ---
@@ -368,7 +368,7 @@ impl SparseLu {
             std::time::Instant::now()
         };
 
-        // The leaving column is owned by base row `bump_base` (`col_step` is base-indexed, #1136),
+        // The leaving column is owned by base row `bump_base` (`col_step` is base-indexed),
         // sitting at U-position `s`; the spike replaces U's column at position `s`. The spike's entry
         // there may be (structurally) zero — that is exactly the bump the cyclic permutation +
         // elimination repair; the *real* pivot is the retriangularized diagonal at `t` checked below.
@@ -378,13 +378,13 @@ impl SparseLu {
         let bump_base = self.col_step[leaving];
         let s = self.u_perm_inv[bump_base];
         // Bump extent: the last U-position the spike reaches (`t ≥ s`).
-        // #1396 probe: this is the FIRST of the two `O(m)` spike scans (the injection below is the
+        // probe: this is the FIRST of the two `O(m)` spike scans (the injection below is the
         // second). Timed separately from `elim`, which otherwise hides it.
         #[cfg(feature = "iter-profile")]
         let bx_t = std::time::Instant::now();
         let mut t = s;
         let mut any = false;
-        // #1396: when the sparse stash armed the spike's support, walk it instead. Every position
+        // when the sparse stash armed the spike's support, walk it instead. Every position
         // outside the support holds a structural zero, whose `|0| > ZERO_PIVOT` test can only fail —
         // so the maximum and the emptiness flag are the same, exactly.
         let scan_sparse = self.ft_spike_scan_sparse && self.ft_spike_prev_valid.get();
@@ -413,11 +413,7 @@ impl SparseLu {
                         da = true;
                     }
                 }
-                debug_assert_eq!(
-                    (t, any),
-                    (dt, da),
-                    "#1396: the spike support missed a nonzero"
-                );
+                debug_assert_eq!((t, any), (dt, da), ": the spike support missed a nonzero");
             }
         } else {
             for pos in s..m {
@@ -438,7 +434,7 @@ impl SparseLu {
             }
         }
         if !any {
-            self.ft_spike = spike; // hand the pooled buffer back on the bail path (#1025)
+            self.ft_spike = spike; // hand the pooled buffer back on the bail path
             return false; // spike empty over `[s, m)` → structurally singular column; refactorize
         }
 
@@ -481,7 +477,7 @@ impl SparseLu {
             }
         };
         {
-            // #626: `u_rows[s]` is off-diagonals only. #1136: entries are base column ids and base is
+            // `u_rows[s]` is off-diagonals only.: entries are base column ids and base is
             // π-invariant → seed the (base-indexed) accumulator directly, no `new_step` relabel.
             let (ix, vx) = self.u_rows.row(s);
             for (&cb, &val) in ix.iter().zip(vx) {
@@ -493,14 +489,14 @@ impl SparseLu {
 
         // Forward-eliminate the bump row against the shifted rows (ascending U-position): each clears
         // the bump row's entry in the shifted row's base column `bk` using that row's diagonal as
-        // pivot, recording one row-eta multiplier keyed by `bk` (base — π-invariant, #1136). Fill
+        // pivot, recording one row-eta multiplier keyed by `bk` (base — π-invariant). Fill
         // lands in `acc` (base-indexed) and is tracked in `acc_support`.
         let mut shifted_meta = std::mem::take(&mut self.ft_shifted_meta);
         shifted_meta.clear();
         shifted_meta.reserve(t - s);
         let mut mults = std::mem::take(&mut self.ft_mults);
         mults.clear();
-        // **#1403 — the shifted-row append can ride this walk**, so the window is gathered once
+        // **— the shifted-row append can ride this walk**, so the window is gathered once
         // instead of twice. The selector is a **const generic**, not a runtime branch: with `RIDES`
         // false the recording folds out of the monomorphization entirely, so the default path
         // executes the carry's instructions and nothing else. A `bool` field tested per position
@@ -521,7 +517,7 @@ impl SparseLu {
                 &mut mults,
                 &mut shift_nz,
             );
-            self.ft_shift_nz = shift_nz; // hand the pooled buffer back before the bail below (#1025)
+            self.ft_shift_nz = shift_nz; // hand the pooled buffer back before the bail below
         } else {
             // The sink is dead in this monomorphization — never pushed to, so it never allocates and
             // the optimizer drops it. It exists only to keep ONE copy of the elimination body.
@@ -542,7 +538,7 @@ impl SparseLu {
                 acc[c] = 0.0; // restore scratch to all-zero before bailing
             }
             self.ft_acc = acc;
-            // Hand the pooled buffers back on the bail path (#1025).
+            // Hand the pooled buffers back on the bail path.
             self.ft_spike = spike;
             self.ft_acc_support = acc_support;
             self.ft_shifted_meta = shifted_meta;
@@ -559,11 +555,11 @@ impl SparseLu {
         // --- Commit (all mutation of the factorization happens from here on — the bail above
         //     left it untouched). Rewrite the `U` rows in place, rotate the `[s, t]` descriptors,
         //     and compose π into `u_perm`. `piv_col` / `col_step` are **base-indexed and
-        //     π-invariant** (#1136), so they are no longer relabeled; the prior FT etas are
+        //     π-invariant**, so they are no longer relabeled; the prior FT etas are
         //     base-indexed too, so they are no longer relabeled either. ---
         //
-        // #1145 incremental patch, #1136 base frame: maintain `u_col_adj` THROUGH the rewrite instead
-        // of invalidating. Base columns are **π-invariant**, so the #1145 column-rotation half
+        // incremental patch, base frame: maintain `u_col_adj` THROUGH the rewrite instead
+        // of invalidating. Base columns are **π-invariant**, so the column-rotation half
         // (`clear_col(s)` + `rotate_cols(s, t)`) collapses to a single `clear_col(bump_base)` — the
         // leaving column is reused for the spike at the same base id — and the row-label operations
         // (class 4 remove, class 3 U-position decrement, class 5 insert) are the **same calls** (the
@@ -571,13 +567,13 @@ impl SparseLu {
         // and 3 run here at OLD labels/rows, before any `u_rows` mutation; class 2 rides the spike
         // appends and class 5 the bump-row write. A debug differential check asserts the patched
         // structure equals a fresh rebuild.
-        // #1136 Commit B (opt-in): drop the leaving column from the above-bump rows by enumerating
+        // Commit B (opt-in): drop the leaving column from the above-bump rows by enumerating
         // the maintained column store instead of scanning every above-window row — but only when the
         // store is VALID here (else its `bump_base` list is not trustworthy; fall back to the scan).
         // `u_col_adj[bump_base]` lists exactly the rows referencing the leaving column, all above the
         // bump (its diagonal is at U-position `s`). Capture that list NOW, before `clear_col` empties
-        // it. The value lane is not needed for the drop (adjacency only); it rides the #1145 patch.
-        // #1370 probe: a cold entry is one update paying the row-driven above-window scan because
+        // it. The value lane is not needed for the drop (adjacency only); it rides the patch.
+        // probe: a cold entry is one update paying the row-driven above-window scan because
         // the store is stale. Counting it beside the guard's declines separates "invalidated and
         // immediately used cold" (a forced rebuild is re-paid every decline) from "cold for a long
         // stretch" (one rebuild warms many updates) — the number that picks the policy.
@@ -586,10 +582,10 @@ impl SparseLu {
             self.ftp_adj_cold_entry
                 .set(self.ftp_adj_cold_entry.get() + 1);
         }
-        // **#1370 — warm the store rather than scan around it.** The column-driven above-window path
+        // **— warm the store rather than scan around it.** The column-driven above-window path
         // is built and cheap; it is simply not TAKEN, because a declined wide bump invalidates the
         // store and nothing rebuilds it until some later sparse-routed solve happens to need it.
-        // Measured on the ADR 0034 carry, one decline leaves the store cold for **22-50 updates**
+        // Measured on the ADR 0034 (the FT update's two remaining spike scans ride the support) carry, one decline leaves the store cold for **22-50 updates**
         // (degen3 41 declines -> 2038 cold updates), each of which then pays the full row-driven
         // rewrite of every above-window row to edit ~2% of them. Rebuilding here costs `O(nnz(U))`
         // once and buys the whole warm run: break-even is ~3 updates against a measured run of 8-20.
@@ -603,7 +599,7 @@ impl SparseLu {
         // **The anchored store warms unconditionally.** Its whole chain runs off a valid store, and
         // under the anchored discipline nothing ever declines a patch — so this fires only on the
         // first update after a refactorize invalidation and then never again for that chain. (The
-        // #1370 measurement that refused warming was taken under the carry's patch cost, where
+        // measurement that refused warming was taken under the carry's patch cost, where
         // warming shifted work into a class-3 sweep 5-12x bigger; that sweep does not exist here.)
         if (self.adj_warm_on_cold || self.u_anchor)
             && self.ft_update_column_u
@@ -626,14 +622,14 @@ impl SparseLu {
         }
         // The column-driven delete is itself a **consumer** of the maintained store — every update
         // reads `u_col_adj[bump_base]` — so under the lever the store is hot every update. Arm the hot
-        // signal so the #1145 patch keeps it valid across the chain (the delete needs it valid next
+        // signal so the patch keeps it valid across the chain (the delete needs it valid next
         // update); without this the store lapses cold on dense-dominated instances (the sparse path
         // rarely consumes it there) and the lever falls back to the row-driven scan. Byte-identical
         // either way — the patch keeps `u_col_adj` equal to a rebuild.
         if self.ft_update_column_u {
             self.u_col_adj_hot.set(true);
         }
-        // #1215 wide-bump-probe: capture the width factors before the guard consumes them — the
+        // wide-bump-probe: capture the width factors before the guard consumes them — the
         // window edge count (also the class-3 sweep length), the nnz(U) arena length (the guard's
         // denominator), the row width `t − s`, and whether the store was already invalid at entry
         // (a staleness update whose Commit B delete falls back to the scan).
@@ -646,7 +642,7 @@ impl SparseLu {
             self.u_rows.total_nnz(),
             !self.u_col_adj_valid.get(),
         );
-        // #1215: band on the LIVE nnz (the rebuild's actual edge count) so bands are commensurable
+        // band on the LIVE nnz (the rebuild's actual edge count) so bands are commensurable
         // across guard multiples — the arena `idx.len()` inflates with insert headroom under a
         // force-patch run, which would otherwise make the ratio bands incomparable between runs.
         #[cfg(feature = "wide-bump-probe")]
@@ -666,11 +662,11 @@ impl SparseLu {
                 let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
                 let adj = self.u_col_adj.borrow();
                 if self.ft_update_column_u && self.adj_guard_consumption {
-                    // #1215 consumption-aware guard: the column-driven delete consumes the store EVERY
+                    // consumption-aware guard: the column-driven delete consumes the store EVERY
                     // update, so a wide-bump decline forces Commit B's per-update fallback (not just an
                     // occasional rebuild) — patch far more aggressively. Trade on LIVE nnz (`adj.live`,
                     // exact here since the store is valid), NOT the arena `idx.len()`: the arena inflates
-                    // ~10× with insert headroom under patching, so a multiple on it runs away (the #1215
+                    // ~10× with insert headroom under patching, so a multiple on it runs away (the
                     // degen3 force-patch blowup). Live nnz is self-capping — `window_nnz ≤ live` always,
                     // so `K = 1.4` declines exactly the top ~29% width (near-full bumps).
                     let relaxed = window_nnz * self.adj_guard_num <= adj.live * self.adj_guard_den;
@@ -684,7 +680,7 @@ impl SparseLu {
                 } else {
                     // Carry: the shipped width guard on the arena length (byte-for-byte unchanged).
                     let nnz_u = adj.idx.len();
-                    // #1215 probe: the `× 3` multiple is env-tunable under `wide-bump-probe` so a run can
+                    // probe: the `× 3` multiple is env-tunable under `wide-bump-probe` so a run can
                     // force-patch (mult `0`) or force-decline (large) — byte-identical to a rebuild either way.
                     #[cfg(feature = "wide-bump-probe")]
                     {
@@ -700,7 +696,7 @@ impl SparseLu {
         // Consume the hot signal: one patch per consumption window.
         self.u_col_adj_hot.set(false);
         if !patch_adj {
-            // #1370 probe: an invalidation that the store was VALID for — i.e. the guard declined a
+            // probe: an invalidation that the store was VALID for — i.e. the guard declined a
             // wide bump. Every cold run starts here or at a refactorize, so this is the denominator
             // for "how many updates does one rebuild buy".
             #[cfg(feature = "iter-profile")]
@@ -709,7 +705,7 @@ impl SparseLu {
             }
             self.u_col_adj_valid.set(false);
         }
-        // #1215 wide-bump-probe: record this committed update in its width band (patched or declined).
+        // wide-bump-probe: record this committed update in its width band (patched or declined).
         #[cfg(feature = "wide-bump-probe")]
         {
             let mut p = self.wbp.borrow_mut();
@@ -729,7 +725,7 @@ impl SparseLu {
         }
         #[cfg(feature = "iter-profile")]
         let ftc_t = std::time::Instant::now();
-        // #1215 wide-bump-probe: time the width-dependent adjacency sweep (class-4 remove + class-3
+        // wide-bump-probe: time the width-dependent adjacency sweep (class-4 remove + class-3
         // decrement + class-1b clear) — the term that grows with `window_nnz` and races the rebuild.
         #[cfg(feature = "wide-bump-probe")]
         let wbp_sweep_t0 = std::time::Instant::now();
@@ -788,11 +784,11 @@ impl SparseLu {
         };
         // Rows above the window (U-positions `k < s`) keep their position: drop their old entry for
         // the leaving column (base id `bump_base`, replaced by the spike) and inject the spike's
-        // above-diagonal entry at `bump_base`. #1136: `u_rows` entries are base column ids and base
+        // above-diagonal entry at `bump_base`.: `u_rows` entries are base column ids and base
         // is π-invariant, so there is **no column relabel** — only the leaving-column drop and the
         // spike append (entry order preserved). The spike value for row `k` reads at base `u_perm[k]`.
         if col_driven {
-            // #1136 Commit B — column-driven: drop the leaving column only from the rows that
+            // Commit B — column-driven: drop the leaving column only from the rows that
             // reference it (the list captured from `u_col_adj[bump_base]`), then inject the spike
             // into its above-window support. Byte-identical to the scan below — `remove_entry`
             // left-shifts (order preserved) and the spike is appended at the row tail either way —
@@ -821,7 +817,7 @@ impl SparseLu {
                 }
             }
             self.ft_col_drop = drop_rows;
-            // #1396 probe: the second `O(m)` spike scan, timed apart from the drop above.
+            // probe: the second `O(m)` spike scan, timed apart from the drop above.
             #[cfg(feature = "iter-profile")]
             let inj_t = std::time::Instant::now();
             #[cfg(feature = "iter-profile")]
@@ -830,7 +826,7 @@ impl SparseLu {
                 self.ftp_inject_len
                     .set(self.ftp_inject_len.get() + s as u64);
             }
-            // #1396: gather the above-window injections from the spike's own support rather than
+            // gather the above-window injections from the spike's own support rather than
             // testing every U-position below `s`. `u_perm` is not rotated until after this block, so
             // `u_perm_inv` is still the pre-π map both scans read. Sorting the (tiny) filtered list
             // back into ascending `k` keeps the appends and the class-2 inserts in the carry's exact
@@ -854,7 +850,7 @@ impl SparseLu {
                 #[cfg(debug_assertions)]
                 debug_assert!(
                     inject.windows(2).all(|w| w[0].0 < w[1].0),
-                    "#1396: the spike support yielded a repeated U-position"
+                    ": the spike support yielded a repeated U-position"
                 );
                 for &(k, b, v) in &inject {
                     #[cfg(feature = "iter-profile")]
@@ -896,7 +892,7 @@ impl SparseLu {
             for k in 0..s {
                 let bk = self.u_perm[k];
                 let v = spike[bk];
-                // **#1370 — write only the rows that change.** The carry rebuilds every above-window
+                // **— write only the rows that change.** The carry rebuilds every above-window
                 // row element by element to edit **2.8%** of them (degen3: 49 785 of 1 764 551;
                 // greenbea 1.2%): the other 97% are copied back onto themselves, dirtying every cache
                 // line they touch. Locating the leaving column with a read-only scan and removing it
@@ -915,7 +911,7 @@ impl SparseLu {
                                 // job — the carry's `continue`-on-every-hit form allowed for more.
                                 debug_assert!(
                                     !ix[p + 1..].iter().any(|&c| c as usize == bump_base),
-                                    "#1370: u_rows[{k}] holds the leaving column twice"
+                                    ": u_rows[{k}] holds the leaving column twice"
                                 );
                                 ix.copy_within(p + 1..n, p);
                                 vx.copy_within(p + 1..n, p);
@@ -1000,10 +996,10 @@ impl SparseLu {
         }
         #[cfg(feature = "iter-profile")]
         let fts_t = std::time::Instant::now();
-        // Shifted rows (U-positions `s+1..=t` → positions `s..t-1`): #1136 — base entries need no
+        // Shifted rows (U-positions `s+1..=t` → positions `s..t-1`): — base entries need no
         // relabel; just append the spike sub-diagonal entry (at base column `bump_base`), then rotate
         // the descriptors below (payloads never move — the rotation is the whole point of the π).
-        // #1403: the elimination above already walked `(s+1)..=t` and already loaded
+        // the elimination above already walked `(s+1)..=t` and already loaded
         // `spike[u_perm[k]]` at every one of those positions — so it handed us the nonzeros and
         // this pass reads its list instead of gathering the window a second time. The list is in
         // ascending `k` because elim built it in ascending `k`, so the appends and the class-2
@@ -1029,7 +1025,7 @@ impl SparseLu {
                     .collect();
                 debug_assert_eq!(
                     shift_nz, derived,
-                    "#1403: elim's shifted-row nonzeros do not match the window gather"
+                    ": elim's shifted-row nonzeros do not match the window gather"
                 );
             }
             for &(k, bk, sv) in &shift_nz {
@@ -1090,7 +1086,7 @@ impl SparseLu {
                 .set(self.ftp_commit_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
             std::time::Instant::now()
         };
-        // #1136: `piv_col` / `col_step` are base-indexed and π-invariant — the leaving column's base
+        // `piv_col` / `col_step` are base-indexed and π-invariant — the leaving column's base
         // row `bump_base` already owns column id `leaving` (`piv_col[bump_base] == leaving`,
         // `col_step[leaving] == bump_base`) and the entering variable reuses that slot, so nothing is
         // relabeled here. `piv_row` / `row_step` / `l_cols` are the base / L order and stay fixed
@@ -1113,8 +1109,8 @@ impl SparseLu {
             std::time::Instant::now()
         };
         // Write the new bump pivot row (position `t`) from `acc`, and clear the scratch back to
-        // all-zero as we read it. #1136: `acc` is base-indexed, so `bump_base` is the diagonal (goes
-        // to `diag[t]` only, off-diagonals in `bump_row` per #626). The stored order must match the
+        // all-zero as we read it.: `acc` is base-indexed, so `bump_base` is the diagonal (goes
+        // to `diag[t]` only, off-diagonals in `bump_row` per). The stored order must match the
         // carry byte-for-byte: the carry stored the off-diagonals in **U-position** order, so sort
         // the base column ids by `u_perm_inv` (their U-position — all `> t`, outside the window, so
         // their positions are final).
@@ -1133,7 +1129,7 @@ impl SparseLu {
         self.u_rows.replace_row(t, &bump_row);
         // Class 5 — the new bump row (U-position `t`) enters each of its columns' lists. The columns
         // are base ids all `> t` (outside the rotated window, so their labels are final); the
-        // retriangularized values land here (#1154 value lane).
+        // retriangularized values land here (value lane).
         #[cfg(feature = "wide-bump-probe")]
         let wbp_c5_t0 = std::time::Instant::now();
         if patch_adj {
@@ -1144,7 +1140,7 @@ impl SparseLu {
                 self.adj_insert(c, t as u32, bump_base as u32, v);
             }
         }
-        // #1215 wide-bump-probe: the class-5 bump-row inserts — width-INDEPENDENT (bounded by the
+        // wide-bump-probe: the class-5 bump-row inserts — width-INDEPENDENT (bounded by the
         // bump row's nnz), so this bounds the per-insert cost the class-2 `inserts` counts scale.
         #[cfg(feature = "wide-bump-probe")]
         if patch_adj {
@@ -1161,7 +1157,7 @@ impl SparseLu {
             std::time::Instant::now()
         };
         self.ft_acc = acc; // return the (now all-zero) scratch
-        // #1136: the prior FT etas are base-indexed and base is π-invariant → no relabel. Append the
+        // the prior FT etas are base-indexed and base is π-invariant → no relabel. Append the
         // new row eta (target = the bump pivot's base row `bump_base`; its multipliers are already
         // keyed by the shifted rows' base ids from the elimination above).
         #[cfg(feature = "iter-profile")]
@@ -1177,7 +1173,7 @@ impl SparseLu {
                 .set(self.ftp_eta_nanos.get() + ftp_t.elapsed().as_nanos() as u64);
             self.ftp_updates.set(self.ftp_updates.get() + 1);
         }
-        // Hand every pooled per-pivot buffer back (#1025) — the hot cadence allocates nothing.
+        // Hand every pooled per-pivot buffer back — the hot cadence allocates nothing.
         self.ft_spike = spike;
         self.ft_acc_support = acc_support;
         self.ft_shifted_meta = shifted_meta;
@@ -1189,7 +1185,7 @@ impl SparseLu {
         // already was); `l_col_adj` stays valid throughout (`L` is untouched by FT updates).
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();
-        // #1145/#1136 differential gate (debug builds): the patched adjacency must equal a fresh
+        // /differential gate (debug builds): the patched adjacency must equal a fresh
         // rebuild, contents and order — every FT-exercising test in the suite checks it.
         #[cfg(debug_assertions)]
         if patch_adj {
@@ -1212,7 +1208,7 @@ impl SparseLu {
         }
     }
 
-    /// **#626 invariant** — U's diagonal lives only in `diag[]`, so every `u_rows[k]` must be
+    /// **invariant** — U's diagonal lives only in `diag[]`, so every `u_rows[k]` must be
     /// strictly off-diagonal and `diag[k]` a usable pivot. Guards a future producer regression at
     /// the write site (refactorize's `push_row`, the FT bump's `replace_row`), independent of the
     /// `sparse_equivalence` DenseInverse oracle: the assert catches a *layout* slip at the source,
@@ -1223,18 +1219,18 @@ impl SparseLu {
             return;
         }
         for k in 0..self.m {
-            // #1136: `u_rows[k]` entries are base column ids; U-position `k`'s diagonal is base
+            // `u_rows[k]` entries are base column ids; U-position `k`'s diagonal is base
             // `u_perm[k]`, so no off-diagonal entry may equal it.
             let diag_base = self.u_perm[k];
             for &cb in self.u_rows.row_idx(k) {
                 debug_assert_ne!(
                     cb as usize, diag_base,
-                    "#626: u_rows[{k}] still holds its diagonal (col==u_perm[{k}]) — must live only in diag[]"
+                    ": u_rows[{k}] still holds its diagonal (col==u_perm[{k}]) — must live only in diag[]"
                 );
             }
             debug_assert!(
                 self.diag[k] != 0.0 && self.diag[k].is_finite(),
-                "#626: diag[{k}]={} not a usable pivot",
+                ": diag[{k}]={} not a usable pivot",
                 self.diag[k]
             );
         }
