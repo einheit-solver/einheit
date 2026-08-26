@@ -29,10 +29,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Committed fixtures the plumbing arms run over. Deliberately spans the size and structure range
-/// the tree is expected to split on — the small/sparse end (`afiro`, `adlittle`), the degenerate
-/// end (`degen3`), the ill-conditioned end (`greenbea`), the LU-fill end (`25fv47`), and two node
-/// LP relaxations (`kakapo`, `qap10`).
+/// Committed fixtures the plumbing arms run over in PR CI. Deliberately spans the size and
+/// structure range the tree is expected to split on — the small/sparse end (`afiro`, `adlittle`),
+/// the degenerate end (`degen3`), the ill-conditioned end (`greenbea`), the LU-fill end
+/// (`25fv47`), and a node LP relaxation (`kakapo`). Every member solves in seconds with the test
+/// profile's optimized binary; the arm over this pool is a unit test and stays under the 20 s bar.
 const POOL: &[&str] = &[
     "afiro.mps",
     "adlittle.mps",
@@ -41,8 +42,12 @@ const POOL: &[&str] = &[
     "degen3.mps",
     "greenbea.mps",
     "node-lp-root-neos-5107597-kakapo.mps",
-    "node-lp-root-qap10.mps",
 ];
+
+/// The other node LP relaxation. `qap10`'s root LP is 40-90 s per arm even optimized (and 15-25
+/// **minutes** at opt-level 0, which held three CI runners at once on 2026-08-26), so it walks in
+/// the nightly lane — the same plumbing arms, the same assertions, behind `#[ignore = "slow …"]`.
+const POOL_NIGHTLY: &[&str] = &["node-lp-root-qap10.mps"];
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -110,7 +115,18 @@ const ROUTE_KEY: &str = "stats.adaptive.compound";
 /// echo is absent" is the binary-level proof of it.
 #[test]
 fn the_route_is_off_by_default_and_records_nothing() {
-    for fixture in POOL {
+    route_is_off_by_default_over(POOL);
+}
+
+/// The same arm over the nightly pool (`qap10`); see [`POOL_NIGHTLY`].
+#[test]
+#[ignore = "slow: qap10's root LP is 40-90 s per arm optimized; the nightly --run-ignored lane"]
+fn the_route_is_off_by_default_and_records_nothing_on_qap10() {
+    route_is_off_by_default_over(POOL_NIGHTLY);
+}
+
+fn route_is_off_by_default_over(pool: &[&str]) {
+    for fixture in pool {
         let (out, ok) = run_lp(fixture, &[]);
         assert!(ok, "{fixture}: default solve failed:\n{out}");
         assert_eq!(
@@ -132,7 +148,18 @@ fn the_route_is_off_by_default_and_records_nothing() {
 /// the gate for being correct.
 #[test]
 fn the_armed_route_is_recorded_and_reaches_the_carry_optimum() {
-    for fixture in POOL {
+    armed_route_reaches_the_carry_over(POOL);
+}
+
+/// The same arm over the nightly pool (`qap10`); see [`POOL_NIGHTLY`].
+#[test]
+#[ignore = "slow: qap10's root LP is 40-90 s per arm optimized; the nightly --run-ignored lane"]
+fn the_armed_route_is_recorded_and_reaches_the_carry_optimum_on_qap10() {
+    armed_route_reaches_the_carry_over(POOL_NIGHTLY);
+}
+
+fn armed_route_reaches_the_carry_over(pool: &[&str]) {
+    for fixture in pool {
         let (carry, ok_a) = run_lp(fixture, &[]);
         let (armed, ok_b) = run_lp(fixture, &["--adaptive-compound"]);
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");

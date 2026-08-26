@@ -17,7 +17,19 @@
 # the same class of bug as a fetcher and a pinner disagreeing about a value one writes and
 # the other reads.
 
+# PR CI is fast tests only, and this is what makes that a rule rather than a hope: a test is
+# reported SLOW after 20 s — the bar for a unit test here — and KILLED after three periods (60 s), failing the job with its name
+# printed, instead of holding a runner for 25 minutes (compound_route_gate's qap10 arms,
+# 2026-08-26, at opt-level 0). A full-solve gate belongs in the nightly lane behind
+# `#[ignore = "slow ..."]`; a test that needs more than three minutes on the CI box is that.
+[profile.default]
+slow-timeout = { period = "20s", terminate-after = 3 }
+
 [profile.nightly]
+# The nightly lane exists for minute-long full solves, so the default profile's 3-minute kill does
+# not apply here: SLOW after 5 min, killed after an hour — a guard against a genuine hang, never a
+# budget on a legitimate hard-tier arm.
+slow-timeout = { period = "300s", terminate-after = 12 }
 # Report the WHOLE failure list, never the first one. Under the default fail-fast the job stopped
 # at 42 of 708 tests, so every arm it exists for (the nightly job's hard-tier same-optimum oracles, the
 # fill-cap optimum-preservation gate) went unrun while the job looked like it had checked them.

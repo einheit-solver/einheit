@@ -32,6 +32,13 @@ all = { level = "warn", priority = -1 }
 # `panic` is left at the default `unwind`: `panic = "abort"` here would break
 # release doctests and `#[should_panic]` tests, so we keep the Tester's suite
 # green (a faster wrong answer is a regression).
+# Tests are integration solves: every gate test shells out to `CARGO_BIN_EXE_einheit` on a real
+# LP, and that binary is built in the test profile. At opt-level 0 a solve that takes seconds in
+# release took 15-25 minutes on CI (qap10's root LP, 2026-08-26), so the test profile is optimized —
+# no LTO and default codegen units, so the compile stays cheap; the solves are what were slow.
+[profile.test]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"
