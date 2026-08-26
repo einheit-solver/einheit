@@ -901,8 +901,11 @@ pub struct Options {
     /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: PresolveMode,
     /// Whether to apply iterated geometric-mean matrix [scaling](crate::scaling) before the first
-    /// factorization (#103/#672/#682). **Default `false`** — the historical default solved unscaled
-    /// even though the whole open-source field scales (HiGHS equilibration, Clp geometric, GLOP).
+    /// factorization (#103/#672/#682). **Default `true`** since the #682 promotion — the historical
+    /// default solved unscaled even though the whole open-source field scales (HiGHS equilibration,
+    /// Clp geometric, GLOP). Honoured by the default [`solve`](crate::simplex::solve) entry (and so
+    /// by every library consumer — the Python bindings, einheit-mip's root LP) as well as the CLI;
+    /// until #1837 only the CLI read it.
     /// Scaling shrinks the coefficient-magnitude spread, which *can* cut both the iteration count and
     /// the conditioning — but only where the imbalance is cleanly row×column separable. The #682
     /// **residual-conditioning gate** (see [`crate::scaling::GeometricMean`]) makes the default

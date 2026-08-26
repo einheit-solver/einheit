@@ -698,6 +698,16 @@ pub struct Solution {
     ///
     /// [`solve`]: crate::simplex::solve
     pub node_shape_route: NodeShapeRoute,
+    /// **#682 / #1837 — whether matrix scaling actually engaged on this solve.** `true` when the
+    /// [`GeometricMean`](crate::scaling::GeometricMean) gate fired and the model was solved
+    /// scaled (and the primal unscaled on return); `false` when the scaler declined (identity)
+    /// or no scaling entry point was used. The non-vacuity observable for [`Options::scale`]:
+    /// until #1837 the library `solve` ignored the flag and only the CLI scaled, and nothing on
+    /// the `Solution` could say so. Set once by [`solve_scaled`], never per-pivot.
+    ///
+    /// [`Options::scale`]: crate::simplex::Options::scale
+    /// [`solve_scaled`]: crate::simplex::solve_scaled
+    pub scaling_applied: bool,
     /// **#1278 — the routed DSE-recompute decision, when the route ran.** `None` unless the
     /// unit was armed
     /// ([`adaptive_dse_batch_enabled`](crate::simplex::Options::adaptive_dse_batch_enabled) — tuned
@@ -876,6 +886,7 @@ impl Solution {
             crash_abandoned: false, // #1226: no crash ran
             // Presolve-proven infeasible — the selector never ran (#1203 inc2).
             node_shape_route: NodeShapeRoute::Off,
+            scaling_applied: false,
             // Presolve-proven infeasible — no solve ran, so no prediction either (#1278).
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,

@@ -25,8 +25,10 @@ default.
 
 :::caution[Only `solve` reads `Options::presolve` and `Options::scale`]
 The `solve_with*` strategy entries run the model they are handed, raw. If you compose your own
-pipeline you own the presolve and scaling choke points — which is exactly what the CLI does. Those
-the two fields are ignored on those paths.
+pipeline you own the presolve and scaling choke points — which is exactly what the CLI does. Both
+fields are ignored on those paths. `solve` scales the *presolved* model through `solve_scaled` with
+the residual-gated `GeometricMean` whenever `Options::scale` is set (the default); the returned
+`Solution::scaling_applied` says whether the gate fired on this model.
 :::
 
 ## `solve`

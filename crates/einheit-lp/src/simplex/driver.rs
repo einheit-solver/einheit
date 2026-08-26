@@ -397,10 +397,11 @@ impl<
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+            scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
-            slipstream_route: None,   // #1545 inc6: likewise
-            adaptive_compound: None,  // #1559: likewise
+            slipstream_route: None, // #1545 inc6: likewise
+            adaptive_compound: None, // #1559: likewise
             composition: Self::composition(),
         }
     }
@@ -526,10 +527,11 @@ impl<
             crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
             node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+            scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
             adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
             adaptive_refactor_clock: None, // #1336: likewise
-            slipstream_route: None,   // #1545 inc6: likewise
-            adaptive_compound: None,  // #1559: likewise
+            slipstream_route: None, // #1545 inc6: likewise
+            adaptive_compound: None, // #1559: likewise
             composition: Self::composition(),
         }
     }
@@ -1649,10 +1651,11 @@ impl<
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+                    scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
-                    slipstream_route: None,   // #1545 inc6: likewise
-                    adaptive_compound: None,  // #1559: likewise
+                    slipstream_route: None, // #1545 inc6: likewise
+                    adaptive_compound: None, // #1559: likewise
                     composition: Self::composition(),
                 }
             }
@@ -1776,10 +1779,11 @@ impl<
                     crash_seated: self.core.crash_seated, // #1203 non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // #1226 abandon observable
                     node_shape_route: NodeShapeRoute::Off, // #1203 inc2: solve()/CLI overrides after routing
+                    scaling_applied: false, // #1837: solve_scaled stamps it when the scaler fires
                     adaptive_dse_batch: None, // #1278: the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // #1336: likewise
-                    slipstream_route: None,   // #1545 inc6: likewise
-                    adaptive_compound: None,  // #1559: likewise
+                    slipstream_route: None, // #1545 inc6: likewise
+                    adaptive_compound: None, // #1559: likewise
                     composition: Self::composition(),
                 }
             }

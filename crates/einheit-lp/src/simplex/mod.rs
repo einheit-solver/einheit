@@ -39,7 +39,7 @@ use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
-use crate::scaling::Scaler;
+use crate::scaling::{GeometricMean, Scaler};
 use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
@@ -396,9 +396,14 @@ pub use reopt::{WarmStart, reoptimize};
 /// test. The driver is generic over the [`Basis`], [`Pricing`], and [`RatioTest`] strategies
 /// (ADR 0002); the `solve_with*` entry points select others.
 ///
-/// **No matrix scaling is applied** — pass an explicit scaler via [`solve_with_scaler`] to enable
-/// it. Scaling is off by default because it changes the pivot path (and so the benchmark) on
-/// badly-scaled instances and is not unconditionally a win; see [`crate::scaling`].
+/// Honours [`Options::scale`]: when set (the carry default, #682) the presolved model is scaled
+/// through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the inner solve —
+/// the same composition the CLI runs, so the library `solve` *is* the shipped carry. Until #1837
+/// only the CLI read the flag: the Python bindings and einheit-mip's root LP silently solved
+/// unscaled while `Options::default()` claimed otherwise. The scaler declines (identity, no clone,
+/// byte-identical path) wherever scaling would not deliver a well-conditioned matrix; when it
+/// fires, [`Solution::scaling_applied`] says so. Pass an explicit scaler via
+/// [`solve_with_scaler`] / [`solve_scaled`] to compose a different one; see [`crate::scaling`].
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
     let enabled = match opts.presolve {
@@ -427,7 +432,15 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
         _ => opts,
     };
     let mut sol = solve_with_presolve(lp, enabled, |model| {
-        solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+        if use_opts.scale {
+            // #682 / #1837: the reduced model is scaled, so presolve and scaling both run — the
+            // CLI's composition, now the library's too.
+            solve_scaled(model, &GeometricMean::default(), |scaled| {
+                solve_with(scaled, use_opts, SparseLu::new(scaled.num_rows()))
+            })
+        } else {
+            solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+        }
     });
     if let Some(r) = route {
         sol.node_shape_route = r;
@@ -791,7 +804,7 @@ pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
 /// is **unscaled** on return (the objective is already in original units — see [`crate::scaling`]).
 /// This is the opt-in path; the default [`solve`] does not scale.
 ///
-/// Pass [`GeometricMean`](crate::scaling::GeometricMean) for iterated geometric-mean scaling, the
+/// Pass [`GeometricMean`] for iterated geometric-mean scaling, the
 /// fix for severely ill-conditioned instances where a relative feasibility tolerance alone is not
 /// enough to certify a feasible point.
 #[must_use]
@@ -834,6 +847,7 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
     if !sol.x.is_empty() {
         scaling.unscale_x(&mut sol.x);
     }
+    sol.scaling_applied = true;
     sol
 }
 
