@@ -46,11 +46,10 @@
 //! This is the structural difference from steepest-edge, and the reason Devex is the destination a
 //! DSE-affordability switch falls back to — there is no expensive repair path to fall back *into*.
 //!
-//! ## Where we deviate from the traced source, and why
+//! ## Where we deviate from HiGHS, and why
 //!
-//! Traced from HiGHS's `HEkkDual` Devex framework (`initialiseDevexFramework`, `newDevexFramework`,
-//! `HEkk::updateDualDevexWeights`, `HEkkDualRow::computeDevexWeight`) at the vendored githash
-//! `04024d701f`; the constants below are theirs and are cited individually. Two deliberate departures:
+//! This implements the Devex pricing framework (Harris 1973), taking the same approach HiGHS
+//! does; the constants below match the ones HiGHS uses. Two deliberate departures:
 //!
 //! - **No framework restart at a from-scratch refactorize.** HiGHS reinitialises the framework inside
 //!   its `rebuild()`, i.e. on every INVERT. A refactorize rebuilds the factorization of the *same*
@@ -67,19 +66,19 @@
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
-/// **Devex framework accuracy bound** (HiGHS `kMaxAllowedDevexWeightRatio`, `HEkkDual.cpp:1529`).
+/// **Devex framework accuracy bound** (HiGHS its Devex accuracy bound).
 /// The maintained pivotal weight and its exact reference-framework value may disagree by up to this
 /// factor before the framework is declared stale and restarted. Weights are squared quantities, so
 /// the comparison uses the **square** of this bound — a 3× error in the edge length, 9× in the weight.
 const DEVEX_MAX_WEIGHT_RATIO: f64 = 3.0;
 
 /// **Devex framework age bound, absolute floor** (HiGHS `kMinAbsNumberDevexIterations`,
-/// `HEkkDual.cpp:1527`). A framework always gets at least this many pivots before age alone can
+/// HiGHS's source). A framework always gets at least this many pivots before age alone can
 /// restart it, so a small model is not restarting continuously.
 const DEVEX_MIN_FRAMEWORK_ITERS: u64 = 25;
 
 /// **Devex framework age bound, relative to the row count** (HiGHS `kMinRlvNumberDevexIterations`,
-/// `HEkkDual.cpp:1528`): the bound is `m / 1e-2`, i.e. `100·m` pivots. At any realistic `m` this is far
+/// HiGHS's source): the bound is `m / 1e-2`, i.e. `100·m` pivots. At any realistic `m` this is far
 /// out of reach, which is the point — HiGHS's live restart trigger is the accuracy ratio above, and the
 /// age bound is a backstop for degenerate cases where the ratio never fires. Kept at HiGHS's value so
 /// the two triggers stay in the same relation they have in the source we traced.
@@ -132,7 +131,7 @@ impl<
     }
 
     /// How many pivots a framework may run before age alone restarts it — `max(25, 100·m)`, HiGHS's
-    /// `i_te` (`HEkkDual.cpp:1533-1534`).
+    /// `i_te`.
     fn devex_framework_iteration_bound(&self) -> u64 {
         #[allow(
             clippy::cast_precision_loss,
@@ -144,7 +143,7 @@ impl<
     }
 
     /// Compute the **exact** reference-framework weight of the pivotal row and stash it for
-    /// [`devex_update`](Self::devex_update) — HiGHS's `HEkkDualRow::computeDevexWeight`.
+    /// [`devex_update`](Self::devex_update) — HiGHS's its Devex weight computation.
     ///
     /// Must be called **before** the pivot is applied: the sum runs over the *currently* nonbasic
     /// entries of the pivotal row, and the basis swap changes which those are. Reads the pivotal row
@@ -209,8 +208,8 @@ impl<
         self.dual.devex_pivotal_exact = sum.max(1.0);
     }
 
-    /// The per-pivot Devex weight update — HiGHS's `HEkk::updateDualDevexWeights` plus the
-    /// `newDevexFramework` staleness test, with leaving row `p` and entering-column image
+    /// The per-pivot Devex weight update — HiGHS's its Devex weight update plus the
+    /// its framework-restart test staleness test, with leaving row `p` and entering-column image
     /// `col = B⁻¹a_q`. Consumes the exact pivotal weight
     /// [`devex_capture_pivotal_weight`](Self::devex_capture_pivotal_weight) took before the swap.
     ///

@@ -8,7 +8,8 @@ version = 2
 
 [licenses]
 version = 2
-# Our own workspace crates are publish = false and carry no license yet — skip them.
+# Our own workspace crates are MIT (workspace `license`) but still publish = false, so
+# cargo-deny would otherwise flag them as unpublished-and-unlicensed. Skip them.
 private = { ignore = true }
 # We have no dependencies yet, so don't fail on allow-list entries that go unused.
 unused-allowed-license = "allow"

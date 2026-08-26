@@ -299,7 +299,7 @@ pub struct DseConfig {
     /// [`Solution::dse_abandoned`] and [`Solution::dse_abandon_iter`].
     pub abandon: bool,
     /// **ADR 0052 — the accepted leaving row's weight is replaced by its exact norm before the
-    /// recurrence consumes it** (HiGHS `HEkkDual::chooseRow`: `edge_weight[row_out] = row_ep.norm2()`
+    /// recurrence consumes it** (HiGHS its CHUZR: `edge_weight[row_out] = row_ep.norm2()`
     /// is written *before* the accept test, so `updateDual`'s `new_pivotal_edge_weight =
     /// edge_weight[row_out]/α²` is always formed from the exact weight). The pre-flip carry wrote the
     /// exact value back only on a **reject**; on an accept the recurrence consumed the stored
@@ -371,8 +371,8 @@ pub struct DualRatioConfig {
     ///
     /// **Known cost, not yet removed (#1441):** the test reads `lo`/`hi`, two indexed loads the
     /// candidate loop does not otherwise make, so cells with no fixed nonbasics pay it for nothing —
-    /// the node leg loses on both tiers. HiGHS's equivalent is free because `nonbasicMove` is already
-    /// in a register for its own multiply. Traced from HiGHS's `nonbasicMove == 0`; the *screen* is
+    /// the node leg loses on both tiers. HiGHS's equivalent is free because its fixed-variable marker is already
+    /// in a register for its own multiply. Traced from HiGHS's its fixed-variable exclusion; the *screen* is
     /// our name.
     pub movability_screen: bool,
 }
@@ -404,11 +404,11 @@ pub struct PositiveEdgeConfig {
     /// ranking, only breaks its near-ties toward a productive step). Non-bit-identical → oracle-gated;
     /// set `false` to recover the pre-#513 #16 carry. Ignored under the primal driver.
     pub enabled: bool,
-    /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (CLP's "bidimensional factor"). A
+    /// **#513 positive-edge band/preference factor `psi ∈ (0,1]`** (the rule's band factor). A
     /// compatible row is preferred whenever its merit clears `psi · best_incompatible` — a *gated
     /// preference*, not a tie-break: smaller `psi` is more aggressive, and `psi ≥ 1` disables the
     /// preference (pure DSE — the bit-identical-to-off control the oracle gate relies on). `None` (the
-    /// default) uses the armed default `POSITIVE_EDGE_DEFAULT_PSI` (`0.5`, CLP's value), so
+    /// default) uses the armed default `POSITIVE_EDGE_DEFAULT_PSI` (`0.5`, the rule's reference value), so
     /// [`enabled`](Self::enabled)`: true` alone steers. Ignored unless [`enabled`](Self::enabled) is
     /// `true` and the dual+DSE driver is active.
     pub psi: Option<f64>,
@@ -443,7 +443,7 @@ pub struct DualConfig {
     /// **#223 anti-degeneracy dual cost perturbation.** When `true`, the [`Driver::Dual`] perturbs the
     /// costs (directed toward each variable's dual-feasible bound) before phase 2 — but **only when the
     /// basis is not already near-optimal** — to break ties/degeneracy that stall the dual on
-    /// ill-conditioned instances (HiGHS `initialiseCost`). The perturbation is removed at the cleanup /
+    /// ill-conditioned instances (HiGHS its cost-perturbation step). The perturbation is removed at the cleanup /
     /// declaration boundary, so the returned optimum is at the **true** costs. **Default `false`**
     /// (opt-in, ADR 0002); ignored by the primal driver and by a warm-started dual root. Uses a fixed
     /// RNG seed for reproducibility (ADR 0003). Note: DSE turns perturbation on regardless (see
@@ -583,8 +583,8 @@ pub struct Options {
     /// follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
     /// not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
     pub u_back_colscatter: bool,
-    /// **#1156 append FT-update scheme** (the HiGHS `updateFT` port; dual-store phase 3, the #27 charter's solve
-    /// half). When `true`, [`SparseLu`] races the HiGHS `updateFT` port in place of the carry's
+    /// **#1156 append FT-update scheme** (the HiGHS the FT update port; dual-store phase 3, the #27 charter's solve
+    /// half). When `true`, [`SparseLu`] races the HiGHS the FT update port in place of the carry's
     /// bump retriangularization: per pivot, delete the pivotal row/column from the U stores,
     /// append the spike column at the end of the pivot sequence (`pivot·α` as the new pivot), and
     /// externalize the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` as a product-form eta — **zero U
@@ -726,7 +726,7 @@ pub struct Options {
     /// [`ft_spike_scan_sparse`]: crate::basis::SparseLu::ft_spike_scan_sparse
     pub ft_shift_rides_elim: bool,
     /// **#1163 index-driven dual CHUZR.** When `true`, the dual leaving-row choice scans a
-    /// maintained candidate set of possibly-infeasible rows (the HiGHS `HEkkDualRHS` shape —
+    /// maintained candidate set of possibly-infeasible rows (the HiGHS its maintained candidate set shape —
     /// membership fed by every x_B write's support, superset semantics, ascending scan with
     /// in-place compaction) instead of sweeping all `m` rows per call. **Byte-identical** to the
     /// sweep (same predicate, same floats, same ascending candidate order ⇒ same strict-`>`
@@ -869,7 +869,7 @@ pub struct Options {
     /// before the leaving row exists, so they keep the residual sweep either way.
     pub drift_check_alpha: bool,
     /// **Escalate the LU's threshold-pivoting tolerance on numerical trouble** (HiGHS
-    /// `HEkk::reinvertOnNumericalTrouble`). When the α cross-check
+    /// its reinvert-on-numerical-trouble rule). When the α cross-check
     /// ([`drift_check_alpha`](Self::drift_check_alpha)) fires within `PIVOT_ESCALATION_UPDATE_WINDOW`
     /// (10) etas of a rebuild, the factor itself — not eta drift — is the unstable thing, and the
     /// rebuild that follows is built at `τ ← min(5τ, 0.5)` (from 0.1): fewer admissible pivots,

@@ -25,7 +25,7 @@ use super::*;
 use crate::unchecked::IndexUnchecked;
 
 /// **#1545 cost criterion, ratio term — the bar** (HiGHS `kCostlyDseMeasureLimit`,
-/// `HEkkControl.cpp`). `(τ density / densest unavoidable solve density)²` above this declares DSE
+/// HiGHS's source). `(τ density / densest unavoidable solve density)²` above this declares DSE
 /// disproportionate: its extra solve is ~31× denser than the solves pivoting forces anyway.
 /// **Provisional** — HiGHS's constant, adopted unfitted (their fallback and ours differ, so their
 /// bar carries their assumptions). Fitting is a forge step, not a suite step.
@@ -120,7 +120,7 @@ impl<
     }
 
     /// **#1515** HiGHS's `updateOperationResultDensity` — a symmetric EWMA at
-    /// `kRunningAverageMultiplier = 0.05` (`HConst.h:36`, `HEkkControl.cpp:45`).
+    /// a running-average multiplier of `0.05` (HiGHS's source).
     ///
     /// Deliberately **not** our [`observe_density`] rule, which ramps up fast (`0.5·(d+obs)` when
     /// rising) because it drives a *routing* decision that must react within a pivot or two. This
@@ -186,7 +186,7 @@ impl<
         }
     }
 
-    /// **#1545 the DSE→Devex abandonment switch** — HiGHS's `HEkk::switchToDevex`, asked once per
+    /// **#1545 the DSE→Devex abandonment switch** — HiGHS's its DSE-to-Devex switch, asked once per
     /// pivot while the arm is up and the latch is still open.
     ///
     /// Fires when the cost criterion has been **sustained**, not merely met: more than
@@ -460,8 +460,8 @@ impl<
         unit * POSITIVE_EDGE_RHO_SCALE
     }
 
-    /// **#513 positive-edge — rebuild the per-row compatibility partition** from the source-verified dual
-    /// algorithm (COIN-OR CLP `ClpPESimplex`/`ClpPEDualRowSteepest`):
+    /// **#513 positive-edge — rebuild the per-row compatibility partition**, following the dual
+    /// positive-edge rule of Omer, Towhidi & Soumis (2015):
     ///
     /// 1. **Dual-degenerate set** `D = {nonbasic j : |d̄_j| ≤ `[`POSITIVE_EDGE_EPS_DEGEN`]`}` (the
     ///    nonbasic columns whose near-zero reduced cost makes their dual step degenerate). Basic columns

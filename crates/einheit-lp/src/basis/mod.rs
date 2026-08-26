@@ -36,7 +36,7 @@ pub use sparse_lu::SparseLu;
 
 /// A vector held in **dual form**: a dense `values` array (length `m`, O(1) random access) plus a
 /// compact `index` list of its support — the positions where `values` is (logically) nonzero. This
-/// is the HiGHS `HVector` analog (hyper-sparsity): the dense side keeps scatter/gather and the next
+/// is the HiGHS a reusable sparse workspace analog (hyper-sparsity): the dense side keeps scatter/gather and the next
 /// consumer's random reads O(1), while `index` lets a caller iterate *only* the nonzeros when the
 /// result is far sparser than `m` (the hyper-sparse case the Devex pivot row hits on the large LPs
 /// — `ρ` is 98–99 % zeros on `80bau3b`/`greenbea`).
@@ -147,7 +147,7 @@ impl SparseVec {
 /// dense oracle and the sparse path agree on what "nonzero" means.
 pub(crate) const SPARSE_ZERO_TOL: f64 = 1e-12;
 
-// Density-switch thresholds, mirrored from HiGHS `HFactorConst.h` (hyper-sparsity). Take the
+// Density-switch thresholds, mirrored from HiGHS its factorization constants (hyper-sparsity). Take the
 // hyper-sparse (reachability) path only when the *expected* result density is below the threshold;
 // above it the dense `0..m` sweep wins and the bookkeeping of the sparse path is pure overhead
 // (`25fv47`'s ~77 % BTRAN density takes the dense path, `80bau3b`/`greenbea`'s ~0–2 % the sparse).
@@ -251,7 +251,7 @@ pub trait Basis {
     }
 
     /// **Escalate the factorization's threshold-pivoting tolerance on numerical trouble** (HiGHS
-    /// `HEkk::reinvertOnNumericalTrouble`). The driver calls this when its α cross-check fires
+    /// its reinvert-on-numerical-trouble rule). The driver calls this when its α cross-check fires
     /// within a few updates of a rebuild — the factor disagrees with itself before eta drift could
     /// explain it, so the next from-scratch factorization should admit only more stable pivots.
     /// Returns the tolerance now in force. A *hint*: only a threshold-pivoting factorization has
@@ -354,7 +354,7 @@ pub trait Basis {
 
     /// [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
     /// caller has it (#1156, the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
-    /// free). The append scheme (the HiGHS `updateFT` port) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
+    /// free). The append scheme (the HiGHS the FT update port) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
     /// while the carry's bump-retriangularization scheme ignores ρ; a factorization that
     /// implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
     /// routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
@@ -408,7 +408,7 @@ pub trait Basis {
         let _ = on;
     }
 
-    /// **#1156** Opt into the append FT-update scheme (the HiGHS `updateFT` port: sequence-end delete/append +
+    /// **#1156** Opt into the append FT-update scheme (the HiGHS the FT update port: sequence-end delete/append +
     /// product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
     /// retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
     /// (a whole-configuration race arm, ADR 0009). Default no-op (only [`SparseLu`] carries both
@@ -478,7 +478,7 @@ pub trait Basis {
     /// Surfaced on [`Solution::col_ftran_sparse_routes`](crate::solution::Solution).
     ///
     /// [`ftran_sparse_col`]: Basis::ftran_sparse_col
-    /// **#1156**: how many per-pivot updates ran the append `updateFT` scheme. Defaults to `0`
+    /// **#1156**: how many per-pivot updates ran the append the FT update scheme. Defaults to `0`
     /// (the carry, and any factorization without the scheme) — the guard-only counter shape the
     /// scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
     /// [`Solution::append_updates`](crate::solution::Solution).

@@ -71,7 +71,7 @@ pub trait DualRatioTest {
     /// the carry's code with no branch to skip.
     ///
     /// Traced from HiGHS, which folds the same exclusion into its admission predicate as
-    /// `nonbasicMove == 0` (`HEkkDualRow::choosePossible`); the *screen* is our name for it.
+    /// its fixed-variable exclusion (its candidate-admission step); the *screen* is our name for it.
     const SCREENS_FIXED: bool = false;
 }
 

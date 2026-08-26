@@ -930,8 +930,8 @@ impl<
                 // (`col` is the pre-pivot FTRAN image `B⁻¹ a_q`, so `col[row]` is the pivot).
                 // A singular update or a full eta file triggers a refactorize from the new basis.
                 // #1156: when the dual spine's CHUZR BTRAN left `ρ = B⁻ᵀe_row` live (the seam
-                // handshake), hand it through — the carry scheme ignores it; the HFactor
-                // `updateFT` scheme consumes it as the PF eta. Consumed either way: ρ is never
+                // handshake), hand it through — the carry scheme ignores it; the
+                // append-form FT update scheme consumes it as the PF eta. Consumed either way: ρ is never
                 // valid across a pivot.
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
@@ -1081,7 +1081,7 @@ impl<
         if (a_col - a_row).abs() <= tol * a_col.min(a_row) {
             return col;
         }
-        // HiGHS `HEkk::reinvertOnNumericalTrouble`: trouble this soon after a rebuild is not eta
+        // HiGHS its reinvert-on-numerical-trouble rule: trouble this soon after a rebuild is not eta
         // drift — the factor itself is unstable — so the next from-scratch factorization admits
         // only more conservative pivots (τ ×5, capped at 0.5). One-way within the solve; the
         // rebuild below is what puts the new τ to work.

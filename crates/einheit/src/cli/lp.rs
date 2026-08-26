@@ -1218,7 +1218,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // (80bau3b: 2227 G + 35 L, zero E). `off` pins the carry.
             // #1432: a nonbasic that cannot move imposes no dual sign condition, so the ratio it
             // contributes bounds the dual step against a wall that is not there. `on` screens the
-            // class out of candidacy (HiGHS's nonbasicMove == 0); `off` pins the carry.
+            // class out of candidacy (HiGHS's fixed-variable exclusion); `off` pins the carry.
             "--dual-movability-screen" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dual-movability-screen needs a value (on|off)");

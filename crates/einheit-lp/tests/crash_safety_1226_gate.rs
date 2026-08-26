@@ -181,7 +181,7 @@ fn resource_cap_is_honored_before_the_simplex_loops() {
 // --- End-to-end crash-path plumbing (local cache only; `#[ignore]`'d for CI) -------------------
 //
 // The seymour / uct-subprob node LPs are large MIPLIB relaxations in the gitignored benchmark cache,
-// not vendored fixtures — so this end-to-end arm is `#[ignore]`'d and run locally with
+// not HiGHS's fixtures — so this end-to-end arm is `#[ignore]`'d and run locally with
 // `--run-ignored`.
 //
 // **What this arm is, and is not (#1405).** It is integration plumbing for the crash path on large
@@ -206,7 +206,7 @@ fn node_lp_cache() -> Option<std::path::PathBuf> {
 }
 
 #[test]
-#[ignore = "reads the local benchmark cache (seymour/uct-subprob node LPs are not vendored fixtures)"]
+#[ignore = "reads the local benchmark cache (seymour/uct-subprob node LPs are not HiGHS's fixtures)"]
 fn crash_path_holds_the_optimum_on_the_large_node_lps() {
     let Some(cache) = node_lp_cache() else {
         panic!(

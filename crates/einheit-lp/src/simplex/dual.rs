@@ -262,7 +262,7 @@ impl<
                 };
                 let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
                 if lo == hi {
-                    continue; // fixed: no sign condition (HiGHS `nonbasicMove == 0`)
+                    continue; // fixed: no sign condition (HiGHS its fixed-variable exclusion)
                 }
                 let d = self.reduced_cost(k, &self.core.cost, &y);
                 let bad = match at {
@@ -357,7 +357,7 @@ impl<
         self.core.opts.dual.perturb || DP::USES_EDGE_WEIGHTS
     }
 
-    /// **Apply the #223 dual cost perturbation** (HiGHS `initialiseCost`), gated on **not near-optimal**.
+    /// **Apply the #223 dual cost perturbation** (HiGHS its cost-perturbation step), gated on **not near-optimal**.
     /// Perturbs each non-free/non-fixed variable's cost **toward the dual-feasible direction for its
     /// nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed problem stays
     /// dual-feasible while breaking the degenerate ties that stall the dual on ill-conditioned bases.
@@ -366,7 +366,7 @@ impl<
     /// (nothing to break, nothing to pay to remove). Costs are the only thing touched; reduced costs are
     /// recomputed by the caller before phase 2 reads them.
     ///
-    /// The gate (HEkkDual.cpp): near-optimal iff the basis is (nearly) primal-feasible — fewer than
+    /// The gate, as in HiGHS: near-optimal iff the basis is (nearly) primal-feasible — fewer than
     /// 1000 primal infeasibilities **and** the worst below `1e-3`. The magnitude follows the trace:
     /// `base = 5e-7 · max|c|` (damped by `√√` if `max|c| > 100`, capped at 1 when few vars are boxed),
     /// `xpert = (1 + rand) · (|c| + 1) · base` with a fixed-seed RNG (ADR 0003). Returns `true` if any
@@ -398,7 +398,7 @@ impl<
             return false; // near-optimal: nothing to break, don't pay the removal cost
         }
 
-        // Magnitude base (HEkk.cpp:2437). `boxed_rate` = fraction of variables with a finite box.
+        // Magnitude base, as in HiGHS. `boxed_rate` = fraction of variables with a finite box.
         let max_abs_cost = self.core.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
         let mut base_cost = max_abs_cost;
         if base_cost > 100.0 {
@@ -508,7 +508,7 @@ impl<
     /// nonbasic (both bounds finite) is repaired by **flipping** it to the bound whose sign its
     /// `d̄` already satisfies — a primal move the dual loop then drives out, the same
     /// `correctDualInfeasibilities` flip bound-flip phase 1 is built on; a **fixed** one has no
-    /// sign condition at all (HiGHS `nonbasicMove == 0`) and is left alone; a **one-sided or
+    /// sign condition at all (HiGHS its fixed-variable exclusion) and is left alone; a **one-sided or
     /// free** nonbasic has no opposite bound and is **shifted**
     /// (`c_k −= d̄_k`, recorded for the strip). Judged at the optimality tolerance — a `d̄` inside it
     /// is not an infeasibility. Returns whether any flip moved a nonbasic value (the caller owes
@@ -523,7 +523,7 @@ impl<
             let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
             if lo == hi {
                 // A fixed nonbasic cannot move, so no sign condition on its reduced cost holds
-                // it (HiGHS: `nonbasicMove == 0`, never a dual infeasibility) — an equality row's
+                // it (HiGHS: its fixed-variable exclusion, never a dual infeasibility) — an equality row's
                 // logical carries `−y_i` of either sign. Nothing to repair.
                 continue;
             }
@@ -583,7 +583,7 @@ impl<
     ///
     /// Construction (costs are **never** touched — they stay the true LP costs throughout). Replace the
     /// box of **every** variable (structural *and* logical) by a synthetic one chosen **by its true
-    /// bound type** ([[2026-06-12-highs-bound-flip-phase1-trace|HiGHS `initialiseBound`]], the side by
+    /// bound type** ([[2026-06-12-highs-bound-flip-phase1-trace|HiGHS its synthetic-bound table]], the side by
     /// **type, not cost sign**):
     ///
     /// | true bound type        | synthetic box   | nonbasic side |
@@ -601,7 +601,7 @@ impl<
     ///
     /// Handoff: restore the true bounds, then re-seat every nonbasic at the **dual-feasible** true
     /// bound — the bound where its true-cost reduced cost `d̄_k` is valid-signed (HiGHS
-    /// `initialiseNonbasicValueAndMove` at the 1→2 transition). Phase 1 fixes **boxed** variables at the
+    /// its nonbasic re-initialization at the 1→2 transition). Phase 1 fixes **boxed** variables at the
     /// synthetic `[0,0]`, so it never decides their dual side; on restore each nonbasic (boxed ones
     /// included) is placed at the bound that keeps the basis dual-feasible at the true costs — a free
     /// bound flip, *not* a cost shift. Recompute `x_B` and run the true-problem phase 2, which drives
@@ -616,7 +616,7 @@ impl<
         let true_lo = self.core.lo.clone();
         let true_hi = self.core.hi.clone();
 
-        // Synthetic bounds by true bound type, on EVERY variable (the HiGHS `initialiseBound` table).
+        // Synthetic bounds by true bound type, on EVERY variable (the HiGHS its synthetic-bound table table).
         // Nonbasics are re-seated at the synthetic side (value 0); basic variables only get the box.
         for k in 0..self.core.ntot {
             let lo_fin = true_lo[k].is_finite();
@@ -1888,7 +1888,7 @@ impl<
 
         // Step 2: still no entering on freshly-factorized, exact data. Reconstruct the Farkas ray
         // `y = sign·B⁻ᵀe_p` and verify it actually certifies primal infeasibility (the box-interval
-        // proof — our analog of HiGHS `proofOfPrimalInfeasibility`).
+        // proof — our analog of HiGHS its primal-infeasibility proof).
         let sign = match leave_at {
             NonbasicAt::Lower => 1.0,
             NonbasicAt::Upper => -1.0,
@@ -2028,7 +2028,7 @@ impl<
     /// [`positive_edge_overrides`](DualSimplex::positive_edge_overrides). `false` whenever positive-edge is
     /// off, in the Bland path, or the compatible preference coincided with the base max.
     pub(super) fn dual_choose_leaving(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
-        // #1163: the index-driven arm (HiGHS `HEkkDualRHS` shape) — scan the maintained
+        // #1163: the index-driven arm (HiGHS its maintained candidate set shape) — scan the maintained
         // candidate set instead of all `m` rows. Byte-identical to the sweep: members re-check
         // the sweep's exact predicate on the same floats in ascending order (non-members would
         // `continue` in the sweep), so the candidate sequence — and the strict-`>` argmax pick —
@@ -2306,7 +2306,7 @@ impl<
                 best_comp_row = Some((i, at, delta));
             }
         }
-        // Gated preference (CLP A2): prefer the best compatible row when its merit clears the
+        // Gated preference: prefer the best compatible row when its merit clears the
         // psi-relaxed bar `psi · best_incompatible` — i.e. accept a compatible row whose base merit is
         // up to `1/psi×` worse than the incompatible best, trading that much pricing quality for a
         // guaranteed productive (non-degenerate) step. Falls back to the base max otherwise.

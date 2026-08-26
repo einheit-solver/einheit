@@ -119,7 +119,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
     /// **#1387 — pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
     /// on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
-    /// runs out of a reused `HVector`. `bfrt_rhs` is kept zero between calls by clearing exactly the
+    /// runs out of a reused a reusable sparse workspace. `bfrt_rhs` is kept zero between calls by clearing exactly the
     /// rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
     /// dense FTRAN overwrites all `m` entries.
     /// #1387 seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.

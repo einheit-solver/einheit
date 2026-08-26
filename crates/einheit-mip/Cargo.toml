@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license.workspace = true
 publish = false
 description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bound core, #928)."
 

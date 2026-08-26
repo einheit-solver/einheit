@@ -2,7 +2,7 @@
 //!
 //! `DseConfig::exact_on_accept` replaces the accepted leaving row's *stored* DSE weight with the
 //! exact `ρᵀρ` (already in hand from the CHUZR BTRAN) **before** the Forrest–Goldfarb recurrence
-//! consumes it — HiGHS `HEkkDual::chooseRow`'s `edge_weight[row_out] = row_ep.norm2()`, written on
+//! consumes it — HiGHS's CHUZR, which sets `edge_weight[row_out] = row_ep.norm2()`, written on
 //! accept and reject alike. The carry writes the exact value back only on a **reject**, so its
 //! recurrence forms `γ_new = w[p]/α_p²` from an approximation the one-sided accept test bounds only
 //! from below; every row the sweep touches inherits that error and the new `w[p]` carries it

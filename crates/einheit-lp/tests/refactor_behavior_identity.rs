@@ -40,7 +40,7 @@
 //!     behavior-richest (worst-conditioned + most degenerate) broad-9 instances; `#[ignore]`'d
 //!     (slow), run per refactor chunk and by the nightly `--run-ignored all` job.
 //!   * **Extended broad-9 tier** — `scfxm2`, `sctap2`, `ganges`, `czprob`, `ship08l`: the rest
-//!     of the broad-9 MEDIUM tier, present only in the gitignored benchmark cache (not vendored
+//!     of the broad-9 MEDIUM tier, present only in the gitignored benchmark cache (not HiGHS's
 //!     as fixtures). `#[ignore]`'d, and **a cache this gate cannot find is a FAILURE, not a
 //!     skip** — [`check`] resolves the main checkout's cache from inside any worktree, and only
 //!     an explicit `EINHEIT_GATE_ALLOW_MISSING_INSTANCES=1` downgrades a miss to a skip. This
@@ -454,7 +454,7 @@ fn bv_hash(bv: &[usize]) -> u64 {
         .fold(FNV_OFFSET, |h, &v| (h ^ v as u64).wrapping_mul(FNV_PRIME))
 }
 
-/// Where a broad-9 instance lives: vendored fixture (CI-safe) or benchmark cache (local only).
+/// Where a broad-9 instance lives: HiGHS's fixture (CI-safe) or benchmark cache (local only).
 enum Source {
     /// Committed under `tests/fixtures/` — always present.
     Fixture(PathBuf),
@@ -739,7 +739,7 @@ fn greenbea_behavior_identical() {
 }
 
 // ============================================================================================
-// Extended broad-9 tier — the rest of the MEDIUM tier, cache-only (not vendored). `#[ignore]`'d
+// Extended broad-9 tier — the rest of the MEDIUM tier, cache-only (not HiGHS's). `#[ignore]`'d
 // and skips gracefully when the cache is absent. Together with the hard tier this covers the
 // full broad-9 wherever the benchmark cache exists.
 // ============================================================================================

@@ -1,7 +1,7 @@
 //! **#912 factorize-kernel micro-bench.** Times the from-scratch LU `refactorize` at our own
 //! optimal basis (presolve-off, the carry engine config), reporting the min-of-N per-rebuild wall
 //! and the fill `nnz(L)+nnz(U)`. Self-contained (no `.bas` needed) — the reusable before/after
-//! harness for any factorize-kernel change (the #27 HFactor dual-store rewrite, the #912 column
+//! harness for any factorize-kernel change (the #27 dual-store rewrite, the #912 column
 //! store, a hyper-sparse routing tweak, …). Min-of-N (not average) so a ~10% kernel change clears
 //! the scheduler-noise floor on the single-slot pueue box.
 //!

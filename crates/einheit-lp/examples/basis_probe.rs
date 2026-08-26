@@ -295,7 +295,7 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
          ftran_avg_supp={ftran_avg_supp:.1} btran_avg_supp={btran_avg_supp:.1}"
     );
     // #830 FMA-gap: avg multiply-adds per solve, DENSE (our routing over all m steps) vs SPARSE
-    // (the hyper-sparse reachable minimum HiGHS's HVector achieves). dense/sparse ≫ 1 ⇒ we
+    // (the hyper-sparse reachable minimum HiGHS's a reusable sparse workspace achieves). dense/sparse ≫ 1 ⇒ we
     // over-process structural zeros the reachability path skips (a routing/kernel-shape lever);
     // dense/sparse ≈ 1 ⇒ the result is genuinely dense and the per-solve gap is per-FMA speed, not
     // over-processing. Compare to `base_lu_nnz` (the whole-factor FMA ceiling a dense sweep pays).

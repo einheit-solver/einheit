@@ -119,14 +119,14 @@ fn carry_default_is_the_dual_dse_arm() {
          to false silently drops a verified wall win from the shipped solve (default-flip-drift-trap-16)",
     );
     // The promotion ships at the VERIFIED psi, set EXPLICITLY to `Some(0.5)` in Options::default()
-    // (#562, per the lead — explicit-for-the-record rather than None→const): 0.5 is CLP's value and the
+    // (#562, per the lead — explicit-for-the-record rather than None→const): 0.5 is the rule's reference value and the
     // band the 0.855× win was measured at. The psi sweep (#11) is a DEFERRED post-promotion optimization,
     // not a prerequisite; if it ever pins a different band, that psi-bump PR updates the default AND this
     // stamp together. Pinning `Some(0.5)` means a silent psi drift off the verified default also fails.
     assert_eq!(
         d.dual.positive_edge.psi,
         Some(0.5),
-        "the carry's #513 positive-edge psi must stay at the verified Some(0.5) (CLP's value, the band the \
+        "the carry's #513 positive-edge psi must stay at the verified Some(0.5) (the rule's reference value, the band the \
          0.855× broad-9 win was measured at) — a drift here silently changes the carry's pricing \
          aggressiveness off the verified config (#562; psi sweep #11 is a deferred follow-up, not this)",
     );

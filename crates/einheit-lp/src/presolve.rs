@@ -93,9 +93,8 @@ enum Reduction {
     ///
     /// This is the **column-side dual of the singleton-row fold** we already ship (`(a)` in the
     /// pass loop, which folds a singleton *row* into a *column's* bounds). It removes a column and
-    /// **keeps the row** — the signature of CLP's advantage on roll3000, where 160 of 161 singleton
-    /// columns are zero-cost and CLP reduces to 878 columns against our 1045
-    /// ([[2026-08-07-clp-column-gap]]).
+    /// **keeps the row** — what separates the reductions on a model whose singleton columns are
+    /// almost all zero-cost ([[2026-08-07-clp-column-gap]]).
     ///
     /// Exactness: every original-feasible point drops to a reduced-feasible one (the widened bounds
     /// are the projection), and every reduced-feasible point extends back by the postsolve below —
@@ -1172,12 +1171,11 @@ const PIVOT_TOL: f64 = 1e-10;
 const FILL_TOL: f64 = 1e-14;
 /// Dual-feasibility tolerance for the implied row-dual layer — HiGHS's shipped
 /// `dual_feasibility_tolerance`. Every sign test in [`convert_dual_pin`] is taken against
-/// it, full-form per `HPresolve.cpp:210-280`; the layer decides whether a row is an **equation**,
+/// it, full-form per HiGHS's source; the layer decides whether a row is an **equation**,
 /// so a sloppy tolerance here is a wrong answer, not a slow one.
 const DUAL_FEAS_TOL: f64 = 1e-7;
-// **HiGHS's `threshold = 1000 * dual_feasibility_tolerance` (`HPresolve.cpp:600`) is DELIBERATELY
-// NOT PORTED**, which is a divergence from the port-the-tolerance-discipline-whole rule and so
-// carries its argument here.
+// **HiGHS's `threshold = 1000 * dual_feasibility_tolerance` is DELIBERATELY NOT ADOPTED**, which
+// is a divergence from taking HiGHS's tolerance discipline whole and so carries its argument here.
 //
 // That margin exists in HiGHS because its implied bounds **feed back** into further derivations, so
 // a chain of micro-tightenings really can walk a value across a threshold. Ours cannot: the
@@ -1192,10 +1190,10 @@ const DUAL_FEAS_TOL: f64 = 1e-7;
 // bounds are a function of the model alone. Verified with the margin removed — 80bau3b register
 // unchanged (74 pinned, delta 9, identical objective), the column-order pair now agreeing, the gate
 // 10/10, and 40 000 differential trials clean.
-/// HiGHS's `kHighsTiny`. A derived row-dual bound `b` with `|b| * HIGHS_TINY > DUAL_FEAS_TOL` is
-/// discarded as numerically meaningless (`HPresolve.cpp:610`) — a huge bound is round-off, not
-/// information, and it is exactly the shape that would fake a strict sign.
-const HIGHS_TINY: f64 = 1e-14;
+/// The negligible-magnitude floor, matching the value HiGHS uses. A derived row-dual bound `b`
+/// with `|b| * DUAL_BOUND_TINY > DUAL_FEAS_TOL` is discarded as numerically meaningless — a huge
+/// bound is round-off, not information, and it is exactly the shape that would fake a strict sign.
+const DUAL_BOUND_TINY: f64 = 1e-14;
 /// Maximum *net* new nonzeros an equality substitution may add before it is skipped. A substitution
 /// that densifies the reduced matrix can make the smaller LP slower to factorize and solve, so we
 /// only substitute when it is fill-neutral-ish. `0` admits the eliminated equality row's reclaim
@@ -1669,7 +1667,7 @@ fn run_default(
     // guard on a rare path that silently never fires would pass a status-only test while the hole
     // it was written for stays open.
     //
-    // HiGHS carries the same exposure with a debug-only `assert` (`HPresolve.cpp:268`), which
+    // HiGHS carries the same exposure with a debug-only `assert`, which
     // compiles out of its release build; this is a deliberate divergence, not a port gap.
     if matches!(pinned.status, PresolveStatus::Infeasible) && pinned.pinned_rows > 0 {
         let mut honest = if implied_layer.is_on() {
@@ -1967,8 +1965,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // coefficient is a slack: nothing rewards moving it and only that row constrains it, so its
         // whole reach `a·[lo, hi]` can be carried by the row's own bounds and the column dropped —
         // removing a COLUMN while KEEPING the row. In `[A | −I]` form such a column is effectively a
-        // second logical for its row, which is why the field removes them: CLP reduces roll3000 to
-        // 878 columns against our 1045, and 160 of that cell's 161 singleton columns are zero-cost
+        // second logical for its row, which is why the field removes them — on a model whose
+        // singleton columns are almost all zero-cost this is the whole gap
         // ([[2026-08-07-clp-column-gap]]).
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
@@ -1981,7 +1979,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                     continue;
                 }
                 // A cost on the column would make its VALUE matter, and choosing it then needs the
-                // implied-free / dual-sign argument (CLP's `remove_dual_action`). Out of scope here:
+                // implied-free / dual-sign argument (the dual-sign reduction the field applies). Out of scope here:
                 // this arm is exactly the free ones.
                 if w.col_obj[j].abs() > FIX_TOL {
                     continue;
@@ -3047,7 +3045,7 @@ fn pivot_is_implied_free(
         return true; // genuinely free
     }
 
-    // #1409 — HiGHS's per-side form (`HPresolve::isImpliedFree` = `isLowerImplied &&
+    // #1409 — HiGHS's per-side form (its implied-free test = `isLowerImplied &&
     // isUpperImplied`): a side is implied when the explicit bound is infinite (nothing to lose)
     // OR the separately-maintained implied bound is at least as tight (the explicit bound is
     // redundant). The implied bounds are the best over **every** row the column appears in, not
@@ -3152,13 +3150,13 @@ fn pivot_is_implied_free_rowlocal(
 #[derive(Default)]
 struct DualPinScratch {
     /// The row dual's **model** box, from the row type alone (HiGHS `rowDualLower`/`rowDualUpper`,
-    /// `HPresolve.cpp:93`): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
+    /// HiGHS's source): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
     /// equality's or a ranged row's unrestricted. This is the sign restriction the conversion
     /// proves is *already implied*.
     y_lo: Vec<f64>,
     y_hi: Vec<f64>,
     /// The **implied** row-dual bounds propagated from the dual rows (HiGHS `implRowDualLower`/
-    /// `implRowDualUpper`, `HPresolve.h:80-81`). `±inf` = nothing derived.
+    /// `implRowDualUpper`). `±inf` = nothing derived.
     impl_lo: Vec<f64>,
     impl_hi: Vec<f64>,
     /// The column whose dual row produced each side's current implied bound — that row's
@@ -3174,7 +3172,7 @@ struct DualPinScratch {
 }
 
 /// **Implied equations** — HiGHS's `isImpliedEquationAtLower` / `isImpliedEquationAtUpper`
-/// (`HPresolve.cpp:262`), applied as the in-place row rewrite at `HPresolve.cpp:3557`. Returns how
+///, applied as the in-place row rewrite at HiGHS's source. Returns how
 /// many rows were converted.
 ///
 /// If the implied lower bound on a row's dual is **strictly** positive then, by complementary
@@ -3260,7 +3258,7 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
     s.taken_row.resize(m, false);
     s.taken_wit.resize(n, false);
 
-    // The row dual's model box from the row type (HPresolve.cpp:93). A row with no upper bound
+    // The row dual's model box from the row type, as in HiGHS. A row with no upper bound
     // (`a·x ≥ l`) has `y ≥ 0`; with no lower bound (`a·x ≤ u`) has `y ≤ 0`; an equality or a ranged
     // row is unrestricted; a free row's dual is pinned to 0 by both.
     s.y_lo.extend(w.row_upper.iter().map(|&hi| {
@@ -3310,7 +3308,7 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
         //
         // *Bound channel (closed).* These sums read `y_lo`/`y_hi` — the row-type box — and NEVER
         // the derived `impl_lo`/`impl_hi`. That is HiGHS's `…Orig` channel
-        // (`getResidualSumLowerOrig`, `HPresolve.cpp:663`) reproduced by construction: no derived
+        // (its residual-sum bookkeeping) reproduced by construction: no derived
         // bound is ever an input to deriving another, within a sweep or across them (the arrays
         // are cleared at every sweep and have a single consumer, and the accumulation is a
         // monotone max/min per side). So a bound cannot end up justified by itself through a
@@ -3512,12 +3510,12 @@ fn pins_are_independent(w: &Working, s: &DualPinScratch, row: usize, wit: usize)
 
 /// Record a derived bound on row `r`'s dual: an **upper** bound when `upper` is set, else a lower.
 ///
-/// One guard, ported (`HPresolve.cpp:610`): a bound so large that `|b|·kHighsTiny` exceeds the dual
+/// One guard, as in HiGHS: a bound so large that `|b|·DUAL_BOUND_TINY` exceeds the dual
 /// tolerance is round-off rather than information — exactly the shape that would fake a strict sign.
 /// HiGHS's *second* guard, its `1000 × dual_feasibility_tolerance` margin, is deliberately not
-/// ported; the argument sits with the constant it replaced.
+/// adopted; the argument sits with the constant it replaced.
 fn record_row_dual_bound(s: &mut DualPinScratch, r: usize, j: usize, bound: f64, upper: bool) {
-    if !bound.is_finite() || bound.abs() * HIGHS_TINY > DUAL_FEAS_TOL {
+    if !bound.is_finite() || bound.abs() * DUAL_BOUND_TINY > DUAL_FEAS_TOL {
         return;
     }
     // Plain monotone max/min — no margin, hence order-invariant. See the note on the deleted
@@ -3859,7 +3857,7 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
         };
         // Scale for value-shape hashing: the max-|v| live entry, ties broken by smallest row id
         // so a proportional pair picks the SAME anchor entry and lands in the same bucket with
-        // the same sign convention (the vendored rule 13 uses the same tie rule for its scales).
+        // the same sign convention (HiGHS's rule 13 uses the same tie rule for its scales).
         let mut scale = 0.0f64;
         let mut scale_row = usize::MAX;
         let mut len: u64 = 0;

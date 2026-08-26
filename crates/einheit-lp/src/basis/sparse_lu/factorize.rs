@@ -560,8 +560,8 @@ impl ScanMarks {
 /// sweep would, in `O(|bucket| · count)` instead of `O(live nnz)` per step.
 ///
 /// With `limit = Some(n)` the search additionally accepts the best-so-far once `n` candidate
-/// columns/rows have been examined, or immediately on a zero-fill (singleton) pivot — the HiGHS
-/// `searchLimit = min(nwork, 8)` cap — but only from count level 2 up: **level 1 is always
+/// columns/rows have been examined, or immediately on a zero-fill (singleton) pivot — the same
+/// candidate cap of 8 HiGHS uses — but only from count level 2 up: **level 1 is always
 /// scanned in full**, so the zero-fill (singleton) pivots keep the pinned global tie-break in
 /// every mode. (Measured: an instant first-singleton accept flipped the ill-conditioned drift
 /// canary to a spurious singular — which zero-fill pivot goes first is numerically load-bearing
@@ -1072,10 +1072,10 @@ impl InvertKernel for MarkowitzInvert {
     }
 }
 
-/// The **#1124 peel + bump INVERT** — the HFactor `build` shape as a challenger [`InvertKernel`]
+/// The **#1124 peel + bump INVERT** — the the same two-phase build shape as a challenger [`InvertKernel`]
 /// arm (Phase 2 of the #1027 charter, default-off behind `EINHEIT_FACTORIZE=bump`).
 ///
-/// HFactor's INVERT is two-phase: `buildSimple` peels the **triangular part** of the basis —
+/// HiGHS's INVERT is two-phase: `buildSimple` peels the **triangular part** of the basis —
 /// column singletons and row singletons, eliminated **arithmetic-free** — and `buildKernel` runs
 /// Markowitz only on the small remaining *bump*. Our incumbent runs the full Markowitz machinery
 /// (stats maintenance, bucketed search, dense spread) for **all** `m` steps; on LP bases the
@@ -1178,7 +1178,7 @@ impl InvertKernel for BumpInvert {
             // row payload columns — is a row/col id `< m` by construction (the build scattered only
             // such ids), and `col_count`/`row_live`/`out.row_step`/`out.col_step` all have length `m`.
             while let Some(pivot) = {
-                // Pop a validated singleton: columns first (HFactor's order), then rows.
+                // Pop a validated singleton: columns first (HiGHS's order), then rows.
                 let mut found: Option<(usize, usize, f64, bool)> = None; // (pr, pc, pval, is_col_singleton)
                 while let Some(j) = col_q.pop() {
                     if col_count.iget(j) != 1 {

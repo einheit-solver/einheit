@@ -11,7 +11,8 @@ members = ["crates/*"]
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
-repository = "https://github.com/Dniskk/einheit"
+repository = "https://github.com/einheit-solver/einheit"
+license = "MIT"
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.

@@ -60,7 +60,7 @@ use einheit_lp::simplex::{
 use einheit_lp::solution::{Solution, Status};
 
 /// The incident cell: mcsched's Cruise node LP (`labs/cache/node-lp/mcsched/s0_d10.mps`),
-/// vendored as a fixture. Presolve ON — the configuration the #1649 cell failed under.
+/// HiGHS's as a fixture. Presolve ON — the configuration the #1649 cell failed under.
 fn mcsched_node_lp() -> Lp {
     parse_mps(&fixture("node-lp-mcsched-s0-d10.mps"))
         .expect("mcsched s0_d10 node LP must parse as a pure LP")

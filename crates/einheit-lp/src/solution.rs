@@ -294,7 +294,7 @@ pub struct Solution {
     /// non-vacuity arm can assert `on > 0 && off == 0` — proving the relaxed guard genuinely rescued
     /// wide bumps, not just that two identical carries agreed. Diagnostics only.
     pub adj_guard_relaxed_patches: u64,
-    /// **#1156 append `updateFT` scheme** — how many per-pivot basis updates ran the sequence-end
+    /// **#1156 append the FT update scheme** — how many per-pivot basis updates ran the sequence-end
     /// delete/append kernel under
     /// [`Options::ft_scheme_append`](crate::simplex::Options::ft_scheme_append). A guard-only
     /// observable: `0` whenever the scheme is off (the carry's bump retriangularization), so the

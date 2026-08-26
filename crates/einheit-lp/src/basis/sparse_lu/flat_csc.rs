@@ -47,7 +47,7 @@ pub(super) enum FactorizeBackend {
     ///
     /// [`Markowitz`]: FactorizeBackend::Markowitz
     FlatCsc,
-    /// The #1124 peel+bump kernel (HFactor `build` shape) — **the shipped default** since ADR 0016
+    /// The #1124 peel+bump kernel (the same two-phase build shape) — **the shipped default** since ADR 0016
     /// (ship-gate won: Sprint-ON B/A 0.9076). Same-optimum vs the Markowitz lineage (NOT
     /// byte-identical: the peel reorders singleton pivots).
     Bump,

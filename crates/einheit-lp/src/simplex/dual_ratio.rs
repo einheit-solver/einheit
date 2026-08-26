@@ -34,7 +34,7 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
-    /// **#1704 — the dual ratio test's pivot tolerance** (HiGHS `HEkkDualRow::choosePossible`'s
+    /// **#1704 — the dual ratio test's pivot tolerance** (HiGHS its candidate-admission step's
     /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
     /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
     /// because a long eta chain makes the projected row less trustworthy and a near-zero pivot
@@ -271,7 +271,7 @@ impl<
     /// returned entering variable is **identical** to the standard test (BFRT degrades to it exactly),
     /// so this is inert on `degen3`/`25fv47`.
     ///
-    /// **The algorithm (Maros/Koberstein; HiGHS `HEkkDualRow::chooseFinal`).** The standard test stops
+    /// **The algorithm (Maros/Koberstein; HiGHS its final ratio-test pass).** The standard test stops
     /// at the **smallest** breakpoint `t_j = |d̄_j / (s·α_pj)|` — the first nonbasic whose reduced cost
     /// would hit zero. BFRT walks the breakpoints **smallest-first** and, at each **boxed** nonbasic,
     /// **flips it** to its opposite bound instead of stopping: the flip is a primal-value jump of
@@ -396,7 +396,7 @@ impl<
                 t_min = ratio;
             }
             // #1432 census (feature `stats`): this candidate was ADMITTED to the list. If it is
-            // fixed, HiGHS's `nonbasicMove == 0` would have kept it out entirely.
+            // fixed, HiGHS's its fixed-variable exclusion would have kept it out entirely.
             #[cfg(feature = "stats")]
             if self.core.lo.iget(j) == self.core.hi.iget(j) {
                 self.dual
@@ -478,7 +478,7 @@ impl<
 
         // **HiGHS-band counterfactual (measurement only).** Replay HiGHS's group-0 band on this
         // very breakpoint list, so the flip-step count ratio can be attributed to the band shape
-        // rather than guessed at. `choosePossible` (`HEkkDualRow.cpp` :80–103) sets
+        // rather than guessed at. its candidate-admission step (HiGHS's source) sets
         // `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` and `chooseFinalWorkGroupQuad` (:317–374) admits
         // `{j : rⱼ ≤ workTheta}` into group 0; if that group alone already carries the leaving
         // variable's whole primal motion (`totalChange ≥ totalDelta`) — or holds a non-boxed member,
@@ -958,7 +958,7 @@ impl<
         }
         // Aggregate Σⱼ Δxⱼ·aⱼ into one RHS, where Δxⱼ = value(new_at) − x[j].
         // #1387: pooled buffers. This used to allocate two `vec![0.0; m]` per call — two mallocs and
-        // two O(m) memsets on every bound-flip step, where HiGHS reuses an HVector. `bfrt_rhs` is
+        // two O(m) memsets on every bound-flip step, where HiGHS reuses a reusable sparse workspace. `bfrt_rhs` is
         // restored to all-zero by clearing exactly the rows the previous call touched.
         let mut rhs = std::mem::take(&mut self.core.bfrt_rhs);
         let mut touched = std::mem::take(&mut self.core.bfrt_touched);
@@ -1018,7 +1018,7 @@ impl<
         //
         // **#1387 sparse arm.** The aggregate of a handful of flipped columns is typically very
         // sparse, yet the carry forces a DENSE `O(m)` solve plus a dense `O(m)` fold — which is why
-        // this stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`, where an `HVector` carries the
+        // this stage measures 3.5-12.9x HiGHS's `FTRAN_BFRT`, where an a reusable sparse workspace carries the
         // sparsity. Route it the way `ftran_col` already routes the entering column, and fold over
         // the support instead of `0..m`. Falls back to the dense path when the routing declines, so
         // the carry shape is reachable and unchanged.

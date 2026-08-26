@@ -57,7 +57,7 @@ mod append;
 /// `≤ 1/τ = 10` (numerical-stability, lp-numerics).
 const PIVOT_THRESHOLD: f64 = 0.1;
 
-/// **Escalation of `τ` on numerical trouble** (HiGHS `HFactorConst.h`: `kPivotThresholdChangeFactor
+/// **Escalation of `τ` on numerical trouble** (HiGHS its factorization constants: its pivot-threshold change factor (`
 /// = 5`, `kMaxPivotThreshold = 0.5`, `kDefaultPivotThreshold = 0.1`). Each firing of the driver's
 /// α cross-check within a few updates of a rebuild multiplies `τ` by the factor, capped at the max:
 /// 0.1 → 0.5 in one step. **Provisional**: HiGHS's constants, adopted unfitted.
@@ -87,8 +87,8 @@ const DEFAULT_ETA_BUDGET: usize = 200;
 /// back to the pre-#1131 count-only carry (the A arm of history).
 pub(crate) const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
 
-/// Default Markowitz candidate cap (HiGHS's `searchLimit = min(nwork, 8)`; the `min` is implicit —
-/// fewer than 8 live candidates just exhausts the buckets). Math-signed as the #49 Part 2 default:
+/// Default Markowitz candidate cap — the same cap of 8 HiGHS uses (the `min` against the live
+/// candidate count is implicit: fewer than 8 live candidates just exhausts the buckets). Math-signed as the #49 Part 2 default:
 /// stability is byte-identical to the exact search (the τ-threshold predicate and the
 /// largest-magnitude fallback are unchanged — the cap only stops the *fill-merit* search early
 /// among already-threshold-passing pivots), it is HiGHS's shipped form, and the exact mode's
@@ -608,7 +608,7 @@ impl FlatLists {
 ///   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
 ///   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
 ///   chain-monotone U fill the #1143 probes measured as the whole U-leg premium.
-/// - [`Append`](FtScheme::Append): the HiGHS `updateFT` port (vendored `HFactor.cpp:2301`) —
+/// - [`Append`](FtScheme::Append): the append-form FT update, as in HiGHS —
 ///   delete the pivotal row/column from the U stores, append the spike column at the **end of the
 ///   pivot sequence** (append-only positions + tombstones, no rotation), new pivot `pivot·α`,
 ///   and the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` externalized as a product-form eta
@@ -620,7 +620,7 @@ impl FlatLists {
 enum FtScheme {
     /// The shipped bump-retriangularization Forrest–Tomlin update (the carry).
     Carry,
-    /// The append scheme (HiGHS `updateFT` port): sequence-end delete/append + product-form
+    /// The append scheme (HiGHS the FT update port): sequence-end delete/append + product-form
     /// pivotal-row etas.
     Append,
 }
@@ -850,7 +850,7 @@ pub struct SparseLu {
     /// `K_HYPER_BTRAN`, mirrored from HiGHS `kHyperFtranU` / `kHyperBtranU`.
     ///
     /// They are a **sweep seam** because the mirror is not obviously sound: HiGHS maintains the
-    /// result count *through* the solve (HVector, no separate scatter/sort passes), while #1145
+    /// result count *through* the solve (a reusable sparse workspace, no separate scatter/sort passes), while #1145
     /// measured our reachability machinery at an effective **10-15x the per-touched-nonzero cost**
     /// of a streaming sweep. A break-even copied from a cheaper implementation sits too high for an
     /// expensive one, so the honest default is the one that measures best here — which nobody had
@@ -859,7 +859,7 @@ pub struct SparseLu {
     /// **#1376 — reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs
     /// `R^-1 L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`;
     /// the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
-    /// never does: `updateFT` receives `aq` already solved. **Default `true` since ADR 0030** —
+    /// never does: the FT update receives `aq` already solved. **Default `true` since ADR 0030** —
     /// promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
     /// bit-identical. `--no-ft-spike-reuse` restores the recompute.
     ft_spike_reuse: bool,
@@ -996,7 +996,7 @@ pub struct SparseLu {
     search_limit: Option<usize>,
     /// **Threshold-pivoting tolerance `τ` for the next from-scratch factorization** — starts at
     /// [`PIVOT_THRESHOLD`] (0.1) and is **escalated by the driver on numerical trouble** (HiGHS
-    /// `HEkk::reinvertOnNumericalTrouble`: ×5 per firing up to 0.5, only when the trouble fires
+    /// its reinvert-on-numerical-trouble rule: ×5 per firing up to 0.5, only when the trouble fires
     /// within a few updates of a rebuild — a fresh factor that already disagrees with itself is an
     /// unstable factor, not eta drift). A larger `τ` admits fewer pivots (multipliers ≤ 1/τ), buying
     /// stability with fill. Read at every `factorize_with` and by the exact rank-completion repair;
@@ -2468,7 +2468,7 @@ impl SparseLu {
     }
 
     /// **Escalate the threshold-pivoting tolerance on numerical trouble** (HiGHS
-    /// `HEkk::reinvertOnNumericalTrouble`): `τ ← min(τ · PIVOT_THRESHOLD_CHANGE_FACTOR,
+    /// its reinvert-on-numerical-trouble rule): `τ ← min(τ · PIVOT_THRESHOLD_CHANGE_FACTOR,
     /// PIVOT_THRESHOLD_MAX)`. Returns the new value; a no-op (returning the current value) once at
     /// the cap. Called by the driver when its α cross-check fires within a few updates of a
     /// rebuild — the factor itself is unstable, so the next one is built more conservatively.
@@ -2616,8 +2616,8 @@ impl SparseLu {
     }
 
     /// A factorization with an explicit Markowitz candidate cap: accept the best threshold-stable
-    /// pivot once `limit` candidate columns/rows have been examined (HiGHS's `searchLimit`,
-    /// markowitz-candidate-limit). [`new`](Self::new) runs this capped search at
+    /// pivot once `limit` candidate columns/rows have been examined (the
+    /// markowitz-candidate-limit, as in HiGHS). [`new`](Self::new) runs this capped search at
     /// `DEFAULT_SEARCH_LIMIT` = 8 (the shipped default since 2026-08-20); this seam sets an
     /// explicit non-default cap for measurement. `limit` is clamped to at least 1.
     #[must_use]

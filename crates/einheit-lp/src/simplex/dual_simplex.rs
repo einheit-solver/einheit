@@ -120,7 +120,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **#1432 fixed-nonbasic census (feature `stats`).** Collected breakpoints whose variable is
     /// **fixed** (`lo == hi`). A fixed variable cannot move, so it imposes no dual sign condition and
     /// the ratio it contributes bounds the step against a wall that is not there — HiGHS excludes the
-    /// class outright via `nonbasicMove == 0`. `bfrt_bp_fixed / bfrt_bp_total` is the **share**: the
+    /// class outright via its fixed-variable exclusion. `bfrt_bp_fixed / bfrt_bp_total` is the **share**: the
     /// list-length cost of admitting them. Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_bp_fixed: std::cell::Cell<u64>,
@@ -173,7 +173,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     #[cfg(feature = "stats")]
     pub(super) validation_btran_sparse_routable: u64,
     /// **#1515 DSE-affordability sensor — the τ-FTRAN's OWN result density** (`row_DSE_density` in
-    /// HiGHS's vocabulary), maintained on HiGHS's symmetric EWMA (`kRunningAverageMultiplier = 0.05`)
+    /// HiGHS's vocabulary), maintained on HiGHS's symmetric EWMA (a running-average multiplier of `0.05`)
     /// rather than our asymmetric [`observe_density`] rule, because the whole point is to evaluate
     /// *their* criterion on *our* solves and a different smoothing would not be the same test.
     ///
@@ -238,7 +238,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`
     /// is the re-choose storm amplification (≥ 1, since the validated wrapper re-runs the sweep on each
     /// DSE write-back re-choose). This sizes whether an incremental infeasibility list (HiGHS
-    /// `HEkkDualRHS`) would cut a measurable hard-tier scan — the prerequisite the #515 maps set before
+    /// its maintained candidate set) would cut a measurable hard-tier scan — the prerequisite the #515 maps set before
     /// building that lever. Observation only — never changes the solve; gated behind
     /// `#[cfg(feature = "stats")]` so the recording compiles out of a default release build (the sweep
     /// runs every CHUZR under the dual+DSE carry, so a counter on it must not be always-on).
@@ -350,8 +350,8 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_ptail_periodic_nanos: std::cell::Cell<u64>,
     /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
     /// `bound_flip_steps` runs 2–8× HiGHS's `FTRAN_BFRT` call count on the Cruise heavies. The
-    /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: `choosePossible`
-    /// (`HEkkDualRow.cpp` :80–103) sets `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
+    /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: its candidate-admission step
+    /// (HiGHS's source) sets `workTheta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
     /// whose slack is the tolerance divided by *each candidate's own pivot* — and
     /// `chooseFinalWorkGroupQuad` (:317–374) makes group 0 `{j : rⱼ ≤ workTheta}`. A `chooseFinal`
     /// that forms only one group leaves `breakGroup = 0`, so its flip range `[0, workGroup[0])` is
@@ -403,7 +403,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// the **true** costs. Empty (never allocated) unless [`DualConfig::perturb`] is on and the basis
     /// was not near-optimal at phase-2 entry. The directed sign (toward each variable's dual-feasible
     /// bound) keeps the perturbed problem dual-feasible while breaking degenerate ties (HiGHS
-    /// `initialiseCost`); the strip-before-declare is mandatory (declaring on a perturbed basis is a
+    /// its cost-perturbation step); the strip-before-declare is mandatory (declaring on a perturbed basis is a
     /// false status — `#241`/`#267` cleanup family).
     ///
     /// **#1704: the phase-2 cost shifts live here too.** When the entering variable's reduced cost is
@@ -712,7 +712,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// touched joins without a predicate evaluation; the scan re-checks the sweep's own predicate
     /// per member and compacts healed rows in place). Scanned instead of the full `0..m` sweep by
     /// [`dual_choose_leaving`](Solver::dual_choose_leaving) when
-    /// [`chuzr_set_enabled`](Self::chuzr_set_enabled) — the HiGHS `HEkkDualRHS::work_index`
+    /// [`chuzr_set_enabled`](Self::chuzr_set_enabled) — the HiGHS its maintained candidate index
     /// idea, stored as a **row bitset** (`⌈m/64⌉` words): touch = set a bit (O(1), no sorted
     /// insert), scan = word-walk via `trailing_zeros` (ascending for free), heal = clear the
     /// bit in place. Ascending order + the exact predicate reproduce the sweep's strict-`>`

@@ -1,6 +1,6 @@
 //! **#1092 step 1 — is the #241 false-status class a cap defect, or an FP-stream lottery?**
 //!
-//! The bounded Markowitz search (`searchLimit`, HiGHS `HFactor::buildKernel`) is built, measured,
+//! The bounded Markowitz search, as in HiGHS's kernel build, is built, measured,
 //! and switched off: `SparseLu` defaults to the **exact** unbounded search. It never shipped because
 //! the 2026-06-11 re-gate found one red cell — `greenbea` reporting a false `Infeasible` at eta
 //! budget 50 under cap8.

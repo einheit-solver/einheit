@@ -5,7 +5,7 @@
 //! breakpoints of **boxed** nonbasics, flipping each to its opposite bound, until the accumulated
 //! primal motion covers the leaving variable's bound-to-bound delta — one CHUZR + one aggregated
 //! flip-FTRAN drives many flips plus the single real pivot. It is a **batched efficiency on boxed
-//! LPs**, not a different optimum (Maros/Koberstein; HiGHS `HEkkDualRow::chooseFinal`).
+//! LPs**, not a different optimum (Maros/Koberstein; HiGHS its final ratio-test pass).
 //!
 //! PR #387 measured it as a real **boxed-LP win** with a **`greenbea` regression**; #582 re-measured it
 //! on the **PE + dense-LU-scatter-fuse carry** and promoted it to the **compiled default** — a verified

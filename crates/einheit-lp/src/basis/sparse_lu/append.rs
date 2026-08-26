@@ -1,8 +1,9 @@
 //! **The append FT-update scheme** (#1156, dual-store phase 3) — the raced challenger
-//! beside the carry's bump retriangularization, ported faithfully from HiGHS `HFactor.cpp`
-//! (`updateFT` at the vendored line 2301; the design decision — sequence-end semantics, append-only
-//! pivot sequence + tombstone lookup, not a hand-derived bounded-window hybrid — is recorded in the
-//! #1156 experiment's `2026-07-20-kernel-design-decision` page).
+//! beside the carry's bump retriangularization. It implements the Forrest–Tomlin update (Forrest &
+//! Tomlin 1972) in an append-only form, the same approach HiGHS takes; the design
+//! decision — sequence-end semantics, append-only pivot sequence + tombstone lookup, rather than a
+//! hand-derived bounded-window hybrid — is recorded in the #1156 experiment's
+//! `2026-07-20-kernel-design-decision` page.
 //!
 //! ## The scheme
 //!
@@ -18,7 +19,7 @@
 //! 3. **Externalize** the pivotal row as a product-form eta: with `ρ̂ = U⁻ᵀe_r` (the *partial*
 //!    BTRAN — after the `Uᵀ` leg only, HiGHS's mid-`btranCall` pack), append the eta
 //!    `target = r`, multipliers `f_j = −ρ̂_j·d_p` to the shared [`FtEtaFile`]. Its application
-//!    loops are **identical** to the carry's (`ftranFT`/`btranFT` ≡ our forward / reversed-
+//!    loops are **identical** to the carry's (HiGHS's FT apply loops ≡ our forward / reversed-
 //!    transposed eta loops); only what fills the eta differs.
 //!
 //! The identity `E·U' = Û` (elementary row-eta `E = I + e_r gᵀ`, `g_j = −d_p·ρ̂_j`; `U'` the

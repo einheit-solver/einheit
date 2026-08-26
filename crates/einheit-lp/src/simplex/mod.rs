@@ -69,8 +69,8 @@ const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 /// **#1151 alpha cross-check tolerance** — HiGHS `kNumericalTroubleTolerance` (1e-7), the relative
 /// disagreement between the pivot element computed row-wise (`α_row = ρᵀa_q` from the pivot-row
 /// projection) and column-wise (`α_col = (B⁻¹a_q)_p` from the entering FTRAN) past which the eta
-/// chain is declared drifted and the basis refactorized (`HEkkDual::updateVerify` →
-/// `HEkk::reinvertOnNumericalTrouble`). Applied in the division-free multiply form
+/// chain is declared drifted and the basis refactorized (its update-verify check →
+/// its reinvert-on-numerical-trouble rule). Applied in the division-free multiply form
 /// `||α_col| − |α_row|| > tol · min(|α_col|, |α_row|)`, which matches HiGHS's `diff / min > tol`
 /// on every edge: both-zero → no trouble (NaN compare in HiGHS, `0 > 0` here — the zero pivot is
 /// refused downstream by `ZERO_PIVOT` anyway); one-zero → trouble (∞ in HiGHS, `diff > 0` here).
@@ -151,9 +151,8 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// (`greenbea` `376` recomputes ≈ `900k` BTRANs, `4.16→20.98s` — see [[dse-weight-rot-guard-22-design]]).
 /// **CORRECTION (2026-08-11).** This docstring previously claimed *"HiGHS keeps its exact m-BTRAN
 /// recompute on the refactorize cadence (its layer 3) — and so do we"*. **HiGHS does no such thing.**
-/// Verified in the vendored source at `04024d701f`, the githash the installed CLI reports:
-/// `computeDualSteepestEdgeWeights` has exactly two call sites — `HEkkDual.cpp:171` with
-/// `initial = true` (solve init) and `HEkkDebug.cpp:1552` (debug-only). There is **no mid-solve full
+/// Verified against HiGHS's own source: its DSE weight recompute runs at solve initialization and
+/// in a debug-only path, and nowhere else. There is **no mid-solve full
 /// recompute in HiGHS's production path at all**; when its weights drift or DSE turns out to be
 /// expensive, it switches DSE→Devex ([[highs-dse-abandonment-switch]]). The claim mattered because it
 /// was the in-code justification for this constant, so an implementer reading only the source would
@@ -227,10 +226,10 @@ const XB_RESYNC_MARGIN: usize = 10;
 /// shown to have fired is not one worth shipping.
 const XB_RESYNC_PERIOD: u64 = 64;
 
-/// **#223 cost-perturbation** constants (HiGHS `initialiseCost` / the `near_optimal` gate). The
+/// **#223 cost-perturbation** constants (HiGHS its cost-perturbation step / the `near_optimal` gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
 /// [`PERTURB_NEAR_OPTIMAL_COUNT`] primal infeasibilities **and** the worst below
-/// [`PERTURB_NEAR_OPTIMAL_MAX`] (HEkkDual.cpp). Magnitude `base = PERTURB_MULTIPLIER · PERTURB_SCALE ·
+/// [`PERTURB_NEAR_OPTIMAL_MAX`], as in HiGHS. Magnitude `base = PERTURB_MULTIPLIER · PERTURB_SCALE ·
 /// max|c|`; per-column `xpert = (1 + rand)·(|c|+1)·base`, signed toward the variable's dual-feasible
 /// bound. The RNG is seeded by [`PERTURB_SEED`] for reproducibility (ADR 0003).
 const PERTURB_NEAR_OPTIMAL_COUNT: usize = 1000;
@@ -242,33 +241,36 @@ const PERTURB_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 /// **#513 positive-edge — fixed RNG seed** for the random aggregate `wDual = Σ_{j∈D} ρ_j·A_j`
 /// (reproducibility, ADR 0003 — no wall-clock-dependent randomness). Each dual-degenerate nonbasic
 /// column `j ∈ D` gets a deterministic pseudo-random weight `ρ_j = scaled(splitmix(PE_SEED ⊕ j))` in
-/// `[−5e6, 5e6]` (CLP's `randomNumberGenerator` range), summed into the row-space aggregate before the
+/// `[−5e6, 5e6]`, summed into the row-space aggregate before the
 /// single FTRAN. Distinct from [`PERTURB_SEED`] so the two RNG streams never alias.
 const POSITIVE_EDGE_SEED: u64 = 0xA0F2_3C19_57BD_8E41;
 
-/// **#513 positive-edge — `ρ_j` magnitude** (CLP seeds `ρ ∈ [−5e6, 5e6]`). The aggregate is a *random*
-/// combination so any true component in the degenerate subspace survives with probability 1; the exact
-/// scale does not change the classification (it would have to cancel against
-/// [`POSITIVE_EDGE_EPS_COMPAT`] to round-off), but matching CLP keeps the tolerance reasoning portable.
+/// **#513 positive-edge — `ρ_j` magnitude**, the reference scale for the rule. The aggregate is a
+/// *random* combination so any true component in the degenerate subspace survives with probability 1;
+/// the exact scale does not change the classification (it would have to cancel against
+/// [`POSITIVE_EDGE_EPS_COMPAT`] to round-off), so the reference value is kept for its known-good
+/// interaction with the compatibility tolerance below.
 const POSITIVE_EDGE_RHO_SCALE: f64 = 5e6;
 
-/// **#513 positive-edge — `epsDegeneracy`** (CLP `1e-4`): a nonbasic variable counts as **dual-degenerate**
+/// **#513 positive-edge — degeneracy tolerance**, the reference value for the rule: a nonbasic
+/// variable counts as **dual-degenerate**
 /// (in the set `D`) when `|d̄_j| ≤` this. These are where the zero-length dual steps live.
 const POSITIVE_EDGE_EPS_DEGEN: f64 = 1e-4;
 
-/// **#513 positive-edge — `epsCompatibility`** (CLP `1e-7·100 = 1e-5`): basic row `i` is **compatible**
+/// **#513 positive-edge — compatibility tolerance**, the reference value for the rule: basic row `i`
+/// is **compatible**
 /// (its pivot is non-degenerate) when `|wDual[i]| <` this after the FTRAN. Too loose mislabels rows
 /// compatible (re-introducing degenerate pivots); too tight finds none.
 const POSITIVE_EDGE_EPS_COMPAT: f64 = 1e-5;
 
-/// **#513 positive-edge — refresh cadence** (CLP `iInterval_ = 100`): the compatibility partition (and
+/// **#513 positive-edge — refresh cadence**, a 100-pivot interval: the compatibility partition (and
 /// the aggregate FTRAN behind it) is rebuilt at most once every this many pivots, so the one FTRAN
 /// amortizes over ~100 iterations instead of per pivot. A from-scratch refactorize forces an early
 /// rebuild (jump-detection — the partition is stale once `B⁻¹` changed wholesale).
 const POSITIVE_EDGE_CADENCE: u64 = 100;
 
 /// **#513 positive-edge — default band/preference factor `psi`** used when [`PositiveEdgeConfig::enabled`]
-/// is armed but [`PositiveEdgeConfig::psi`] is `None` (CLP uses ~`0.5`). A compatible row is
+/// is armed but [`PositiveEdgeConfig::psi`] is `None`. A compatible row is
 /// preferred whenever its merit clears `psi · best_incompatible` — so smaller `psi` is more aggressive.
 /// At `psi ≥ 1` the preference is off (pure DSE); the armed default is deliberately `< 1` so that
 /// `dual_positive_edge: true` alone actually steers (the bit-identical-to-off config is `psi ≥ 1`).
@@ -910,8 +912,9 @@ fn column_hash(col: usize) -> u64 {
 /// box-interval test is sign-convention-free and exact (it never needs the dual's internal pivot
 /// signs), so it is a sound oracle for *any* valid ray, however the driver produced it.
 ///
-/// **Numerics of the certificate** (traced from HiGHS `HEkk::proofOfPrimalInfeasibility`, and the
-/// fix for the false `Infeasible` pilot87 declared under a perturbed or re-associated path):
+/// **Numerics of the certificate** (the same approach HiGHS takes to its primal-infeasibility
+/// proof, plus the fix for the false `Infeasible` pilot87 declared under a perturbed or
+/// re-associated path):
 ///
 /// - A ray entry `y_i` is dropped only when its **contribution** is negligible — `|y_i| · max_k
 ///   |A_ik| ≤ FARKAS_SMALL_VALUE` (HiGHS zeroes `row_ep` entries by `|row_ep_i| · max|A_i·| ≤
@@ -1108,7 +1111,7 @@ const DENSITY_DEN: usize = 8;
 
 /// ρ-density switch for the **accumulate** PRICE arm (`Options::price_accumulate`): row-wise while
 /// `|supp ρ| / m ≤ PRICE_COL_DENSITY_NUM / PRICE_COL_DENSITY_DEN` (= 0.75, HiGHS's
-/// `density_for_column_price_switch`, `HEkk::choosePriceTechnique`), the column sweep above it.
+/// `density_for_column_price_switch`, its PRICE technique choice), the column sweep above it.
 /// Row-wise visits `≈ density(ρ) · nnz(A)` entries against the sweep's `nnz(A)`, so with a
 /// per-product cost near the sweep's per-visit cost the crossover sits high — unlike the
 /// rank-ordered scatter's `DENSITY_DEN`. **Provisional**: HiGHS's constant, adopted as the starting
@@ -1794,7 +1797,7 @@ impl<
 ///
 /// A **wrong-signed** `d̄_j` beyond the dual-feasibility tolerance is a dual infeasibility: it has
 /// *already* crossed zero, so its breakpoint is **0** — it blocks the step at once and is the first
-/// candidate to enter, which is what repairs it (HiGHS `choosePossible`: `relax = dual·move + Td`,
+/// candidate to enter, which is what repairs it (HiGHS its candidate-admission step: `relax = dual·move + Td`,
 /// negative ⇒ `workTheta ≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
 /// instead, reading a dual-infeasible candidate as a feasible one the same distance on the
 /// *other* side: the step could pass it, and each pass **doubled** its infeasibility
@@ -1874,7 +1877,7 @@ fn dual_consider_entering(
         return; // below the pivot tolerance: cannot bound the step (near-singular guard, #1704 `Ta`)
     }
     // #1432 movability screen — the same predicate as the BFRT collect closure, applied here so the
-    // whole form is ported rather than only the path the census measured. A fixed variable cannot
+    // whole form is carried over rather than only the path the census measured. A fixed variable cannot
     // move, so no sign condition on its reduced cost holds it, and the ratio it would contribute is
     // a wall that is not there. `SCREEN_FIXED` is a const generic: `false` compiles away.
     if screen_fixed && lo[j] == hi[j] {

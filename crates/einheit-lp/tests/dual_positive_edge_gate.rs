@@ -1,10 +1,10 @@
 //! **The #513 dual positive-edge same-optimum gate + hard-tier roster.**
 //!
-//! The dual positive-edge rule (Omer/Towhidi/Soumis 2015, COIN-OR CLP) is a **degeneracy filter on the
+//! The dual positive-edge rule (Omer, Towhidi & Soumis 2015) is a **degeneracy filter on the
 //! dual leaving-row choice** (`dual_choose_leaving` / CHUZR): among the leaving candidates the exact-DSE
 //! pricer already scores within a band of the best, it prefers one that yields a **non-degenerate
 //! (positive-length) pivot**, detected by a cheap compatibility test. The shipped predicate is the
-//! source-verified CLP dual form: a random aggregate `wDual = B⁻¹(A_D·ρ)` over the dual-degenerate
+//! dual form: a random aggregate `wDual = B⁻¹(A_D·ρ)` over the dual-degenerate
 //! columns `D = {nonbasic j : |d̄ⱼ| ≤ 1e-4}` (seeded `ρ`), refreshed by **one FTRAN on a cadence**
 //! (~every 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
 //! `O(1)` flag read per leaving candidate, no per-candidate solve. It does **not** replace the DSE
@@ -79,7 +79,7 @@ use einheit_lp::solution::{Solution, Status};
 
 /// The carry with positive-edge **armed** at an explicit preference factor `psi`, presolve off. `psi` is
 /// set explicitly (never left `None`) so the engagement is independent of whatever the armed `None`
-/// default resolves to. `psi = 0.5` is the aggressive/steering value (CLP's, and the armed default) — it
+/// default resolves to. `psi = 0.5` is the aggressive/steering value (the rule's reference value, and the armed default) — it
 /// overrides; `psi ≥ 1` is the off-as-tie-break config — armed but the override never fires (the
 /// observe-only mode PE-2b pins). Everything else is `default()`, so the gate measures the lever alone.
 fn carry_positive_edge_armed(lp: &Lp, psi: f64) -> Solution {
