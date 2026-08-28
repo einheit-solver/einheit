@@ -67,11 +67,14 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
     {
         basis.set_dse_recompute_batched_hint(false);
     }
-    // Phase 2/3: erase the three runtime dual selectors (edge_weight × bound_flip × dual_phase1)
-    // to their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
-    // rather than `.run`, so the erase is spelled out here. Byte-identical to the pre-single
-    // `Solver::new(..).warm_run(warm)` under the matching selectors. Only the matched arm
-    // executes, so the single move of `basis` is well-formed in every arm.
+    // Phase 2/3: erase the three runtime dual selectors (edge_weight × ratio × dual_phase1) to
+    // their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
+    // rather than `.run`, so the erase is spelled out here. The ratio seat comes from the SAME
+    // resolution the cold path uses (`DualRatioConfig::pick`): the two tables once diverged on it
+    // — the warm one matched `bound_flip` alone and named the unscreened BFRT on every arm, so each
+    // branch-and-bound child solve ran a different ratio test than the root — and the shared
+    // three-valued pick is what keeps them from diverging again. Only the matched arm executes, so
+    // the single move of `basis` is well-formed in every arm.
     macro_rules! warm {
         ($dp:expr, $dr:expr, $h:expr) => {
             Solver::new(
@@ -92,25 +95,48 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
     use EdgeWeightMode::{
         DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
     };
-    match (
-        opts.edge_weight,
-        opts.dual.ratio.bound_flip,
-        opts.dual_phase1,
-    ) {
-        (EwDse, true, PhBoundFlip) => warm!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
-        (EwDse, true, PhCostShift) => warm!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
-        (EwDse, false, PhBoundFlip) => warm!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1),
-        (EwDse, false, PhCostShift) => warm!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1),
-        (EwDantzig, true, PhBoundFlip) => warm!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
-        (EwDantzig, true, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
-        (EwDantzig, false, PhBoundFlip) => warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1),
-        (EwDantzig, false, PhCostShift) => warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1),
+    use RatioPick::{Bfrt as RBfrt, BfrtScreened as RScreened, Textbook as RTextbook};
+    match (opts.edge_weight, opts.dual.ratio.pick(), opts.dual_phase1) {
+        (EwDse, RScreened, PhBoundFlip) => {
+            warm!(DualSteepestEdge, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDse, RScreened, PhCostShift) => {
+            warm!(DualSteepestEdge, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDse, RBfrt, PhBoundFlip) => warm!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
+        (EwDse, RBfrt, PhCostShift) => warm!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
+        (EwDse, RTextbook, PhBoundFlip) => {
+            warm!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1)
+        }
+        (EwDse, RTextbook, PhCostShift) => {
+            warm!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1)
+        }
+        (EwDantzig, RScreened, PhBoundFlip) => {
+            warm!(DualDantzig, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDantzig, RScreened, PhCostShift) => {
+            warm!(DualDantzig, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDantzig, RBfrt, PhBoundFlip) => warm!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
+        (EwDantzig, RBfrt, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
+        (EwDantzig, RTextbook, PhBoundFlip) => {
+            warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1)
+        }
+        (EwDantzig, RTextbook, PhCostShift) => {
+            warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
+        }
         // the warm path erases the Devex pricer too, so a node relaxation reopt inherits
         // whichever edge-weight mode the solve was configured with rather than silently reverting.
-        (EwDevex, true, PhBoundFlip) => warm!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
-        (EwDevex, true, PhCostShift) => warm!(DualDevex, DualBfrtRatio, CostShiftPhase1),
-        (EwDevex, false, PhBoundFlip) => warm!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
-        (EwDevex, false, PhCostShift) => warm!(DualDevex, DualTextbookRatio, CostShiftPhase1),
+        (EwDevex, RScreened, PhBoundFlip) => {
+            warm!(DualDevex, DualBfrtScreenedRatio, BoundFlipPhase1)
+        }
+        (EwDevex, RScreened, PhCostShift) => {
+            warm!(DualDevex, DualBfrtScreenedRatio, CostShiftPhase1)
+        }
+        (EwDevex, RBfrt, PhBoundFlip) => warm!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
+        (EwDevex, RBfrt, PhCostShift) => warm!(DualDevex, DualBfrtRatio, CostShiftPhase1),
+        (EwDevex, RTextbook, PhBoundFlip) => warm!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
+        (EwDevex, RTextbook, PhCostShift) => warm!(DualDevex, DualTextbookRatio, CostShiftPhase1),
     }
 }
 

@@ -663,15 +663,45 @@ pub fn carry_composition() -> &'static str {
     Carry::name()
 }
 
+/// The dual ratio seat, resolved from its two runtime selectors — the value both erase boundaries
+/// ([`run_dual_erased`] and the warm-start entry [`reoptimize`]) match on, so they cannot resolve
+/// the same `Options` to different [`DualRatioTest`] types.
+///
+/// The axis is three-valued once the movability screen exists — textbook, BFRT, and BFRT+screen.
+/// Widening THIS axis rather than adding a fourth boolean one (which would double each table) keeps
+/// [`DualBfrtRatio`]'s monomorphization exactly as before, so the carry's codegen is untouched by a
+/// default-off lever. `bound_flip = false` is the textbook test whatever the screen flag says: the
+/// screen is a BFRT candidate filter and has no textbook counterpart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RatioPick {
+    Textbook,
+    Bfrt,
+    BfrtScreened,
+}
+
+impl DualRatioConfig {
+    /// Resolve the ratio seat this configuration names — see [`RatioPick`].
+    #[inline]
+    pub(crate) fn pick(&self) -> RatioPick {
+        match (self.bound_flip, self.movability_screen) {
+            (false, _) => RatioPick::Textbook,
+            (true, false) => RatioPick::Bfrt,
+            (true, true) => RatioPick::BfrtScreened,
+        }
+    }
+}
+
 /// **Phase 2/3 — the runtime→type erase boundary for the dual composition.** Resolve the three
-/// runtime dual selectors — [`EdgeWeightMode`] → [`DualPricer`], `opts.dual.ratio.bound_flip` →
-/// [`DualRatioTest`], [`DualPhase1Mode`] → [`DualPhase1`] — into their compile-time types, then
+/// runtime dual selectors — [`EdgeWeightMode`] → [`DualPricer`], [`RatioPick`] (from
+/// `opts.dual.ratio`) → [`DualRatioTest`], [`DualPhase1Mode`] → [`DualPhase1`] — into their
+/// compile-time types, then
 /// construct and run the monomorphized [`Solver`]. This is the *single* ADR-0007 (Structural-approach seam (the swap framework that gates parallel structural builds)) registry point where
 /// the dual composition crosses from runtime values into compile-time-specialized code (the dual
 /// analogue of how the primal pricer flows in via [`solve_with_pricing`]), so every caller keeps
-/// passing `opts` and the hot loop stays branch-free. The `2×2×2` arms are the bounded, auditable set
+/// passing `opts` and the hot loop stays branch-free. The `3×3×2` arms are the bounded, auditable set
 /// of runtime-reachable dual compositions; each is byte-identical to the pre-
-/// `Solver::new(..).run()` under the matching selectors.
+/// `Solver::new(..).run()` under the matching selectors. The warm-start entry [`reoptimize`] keeps
+/// a twin table over the same three selectors (it runs `warm_run`, not `run`).
 fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>(
     lp: &'a Lp,
     opts: &'a Options,
@@ -693,25 +723,8 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     use EdgeWeightMode::{
         DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
     };
-    // the ratio axis is three-valued once the movability screen exists — textbook, BFRT, and
-    // BFRT+screen. Widening THIS axis (8 -> 12 arms) rather than adding a fourth boolean one (which
-    // would double the whole table to 16) keeps `DualBfrtRatio`'s monomorphization exactly as before,
-    // so the carry's codegen is untouched by a default-off lever.
-    enum RatioPick {
-        Textbook,
-        Bfrt,
-        BfrtScreened,
-    }
     use RatioPick::{Bfrt as RBfrt, BfrtScreened as RScreened, Textbook as RTextbook};
-    let ratio_pick = match (
-        opts.dual.ratio.bound_flip,
-        opts.dual.ratio.movability_screen,
-    ) {
-        (false, _) => RTextbook,
-        (true, false) => RBfrt,
-        (true, true) => RScreened,
-    };
-    let mut sol = match (opts.edge_weight, ratio_pick, opts.dual_phase1) {
+    let mut sol = match (opts.edge_weight, opts.dual.ratio.pick(), opts.dual_phase1) {
         (EwDse, RScreened, PhBoundFlip) => {
             run!(DualSteepestEdge, DualBfrtScreenedRatio, BoundFlipPhase1)
         }
