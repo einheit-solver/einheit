@@ -49,6 +49,30 @@
 //! stronger form of firing), and `sct2` needs an identity arm rather than the inert one, because
 //! `assert_inert_byte_identical` requires neither strategy to fall back and here both do.
 //!
+//! ## The composition the gate solves — and csched007 (re-derived 2026-08-28)
+//!
+//! Since 2026-08-26 the library `solve` honours `Options::scale` (default on): the presolved model
+//! goes through the residual-gated geometric-mean scaler before the dual carry, as the CLI has always
+//! composed it. Every arm here inherited that flip through `Options::default()` — the gate's
+//! composition changed under it without a line of this file moving. The scaler **declines** on
+//! `qap10` / `sct2` / `25fv47` / `greenbea` (identity, byte-identical path), so their arms read
+//! exactly as the 2026-08-20 map; it **fires** on `neos-5107597-kakapo` (inert either way) and on
+//! `csched007`, where it changes the class:
+//!
+//! | csched007 | Conservative | Adaptive | class |
+//! |---|---|---|---|
+//! | scaled (the shipped composition) | completes, 2640 | completes, 2640 | INERT — bit-identical |
+//! | unscaled (`scale: false`) | falls back, 2400 | falls back, **1700** | FIRES (the 2026-08-20 map) |
+//!
+//! The scaled `csched007` has no bound-flip phase-1 grind at all — 2640 iterations end to end — so ①
+//! has nothing to abandon on it; unscaled, the grind the lever was promoted on (the 2026-06-28
+//! promotion run, the Thicket pole) is still there and ① still sheds it. So `csched007` carries
+//! **two arms**: an inert byte-identity arm on the shipped composition (which also asserts the scaler engaged, so the
+//! inertness is *explained*, not assumed), and a firing arm with `scale` pinned off — the same kind
+//! of control-variable pin as `sustain: false` below, keeping the abandon mechanism testable on its
+//! original fixture. Both arms of every solve now pin `scale` explicitly rather than inherit it, so
+//! the next default flip (either direction) cannot silently change what this gate measures again.
+//!
 //! ## Gate structure — two tiers per `/lever-gate`
 //!
 //! * **Same-optimum (within `OPT_TOL`) on the FIRING set** + a non-vacuity proof that ① engaged: the
@@ -69,7 +93,11 @@
 //! The real roots are slow solves, so their arms are `#[ignore]`'d (nightly `--run-ignored all`,
 //! /). A fast **synthetic** degenerate transportation miniature + `afiro` inert control run in PR
 //! CI (via the seam, since the real 5000 floor can't trip the miniature's ~55-iter grind). The
-//! `csched007` arm is cache-only (the gitignored stripped Thicket instance) and skips when absent.
+//! `csched007` arms are cache-only — the instance lives in the test-owned cache populated by
+//! `examples/fetch_test_instances` — and they **fail** when it is absent. They used to skip: from the
+//! nightly job's first run until 2026-08-28 the runner's cache never held the file, so the arm
+//! reported a 3 ms PASS having solved nothing, exactly the vacuous-coverage class `common` was
+//! consolidated to prevent.
 
 mod common;
 
@@ -139,14 +167,25 @@ const SCT2_OPT: f64 = -231.116_963_819_466_6;
 /// never trips a ~55-iter grind) and the `25fv47` deliberate-starve. `None` is the production carry. The
 /// REAL-policy solves use [`solve_carry`] / [`solve_adaptive`] below.
 fn solve_arm(lp: &Lp, abandon_floor: Option<u64>) -> Solution {
-    solve(lp, &gate_opts(Phase1Strategy::Conservative, abandon_floor))
+    solve(
+        lp,
+        &gate_opts(Phase1Strategy::Conservative, abandon_floor, SHIPPED_SCALE),
+    )
 }
+
+/// The shipped composition scales: `solve` runs the presolved model through the residual-gated
+/// geometric-mean scaler when `Options::scale` is set, and the compiled default sets it. Named so
+/// the arms below say which composition they pin instead of inheriting it from `Options::default()`.
+const SHIPPED_SCALE: bool = true;
 
 /// Build the gate's `Options`: the **dual + DSE carry**, presolve **off** (the node-LP engine measures
 /// the presolve-off relaxation — `root_lp_convergence_gate`), generous caps; `phase1_strategy` selects the
-/// policy and `abandon_floor` optionally overrides the window via the seam. Every other knob is the
-/// compiled default (`Options::default()` — dual + DSE + BFRT + positive-edge).
-fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Options {
+/// policy, `abandon_floor` optionally overrides the window via the seam, and `scale` pins whether the
+/// geometric-mean scaler may run in front of the carry (see the module doc — it is pinned in every arm
+/// rather than inherited, because inheriting it is how the gate's composition changed silently on
+/// 2026-08-26). Every other knob is the compiled default (`Options::default()` — dual + DSE + BFRT +
+/// positive-edge).
+fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>, scale: bool) -> Options {
     Options {
         driver: Driver::Dual,
         edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -157,6 +196,7 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
             ..DebugSeams::default()
         },
         presolve: PresolveMode::Off,
+        scale,
         max_iters: GATE_MAX_ITERS,
         time_limit: Some(GREEN_TIME_LIMIT_S),
         // Control-variable pin: this gate's SUBJECT is the Phase1Strategy abandon window, which
@@ -176,18 +216,39 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>) -> Opt
     }
 }
 
-/// **The shipped carry** under the gate config — `Phase1Strategy::Conservative` (window `max(ntot,
-/// 20_000)`), no seam override. The lever-OFF oracle for every same-optimum / inert arm.
+/// **The lever-OFF oracle** under the gate config — `Phase1Strategy::Conservative` (window `max(ntot,
+/// 20_000)`), no seam override, the shipped (scaled) composition. The trusted answer for every
+/// same-optimum / inert arm. (`Adaptive` has been the compiled default since the 2026-06-30 flip; "carry" here names
+/// the lever-OFF arm of the differential, not the shipped default.)
 fn solve_carry(lp: &Lp) -> Solution {
-    solve(lp, &gate_opts(Phase1Strategy::Conservative, None))
+    solve(
+        lp,
+        &gate_opts(Phase1Strategy::Conservative, None, SHIPPED_SCALE),
+    )
 }
 
-/// **The REAL lever** — `Phase1Strategy::Adaptive` (window `max(ntot, 5_000)`), no seam override.
-/// The lever-ON challenger. Distinct from `solve_arm(lp, Some(5000))` (the seam's exact-`5000` window):
-/// on an instance with `ntot > 5000` the policy window is `ntot`, not 5000, so the inert/abandon arms
-/// must use THIS to test the shipped policy faithfully.
+/// **The REAL lever** — `Phase1Strategy::Adaptive` (window `max(ntot, 5_000)`), no seam override, the
+/// shipped (scaled) composition. The lever-ON challenger. Distinct from `solve_arm(lp, Some(5000))`
+/// (the seam's exact-`5000` window): on an instance with `ntot > 5000` the policy window is `ntot`,
+/// not 5000, so the inert/abandon arms must use THIS to test the shipped policy faithfully.
 fn solve_adaptive(lp: &Lp) -> Solution {
-    solve(lp, &gate_opts(Phase1Strategy::Adaptive, None))
+    solve(
+        lp,
+        &gate_opts(Phase1Strategy::Adaptive, None, SHIPPED_SCALE),
+    )
+}
+
+/// [`solve_carry`] with the scaler pinned **off** — the composition every arm here solved before
+/// 2026-08-26. A control-variable pin, not a shipped path: used only where the scaler removes the
+/// grind the lever exists to abandon (`csched007`), so the abandon mechanism stays testable on the
+/// fixture it was promoted on.
+fn solve_carry_unscaled(lp: &Lp) -> Solution {
+    solve(lp, &gate_opts(Phase1Strategy::Conservative, None, false))
+}
+
+/// [`solve_adaptive`] with the scaler pinned **off** — see [`solve_carry_unscaled`].
+fn solve_adaptive_unscaled(lp: &Lp) -> Solution {
+    solve(lp, &gate_opts(Phase1Strategy::Adaptive, None, false))
 }
 
 /// Parse a frozen root-LP fixture (the captures — reused, never regenerated).
@@ -456,24 +517,19 @@ fn kakapo_adaptive_inert_byte_identical() {
     );
 }
 
-/// **FIRING — `csched007` (the Thicket pole, cache-only).** ① abandons at 5000 vs Conservative's 20000.
-/// math-measured: handoff_iters 20000→5000, objective moves ~3e-8 (same optimum within OPT_TOL). The
-/// stripped Thicket instance is gitignored, so this skips gracefully when the cache is unpopulated
-/// (PR CI) and runs in nightly/local. Reports the abandon-iter delta as the empirical seal on the page.
-#[test]
-#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
-fn csched007_adaptive_fires_earlier() {
-    let Some(lp) = optional_cache_lp("thicket-stripped/csched007.mps") else {
-        eprintln!(
-            "csched007 cache fixture absent (gitignored); skipping the Thicket-pole firing arm"
-        );
-        return;
-    };
-    let carry = solve_carry(&lp);
-    let adaptive = solve_adaptive(&lp);
+/// `csched007`'s LP-relaxation optimum as einheit has measured it on every composition since
+/// 2026-06-28 (`269.2515873015…` across the June–July 2026 DSE and sustain probes and both arms of this
+/// gate) — **not** a field-published value, so it is a drift pin at the relative band, not an oracle.
+const CSCHED007_OPT: f64 = 269.251_587_301_588;
+
+/// One run of both strategies on `csched007`, with the read-out that every re-derivation of the map
+/// has needed (`fell_back`, `handoff_iters`, objective, and whether the scaler engaged).
+fn csched007_arms(label: &str, carry: Solution, adaptive: Solution) -> (Solution, Solution) {
     eprintln!(
-        "csched007 ① — fell_back carry {}/adaptive {}; handoff_iters carry {}/adaptive {}; obj carry \
-         {}/adaptive {}",
+        "csched007 ① {label} — scaling_applied carry {}/adaptive {}; fell_back carry {}/adaptive {}; \
+         handoff_iters carry {}/adaptive {}; obj carry {}/adaptive {}",
+        carry.scaling_applied,
+        adaptive.scaling_applied,
         carry.bound_flip_phase1_fell_back,
         adaptive.bound_flip_phase1_fell_back,
         carry.bound_flip_handoff_iters,
@@ -481,7 +537,77 @@ fn csched007_adaptive_fires_earlier() {
         carry.objective,
         adaptive.objective,
     );
-    assert_fires_earlier_same_optimum("csched007", &lp, &carry, &adaptive);
+    (carry, adaptive)
+}
+
+/// **INERT — `csched007` on the shipped (scaled) composition.** Was the FIRING Thicket-pole arm
+/// (handoff_iters 20000→5000 at promotion, 2400→1600 on 2026-08-20). **Re-classified 2026-08-28
+/// from measurement:** since the library `solve` honours `Options::scale` (2026-08-26), the
+/// residual-gated geometric-mean scaler engages on `csched007` and the scaled model has no bound-flip
+/// phase-1 grind — both strategies complete at 2640 with a bit-identical objective — so ① has nothing
+/// to abandon here, by the same definition `greenbea` and `kakapo` sit in the inert set under.
+///
+/// The arm asserts the scaler engaged on both solves *first*: the inertness is a consequence of the
+/// scaled path, and if the scaler ever declines here (a gate change, a different residual bar) this
+/// arm says "re-derive" rather than reporting an inertness with a different cause. The unscaled
+/// firing arm below is where the lever's Thicket-pole evidence lives now.
+#[test]
+#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
+fn csched007_adaptive_inert_byte_identical_scaled() {
+    let lp = cache_lp("thicket-stripped/csched007.mps");
+    let (carry, adaptive) = csched007_arms("scaled", solve_carry(&lp), solve_adaptive(&lp));
+    assert!(
+        carry.scaling_applied && adaptive.scaling_applied,
+        "csched007: the geometric-mean scaler is expected to engage on both arms (measured \
+         2026-08-28) — its scaled model is what has no grind. carry={}, adaptive={}: the scaler \
+         declined, so re-derive the map before editing the assertion",
+        carry.scaling_applied,
+        adaptive.scaling_applied,
+    );
+    assert_inert_byte_identical("csched007 (scaled)", &carry, &adaptive);
+    assert_close_rel(
+        adaptive.objective,
+        CSCHED007_OPT,
+        OPT_TOL,
+        "csched007 LP optimum (scaled composition)",
+    );
+}
+
+/// **FIRING — `csched007` with the scaler pinned off (the Thicket pole).** The composition the lever
+/// was promoted on (2026-06-28: 2.36× on csched007, the whole Thicket Sprint win) and the one every arm in
+/// this file solved until 2026-08-26. Both strategies fall back — the grind exists — and ① sheds it
+/// earlier: handoff_iters 2400 → **1700** (measured 2026-08-28; 2400 → 1600 on 2026-08-20 — the
+/// point drifts with the carry, the strict drop is the invariant). Same optimum within `OPT_TOL`.
+///
+/// `scale: false` is a control-variable pin exactly like `sustain: false` in [`gate_opts`]: the
+/// gate's subject is the abandon window, which needs the grind to exist, and the shipped scaler
+/// removes csched007's grind outright. The scaled solve is gated by the inert arm above.
+#[test]
+#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
+fn csched007_adaptive_fires_earlier_unscaled() {
+    let lp = cache_lp("thicket-stripped/csched007.mps");
+    let (carry, adaptive) = csched007_arms(
+        "unscaled",
+        solve_carry_unscaled(&lp),
+        solve_adaptive_unscaled(&lp),
+    );
+    assert!(
+        !carry.scaling_applied && !adaptive.scaling_applied,
+        "csched007 (unscaled): the pin did not hold — the scaler ran on an arm that pinned it off"
+    );
+    assert!(
+        carry.bound_flip_phase1_fell_back,
+        "csched007 (unscaled): the CARRY is expected to fall back too (measured 2400 on 2026-08-28) \
+         — the grind exists on the unscaled solve. If it no longer does, ① has lost its Thicket-pole \
+         fixture: re-derive the map"
+    );
+    assert_fires_earlier_same_optimum("csched007 (unscaled)", &lp, &carry, &adaptive);
+    assert_close_rel(
+        adaptive.objective,
+        CSCHED007_OPT,
+        OPT_TOL,
+        "csched007 LP optimum (unscaled composition)",
+    );
 }
 
 /// **FIRING — `25fv47`.** Was the *floor watchdog*, asserting this member is INERT: its window is
@@ -537,20 +663,24 @@ fn parse_lp_fixture(name: &str) -> Lp {
         .unwrap_or_else(|e| panic!("{name} must parse as a pure LP: {e:?}"))
 }
 
-/// Parse a cache-only (gitignored) instance under the test instance cache, or `None` if absent — so a
-/// cache-dependent arm skips gracefully in PR CI rather than failing.
-fn optional_cache_lp(rel: &str) -> Option<Lp> {
-    // Was crate-relative only, so in a worktree (no gitignored cache) this ALWAYS returned None
-    // and the arm silently skipped — a real vacuous pass, not a graceful one.
-    // A malformed `rel` is a programming error, not an absent instance — panic rather than
-    // returning None, which the caller would read as "cache absent, skip gracefully".
+/// Parse a cache-only (gitignored) instance under the test instance cache. **Absence is a failure,
+/// never a skip**: an arm that returns early on a missing instance reports a pass having asserted
+/// nothing — this arm did exactly that on every nightly run until 2026-08-28, because the runner's
+/// cache never held the file. The arms are `#[ignore]`d, so PR CI never reaches this; the nightly job
+/// populates the cache with `examples/fetch_test_instances` before it runs.
+fn cache_lp(rel: &str) -> Lp {
     let (sub, name) = rel
         .split_once('/')
-        .unwrap_or_else(|| panic!("optional_cache_lp expects '<subdir>/<file>', got {rel:?}"));
-    let path = common::find_in_cache(sub, name)?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    Some(
-        einheit_lp::mps::parse_mps(&text)
-            .unwrap_or_else(|e| panic!("{} must parse as a pure LP: {e:?}", path.display())),
-    )
+        .unwrap_or_else(|| panic!("cache_lp expects '<subdir>/<file>', got {rel:?}"));
+    let Some(path) = common::find_in_cache(sub, name) else {
+        panic!(
+            "{rel} not found in the test instance cache — run `cargo run -p einheit-lp \
+             --example fetch_test_instances` (or set EINHEIT_TEST_CACHE). A missing instance is a \
+             failed arm, not a skipped one."
+        );
+    };
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    einheit_lp::mps::parse_mps(&text)
+        .unwrap_or_else(|e| panic!("{} must parse as a pure LP: {e:?}", path.display()))
 }

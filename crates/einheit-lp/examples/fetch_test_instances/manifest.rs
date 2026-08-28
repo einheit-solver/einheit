@@ -127,6 +127,6 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/csched007.mps.gz",
         sha256: "7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973",
         transform: Transform::Gunzip,
-        used_by: "phase1_adaptive_same_optimum_gate.rs (csched007_adaptive_fires_earlier)",
+        used_by: "phase1_adaptive_same_optimum_gate.rs (csched007_adaptive_inert_byte_identical_scaled, csched007_adaptive_fires_earlier_unscaled)",
     },
 ];
