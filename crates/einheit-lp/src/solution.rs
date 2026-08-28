@@ -364,6 +364,15 @@ pub struct Solution {
     pub dual_entering_cost_shifts: u64,
     pub dual_recompute_flips: u64,
     pub dual_recompute_shifts: u64,
+    /// **Relative small-pivot rejections in the dual ratio test**
+    /// ([`DualRatioConfig::small_pivot_rel`](crate::simplex::DualRatioConfig::small_pivot_rel)):
+    /// ratio tests whose chosen pivot sat below `rel · max|α_p·|` of its own row and were
+    /// re-selected with every such candidate excluded. The mechanism's firing observable: zero
+    /// on a solve whose chosen pivots are all genuine row entries, and zero under
+    /// `--dual-small-pivot-rel off`. Non-zero is the unbounded-ray regime of an infeasible LP
+    /// (`vol1`), where the floor turns a singular-repair loop into the no-entering signal the
+    /// Farkas-verified declaration consumes. Diagnostics only.
+    pub dual_small_pivot_rejects: u64,
     /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
     /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
@@ -800,6 +809,7 @@ impl Solution {
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
+            dual_small_pivot_rejects: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
             dual_strip_reshifts: 0,

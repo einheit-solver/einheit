@@ -801,4 +801,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// False whenever [`dual_d`](Self::dual_d) may be stale (startup, or any from-scratch
     /// refactorize since the last recompute); the dual loop recomputes-and-sets at its top.
     pub(super) dual_d_valid: bool,
+    /// **Relative small-pivot rejections** ([`DualRatioConfig::small_pivot_rel`]): how many ratio
+    /// tests refused their chosen pivot as below `rel · max|α_p·|` and re-selected with the floor
+    /// raised. The mechanism's firing observable — zero on a solve whose every chosen pivot is a
+    /// genuine row entry. A `Cell` because the ratio tests take `&self`. Declared LAST, with the
+    /// scratch below: inserting cold fields mid-struct shifts every hot field after them across
+    /// cache lines (measured as a ~0.5 % two-binary tax on identical pivot paths).
+    pub(super) small_pivot_rejects: std::cell::Cell<u64>,
+    /// Per-call scratch for the relative floor: the raised admission floor a retry pass reads
+    /// (`0.0` outside a retry). Not solve state — rewritten by every refusal.
+    pub(super) pivot_floor: std::cell::Cell<f64>,
 }

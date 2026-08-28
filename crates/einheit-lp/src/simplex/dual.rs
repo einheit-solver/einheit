@@ -1362,7 +1362,20 @@ impl<
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
             let entering = if DR::USES_BOUND_FLIP {
-                self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual.dual_d)
+                let pick = self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual.dual_d);
+                // the relative small-pivot floor: a chosen pivot that is numerically zero
+                // relative to its row is refused and the test re-run with the floor raised
+                // (cold; `None` from the bar means the pick stands).
+                match self.small_pivot_bar(pick.as_ref().map(|p| p.0), &alpha) {
+                    None => pick,
+                    Some(bar) => self.dual_ratio_test_bfrt_retry(
+                        bar,
+                        leave_at,
+                        infeas,
+                        &alpha,
+                        &self.dual.dual_d,
+                    ),
+                }
             } else {
                 None
             };
@@ -1398,9 +1411,20 @@ impl<
             } else {
                 // Standard smallest-ratio test (BFRT off) — reads the pivot row back from `alpha_buf`
                 // (all immutable borrows of `self`; no clone, so the default path is unchanged).
-                let Some((q, dir, t)) =
-                    self.dual_ratio_test(leave_at, infeas, &self.core.alpha_buf, &self.dual.dual_d)
-                else {
+                let pick =
+                    self.dual_ratio_test(leave_at, infeas, &self.core.alpha_buf, &self.dual.dual_d);
+                // the relative small-pivot floor (see the BFRT arm above).
+                let pick = match self.small_pivot_bar(pick.map(|p| p.0), &self.core.alpha_buf) {
+                    None => pick,
+                    Some(bar) => self.dual_ratio_test_retry(
+                        bar,
+                        leave_at,
+                        infeas,
+                        &self.core.alpha_buf,
+                        &self.dual.dual_d,
+                    ),
+                };
+                let Some((q, dir, t)) = pick else {
                     match self.dual_handle_no_entering(p, leave_at) {
                         Some(status) => return status,
                         None => continue,

@@ -23,6 +23,11 @@ const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
 
+/// Below this absolute pivot magnitude the relative small-pivot floor scans the row for its
+/// largest entry; at or above it the chosen pivot is accepted without a scan — see
+/// `small_pivot_bar`.
+pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
+
 impl<
     'a,
     B: Basis,
@@ -44,13 +49,129 @@ impl<
     /// longer enough: the ratio-0 group is exactly where tiny pivots collect.
     fn dual_pivot_tolerance(&self) -> f64 {
         let updates = self.core.basis_fact.eta_count();
-        if updates < 10 {
+        let ta: f64 = if updates < 10 {
             1e-9
         } else if updates < 20 {
             3e-8
         } else {
             1e-6
+        };
+        // The relative small-pivot floor's retry pass raises the admission floor to the row's
+        // relative bar (`0.0` outside a retry — `max` is then the identity).
+        ta.max(self.dual.pivot_floor.get())
+    }
+
+    /// **The relative small-pivot floor** ([`DualRatioConfig::small_pivot_rel`]): `Some(bar)` when
+    /// the ratio test's chosen pivot `q` must be refused — its `|α_pq|` sits at or below
+    /// `rel · max_j |α_pj|` over the row's nonbasic entries — else `None`. A refusal is counted;
+    /// the caller re-runs its pass with the admission floor raised to `bar`, which excludes every
+    /// candidate the floor refuses in one go, so the retry's pick clears the bar by construction
+    /// (or the row has no entering).
+    ///
+    /// **Lazy, so the hot path pays nothing.** The row's largest entry is scanned only when the
+    /// chosen pivot is below [`SMALL_PIVOT_SCAN_BAR`] (`1e-2`): a larger pivot could be refused
+    /// only by a row whose largest entry exceeds `1e-2 / rel = 1e7`, which no scaled model's
+    /// pivotal row reaches outside the very ray regime whose pivots are tiny anyway. So a
+    /// healthy pivot costs one compare per ratio test — no per-candidate accumulation — and the
+    /// O(support) scan runs once per rare event. The scale is the whole row's largest nonbasic
+    /// entry, not the largest *eligible* one (fixed entries included, as HiGHS scales its packed
+    /// row): a row whose only eligible entries are numerical dust beside genuine wrong-signed
+    /// entries is exactly the unbounded-ray row this exists for.
+    #[inline]
+    pub(super) fn small_pivot_bar(&self, q: Option<usize>, alpha: &[f64]) -> Option<f64> {
+        let q = q?;
+        let rel = self.core.opts.dual.ratio.small_pivot_rel?;
+        let pivot = alpha.iget(q).abs();
+        if pivot >= SMALL_PIVOT_SCAN_BAR {
+            return None;
         }
+        self.small_pivot_scan(q, pivot, rel, alpha)
+    }
+
+    /// The rare half of [`small_pivot_bar`](Self::small_pivot_bar): the row scan and the
+    /// refusal. Cold and out of line so the hot compare above is all the loop carries.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(not(feature = "iter-profile"), allow(unused_variables))] // `q` names the trace line
+    fn small_pivot_scan(&self, q: usize, pivot: f64, rel: f64, alpha: &[f64]) -> Option<f64> {
+        // The row's largest nonbasic |α_pj|, over the live support when the projection left it
+        // sparse (off-support entries are exactly 0).
+        let nonbasic_mag = |j: usize| -> f64 {
+            if let VarStatus::Nonbasic(_) = self.core.status.iget(j) {
+                alpha.iget(j).abs()
+            } else {
+                0.0
+            }
+        };
+        let sparse_alpha =
+            !self.core.alpha_dense && self.core.alpha_touched.len() * 4 <= self.core.ntot;
+        let row_max = if sparse_alpha {
+            self.core
+                .alpha_touched
+                .iter()
+                .fold(0.0_f64, |m, &j| m.max(nonbasic_mag(j as usize)))
+        } else {
+            (0..self.core.ntot).fold(0.0_f64, |m, j| m.max(nonbasic_mag(j)))
+        };
+        let bar = rel * row_max;
+        if pivot > bar {
+            return None;
+        }
+        self.dual
+            .small_pivot_rejects
+            .set(self.dual.small_pivot_rejects.get() + 1);
+        #[cfg(feature = "iter-profile")]
+        {
+            use std::sync::OnceLock;
+            static ON: OnceLock<bool> = OnceLock::new();
+            if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                eprintln!(
+                    "small.pivot.reject iter={} q={q} alpha={:.3e} row_max={row_max:.3e} bar={bar:.3e}",
+                    self.core.iters,
+                    alpha.iget(q),
+                );
+            }
+        }
+        Some(bar)
+    }
+
+    /// The relative floor's **retry pass** for the standard test: re-run
+    /// [`dual_ratio_test`](Self::dual_ratio_test) with the admission floor raised to `bar`, then
+    /// lower it again. Cold and out of line — it runs once per refusal, never on the healthy path,
+    /// and keeping it out of the loop body leaves the ratio test's own codegen untouched.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dual_ratio_test_retry(
+        &self,
+        bar: f64,
+        leave_at: NonbasicAt,
+        delta_p: f64,
+        alpha: &[f64],
+        d: &[f64],
+    ) -> Option<(usize, f64, f64)> {
+        self.dual.pivot_floor.set(bar);
+        let retry = self.dual_ratio_test(leave_at, delta_p, alpha, d);
+        self.dual.pivot_floor.set(0.0);
+        retry
+    }
+
+    /// The relative floor's **retry pass** for the BFRT — the same shape as
+    /// [`dual_ratio_test_retry`](Self::dual_ratio_test_retry) over
+    /// [`dual_ratio_test_bfrt`](Self::dual_ratio_test_bfrt).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dual_ratio_test_bfrt_retry(
+        &self,
+        bar: f64,
+        leave_at: NonbasicAt,
+        delta_p: f64,
+        alpha: &[f64],
+        d: &[f64],
+    ) -> Option<(usize, Vec<(usize, NonbasicAt)>)> {
+        self.dual.pivot_floor.set(bar);
+        let retry = self.dual_ratio_test_bfrt(leave_at, delta_p, alpha, d);
+        self.dual.pivot_floor.set(0.0);
+        retry
     }
 
     /// The **dual ratio test** (spine): given the bound the leaving variable snaps to, the

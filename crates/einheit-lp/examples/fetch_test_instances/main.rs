@@ -116,6 +116,9 @@ fn materialize(spec: &manifest::InstanceSpec, root: &Path, force: bool) -> Resul
             let packed = gunzip(&raw)?;
             emps::decode(&packed).map_err(|e| format!("{}: emps decode: {e}", spec.name))?
         }
+        Transform::Emps => {
+            emps::decode(&raw).map_err(|e| format!("{}: emps decode: {e}", spec.name))?
+        }
     };
 
     if let Some(parent) = dest.parent() {

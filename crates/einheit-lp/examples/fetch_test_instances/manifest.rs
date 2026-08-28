@@ -19,6 +19,9 @@ pub(crate) enum Transform {
     Gunzip,
     /// Gunzip, then decode the Netlib `emps` packed format.
     GunzipEmps,
+    /// Decode the Netlib `emps` packed format directly (the download is not compressed — the
+    /// shape of Netlib's `lp/infeas` set).
+    Emps,
 }
 
 pub(crate) struct InstanceSpec {
@@ -93,6 +96,15 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         sha256: "c0ae5d1f31061ec8f7419107ec312ad63d90b4aa9b1ec4e360f796b295d95f0e",
         transform: Transform::Plain,
         used_by: "optimal_point_audit_gate.rs (sierra_reaches_the_published_optimum_on_a_feasible_point)",
+    },
+    // --- Netlib infeasible set: emps-packed, uncompressed --------------------------------------
+    InstanceSpec {
+        name: "vol1",
+        dest: "infeas/vol1.mps",
+        url: "https://netlib.org/lp/infeas/vol1",
+        sha256: "e395178f91b78c11a06c222eab8a91fbd240ebdcbd1143bd3a13b271e2228265",
+        transform: Transform::Emps,
+        used_by: "dual_small_pivot_gate.rs (vol1_declares_infeasible_without_the_repair_loop)",
     },
     // --- Meszaros: the ONLY instance still packed after gunzip, hence emps.rs -------------------
     InstanceSpec {

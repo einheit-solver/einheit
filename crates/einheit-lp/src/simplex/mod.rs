@@ -337,8 +337,9 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode, DualRatioConfig, EdgeWeightMode,
-    Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
+    DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
+    DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy,
+    PositiveEdgeConfig, PresolveMode,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -1751,6 +1752,8 @@ impl<
                     Vec::new()
                 },
                 dual_d_valid: false,
+                small_pivot_rejects: std::cell::Cell::new(0),
+                pivot_floor: std::cell::Cell::new(0.0),
             },
         }
     }
