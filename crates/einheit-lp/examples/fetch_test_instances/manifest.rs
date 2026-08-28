@@ -123,7 +123,27 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/seymour.mps.gz",
         sha256: "654f87c1a97da00ef6a894972463c99d08090c3912e99335c2c7062254b13285",
         transform: Transform::Gunzip,
-        used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
+        used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps); compound_route_gate.rs (the_five_increment_5_cells_route_as_measured)",
+    },
+    // The compound route's two `soft` acceptance cells. The route was measured on a re-serialised
+    // root capture of each (the same relaxation written back out by the generator that produced
+    // it); the raw MIPLIB file is the same model — identical rows, columns, nonzeros and bounds,
+    // integrality markers aside — and the CLI's `lp` mode solves it as that relaxation.
+    InstanceSpec {
+        name: "fastxgemm-n2r6s0t2",
+        dest: "node-lp-work/fastxgemm-n2r6s0t2_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/fastxgemm-n2r6s0t2.mps.gz",
+        sha256: "e034ce428ac1bf325a15ae70aeff8c548854635a781a27f8b80cbb9c0af06246",
+        transform: Transform::Gunzip,
+        used_by: "compound_route_gate.rs (the_five_increment_5_cells_route_as_measured)",
+    },
+    InstanceSpec {
+        name: "CMS750_4",
+        dest: "node-lp-work/CMS750_4_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/CMS750_4.mps.gz",
+        sha256: "ccf626521fc2f6775c13d44e2b35ed577156b5931b5d4db2f4e2ec2ff44874f0",
+        transform: Transform::Gunzip,
+        used_by: "compound_route_gate.rs (the_five_increment_5_cells_route_as_measured)",
     },
     InstanceSpec {
         name: "uct-subprob",

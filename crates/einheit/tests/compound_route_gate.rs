@@ -29,6 +29,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The test-instance-cache resolver `einheit-lp`'s integration tests share, pulled in by path so
+/// this crate does not carry a copy with its own idea of where the cache is or what absence means.
+#[path = "../../einheit-lp/tests/common/mod.rs"]
+mod common;
+
 /// Committed fixtures the plumbing arms run over in PR CI. Deliberately spans the size and
 /// structure range the tree is expected to split on — the small/sparse end (`afiro`, `adlittle`),
 /// the degenerate end (`degen3`), the ill-conditioned end (`greenbea`), the LU-fill end
@@ -293,33 +298,40 @@ fn the_pool_exercises_both_compounds() {
     );
 }
 
-/// Locate a benchmark-cache model. Worktrees do not carry the gitignored test instance cache, so
-/// the main checkout is probed too — `<main>/worktrees/<branch>` puts it three levels up.
-///
-/// The fixtures this reads (`fastxgemm-n2r6s0t2`, `CMS750_4`, `kakapo`, `qap10` node-LP dives) are
-/// not in `einheit-lp`'s public `fetch_test_instances` manifest — they are node-LP dive artifacts,
-/// not raw public-archive downloads, and the one test that reads them is independently `#[ignore]`d
-/// for a routing reason unrelated to cache availability (`known-failure` below). Repointed
-/// to the shared `EINHEIT_TEST_CACHE` convention (public-mirror phase 4) for consistency
-/// with every other cache-resolution site, even though nothing currently populates this specific
-/// subdirectory publicly.
-fn cache_model(rel: &str) -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("EINHEIT_TEST_CACHE") {
-        let p = PathBuf::from(dir).join(rel);
-        if p.exists() {
-            return Some(p);
+/// Where an acceptance cell's model comes from.
+enum Cell {
+    /// A committed fixture under `einheit-lp/tests/fixtures/` — present in every checkout.
+    Fixture(&'static str),
+    /// `<sub>/<name>` under the test-owned instance cache, written by
+    /// `cargo run -p einheit-lp --example fetch_test_instances`.
+    Cache(&'static str, &'static str),
+}
+
+impl Cell {
+    fn label(&self) -> String {
+        match self {
+            Cell::Fixture(name) => format!("fixtures/{name}"),
+            Cell::Cache(sub, name) => format!("cache {sub}/{name}"),
         }
     }
-    let mut repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    repo.pop();
-    repo.pop();
-    let candidates = [
-        repo.join("crates/einheit-lp/tests/cache").join(rel),
-        repo.join("../../..")
-            .join("crates/einheit-lp/tests/cache")
-            .join(rel),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+
+    /// Resolve the model, or **fail the cell**. Absence is never a skip: an arm that steps over a
+    /// missing model and asserts over whatever it found reports a pass having measured less than
+    /// it claims — with an empty cache, nothing at all. The instances come from the crate's own
+    /// public fetcher, so a missing one is a setup error the panic names, not a reason to measure
+    /// fewer cells.
+    fn resolve(&self) -> PathBuf {
+        match self {
+            Cell::Fixture(name) => fixture_path(name),
+            Cell::Cache(sub, name) => common::find_in_cache(sub, name).unwrap_or_else(|| {
+                panic!(
+                    "{sub}/{name} not found in the test instance cache — run `cargo run -p \
+                     einheit-lp --example fetch_test_instances` (or set EINHEIT_TEST_CACHE). A \
+                     missing instance is a failed cell, not a skipped one."
+                )
+            }),
+        }
+    }
 }
 
 /// **The acceptance assertion from**: the route must beat the mid-solve criterion's
@@ -334,7 +346,13 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
 /// | greenbea | 1.019x | `hard` |
 /// | degen3 | 0.991x | `hard` |
 ///
-/// These are read from the benchmark cache, never fitted to: they are the *deployment* test, and
+/// The three MIPLIB cells are the raw public instances, fetched into the test-owned cache by
+/// `fetch_test_instances`; `einheit lp` solves an integer model as its relaxation, which is the
+/// root LP the route was measured on (the measurement ran on a re-serialised capture of the same
+/// relaxation — same rows, columns, nonzeros and bounds — and the two files give the same route
+/// echo, objective bits and iteration count on every cell, measured 2026-08-28). `greenbea` and
+/// `degen3` are committed fixtures. None of the five is
+/// fitted to: they are the *deployment* test, and
 /// ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) keeps the suites verdict-only. If the fit needs them to pass, the corpus is what gets
 /// widened — never the tree.
 ///
@@ -355,32 +373,37 @@ fn cache_model(rel: &str) -> Option<PathBuf> {
            BOUNDARY says so, not because the fence refuses — re-enable when the corpus \
            carries soft evidence in the leaf they land in"]
 fn the_five_increment_5_cells_route_as_measured() {
-    const CELLS: &[(&str, &str)] = &[
-        ("node-lp/fastxgemm-n2r6s0t2/s0_d0.mps", "soft"),
-        ("node-lp/CMS750_4/s0_d0.mps", "soft"),
-        ("node-lp/seymour/s0_d0.mps", "hard"),
-        ("instances/greenbea.mps", "hard"),
-        ("instances/degen3.mps", "hard"),
+    const CELLS: &[(Cell, &str)] = &[
+        (
+            Cell::Cache("node-lp-work", "fastxgemm-n2r6s0t2_root.mps"),
+            "soft",
+        ),
+        (Cell::Cache("node-lp-work", "CMS750_4_root.mps"), "soft"),
+        (Cell::Cache("node-lp-work", "seymour_root.mps"), "hard"),
+        (Cell::Fixture("greenbea.mps"), "hard"),
+        (Cell::Fixture("degen3.mps"), "hard"),
     ];
     let mut checked = 0usize;
-    for (rel, want) in CELLS {
-        let Some(model) = cache_model(rel) else {
-            eprintln!("compound gate: {rel} not in the benchmark cache — skipping that cell");
-            continue;
-        };
+    for (cell, want) in CELLS {
+        let label = cell.label();
+        // Resolution panics on an absent model — the first missing cell fails the arm right here,
+        // before any cell is measured.
+        let model = cell.resolve();
         let (out, ok) = run_path(&model, &["--adaptive-compound", "--presolve", "on"]);
-        assert!(ok, "{rel}: solve failed:\n{out}");
+        assert!(ok, "{label}: solve failed:\n{out}");
         assert_eq!(
             stat_opt(&out, ROUTE_KEY).as_deref(),
             Some(*want),
-            "{rel}: routed the wrong compound"
+            "{label}: routed the wrong compound"
         );
         checked += 1;
     }
+    // Belt to the panic's braces: every cell was measured, so the assertions above are the
+    // acceptance test and not a subset of it.
     assert_eq!(
         checked,
         CELLS.len(),
-        "the acceptance cells were not all reachable — populate the benchmark cache or set \
-         EINHEIT_TEST_CACHE; a partial run is not the acceptance test"
+        "measured {checked} of {} acceptance cells — a partial run is not the acceptance test",
+        CELLS.len()
     );
 }

@@ -398,7 +398,11 @@ pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str)
 /// Explicit override for the test instance cache directory. Wins over every probed location.
 pub const CACHE_DIR_ENV: &str = "EINHEIT_TEST_CACHE";
 
-/// This crate's root (`crates/einheit-lp`).
+/// The root of the crate whose test binary compiled this module. That is `crates/einheit-lp` for
+/// this crate's own tests, and `crates/einheit` when the umbrella crate's tests pull the module in
+/// through a `#[path]` include — `CARGO_MANIFEST_DIR` is resolved per compiling crate. Every
+/// derived path below therefore goes through [`repo_root`], which is the same directory from
+/// either crate, so the cache is one directory however many test binaries probe it.
 #[must_use]
 pub fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -409,6 +413,9 @@ pub fn crate_root() -> PathBuf {
 pub fn repo_root() -> PathBuf {
     crate_root().join("../..")
 }
+
+/// Where the test-owned cache lives under a checkout root, whichever crate is asking.
+const CACHE_UNDER_REPO: &str = "crates/einheit-lp/tests/cache";
 
 /// The MAIN checkout's root, when `repo_root` is a linked worktree; `None` for a normal checkout.
 ///
@@ -427,11 +434,13 @@ pub fn main_checkout_root(repo_root: &std::path::Path) -> Option<PathBuf> {
     Some(common.parent()?.to_path_buf())
 }
 
-/// This crate's own test-owned cache root when no override is set: `tests/cache/` (gitignored),
-/// populated by `cargo run -p einheit-lp --example fetch_test_instances`.
+/// The test-owned cache root when no override is set: `einheit-lp`'s `tests/cache/` (gitignored),
+/// populated by `cargo run -p einheit-lp --example fetch_test_instances`. Resolved from the repo
+/// root, not the compiling crate's, so a test binary in another workspace crate reads the same
+/// directory the fetcher writes.
 #[must_use]
 pub fn default_cache_root() -> PathBuf {
-    crate_root().join("tests/cache")
+    repo_root().join(CACHE_UNDER_REPO)
 }
 
 /// Every directory that may hold `<cache-root>/<sub>`, most explicit first: the
@@ -446,7 +455,7 @@ pub fn cache_dirs(sub: &str) -> Vec<PathBuf> {
     }
     dirs.push(default_cache_root().join(sub));
     if let Some(main_root) = main_checkout_root(&repo_root()) {
-        dirs.push(main_root.join("crates/einheit-lp/tests/cache").join(sub));
+        dirs.push(main_root.join(CACHE_UNDER_REPO).join(sub));
     }
     dirs
 }
