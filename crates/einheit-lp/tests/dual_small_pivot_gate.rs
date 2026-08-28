@@ -7,9 +7,9 @@
 //! and the ratio test picks a 1.5e-6 entry — above the absolute admission tolerance `Ta`
 //! (1e-6 after twenty updates), 8e-11 of its row. The step it prices is 4e8 on the duals, the
 //! next from-scratch factor is singular, and the rank-completion repair throws the climb away:
-//! 16 repairs, 1400 pivots to the pace-check abandon, a cost-shift fallback, 0.33 s against
-//! HiGHS's 0.007 s. With the floor (`DualRatioConfig::small_pivot_rel`, the same relative
-//! pivot-growth tolerance HiGHS applies after its own ratio test) the 1.5e-6 pivot is refused,
+//! 16 repairs, 1400 pivots to the pace-check abandon, a cost-shift fallback, 0.33 s. With the
+//! floor (`DualRatioConfig::small_pivot_rel`, a relative pivot-growth check on the chosen pivot
+//! after the ratio test) the 1.5e-6 pivot is refused,
 //! the row has no other entering candidate, and the Farkas-verified declaration fires at pivot
 //! 334 with zero repairs.
 //!

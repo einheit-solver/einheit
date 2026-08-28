@@ -387,14 +387,15 @@ pub struct DualRatioConfig {
     /// 1e-6 entry that clears `Ta` is numerically zero relative to its row. Taking it costs a dual
     /// step of 1e8–1e15, a basis whose next from-scratch factor is singular, and a rank-completion
     /// repair that throws the climb away — repeated every ~120 pivots on `vol1` (Netlib infeasible:
-    /// 16 repairs, 1400 pivots to the pace-check abandon, 0.33 s against HiGHS's 0.007 s).
+    /// 16 repairs, 1400 pivots to the pace-check abandon, 0.33 s for a proof that takes
+    /// milliseconds once the ray is read correctly).
     ///
-    /// **Default `Some(1e-9)`** — the same relative growth tolerance HiGHS's dual simplex applies
-    /// to its chosen pivot after the ratio test, with the pivotal row's scale taken from the row's
-    /// packed entries. HiGHS first recomputes the row at higher precision and
-    /// then removes offending pivots one at a time; we exclude every candidate under the floor in
-    /// one retry pass, and the no-entering path's fresh refactorize plus the Farkas proof stand in
-    /// for the refinement — a spurious no-entering never declares. `None` switches the floor off
+    /// **Default `Some(1e-9)`** — a relative pivot-growth floor checked on the chosen pivot after
+    /// the ratio test (the same approach as HiGHS), with the pivotal row's scale taken from the
+    /// row's packed entries. Rather than refine the row and drop offending pivots one at a time,
+    /// we exclude every candidate under the floor in one retry pass, and the no-entering path's
+    /// fresh refactorize plus the Farkas proof stand in for the refinement — a spurious
+    /// no-entering never declares. `None` switches the floor off
     /// (`--dual-small-pivot-rel off`), the pre-fix carry. Zero cost where it never fires: the row's
     /// largest entry is scanned only when the chosen pivot is below `1e-2` (a larger pivot could
     /// be refused only by a row whose largest entry exceeds `1e7`), so a healthy ratio test pays
@@ -402,7 +403,7 @@ pub struct DualRatioConfig {
     pub small_pivot_rel: Option<f64>,
 }
 
-/// The default [`DualRatioConfig::small_pivot_rel`]: HiGHS's dual pivot-growth tolerance.
+/// The default [`DualRatioConfig::small_pivot_rel`]: the dual ratio test's relative pivot-growth floor.
 pub const DUAL_SMALL_PIVOT_REL: f64 = 1e-9;
 
 impl Default for DualRatioConfig {
@@ -1474,7 +1475,7 @@ mod tests {
         assert!(bound_flip); // /BFRT armed
         assert_eq!(pivot_growth, None);
         // relative small-pivot rejection — the carry: a chosen pivot below 1e-9 of its
-        // row's largest entry is refused (HiGHS's dual pivot-growth tolerance). `--dual-small-pivot-rel
+        // row's largest entry is refused (the relative pivot-growth floor). `--dual-small-pivot-rel
         // off` is the pre-fix carry (vol1's 16-repair loop).
         assert_eq!(small_pivot_rel, Some(DUAL_SMALL_PIVOT_REL));
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers

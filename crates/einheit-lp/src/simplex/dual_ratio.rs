@@ -74,8 +74,8 @@ impl<
     /// pivotal row reaches outside the very ray regime whose pivots are tiny anyway. So a
     /// healthy pivot costs one compare per ratio test — no per-candidate accumulation — and the
     /// O(support) scan runs once per rare event. The scale is the whole row's largest nonbasic
-    /// entry, not the largest *eligible* one (fixed entries included, as HiGHS scales its packed
-    /// row): a row whose only eligible entries are numerical dust beside genuine wrong-signed
+    /// entry, not the largest *eligible* one (fixed entries included — the packed row's own
+    /// scale): a row whose only eligible entries are numerical dust beside genuine wrong-signed
     /// entries is exactly the unbounded-ray row this exists for.
     #[inline]
     pub(super) fn small_pivot_bar(&self, q: Option<usize>, alpha: &[f64]) -> Option<f64> {

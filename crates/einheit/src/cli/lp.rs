@@ -940,7 +940,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             "--dual-small-pivot-rel" => {
                 // relative small-pivot rejection floor: a chosen pivot below `rel · max|α_p·|`
-                // is refused and the test re-selects (HiGHS's dual pivot-growth tolerance). `off`
+                // is refused and the test re-selects (the relative pivot-growth floor). `off`
                 // disables it — the pre-fix carry, the A arm of its ABBA.
                 let Some(value) = args.next() else {
                     eprintln!(
