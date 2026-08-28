@@ -1,0 +1,317 @@
+<!--
+  The API reference is rustdoc's HTML, wearing the docs site's design.
+
+  WHY A STYLESHEET AND NOT A REWRITE. rustdoc's output is the reference: it is
+  generated from the source, it is always in step with the code, and it carries
+  a search index and item pages nothing hand-written could keep current. What it
+  is not is ours — stock rustdoc arrives with a serif body face, teal-and-purple
+  item links and grey panels, none of which appear anywhere else on this site,
+  so a reader crossing from a guide page to `/api/` lands somewhere that does
+  not look like where they came from. This file closes that gap without taking
+  ownership of the HTML.
+
+  HOW IT IS APPLIED. `cargo doc` is run with `--html-in-header` pointing here, so
+  the block below lands in the `<head>` of every generated page. It is inlined
+  rather than linked because rustdoc pages sit at several depths and an inline
+  style has no path to get wrong.
+
+  WHAT IT TOUCHES. Palette, type and chrome — the parts that make a page look
+  like it belongs. Syntax colouring inside code blocks is deliberately left to
+  rustdoc: the guides' own code blocks are colour-highlighted too, so bleaching
+  only this half would be a fresh inconsistency rather than a fix.
+
+  VERSION COUPLING, STATED PLAINLY. It sets the custom properties rustdoc
+  defines for its dark theme. Those names are not a stable interface; if a
+  future toolchain renames them the overrides stop applying and the reference
+  falls back to stock rustdoc, which is a visible regression rather than a
+  broken page. Check `/api/` after a toolchain bump.
+-->
+<style>
+	/* The two faces the whole product uses. Served from the staged reference
+	   itself — `just docs` copies them in beside the generated HTML — because
+	   rustdoc cannot reach the site's own hashed font assets. Both stacks fall
+	   through to something reasonable if a copy is missing, which is what
+	   happens in a checkout that does not carry the vendored file. */
+	@font-face {
+		font-family: "Satoshi";
+		src: url("/api/fonts/satoshi-variable.woff2") format("woff2-variations");
+		font-weight: 300 900;
+		font-display: swap;
+	}
+	@font-face {
+		font-family: "IBM Plex Mono";
+		src: url("/api/fonts/ibm-plex-mono-400.woff2") format("woff2");
+		font-weight: 400;
+		font-display: swap;
+	}
+	@font-face {
+		font-family: "IBM Plex Mono";
+		src: url("/api/fonts/ibm-plex-mono-500.woff2") format("woff2");
+		font-weight: 500;
+		font-display: swap;
+	}
+
+	/* The palette is the docs site's, name for name: one black ground, one white
+	   ink, one grey for anything secondary, one rule. There is no accent hue on
+	   this product — emphasis is weight, size and rule — which is why every link
+	   colour below resolves to the same white. rustdoc colours links by item
+	   kind, and that is a real affordance being given up; if it is missed, the
+	   replacement is a second grey rather than the palette coming back. */
+	:root,
+	:root[data-theme="dark"] {
+		--main-background-color: #000000;
+		--main-color: #e6e6e6;
+		--sidebar-background-color: #000000;
+		--sidebar-background-color-hover: #141414;
+		--sidebar-border-color: #2a2a2a;
+		--sidebar-current-link-background-color: transparent;
+		--code-block-background-color: #0a0a0a;
+		--border-color: #2a2a2a;
+		--headings-border-bottom-color: #2a2a2a;
+		--button-background-color: #141414;
+		--right-side-color: #8d8d8d;
+		--code-attribute-color: #8d8d8d;
+		--toggles-color: #565656;
+		--search-input-focused-border-color: #ffffff;
+		--search-result-link-focus-background-color: #141414;
+		--search-result-border-color: #2a2a2a;
+		--search-color: #e6e6e6;
+		--search-error-code-background-color: #141414;
+		--search-results-alias-color: #ffffff;
+		--search-results-grey-color: #8d8d8d;
+		--search-tab-title-count-color: #8d8d8d;
+		--search-tab-button-not-selected-background: #000000;
+		--search-tab-button-not-selected-border-top-color: #2a2a2a;
+		--search-tab-button-selected-background: #141414;
+		--search-tab-button-selected-border-top-color: #ffffff;
+		--copy-path-button-color: #8d8d8d;
+		--stab-background-color: #141414;
+		--stab-code-color: #e6e6e6;
+		--table-alt-row-background-color: #0a0a0a;
+		--codeblock-link-background: #141414;
+		--target-background-color: #141414;
+		--target-border-color: #2a2a2a;
+		--scrollbar-track-background-color: transparent;
+		--scrollbar-thumb-background-color: #2a2a2a;
+		--scrollbar-color: #2a2a2a transparent;
+
+		--link-color: #ffffff;
+		--type-link-color: #ffffff;
+		--trait-link-color: #ffffff;
+		--assoc-item-link-color: #ffffff;
+		--function-link-color: #ffffff;
+		--macro-link-color: #ffffff;
+		--keyword-link-color: #ffffff;
+		--attribute-link-color: #ffffff;
+		--mod-link-color: #ffffff;
+		--sidebar-link-color: #8d8d8d;
+
+		--font-family: "Satoshi", "IBM Plex Sans", system-ui, sans-serif;
+		--font-family-code: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo,
+			monospace;
+
+		/* SQUARE. The only radius in this design language is the mark's own
+		   frame; a 4px rounding on every panel is the difference between "close
+		   to" and "the same". */
+		--button-border-radius: 0px;
+		--code-block-border-radius: 0px;
+	}
+
+	/* Light is a full design, not an inversion — the same rule the guides
+	   follow, and the same tokens. It is a real theme rather than a courtesy:
+	   rustdoc keeps its own switcher under Settings, so a reader who prefers
+	   paper gets paper here too instead of being thrown back to stock grey.
+	   These override the dark block above by specificity, which is also why
+	   nothing here is repeated that does not change. */
+	:root[data-theme="light"] {
+		--main-background-color: #ffffff;
+		--main-color: #1a1a1a;
+		--sidebar-background-color: #ffffff;
+		--sidebar-background-color-hover: #f2f2f2;
+		--sidebar-border-color: #e0e0e0;
+		--sidebar-current-link-background-color: transparent;
+		--code-block-background-color: #fafafa;
+		--border-color: #e0e0e0;
+		--headings-border-bottom-color: #e0e0e0;
+		--button-background-color: #f2f2f2;
+		--right-side-color: #767676;
+		--code-attribute-color: #767676;
+		--toggles-color: #9a9a9a;
+		--search-input-focused-border-color: #000000;
+		--search-result-link-focus-background-color: #f2f2f2;
+		--search-result-border-color: #e0e0e0;
+		--search-color: #1a1a1a;
+		--search-error-code-background-color: #f2f2f2;
+		--search-results-alias-color: #000000;
+		--search-results-grey-color: #767676;
+		--search-tab-title-count-color: #767676;
+		--search-tab-button-not-selected-background: #ffffff;
+		--search-tab-button-not-selected-border-top-color: #e0e0e0;
+		--search-tab-button-selected-background: #f2f2f2;
+		--search-tab-button-selected-border-top-color: #000000;
+		--copy-path-button-color: #767676;
+		--stab-background-color: #f2f2f2;
+		--stab-code-color: #1a1a1a;
+		--table-alt-row-background-color: #fafafa;
+		--codeblock-link-background: #f2f2f2;
+		--target-background-color: #f6f6f6;
+		--target-border-color: #e0e0e0;
+		--scrollbar-thumb-background-color: #d4d4d4;
+		--scrollbar-color: #d4d4d4 transparent;
+
+		--link-color: #000000;
+		--type-link-color: #000000;
+		--trait-link-color: #000000;
+		--assoc-item-link-color: #000000;
+		--function-link-color: #000000;
+		--macro-link-color: #000000;
+		--keyword-link-color: #000000;
+		--attribute-link-color: #000000;
+		--mod-link-color: #000000;
+		--sidebar-link-color: #767676;
+	}
+
+	/* Headings carry the weight the rest of the site gives them, and item
+	   headings stay monospace because they are code. */
+	h1,
+	h2,
+	h3,
+	h4,
+	h1.main-heading,
+	h2.section-header {
+		font-family: var(--font-family);
+		font-weight: 700;
+		letter-spacing: -0.01em;
+		/* rustdoc has no "strongest ink" variable, so the heading colour is the
+		   link colour — which this file has already collapsed to one value per
+		   theme, and which is exactly the ink the guides use for a heading. */
+		color: var(--link-color);
+	}
+	.rustdoc h1 .in-band,
+	.item-name,
+	.code-header {
+		font-family: var(--font-family-code);
+	}
+
+	/* A link in prose is underlined, as it is in the guides. Item links in
+	   signatures and lists are not: underlining every type in a `where` clause
+	   makes the signature unreadable. */
+	.docblock a:not(.srclink):not(.tooltip),
+	.docblock-short a {
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	/* Chrome. Square, hairline, black — no panel is a raised surface here. */
+	.sidebar,
+	.mobile-topbar,
+	nav.sub {
+		border-color: var(--border-color);
+	}
+	.sidebar {
+		border-right: 1px solid var(--border-color);
+	}
+	.search-input {
+		background-color: var(--main-background-color);
+		border: 1px solid var(--border-color);
+		border-radius: 0;
+		font-family: var(--font-family-code);
+	}
+	.example-wrap pre,
+	pre.rust,
+	.docblock pre {
+		border: 1px solid var(--border-color);
+	}
+	.sidebar h2.location,
+	.sidebar .sidebar-crate h2 a {
+		font-family: var(--font-family);
+	}
+	/* Section labels in the sidebar read as labels, the way they do in the
+	   guides: monospace, uppercase, tracked, quiet. */
+	.sidebar-elems section h3,
+	.sidebar h3 {
+		font-family: var(--font-family-code);
+		font-size: 0.72rem;
+		text-transform: uppercase;
+		letter-spacing: 0.16em;
+		color: var(--right-side-color);
+	}
+	.sidebar a:hover,
+	.sidebar a.current {
+		color: var(--link-color);
+	}
+	/* The current item is ink, not a filled row. The guides' sidebar marks the
+	   page you are on the same way. */
+	.sidebar .current,
+	.sidebar .current > a {
+		background-color: transparent;
+		color: var(--link-color);
+		font-weight: 500;
+	}
+
+	/* ── The bar (see bar.html) ────────────────────────────────────────────
+	   A fixed strip above rustdoc's own chrome, and the rest of the layout is
+	   pushed down by exactly its height. rustdoc positions its sidebar and its
+	   mobile topbar from the top of the viewport, so both have to be told about
+	   the strip; everything else is in normal flow and follows the padding. */
+	:root {
+		--ein-bar-height: 44px;
+	}
+	.ein-bar {
+		position: fixed;
+		top: 0;
+		left: 0;
+		right: 0;
+		z-index: 500;
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		height: var(--ein-bar-height);
+		padding: 0 1rem;
+		background: var(--main-background-color);
+		border-bottom: 1px solid var(--border-color);
+		font-family: var(--font-family-code);
+		font-size: 0.75rem;
+	}
+	.ein-bar-home {
+		font-family: var(--font-family);
+		font-size: 1rem;
+		font-weight: 700;
+		letter-spacing: -0.01em;
+		color: var(--link-color);
+		text-decoration: none;
+	}
+	.ein-bar-here {
+		color: var(--right-side-color);
+		text-transform: uppercase;
+		letter-spacing: 0.16em;
+	}
+	.ein-bar-back {
+		margin-left: auto;
+		color: var(--right-side-color);
+		text-decoration: none;
+	}
+	.ein-bar-back:hover,
+	.ein-bar-home:hover {
+		color: var(--link-color);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+	body {
+		padding-top: var(--ein-bar-height);
+	}
+	.sidebar,
+	.mobile-topbar,
+	.src-sidebar-title {
+		top: var(--ein-bar-height);
+	}
+	.sidebar {
+		height: calc(100vh - var(--ein-bar-height));
+	}
+	@media (max-width: 700px) {
+		/* rustdoc stacks its own topbar under ours on narrow screens. */
+		.sidebar {
+			top: calc(var(--ein-bar-height) + 45px);
+		}
+	}
+</style>

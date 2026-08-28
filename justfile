@@ -168,11 +168,42 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 docs-install:
     pnpm install --dir docs
 
-# Build the rustdoc API reference (warning-clean; einheit::lp + einheit::mip + the CLI), themed
-# dark-first to match the Starlight site's dark default.
+# Build the rustdoc API reference (warning-clean; einheit::lp + einheit::mip + the CLI), wearing
+# the docs site's design — see docs/rustdoc/theme.html for what that injects and why. The path is
+# absolute because rustdoc resolves it against its own working directory, not the justfile's.
 docs-api:
-    RUSTDOCFLAGS="-D warnings --default-theme dark" \
+    #!/bin/sh
+    set -e
+    # Cargo fingerprints the FLAGS, not the files they point at, so editing the theme alone leaves
+    # the fingerprint unchanged and `cargo doc` reprints "Finished" while shipping the previous
+    # theme — a silent stale build that looks exactly like a theme that did not work. Touching the
+    # crate root is the cheap, honest way to make the rebuild real; documenting the whole reference
+    # takes about six seconds.
+    touch {{justfile_directory()}}/crates/einheit/src/lib.rs
+    RUSTDOCFLAGS="-D warnings --default-theme dark \
+        --html-in-header {{justfile_directory()}}/docs/rustdoc/theme.html \
+        --html-before-content {{justfile_directory()}}/docs/rustdoc/bar.html" \
         cargo doc --no-deps -p einheit
+
+# Stage the two faces the rustdoc theme asks for beside the generated reference.
+#
+# Copies rather than references: rustdoc pages cannot reach the Astro site's hashed font assets,
+# so the theme's @font-face points at a stable path under the staged reference and this puts the
+# files there. A checkout that does not carry a given file just gets the fallback stack — which is
+# what the `|| true` is for, and it is a real case rather than a swallowed error: the variable face
+# is excluded from the published mirror on licence grounds, and the mono comes from the docs site's
+# node_modules, which a fresh clone has not installed yet.
+docs-api-fonts:
+    #!/bin/sh
+    set -e
+    mkdir -p docs/public/api/fonts
+    cp docs/src/fonts/Satoshi-Variable.woff2 \
+        docs/public/api/fonts/satoshi-variable.woff2 2>/dev/null || true
+    files=docs/node_modules/@fontsource/ibm-plex-mono/files
+    cp "$files/ibm-plex-mono-latin-400-normal.woff2" \
+        docs/public/api/fonts/ibm-plex-mono-400.woff2 2>/dev/null || true
+    cp "$files/ibm-plex-mono-latin-500-normal.woff2" \
+        docs/public/api/fonts/ibm-plex-mono-500.woff2 2>/dev/null || true
 
 # Build the full published site (Starlight guides + rustdoc API) into docs/dist/.
 # The rustdoc is staged into docs/public/api/ FIRST so Astro copies it into the output verbatim.
@@ -180,6 +211,7 @@ docs: docs-api
     rm -rf docs/public/api
     mkdir -p docs/public
     cp -R target/doc docs/public/api
+    just docs-api-fonts
     pnpm --dir docs run build
 
 # Stage the rustdoc into docs/public/api, building it first only when absent. `just docs-dev`
@@ -195,6 +227,7 @@ docs-stage-api:
     rm -rf docs/public/api
     mkdir -p docs/public
     cp -R target/doc docs/public/api
+    just docs-api-fonts
 
 # Start the docs dev server with hot reload (http://localhost:4321/einheit/).
 # Authoring loop: edit a page under docs/src/content/docs/ and the browser updates.

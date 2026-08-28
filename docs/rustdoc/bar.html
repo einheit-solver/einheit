@@ -1,0 +1,20 @@
+<!--
+  The way back.
+
+  Stock rustdoc has no link to the site it is part of: a reader who follows a
+  type into `/api/` has no route back to the guides except the browser's back
+  button, which fails the moment they arrived by search or by a shared link.
+  This is the smallest thing that fixes it — the product's name, where they are,
+  and one link home — and it is injected with `--html-before-content` so the
+  generated HTML underneath stays untouched.
+
+  It is deliberately not a copy of the docs site's header. That header carries a
+  search box, a theme switch and a sidebar toggle, all of which rustdoc already
+  has its own versions of a few pixels below; two of each would be worse than
+  one of ours. Its styling lives in theme.html with the rest.
+-->
+<div class="ein-bar">
+	<a class="ein-bar-home" href="/">einheit</a>
+	<span class="ein-bar-here">API reference</span>
+	<a class="ein-bar-back" href="/">Docs &#8599;</a>
+</div>
