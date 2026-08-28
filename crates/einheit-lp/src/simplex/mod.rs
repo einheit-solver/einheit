@@ -39,7 +39,7 @@ use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
-use crate::scaling::{GeometricMean, Scaler};
+use crate::scaling::Scaler;
 use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
@@ -395,22 +395,67 @@ mod driver;
 mod reopt;
 pub use reopt::{WarmStart, reoptimize};
 
+/// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
+/// the per-seat forwarding adapters. See the module docs.
+mod composition;
+pub use composition::{
+    Carry, Composition, Strategy, WithBasis, WithDualPhase1, WithDualPricer, WithDualRatioTest,
+    WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler, compose,
+};
+
 /// Solve `lp` and return its [`Solution`].
 ///
-/// Uses the default [`SparseLu`] basis factorization, [`Devex`] pricing, and the [`Standard`] ratio
-/// test. The driver is generic over the [`Basis`], [`Pricing`], and [`RatioTest`] strategies
-/// (ADR 0002 (Pluggable strategies)); the `solve_with*` entry points select others.
+/// Runs the shipped composition — [`Carry`] — with the dual-side strategies selected by the
+/// runtime selectors on `opts` (`edge_weight`, `dual_phase1`, `dual.ratio.*`), which under
+/// `Options::default()` name the carry's own. This is the **runtime facade**: a caller picks among
+/// the compositions compiled into the crate by value. To name a composition as a *type* — including
+/// a strategy the crate does not ship — use [`solve_as`]; under `Options::default()`,
+/// `solve_as::<Carry>` runs the same monomorphization as this function.
 ///
-/// Honours [`Options::scale`]: when set (the carry default) the presolved model is scaled
-/// through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the inner solve —
-/// the same composition the CLI runs, so the library `solve` *is* the shipped carry. Until
-/// only the CLI read the flag: the Python bindings and einheit-mip's root LP silently solved
-/// unscaled while `Options::default()` claimed otherwise. The scaler declines (identity, no clone,
-/// byte-identical path) wherever scaling would not deliver a well-conditioned matrix; when it
-/// fires, [`Solution::scaling_applied`] says so. Pass an explicit scaler via
-/// [`solve_with_scaler`] / [`solve_scaled`] to compose a different one; see [`crate::scaling`].
+/// Honours [`Options::presolve`] and [`Options::scale`]: when set (the carry default) the presolved
+/// model is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`](crate::scaling::GeometricMean) before the
+/// inner solve — the same composition the CLI runs, so the library `solve` *is* the shipped carry.
+/// The scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver
+/// a well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
+    solve_pipeline::<Carry>(lp, opts, |model, use_opts| {
+        solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+    })
+}
+
+/// Solve `lp` with the strategy composition `C`, named as a type.
+///
+/// This is the **composition path** beside the runtime facade [`solve`]: every one of the nine
+/// seam seats — [`Basis`], [`Pricing`], [`RatioTest`], [`SolveOrchestrator`], [`DualPricer`],
+/// [`DualRatioTest`], [`DualPhase1`], [`Scaler`], [`Presolver`] — is the associated type
+/// `C` names, constructed fresh through [`Strategy::fresh`] and monomorphized into the solve. A type
+/// from outside the crate takes a seat the same way a shipped one does, so the seams are open
+/// (ADR 0002 (Pluggable strategies)). Start from [`Carry`] and override one seat with a `With*`
+/// adapter or [`compose!`].
+///
+/// The pipeline is [`solve`]'s: presolve per [`Options::presolve`] with `C::Presolver`, scaling per
+/// [`Options::scale`] with `C::Scaler`, the node-shape route when armed, and the instance-adaptive
+/// hints the facade applies. `opts` keeps every tolerance, limit and per-strategy `Config`; only
+/// its four dual **identity** selectors (`edge_weight`, `dual_phase1`, `dual.ratio.bound_flip`,
+/// `dual.ratio.movability_screen`) are inert here, because `C` has already answered them — and so
+/// is the compound adaptive unit, which re-picks the dual pricer at runtime and has no pricer to
+/// pick on a path whose pricer is a type. [`Solution::composition`] reports what ran, equal to
+/// [`Composition::name`] for `C`.
+#[must_use]
+pub fn solve_as<C: Composition>(lp: &Lp, opts: &Options) -> Solution {
+    solve_pipeline::<C>(lp, opts, run_composed::<C>)
+}
+
+/// The pipeline both [`solve`] and [`solve_as`] run — the node-shape route, presolve and scaling
+/// per `opts`, around an `inner` solve of the model the pipeline hands it. `C` supplies the
+/// presolver and scaler; `inner` supplies the per-pivot composition (the facade's erase boundary for
+/// [`solve`], the typed composition for [`solve_as`]).
+fn solve_pipeline<C: Composition>(
+    lp: &Lp,
+    opts: &Options,
+    inner: impl Fn(&Lp, &Options) -> Solution,
+) -> Solution {
     let enabled = match opts.presolve {
         PresolveMode::Off => false,
         PresolveMode::On => true,
@@ -436,15 +481,15 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
         }
         _ => opts,
     };
-    let mut sol = solve_with_presolve(lp, enabled, |model| {
+    let presolver = C::Presolver::fresh(lp, use_opts);
+    let mut sol = presolve_then(lp, &presolver, enabled, |model| {
         if use_opts.scale {
-            // /: the reduced model is scaled, so presolve and scaling both run — the
-            // CLI's composition, now the library's too.
-            solve_scaled(model, &GeometricMean::default(), |scaled| {
-                solve_with(scaled, use_opts, SparseLu::new(scaled.num_rows()))
-            })
+            // the reduced model is scaled, so presolve and scaling both run — the CLI's
+            // composition, now the library's too.
+            let scaler = C::Scaler::fresh(model, use_opts);
+            solve_scaled(model, &scaler, |scaled| inner(scaled, use_opts))
         } else {
-            solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+            inner(model, use_opts)
         }
     });
     if let Some(r) = route {
@@ -521,10 +566,15 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
 /// coarse decision where dynamic dispatch is fine (ADR 0002 (Pluggable strategies)); the chosen composition is then
 /// statically dispatched on the per-pivot hot path.
 ///
-/// This is the **single place** a structural approach is wired: a new approach (HYDRA, CLEAVER, …)
-/// adds one variant here and one arm in [`solve_with_approach`] — never a scatter of ad-hoc flags.
-/// Until an approach **provably beats the carry** on the suites (lever-promotion protocol),
-/// [`Approach::Carry`] is the only one wired and is the compiled default.
+/// This is the **single place** a structural approach is wired for a *runtime* caller — the CLI,
+/// the bindings, a racing fabric picking by name: a new approach (HYDRA, CLEAVER, …) adds one
+/// variant here and one arm in [`solve_with_approach`] — never a scatter of ad-hoc flags. The arm
+/// is the approach's [`Composition`] run through [`solve_as`]: the registry is the runtime door to
+/// compositions named as types, and stays an enum because a runtime selector can only name what is
+/// compiled in. A caller with a composition of its own does not need a variant — it runs
+/// `solve_as::<Its>` directly. Until an approach **provably beats the carry** on the suites
+/// (lever-promotion protocol), [`Approach::Carry`] is the only one wired and is the compiled
+/// default.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Approach {
@@ -560,10 +610,22 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     enabled: bool,
     solve_fn: F,
 ) -> Solution {
+    presolve_then(lp, &DefaultPresolve::shipped(), enabled, solve_fn)
+}
+
+/// [`solve_with_presolve`] over an explicit [`Presolver`] — the one presolve choke point, shared by
+/// the shipped-presolver wrapper above and the composition path (whose presolver is
+/// `C::Presolver`).
+fn presolve_then<F: Fn(&Lp) -> Solution>(
+    lp: &Lp,
+    presolver: &impl Presolver,
+    enabled: bool,
+    solve_fn: F,
+) -> Solution {
     if !enabled {
         return solve_fn(lp);
     }
-    let result = DefaultPresolve::shipped().presolve(lp);
+    let result = presolver.presolve(lp);
     match result.status {
         // Presolve proved infeasibility structurally — no solve needed.
         PresolveStatus::Infeasible => Solution::structurally_infeasible(),
@@ -582,28 +644,9 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
     }
 }
 
-/// **The shipped carry, pinned as one type (Phase 5).** The seven ADR-0002 (Pluggable strategies) strategy choices
-/// the compiled default runs with, written down once so a *reader* can see the whole composition in
-/// one place and a *test* can hold the binary to it.
-///
-/// Ordered as `Solver`'s own parameters: [`Basis`] (Seam F) · [`Pricing`] · [`RatioTest`] ·
-/// [`SolveOrchestrator`] (Seam O) · [`DualPricer`] · [`DualRatioTest`] · [`DualPhase1`].
-type CarryStrategies = (
-    SparseLu,
-    Devex,
-    Standard,
-    Serial,
-    DualSteepestEdge,
-    // / ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)): the movability screen was promoted, so the carry's dual ratio test is the
-    // screened arm. `DualBfrtRatio` remains the unscreened composition, reachable via
-    // `--dual-movability-screen off`.
-    DualBfrtScreenedRatio,
-    BoundFlipPhase1,
-);
-
-/// The strategy composition the **shipped carry** names — the string form of the `CarryStrategies`
-/// pin (Phase 5). Compare it against [`Solution::composition`], which the solve fills in from
-/// the arm that actually ran.
+/// The strategy composition the **shipped carry** names — [`Carry`]'s [`Composition::name`].
+/// Compare it against [`Solution::composition`], which the solve fills in from the arm that
+/// actually ran.
 ///
 /// This is the second half of the carry guardrail, and the two halves catch different mistakes:
 /// the `carry_identity_is_pinned` golden pins the default [`Options`] **values** (a moved
@@ -613,11 +656,11 @@ type CarryStrategies = (
 /// are pinned.
 ///
 /// Changing the carry is of course allowed; it just cannot happen *silently*. A deliberate promotion
-/// updates this pin in the same PR as the default it promotes, exactly as a lever promotion
+/// updates [`Carry`] in the same PR as the default it promotes, exactly as a lever promotion
 /// re-captures the fingerprint.
 #[must_use]
 pub fn carry_composition() -> &'static str {
-    std::any::type_name::<CarryStrategies>()
+    Carry::name()
 }
 
 /// **Phase 2/3 — the runtime→type erase boundary for the dual composition.** Resolve the three
@@ -637,91 +680,14 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
     ratio: R,
     orchestrator: O,
 ) -> Solution {
-    // decide the DSE-recompute route per instance BEFORE the solve, at the one point every
-    // composition funnels through. Features are the solve-time model dimensions — the model this
-    // entry was handed, the same model whose basis the routed kernel factors. The hint is a no-op
-    // on basis impls without the batched kernel. The resolver decides whether the route is armed
-    // at all (a pin on the routed knob > the unit's own flag > the compiled default); with it
-    // unarmed this branch costs one bool test and the carry is byte-identical. The warm-start
-    // `reoptimize` path does NOT route (the MILP tiny-reopt question is's follow-up, measured
-    // separately).
-    //
-    // Every armed unit reads the same solve-time dimensions, so the `O(nnz + n log n)` derivation
-    // happens once; with no unit armed it does not happen at all.
-    let dims = (opts.adaptive_dse_batch_enabled()
-        || opts.adaptive_refactor_clock_enabled()
-        || opts.slipstream_route
-        || opts.adaptive_compound_enabled())
-    .then(|| crate::adaptive::instance::ModelDims::of(lp));
-    let predicted = if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_dse_batch_enabled())
-    {
-        let choice = crate::adaptive::instance::dse_batch(dims);
-        basis.set_dse_recompute_batched_hint(choice);
-        Some(choice)
-    } else {
-        None
-    };
-    // the same seam for the synthetic refactorize clock's α.
-    let predicted_clock = if let Some(dims) = dims
-        .as_ref()
-        .filter(|_| opts.adaptive_refactor_clock_enabled())
-    {
-        let route = crate::adaptive::instance::refactor_clock(dims);
-        basis.set_refactor_clock_hint(route.alpha());
-        Some(route)
-    } else {
-        None
-    };
-    // increment 6: the same seam for the slipstream configuration's size route. Unlike the
-    // two units above, this one is not a basis hint — it decides two `Options` members, so the
-    // decision has to reach the composition through `opts`. A routed solve therefore runs against
-    // an amended *copy*; the carry path never clones, and a routed-OUT copy is field-identical to
-    // the carry because both members' compiled defaults are `false`.
-    let slipstream_route = opts
-        .slipstream_route
-        .then(|| crate::adaptive::instance::slipstream(dims.as_ref().expect("armed ⇒ derived")));
-    let mut routed = slipstream_route.map(|engage| {
-        let mut routed = opts.clone();
-        routed.chuzr_set = engage;
-        routed.xfold_sparse = engage;
-        routed
-    });
-    // `compound`: the dual pricer, chosen on the grid and held for the race. Like the
-    // slipstream route this decides an `Options` member rather than a basis hint, so it amends the
-    // **same** copy: whichever route fires first creates it and the other adds to it. Two
-    // independent clones of `opts` would each carry only their own amendment, and the second to be
-    // handed to `Solver::new` would silently discard the first — so there is exactly one amended
-    // copy, created lazily. With neither route armed nothing is cloned at all and the carry path is
-    // byte-identical. The choice is deliberately taken once and never revisited — a
-    // reference-framework pricer cannot be entered mid-solve, which is the whole reason this route
-    // sits here at the entry and not beside the pricing loop.
-    let predicted_compound =
-        if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_compound_enabled()) {
-            let route = crate::adaptive::instance::compound(dims);
-            routed.get_or_insert_with(|| opts.clone()).edge_weight = route.edge_weight();
-            Some(route)
-        } else {
-            None
-        };
-    let opts = routed.as_ref().unwrap_or(opts);
+    let routing = route_instance(lp, opts, &basis, true);
+    let opts = routing.opts.as_ref().unwrap_or(opts);
     // One construct-and-run per composition; only the matched arm executes, so the single move of
     // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
-    // setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
-    // construction separately from the run, so a cold-solve setup cost splits into form-build vs
-    // first-factorize vs rest (the driver prints the factorize half). Prints once per solve;
-    // compiles out of a default release build.
     macro_rules! run {
-        ($dp:expr, $dr:expr, $h:expr) => {{
-            #[cfg(feature = "iter-profile")]
-            let sp_construct = std::time::Instant::now();
-            let s = Solver::new(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h);
-            #[cfg(feature = "iter-profile")]
-            eprintln!(
-                "setup-profile: construct_nanos={}",
-                sp_construct.elapsed().as_nanos()
-            );
-            s.run()
-        }};
+        ($dp:expr, $dr:expr, $h:expr) => {
+            construct_and_run(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h)
+        };
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
     use EdgeWeightMode::{
@@ -788,17 +754,202 @@ fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>
         (EwDevex, RTextbook, PhBoundFlip) => run!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
         (EwDevex, RTextbook, PhCostShift) => run!(DualDevex, DualTextbookRatio, CostShiftPhase1),
     };
-    sol.adaptive_dse_batch = predicted;
-    sol.adaptive_refactor_clock = predicted_clock;
-    sol.slipstream_route = slipstream_route;
-    sol.adaptive_compound = predicted_compound;
+    routing.stamp(&mut sol);
     sol
 }
 
+/// **The composition path's erase-free twin of [`run_dual_erased`].** Every seat is `C`'s
+/// associated type, constructed through [`Strategy::fresh`] on the model this entry is handed (the
+/// reduced model when presolve ran), so there is nothing to erase: the [`Solver`] is monomorphized
+/// on `C` exactly as the facade's matched arm is on its selectors. The instance-adaptive routing is
+/// the facade's too, minus the compound unit (it re-picks the dual pricer at runtime; here the
+/// pricer is `C::DualPricer` and there is nothing to re-pick).
+fn run_composed<C: Composition>(lp: &Lp, opts: &Options) -> Solution {
+    let basis = C::Basis::fresh(lp, opts);
+    let routing = route_instance(lp, opts, &basis, false);
+    let opts = routing.opts.as_ref().unwrap_or(opts);
+    let mut sol = construct_and_run(
+        lp,
+        opts,
+        basis,
+        C::Pricing::fresh(lp, opts),
+        C::RatioTest::fresh(lp, opts),
+        C::Orchestrator::fresh(lp, opts),
+        C::DualPricer::fresh(lp, opts),
+        C::DualRatioTest::fresh(lp, opts),
+        C::DualPhase1::fresh(lp, opts),
+    );
+    routing.stamp(&mut sol);
+    sol
+}
+
+/// Construct the monomorphized [`Solver`] for one composition and run it. The one place a
+/// composition's nine values meet the solver, shared by the facade's erase arms and the composition
+/// path.
+///
+/// setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
+/// construction separately from the run, so a cold-solve setup cost splits into form-build vs
+/// first-factorize vs rest (the driver prints the factorize half). Prints once per solve;
+/// compiles out of a default release build.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn construct_and_run<
+    'a,
+    B: Basis,
+    P: Pricing,
+    R: RatioTest,
+    O: SolveOrchestrator,
+    DP: DualPricer,
+    DR: DualRatioTest,
+    H: DualPhase1,
+>(
+    lp: &'a Lp,
+    opts: &'a Options,
+    basis: B,
+    pricing: P,
+    ratio: R,
+    orchestrator: O,
+    dual_pricer: DP,
+    dual_ratio: DR,
+    dual_phase1: H,
+) -> Solution {
+    #[cfg(feature = "iter-profile")]
+    let sp_construct = std::time::Instant::now();
+    let s = Solver::new(
+        lp,
+        opts,
+        basis,
+        pricing,
+        ratio,
+        orchestrator,
+        dual_pricer,
+        dual_ratio,
+        dual_phase1,
+    );
+    #[cfg(feature = "iter-profile")]
+    eprintln!(
+        "setup-profile: construct_nanos={}",
+        sp_construct.elapsed().as_nanos()
+    );
+    s.run()
+}
+
+/// What the instance-adaptive routing decided for one solve: the amended `Options` copy (only when
+/// a unit that decides an `Options` member fired — the carry path never clones) and the per-unit
+/// routes to stamp on the [`Solution`].
+struct InstanceRouting {
+    opts: Option<Options>,
+    dse_batch: Option<bool>,
+    refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
+    slipstream: Option<bool>,
+    compound: Option<crate::adaptive::instance::CompoundRoute>,
+}
+
+impl InstanceRouting {
+    /// Record what routed on the solution, so every run says plainly what it chose.
+    fn stamp(&self, sol: &mut Solution) {
+        sol.adaptive_dse_batch = self.dse_batch;
+        sol.adaptive_refactor_clock = self.refactor_clock;
+        sol.slipstream_route = self.slipstream;
+        sol.adaptive_compound = self.compound;
+    }
+}
+
+/// The instance-adaptive routing every composition funnels through, decided BEFORE the solve.
+/// Features are the solve-time model dimensions — the model this entry was handed, the same model
+/// whose basis the routed kernel factors. The resolver decides whether each route is armed at all
+/// (a pin on the routed knob > the unit's own flag > the compiled default); with nothing armed this
+/// costs a handful of bool tests and the carry is byte-identical. The warm-start `reoptimize` path
+/// does NOT route (the MILP tiny-reopt question is measured separately).
+///
+/// Every armed unit reads the same solve-time dimensions, so the `O(nnz + n log n)` derivation
+/// happens once; with no unit armed it does not happen at all.
+///
+/// `select_pricer`: whether the compound unit may re-pick the dual pricer. True on the facade,
+/// whose pricer is still a runtime selector at this point; false on the composition path, whose
+/// pricer is a type.
+fn route_instance<B: Basis>(
+    lp: &Lp,
+    opts: &Options,
+    basis: &B,
+    select_pricer: bool,
+) -> InstanceRouting {
+    let compound_armed = select_pricer && opts.adaptive_compound_enabled();
+    let dims = (opts.adaptive_dse_batch_enabled()
+        || opts.adaptive_refactor_clock_enabled()
+        || opts.slipstream_route
+        || compound_armed)
+        .then(|| crate::adaptive::instance::ModelDims::of(lp));
+    // the DSE-recompute route: a hint on the basis, a no-op on basis impls without the batched
+    // kernel.
+    let predicted = if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_dse_batch_enabled())
+    {
+        let choice = crate::adaptive::instance::dse_batch(dims);
+        basis.set_dse_recompute_batched_hint(choice);
+        Some(choice)
+    } else {
+        None
+    };
+    // the same seam for the synthetic refactorize clock's α.
+    let predicted_clock = if let Some(dims) = dims
+        .as_ref()
+        .filter(|_| opts.adaptive_refactor_clock_enabled())
+    {
+        let route = crate::adaptive::instance::refactor_clock(dims);
+        basis.set_refactor_clock_hint(route.alpha());
+        Some(route)
+    } else {
+        None
+    };
+    // increment 6: the same seam for the slipstream configuration's size route. Unlike the
+    // two units above, this one is not a basis hint — it decides two `Options` members, so the
+    // decision has to reach the composition through `opts`. A routed solve therefore runs against
+    // an amended *copy*; the carry path never clones, and a routed-OUT copy is field-identical to
+    // the carry because both members' compiled defaults are `false`.
+    let slipstream_route = opts
+        .slipstream_route
+        .then(|| crate::adaptive::instance::slipstream(dims.as_ref().expect("armed ⇒ derived")));
+    let mut routed = slipstream_route.map(|engage| {
+        let mut routed = opts.clone();
+        routed.chuzr_set = engage;
+        routed.xfold_sparse = engage;
+        routed
+    });
+    // `compound`: the dual pricer, chosen on the grid and held for the race. Like the
+    // slipstream route this decides an `Options` member rather than a basis hint, so it amends the
+    // **same** copy: whichever route fires first creates it and the other adds to it. Two
+    // independent clones of `opts` would each carry only their own amendment, and the second to be
+    // handed to `Solver::new` would silently discard the first — so there is exactly one amended
+    // copy, created lazily. With neither route armed nothing is cloned at all and the carry path is
+    // byte-identical. The choice is deliberately taken once and never revisited — a
+    // reference-framework pricer cannot be entered mid-solve, which is the whole reason this route
+    // sits here at the entry and not beside the pricing loop.
+    let predicted_compound = if let Some(dims) = dims.as_ref().filter(|_| compound_armed) {
+        let route = crate::adaptive::instance::compound(dims);
+        routed.get_or_insert_with(|| opts.clone()).edge_weight = route.edge_weight();
+        Some(route)
+    } else {
+        None
+    };
+    InstanceRouting {
+        opts: routed,
+        dse_batch: predicted,
+        refactor_clock: predicted_clock,
+        slipstream: slipstream_route,
+        compound: predicted_compound,
+    }
+}
+
 /// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
-/// ratio test, **no scaling**). The factorization is rebuilt from the starting basis before the
-/// first solve, so it may be passed in fresh. Used to cross-check basis implementations against the
-/// same pricing.
+/// ratio test, **no presolve, no scaling**). The factorization is rebuilt from the starting basis
+/// before the first solve, so it may be passed in fresh. Used to cross-check basis implementations
+/// against the same pricing.
+///
+/// `solve_with`, [`solve_with_pricing`] and [`solve_with_ratio_test`] are the **value ladder**: the
+/// primal-side seats are passed as constructed values, positionally, and the dual-side seats come
+/// from the runtime selectors on `opts`, exactly as [`solve`] resolves them. They run the model they
+/// are handed, raw. To name every seat as a type — and to reach the dual-side and orchestrator
+/// seats — use [`solve_as`].
 #[must_use]
 pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
     run_dual_erased(lp, opts, basis, Devex::new(), Standard, Serial)
@@ -809,7 +960,7 @@ pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
 /// is **unscaled** on return (the objective is already in original units — see [`crate::scaling`]).
 /// This is the opt-in path; the default [`solve`] does not scale.
 ///
-/// Pass [`GeometricMean`] for iterated geometric-mean scaling, the
+/// Pass [`GeometricMean`](crate::scaling::GeometricMean) for iterated geometric-mean scaling, the
 /// fix for severely ill-conditioned instances where a relative feasibility tolerance alone is not
 /// enough to certify a feasible point.
 #[must_use]

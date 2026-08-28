@@ -1,6 +1,6 @@
 ---
 title: Entry points
-description: The nine ways into the solver — from the one-liner to full strategy control and dual warm-start.
+description: The ways into the solver — the default solve, a composition named as a type, the value ladder, the pipeline combinators, and dual warm-start.
 sidebar:
   order: 2
 ---
@@ -13,22 +13,29 @@ default.
 
 | Entry point | Honours `presolve`? | Scales? | You choose |
 | --- | --- | --- | --- |
-| `solve` | **yes** | **yes** | nothing — the shipped composition |
+| `solve` | **yes** | **yes** | nothing — the shipped composition, with the dual seats read from `Options` |
+| `solve_as::<C>` | **yes** | **yes** | every seat, as a type |
 | `solve_with_approach` | yes | yes | a named structural approach |
-| `solve_with` | no | no | the basis |
-| `solve_with_pricing` | no | no | basis + pricer |
-| `solve_with_ratio_test` | no | no | basis + pricer + ratio test |
+| `solve_with` | no | no | the basis, as a value |
+| `solve_with_pricing` | no | no | basis + pricer, as values |
+| `solve_with_ratio_test` | no | no | basis + pricer + ratio test, as values |
 | `solve_with_scaler` | no | **yes** | the scaler |
 | `solve_scaled` | no | **yes** | the scaler + an inner solve closure |
 | `solve_with_presolve` | explicit flag | no | an inner solve closure |
 | `reoptimize` | no | no | a warm start (dual only) |
 
-:::caution[Only `solve` reads `Options::presolve` and `Options::scale`]
+There are two doors into the solver. `solve` and the `solve_with*` entries are the **runtime
+facade**: `Options` selects among the compositions compiled into the crate. `solve_as` is the
+**composition path**: the composition is a type you name, so a strategy of your own can take a
+seat. Both doors construct the same monomorphized solver, and `solve_as::<Carry>` under
+`Options::default()` produces the same result as `solve`, bit for bit.
+
+:::caution[Only `solve` and `solve_as` read `Options::presolve` and `Options::scale`]
 The `solve_with*` strategy entries run the model they are handed, raw. If you compose your own
 pipeline you own the presolve and scaling choke points — which is exactly what the CLI does. Both
-fields are ignored on those paths. `solve` scales the *presolved* model through `solve_scaled` with
-the residual-gated `GeometricMean` whenever `Options::scale` is set (the default); the returned
-`Solution::scaling_applied` says whether the gate fired on this model.
+fields are ignored on those paths. `solve` and `solve_as` scale the *presolved* model whenever
+`Options::scale` is set (the default); the returned `Solution::scaling_applied` says whether the
+scaler fired on this model.
 :::
 
 ## `solve`
@@ -37,8 +44,111 @@ the residual-gated `GeometricMean` whenever `Options::scale` is set (the default
 pub fn solve(lp: &Lp, opts: &Options) -> Solution
 ```
 
-The default composition, with presolve and scaling applied per `opts`. This is what you want unless
-you have a reason not to.
+The default composition, with presolve and scaling applied per `opts`. The dual-side seats
+(`edge_weight`, `dual_phase1`, `dual.ratio.bound_flip`, `dual.ratio.movability_screen`) are read
+from `opts` and resolved into types once per solve. This is what you want unless you have a
+reason not to.
+
+## `solve_as`
+
+```rust
+pub fn solve_as<C: Composition>(lp: &Lp, opts: &Options) -> Solution
+```
+
+Runs the composition `C`. A composition is a type implementing `Composition`, which has one
+associated type per seat:
+
+| Seat | Trait | What it decides |
+| --- | --- | --- |
+| `Basis` | `Basis` | the basis factorization |
+| `Pricing` | `Pricing` | the primal entering-variable rule |
+| `RatioTest` | `RatioTest` | the primal leaving-variable rule |
+| `Orchestrator` | `SolveOrchestrator` | how the per-pivot linear algebra is dispatched |
+| `DualPricer` | `DualPricer` | the dual leaving-row rule |
+| `DualRatioTest` | `DualRatioTest` | the dual ratio test |
+| `DualPhase1` | `DualPhase1` | how the dual driver reaches dual feasibility |
+| `Scaler` | `Scaler` | the scaler applied when `Options::scale` is set |
+| `Presolver` | `Presolver` | the presolver run when `Options::presolve` resolves to on |
+
+`Carry` is the shipped composition. Start from it and override a seat with the matching
+adapter — `WithBasis`, `WithPricing`, `WithRatioTest`, `WithOrchestrator`, `WithDualPricer`,
+`WithDualRatioTest`, `WithDualPhase1`, `WithScaler`, `WithPresolver`. Each adapter replaces its
+own seat and forwards the other eight. Adapters nest, so a composition is a type alias:
+
+```rust
+use einheit_lp::simplex::{Carry, Options, WithDualPricer, WithRatioTest, solve_as};
+use einheit_lp::{DualDantzig, Harris};
+
+// The carry with Dantzig dual pricing and the Harris ratio test.
+type Run = WithRatioTest<WithDualPricer<Carry, DualDantzig>, Harris>;
+
+let sol = solve_as::<Run>(&lp, &Options::default());
+```
+
+`compose!` writes the same nest by seat name. The seat names are the associated types in snake
+case:
+
+```rust
+use einheit_lp::simplex::{Carry, compose};
+
+type Run = compose!(Carry, dual_pricer = DualDantzig, ratio_test = Harris);
+```
+
+### Supplying your own strategy
+
+A type takes a seat by implementing the seat's trait and `Strategy`, the constructor the solve
+calls to build it:
+
+```rust
+use einheit_lp::simplex::{Carry, Options, Strategy, WithDualPricer, solve_as};
+use einheit_lp::{DualPricer, Lp};
+
+struct MyPricer;
+
+impl DualPricer for MyPricer {
+    type Config = ();
+    const USES_EDGE_WEIGHTS: bool = false;
+    const USES_STEEPEST_EDGE: bool = false;
+    const USES_DEVEX: bool = false;
+}
+
+impl Strategy for MyPricer {
+    fn fresh(_lp: &Lp, _opts: &Options) -> Self {
+        Self
+    }
+}
+
+let sol = solve_as::<WithDualPricer<Carry, MyPricer>>(&lp, &Options::default());
+assert!(sol.composition.contains("MyPricer"));
+```
+
+`Strategy::fresh` receives the model the solve runs on — the reduced model when presolve ran — and
+the options, so a factorization can size itself and a strategy can read its `Config`.
+
+### What `Options` does on the composition path
+
+`Options` keeps every tolerance, resource limit, pipeline switch (`presolve`, `scale`, `driver`)
+and per-strategy `Config`. It no longer decides the identity of the seven per-pivot seats: the
+selectors `edge_weight`, `dual_phase1`, `dual.ratio.bound_flip` and
+`dual.ratio.movability_screen` are ignored under `solve_as`, because the type has already
+answered them. `Solution::composition` reports the composition that ran; it equals
+`C::name()` for a solve through `solve_as::<C>`.
+
+### Available implementations
+
+| Seam | Trait | Implementations |
+| --- | --- | --- |
+| Factorization | `Basis` | `SparseLu` (the default), `DenseInverse` (a reference oracle) |
+| Primal pricing | `Pricing` | `Devex`, `Dantzig` |
+| Primal ratio test | `RatioTest` | `Standard`, `Harris`, `Expand` |
+| Orchestrator | `SolveOrchestrator` | `Serial` |
+| Dual pricing | `DualPricer` | `DualSteepestEdge`, `DualDevex`, `DualDantzig` |
+| Dual ratio test | `DualRatioTest` | `DualBfrtScreenedRatio` (the default), `DualBfrtRatio`, `DualTextbookRatio` |
+| Dual phase 1 | `DualPhase1` | `BoundFlipPhase1`, `CostShiftPhase1` |
+| Scaling | `Scaler` | `GeometricMean` |
+| Presolve | `Presolver` | `DefaultPresolve`, `IdentityPresolve` |
+
+Every implementation listed implements `Strategy`, so each can take its seat by name.
 
 ## `solve_with_approach`
 
@@ -47,14 +157,18 @@ pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solut
 ```
 
 Registry dispatch over named **structural approaches** — whole alternative configurations raced
-beside the shipped one, rather than a lever swapped into it. Today there is one arm,
-`Approach::Carry`, byte-identical to `solve`. New approaches are added as arms here as they land,
-default-off until each is measured a win against the carry.
+beside the shipped one, rather than a lever swapped into it. The registry is an enum because a
+runtime caller (the CLI, the bindings) can only name what is compiled in; each arm is a
+composition run through `solve_as`. Today there is one arm, `Approach::Carry`, which is `solve`.
+New approaches are added as arms as they land, default-off until each is measured a win against
+the carry. A composition of your own does not need an arm: run it with `solve_as` directly.
 
-## Choosing strategies
+## The value ladder
 
-Three entries let you pin one, two, or three of the pluggable seams. All take their arguments fresh —
-the factorization is rebuilt from the starting basis before the first solve.
+Three entries take the primal seats **as constructed values**, positionally, and run the model
+raw. The dual seats are read from `opts`, as `solve` reads them. Use these when you already hold
+a constructed strategy — a reference factorization built in a test, for example. To name a seat
+as a type, or to reach the orchestrator and dual seats, use `solve_as`.
 
 ```rust
 use einheit_lp::{Dantzig, Devex, Harris, SparseLu, DenseInverse};
@@ -69,26 +183,12 @@ let a = solve_with(&lp, &opts, SparseLu::new(m));
 // Basis + pricer.
 let b = solve_with_pricing(&lp, &opts, SparseLu::new(m), Dantzig);
 
-// Basis + pricer + ratio test — full control over all three.
+// Basis + pricer + ratio test.
 let c = solve_with_ratio_test(&lp, &opts, SparseLu::new(m), Devex::new(), Harris::default());
 ```
 
-Available implementations:
-
-| Seam | Trait | Implementations |
-| --- | --- | --- |
-| Factorization | `Basis` | `SparseLu` (the default), `DenseInverse` (a reference oracle) |
-| Primal pricing | `Pricing` | `Devex`, `Dantzig` |
-| Primal ratio test | `RatioTest` | `Standard`, `Harris`, `Expand` |
-| Dual pricing | `DualPricer` | `DualSteepestEdge`, `DualDantzig` |
-| Dual ratio test | `DualRatioTest` | `DualBfrtRatio`, `DualTextbookRatio` |
-| Dual phase 1 | `DualPhase1` | `BoundFlipPhase1`, `CostShiftPhase1` |
-| Orchestrator | `Runtime` | `Serial` |
-| Scaling | `Scaler` | `GeometricMean` |
-| Presolve | `Presolver` | `DefaultPresolve` |
-
-The dual-side seams are selected through `Options` (`driver`, `edge_weight`, `dual_phase1`) rather
-than passed as arguments; the runtime selectors are erased to those types internally.
+The factorization is rebuilt from the starting basis before the first solve, so all arguments
+may be passed in fresh.
 
 ## Scaling
 
@@ -100,7 +200,7 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
 ) -> Solution
 ```
 
-`solve_with_scaler` scales and then solves with the default basis/pricer/ratio test.
+`solve_with_scaler` scales and then solves with the default basis, pricer and ratio test.
 `solve_scaled` is the **choke point**: it lets you scale the model you hand to *your own* inner
 solve, which is what the CLI's `--scale` path does.
 
@@ -115,7 +215,7 @@ let sol = solve_scaled(&lp, &GeometricMean::default(), |m| {
 
 When the scaler declines — an already-balanced matrix, or the conditioning gate rejecting — the
 original model is solved with **no clone and no unscale**, so the common case pays only the factor
-computation.
+computation. On the composition path, `WithScaler<C, S>` puts a scaler in the seat instead.
 
 ## Presolve
 
@@ -125,10 +225,11 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
 ) -> Solution
 ```
 
-Runs the presolver, solves the reduced model with your closure, and lifts the reduced primal back to
-the original space through the reduction log — so the returned `Solution` is always in original
-coordinates, with its objective re-reported on the original model. When presolve *proves*
-infeasibility it returns `Status::Infeasible` with no solve at all.
+Runs the shipped presolver, solves the reduced model with your closure, and lifts the reduced
+primal back to the original space through the reduction log — so the returned `Solution` is
+always in original coordinates, with its objective re-reported on the original model. When
+presolve *proves* infeasibility it returns `Status::Infeasible` with no solve at all. On the
+composition path, `WithPresolver<C, P>` puts a presolver in the seat instead.
 
 :::danger[Your closure must size its own basis]
 The reduced model has fewer rows than the original. Size the basis from the `Lp` you are handed, not
@@ -144,7 +245,7 @@ solve_with_presolve(&lp, true, |m| solve_with(m, &opts, SparseLu::new(basis_rows
 ```
 
 This is the contract that keeps the solver presolve-agnostic: it only ever sees the model it is
-given.
+given. `solve_as` honours it for you: `Strategy::fresh` receives the reduced model.
 :::
 
 ## Warm start
@@ -187,7 +288,8 @@ Three things to know:
   structurals then logicals.
 
 `bound_changes` are **absolute** bounds, not deltas: `(col, lo, hi)` overrides that column's bounds
-outright.
+outright. `reoptimize` runs on the facade side: its dual seats come from `opts`. There is no
+composition-path warm start yet.
 
 ## Reflection
 
@@ -195,5 +297,6 @@ outright.
 pub fn carry_composition() -> &'static str
 ```
 
-Returns the shipped composition string — the same value `--stats` prints as `stats.composition`,
-without running a solve.
+Returns the shipped composition string — `Carry::name()`, the same value `--stats` prints as
+`stats.composition` — without running a solve. For any composition `C`, `C::name()` returns the
+string a solve through `solve_as::<C>` reports in `Solution::composition`.
