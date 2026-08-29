@@ -120,9 +120,14 @@ fn bar_suppresses_a_wide_materialized_bound_and_stays_same_optimum() {
     // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) ships the implied layer in `Admit`, under which the aggregator substitutes this
     // fixture's implied-free column away entirely — the bar (subsumed by the layer) is a
     // pre-layer mechanism, so both arms pin `Off` to keep the column it inspects in the model.
-    let carry = DefaultPresolve::shipped().implied_layer(ImpliedLayer::Off);
+    // Likewise the dominated-column rule — ADR 0071 (the dominated-column rule is the shipped presolve default) — fixes this fixture's inspected column
+    // outright, so both arms pin it off too.
+    let carry = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dominated_cols(false);
     let barred = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Off)
+        .dominated_cols(false)
         .implied_width_bar(Some(1e4));
 
     let carry_model = reduced(&carry, &lp);
@@ -170,9 +175,12 @@ fn narrow_materialization_survives_the_bar() {
             (vec![1.0, 0.0, 1.0], 1.0, INF),
         ],
     );
-    let carry_model = reduced(&DefaultPresolve::shipped(), &lp);
+    // The dominated-column rule would fix the inspected column; both arms pin it off (see above).
+    let carry_model = reduced(&DefaultPresolve::shipped().dominated_cols(false), &lp);
     let barred_model = reduced(
-        &DefaultPresolve::shipped().implied_width_bar(Some(1e4)),
+        &DefaultPresolve::shipped()
+            .dominated_cols(false)
+            .implied_width_bar(Some(1e4)),
         &lp,
     );
     assert_eq!(

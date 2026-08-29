@@ -29,8 +29,12 @@ fn boxed_lp() -> einheit_lp::Lp {
 
 fn check_boxed(driver: Driver) {
     let lp = boxed_lp();
+    // The export under test is the simplex's, so the model is solved as written: presolve's
+    // dominated-column rule — ADR 0071 (the dominated-column rule is the shipped presolve default) — fixes this fixture's columns outright, and `var_status`
+    // is the reduced model's statement under presolve.
     let opts = Options {
         driver,
+        presolve: PresolveMode::Off,
         ..Options::default()
     };
     let sol = solve(&lp, &opts);

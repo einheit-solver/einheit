@@ -286,8 +286,13 @@ fn maros_r7() -> Lp {
 #[ignore = "cache-only instance (Netlib maros-r7); nightly --run-ignored all"]
 fn maros_r7_per_side_reaches_the_fields_reduction_at_the_published_optimum() {
     let lp = maros_r7();
-    let carry = DefaultPresolve::shipped().implied_free_per_side(false);
-    let lever = DefaultPresolve::shipped();
+    // The dominated-column rule — ADR 0071 (the dominated-column rule is the shipped presolve default) — rides on top of this one: it takes 835 more columns
+    // once the substitutions have transferred their costs, so both arms switch it off here and
+    // the arm measures the per-side reach alone.
+    let carry = DefaultPresolve::shipped()
+        .implied_free_per_side(false)
+        .dominated_cols(false);
+    let lever = DefaultPresolve::shipped().dominated_cols(false);
     let ((carry_rows, carry_cols, _), carry_fired) = shape(&carry, &lp);
     assert_eq!(
         (carry_rows, carry_cols, carry_fired),

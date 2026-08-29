@@ -399,6 +399,9 @@ pub struct PresolveResult {
     /// two-sided carry would have refused ([`FillRules::implied_free_per_side`]). The lever's
     /// non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
     pub per_side_pivots: u32,
+    /// **** — columns the **dominated-column rule** fixed (`fix_dominated_columns`, private):
+    /// the lever's non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
+    pub dominated_columns: u32,
 }
 
 impl PresolveResult {
@@ -428,6 +431,7 @@ impl PresolveResult {
             pinned_rows: self.pinned_rows,
             pin_fallback: self.pin_fallback,
             per_side_pivots: self.per_side_pivots,
+            dominated_columns: self.dominated_columns,
         }
     }
 }
@@ -469,6 +473,9 @@ pub struct PresolveStats {
     /// Substitution pivots admitted by the per-side implied-free test that the two-sided form
     /// refuses (see [`FillRules::implied_free_per_side`]) — that lever's non-vacuity observable.
     pub per_side_pivots: u32,
+    /// Columns the dominated-column rule fixed (see [`DefaultPresolve::dominated_cols`]) — that
+    /// lever's non-vacuity observable.
+    pub dominated_columns: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -504,6 +511,7 @@ impl Presolver for IdentityPresolve {
             pinned_rows: 0,
             pin_fallback: false,
             per_side_pivots: 0,
+            dominated_columns: 0,
         }
     }
 }
@@ -642,6 +650,11 @@ pub struct DefaultPresolve {
     dup_cols: bool,
     /// — absorb zero-cost singleton columns into their row's bounds. Default `false`.
     absorb_slack_cols: bool,
+    /// **dominated columns** (`fix_dominated_columns`, private): fix a column whose reduced cost
+    /// cannot change sign over the implied row-dual box at the bound that sign favours. `false` in
+    /// `default()` / the presets (the byte-identical carry); `true` in
+    /// [`shipped()`](Self::shipped).
+    dominated_cols: bool,
     /// **implied column-bound layer** (`false` — the byte-identical carry). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
     /// the same layered structure HiGHS keeps) instead of materializing them into the model's own
@@ -814,6 +827,7 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             absorb_slack_cols: true,
+            dominated_cols: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -847,6 +861,7 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             absorb_slack_cols: true,
+            dominated_cols: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -943,6 +958,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn absorb_slack_cols(mut self, on: bool) -> Self {
         self.absorb_slack_cols = on;
+        self
+    }
+
+    /// The dominated-column rule (`fix_dominated_columns`, private). Default off (the
+    /// byte-identical carry); `true` in [`shipped()`](Self::shipped).
+    #[must_use]
+    pub fn dominated_cols(mut self, on: bool) -> Self {
+        self.dominated_cols = on;
         self
     }
 
@@ -1043,6 +1066,13 @@ impl DefaultPresolve {
             // 0.62 s on the reduced model against 2.47 s on the input.
             // `--presolve-implied-free-two-sided` is the pre-flip carry.
             .implied_free_per_side(true)
+            // the dominated-column rule (Achterberg et al. 2020 §4.4): a column whose reduced
+            // cost cannot change sign over the implied row-dual box is fixed at the bound that
+            // sign favours — neos-1582420's node LP loses 7654 columns and, through the singleton
+            // rows that leaves, 8041 rows; maros-r7 835 more columns after the per-side
+            // substitutions; atrato's 602 unlock its substitutions. `--presolve-dominated-cols
+            // off` is the pre-flip carry.
+            .dominated_cols(true)
             // the revert arm inherits the multi-substitution drain — the node-leg
             // fixpoint-drip fix (binkar10_1 root 201 passes/120 ms → 2 passes/20 ms; node
             // ladders B/A 0.9556, Sprint control 0.9902 — verified both suites).
@@ -1109,6 +1139,7 @@ impl DefaultPresolve {
                 self.parallel_rows,
                 dup_cols,
                 self.absorb_slack_cols,
+                self.dominated_cols,
                 self.implied_layer,
                 self.dual_pin,
                 self.dual_pin_all_passes,
@@ -1138,6 +1169,7 @@ impl DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.absorb_slack_cols,
+            self.dominated_cols,
             self.implied_layer,
             self.dual_pin,
             self.dual_pin_all_passes,
@@ -1177,6 +1209,7 @@ impl DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.absorb_slack_cols,
+            self.dominated_cols,
             self.implied_layer,
             // The lever is one global axis: the REVERT arm inherits it too, so an ABBA
             // measures a single configuration rather than a per-arm mixture.
@@ -1669,6 +1702,8 @@ fn run_default(
     dup_cols: bool,
     // — absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
+    // the dominated-column rule.
+    dominated_cols: bool,
     implied_layer: ImpliedLayer,
     dual_pin: bool,
     all_passes: bool,
@@ -1689,6 +1724,7 @@ fn run_default(
                 parallel_rows,
                 dup_cols,
                 absorb_slack_cols,
+                dominated_cols,
                 implied_layer,
                 all_passes,
             )
@@ -1745,6 +1781,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     dup_cols: bool,
     // — absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
+    // the dominated-column rule.
+    dominated_cols: bool,
     implied_layer: ImpliedLayer,
     all_passes: bool,
 ) -> PresolveResult {
@@ -1838,6 +1876,9 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut dual_scratch = DualPinScratch::default();
     let mut pin_live = PIN;
     let mut pinned_rows = 0u32;
+    let mut dominated_columns = 0u32;
+    // live until a pass fixes nothing AND substitutes nothing — see (i) below.
+    let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -2125,6 +2166,10 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} d2-absorb"));
+        // the dominated-column rule (i) reads whether this pass substituted anything: a
+        // substitution's cost transfer is what creates new domination, so a pass with neither a
+        // fix nor a substitution is the rule's fixpoint and retires it for the rest of the run.
+        let steps_before_e = steps.len();
         // (e) Substitute one variable out via an equality row per outer pass
         //     (doubleton always; longer aggregator/free-column rows only when
         //     opted in; re-enter for fixpoint).
@@ -2160,6 +2205,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
         #[cfg(feature = "presolve-profile")]
         pprof::add("e-substitute", _t.elapsed());
+        let substituted_this_pass = steps.len() > steps_before_e;
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} e-subst"));
@@ -2230,6 +2276,33 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         changed |= _fr;
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} h-forcing"));
+
+        // (i) dominated columns — fixed at the bound their reduced cost's sign favours over the
+        // implied row-dual box. Last in the pass on purpose: the substitutions above transfer a
+        // pivot's cost onto its deps, and that transferred cost is what makes a column
+        // dominated (maros-r7's 835 read `0` before (e) and `835` after it), while every fix here
+        // can leave a singleton row for (a) on the next pass. Two O(nnz) sweeps — the box and
+        // the columns — per pass while it can still fire: a pass that fixed nothing and
+        // substituted nothing (no new cost transfer) retires the rule for the rest of the run —
+        // the admission-cost discipline of
+        // ADR 0022 (the generalized parallel-row merge, default on) and
+        // ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor),
+        // so an instance it cannot help pays the sweeps only until the substitutions settle.
+        if dominated_live {
+            #[cfg(feature = "presolve-profile")]
+            let _t = std::time::Instant::now();
+            let fixed = fix_dominated_columns(&mut w, &mut dual_scratch, obj_sign, &mut steps);
+            #[cfg(feature = "presolve-profile")]
+            pprof::add("i-dominated", _t.elapsed());
+            dominated_columns += fixed;
+            if fixed > 0 {
+                changed = true;
+            } else if !substituted_this_pass {
+                dominated_live = false;
+            }
+        }
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} i-dominated"));
 
         // probe: per-pass equality census. `manufactured` = live rows that are equalities
         // now but were not at input — the only writers that can shrink a row's bound gap are the
@@ -2315,6 +2388,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         pinned_rows,
         pin_fallback: false,
         per_side_pivots: w.per_side_pivots.get(),
+        dominated_columns,
     }
 }
 
@@ -3333,7 +3407,14 @@ struct DualPinScratch {
 /// it only sees infeasibility that PRESOLVE proves. A pin-induced infeasibility discovered by the
 /// simplex downstream walks straight past it, which is how three of those eight cases reported
 /// `Infeasible` on an unbounded model with the fallback never running.
-fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u32 {
+/// Derive the **implied row-dual box** — `impl_lo`/`impl_hi` per row with the witness column that
+/// produced each side — from every column whose own box makes its dual row one-sided, over the
+/// row-type box (`y_lo`/`y_hi`) of the other terms. The derivation half of the dual pin
+/// ([`convert_dual_pin`]), shared with the dominated-column rule ([`fix_dominated_columns`]):
+/// every bound it records is a **necessary** condition on any dual-feasible `y`, read off one
+/// column's dual constraint with the row-type box on the rest, and no derived bound ever feeds
+/// another (the anti-circularity note inside).
+fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
     let m = w.row_lower.len();
     let n = w.cols.len();
     s.y_lo.clear();
@@ -3518,6 +3599,11 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
             }
         }
     }
+}
+
+fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u32 {
+    let m = w.row_lower.len();
+    derive_row_dual_box(w, s, obj_sign);
 
     // **Screen: an EMPTY implied dual box refuses the whole sweep.** The bounds above are derived
     // over a RELAXATION of the dual (only necessary conditions), so if any row's implied box —
@@ -3638,6 +3724,127 @@ fn record_row_dual_bound(s: &mut DualPinScratch, r: usize, j: usize, bound: f64,
         s.impl_lo[r] = bound;
         s.wit_lo[r] = j;
     }
+}
+
+/// **Dominated columns** — fix a column whose reduced cost cannot be negative (or cannot be
+/// positive) over the implied row-dual box at the bound that sign favours. Achterberg, Bixby,
+/// Gu, Rothberg & Weninger (2020) §4.4 / §6.4 and Andersen & Andersen (1995): with
+/// `d_j(y) = c_j − Σ_i a_ij·y_i` and `Y` the box every dual-feasible `y` lies in, `d_j ≥ 0` on
+/// all of `Y` means an optimal solution exists with `x_j` at its **lower** bound — the argument
+/// is the dual of the model with `x_j` fixed: its optimal `y′` lies in `Y` (the box is built
+/// from constraints that model keeps), so `d_j(y′) ≥ 0` completes a dual-feasible point of the
+/// original model at the same objective. Symmetrically `d_j ≤ 0` fixes at the upper bound. A
+/// favoured bound that is infinite is the objective's unboundedness along the column, which the
+/// simplex reports; presolve leaves such a column alone. The box is
+/// [`derive_row_dual_box`]'s: per row the tightest bound any one-sided column's dual constraint
+/// implies with the row-type box on its other terms, and its **witness**. Two rules keep the
+/// argument honest across a sweep:
+///
+/// * **A column never reads a bound it witnessed itself.** `p ≥ 0` with cost 1 in an equality
+///   row pins `y ≤ 1`; on that bound `p`'s own reduced cost `1 − y` would read non-negative and
+///   every such singleton would fix itself at zero. On the witness's own test the side falls
+///   back to the row-type box.
+/// * **A fixed column's bounds retire with it.** Fixing `j` removes its dual constraint from the
+///   model, so any bound `j` witnessed stops being a consequence of the model that remains and
+///   is dropped before the next column is judged.
+///
+/// Sequential, one column at a time, each fix preserving the optimal value of the model as it
+/// stands — the same discipline as every other reduction here. Weak domination (`≥ −tol`) is the
+/// test, HiGHS's too; the tolerance is [`DUAL_FEAS_TOL`]. Returns how many columns were fixed.
+///
+/// This is the pass whose absence the field's rule logs kept naming: 7654 columns on
+/// neos-1582420's node LP (whose fixing turns 7656 rows into singletons — HiGHS's 2139 rows
+/// against a 9550-row carry at the same pivot count), 835 on maros-r7 after the per-side
+/// substitutions, 602 on atrato ahead of the 959 substitutions it unlocks, 478 on dfl001.
+fn fix_dominated_columns(
+    w: &mut Working,
+    s: &mut DualPinScratch,
+    obj_sign: f64,
+    steps: &mut Vec<Reduction>,
+) -> u32 {
+    derive_row_dual_box(w, s, obj_sign);
+    let n = w.cols.len();
+    let mut fixed = 0u32;
+    for j in 0..n {
+        let decision = {
+            let Some(entries) = w.cols[j].as_ref() else {
+                continue;
+            };
+            if entries.is_empty() {
+                continue; // the empty-column rule's business
+            }
+            let (lo_j, hi_j) = (w.col_lower[j], w.col_upper[j]);
+            if lo_j == f64::NEG_INFINITY && hi_j == f64::INFINITY {
+                continue; // nothing finite to fix at
+            }
+            let cost = obj_sign * w.col_obj[j];
+            // `d_j` over the box: the smallest value needs the largest `Σ a·y`, the largest the
+            // smallest. An infinite term ends that side.
+            let (mut sum_max, mut sum_min) = (0.0f64, 0.0f64);
+            let (mut inf_max, mut inf_min) = (false, false);
+            for &(i, a) in entries {
+                if !w.row_alive[i] || a == 0.0 {
+                    continue;
+                }
+                let y_lo = if s.wit_lo[i] == j {
+                    s.y_lo[i]
+                } else {
+                    s.impl_lo[i].max(s.y_lo[i])
+                };
+                let y_hi = if s.wit_hi[i] == j {
+                    s.y_hi[i]
+                } else {
+                    s.impl_hi[i].min(s.y_hi[i])
+                };
+                let (t_min, t_max) = if a > 0.0 {
+                    (a * y_lo, a * y_hi)
+                } else {
+                    (a * y_hi, a * y_lo)
+                };
+                if t_max.is_finite() {
+                    sum_max += t_max;
+                } else {
+                    inf_max = true;
+                }
+                if t_min.is_finite() {
+                    sum_min += t_min;
+                } else {
+                    inf_min = true;
+                }
+                if inf_max && inf_min {
+                    break;
+                }
+            }
+            if !inf_max && lo_j.is_finite() && cost - sum_max >= -DUAL_FEAS_TOL {
+                Some(lo_j)
+            } else if !inf_min && hi_j.is_finite() && cost - sum_min <= DUAL_FEAS_TOL {
+                Some(hi_j)
+            } else {
+                None
+            }
+        };
+        let Some(value) = decision else {
+            continue;
+        };
+        // The bounds this column witnessed stop being consequences of the model that remains.
+        if let Some(entries) = w.cols[j].as_ref() {
+            for &(i, _) in entries {
+                if s.wit_lo[i] == j {
+                    s.impl_lo[i] = f64::NEG_INFINITY;
+                    s.wit_lo[i] = usize::MAX;
+                }
+                if s.wit_hi[i] == j {
+                    s.impl_hi[i] = f64::INFINITY;
+                    s.wit_hi[i] = usize::MAX;
+                }
+            }
+        }
+        w.obj_offset += w.col_obj[j] * value;
+        remove_fixed_column(w, j, value);
+        steps.push(Reduction::Fixed { orig_col: j, value });
+        fixed += 1;
+    }
+    fixed
 }
 
 /// Drop rows whose activity `[act_min, act_max]` (from current column bounds)
@@ -4496,6 +4703,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         pinned_rows: 0,
         pin_fallback: false,
         per_side_pivots: 0,
+        dominated_columns: 0,
     }
 }
 

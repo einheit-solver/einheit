@@ -24,6 +24,13 @@
 //! the implied-free column singleton with a cost, plus the empty-column rule it arms): 25fv47
 //! 710 → 706 rows (subst 63 → 67), greenbea 1408 → 1343 (561 → 646, 8 → 5 passes), 80bau3b
 //! 9175 → 9155 cols (fixed 551 → 571 — emptied columns the carry left in the model).
+//!
+//! Re-pinned 2026-08-29 for the dominated-column rule (`DefaultPresolve::dominated_cols`, ADR
+//! 0071 (the dominated-column rule is the shipped presolve default)): a column whose reduced cost
+//! cannot change sign over the implied row-dual box is fixed at the bound that sign favours —
+//! 80bau3b 2012 → 1991 rows / 9155 → 9013 cols (fixed 571 → 713), sct2's root 1668 → 1606 rows,
+//! 25fv47 706 → 705 (nnz 9864 → 9535), afiro / adlittle / greenbea one or two columns each,
+//! sections folds entirely.
 
 mod common;
 
@@ -57,23 +64,23 @@ fn footprint(name: &str) -> String {
 const PINNED: &[(&str, &str)] = &[
     (
         "afiro.mps",
-        "rows=21 cols=30 nnz=73 fixed=0 subst=2 merged=0 absorbed=0 passes=2",
+        "rows=21 cols=29 nnz=72 fixed=1 subst=2 merged=0 absorbed=0 passes=2",
     ),
     (
         "adlittle.mps",
-        "rows=53 cols=95 nnz=373 fixed=1 subst=0 merged=0 absorbed=1 passes=2",
+        "rows=53 cols=94 nnz=372 fixed=2 subst=0 merged=0 absorbed=1 passes=2",
     ),
     (
         "25fv47.mps",
-        "rows=706 cols=1475 nnz=9864 fixed=25 subst=67 merged=0 absorbed=4 passes=3",
+        "rows=705 cols=1471 nnz=9535 fixed=28 subst=68 merged=0 absorbed=4 passes=4",
     ),
     (
         "80bau3b.mps",
-        "rows=2012 cols=9155 nnz=19799 fixed=571 subst=0 merged=49 absorbed=24 passes=3",
+        "rows=1991 cols=9013 nnz=19634 fixed=713 subst=0 merged=49 absorbed=24 passes=3",
     ),
     (
         "greenbea.mps",
-        "rows=1343 cols=3379 nnz=20960 fixed=1224 subst=646 merged=133 absorbed=23 passes=5",
+        "rows=1342 cols=3377 nnz=20957 fixed=1226 subst=646 merged=133 absorbed=23 passes=5",
     ),
     (
         "degen3.mps",
@@ -85,7 +92,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "sections.mps",
-        "rows=1 cols=4 nnz=2 fixed=1 subst=0 merged=0 absorbed=2 passes=2",
+        "rows=0 cols=1 nnz=0 fixed=4 subst=0 merged=0 absorbed=2 passes=3",
     ),
     (
         "node-lp-root-qap10.mps",
@@ -93,7 +100,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "node-lp-root-sct2.mps",
-        "rows=1668 cols=3672 nnz=20255 fixed=2213 subst=0 merged=0 absorbed=0 passes=3",
+        "rows=1606 cols=3609 nnz=20068 fixed=2276 subst=0 merged=0 absorbed=0 passes=3",
     ),
     (
         "node-lp-root-neos-5107597-kakapo.mps",
