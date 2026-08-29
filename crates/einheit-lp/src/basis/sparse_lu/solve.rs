@@ -213,9 +213,15 @@ impl SparseLu {
             self.colscatter_ftran_hits
                 .set(self.colscatter_ftran_hits.get() + 1);
             let adj = self.u_col_adj.borrow();
+            let recip = self.recip_pivots.get();
+            let inv_diag = self.inv_diag.borrow();
             for i in (0..m).rev() {
                 let b = self.u_perm[i];
-                let xk = out[b] / self.diag[i];
+                let xk = if recip {
+                    out[b] * inv_diag[i]
+                } else {
+                    out[b] / self.diag[i]
+                };
                 out[b] = xk; // finalized; remaining columns read it via the scatter below
                 work[self.piv_col[b]] = xk; // fused permutation scatter (piv_col is base-indexed)
                 if xk != 0.0 {
@@ -242,6 +248,10 @@ impl SparseLu {
             // maintenance gates on consumption).
             self.u_col_adj_hot.set(true);
         } else {
+            // reciprocal pivots: the loop-invariant switch is hoisted; the loop body's
+            // `if recip` is unswitched by the optimizer into two loops.
+            let recip = self.recip_pivots.get();
+            let inv_diag = self.inv_diag.borrow();
             for i in (0..m).rev() {
                 // SAFETY (this loop): `i < m` by the range; `u_perm`/`diag`/`piv_col` are length
                 // `>= m`; `b = u_perm[i]` and `piv_col[i]` are in `0..m` by factorization
@@ -256,7 +266,11 @@ impl SparseLu {
                 for (&cb, &val) in ix.iter().zip(vx) {
                     acc -= val * solve_get(out, cb as usize);
                 }
-                let xk = acc / self.diag.iget(i);
+                let xk = if recip {
+                    acc * inv_diag[i]
+                } else {
+                    acc / self.diag.iget(i)
+                };
                 out.iset(b, xk); // keep in the base frame for the remaining iterations' reads
                 work.iset(self.piv_col.iget(b), xk); // …and scatter to the original column (piv_col is base-indexed), fused
             }
@@ -316,9 +330,15 @@ impl SparseLu {
         // the BTRAN L-leg is this forward Uᵀ-solve (mirror of FTRAN's L-solve).
         #[cfg(feature = "ftran-profile")]
         let l_t0 = std::time::Instant::now();
+        let recip = self.recip_pivots.get();
+        let inv_diag = self.inv_diag.borrow();
         for k in 0..m {
             let b = self.u_perm[k];
-            let sk = out[b] / self.diag[k];
+            let sk = if recip {
+                out[b] * inv_diag[k]
+            } else {
+                out[b] / self.diag[k]
+            };
             out[b] = sk;
             if sk != 0.0 {
                 // u_rows[k] holds entries (col, val) in U's row k → in Uᵀ these are column k's
@@ -433,6 +453,7 @@ impl SparseLu {
     /// width `B` is a compile-time constant so the `B`-lane inner loops run on fixed-size stack
     /// arrays (`[f64; B]`) the compiler keeps in vector registers.
     fn btran_row_norms_batched_impl<const B: usize>(&self, norms: &mut [f64]) {
+        let recip = self.recip_pivots.get();
         let m = self.m;
         debug_assert_eq!(norms.len(), m, "row-norms output must be length m");
         if m == 0 {
@@ -494,10 +515,18 @@ impl SparseLu {
                 if !block[base..base + B].iter().any(|&x| x != 0.0) {
                     continue;
                 }
+                // reciprocal pivots: one divide per row either way here, so the block lane
+                // multiplies by the reciprocal it computes itself (bit-identical to the
+                // maintained `inv_diag`, which is the same `1.0 / diag`).
                 let dk = self.diag[k];
+                let dk_inv = 1.0 / dk;
                 let mut src = [0.0f64; B];
                 for l in 0..B {
-                    let v = block[base + l] / dk;
+                    let v = if recip {
+                        block[base + l] * dk_inv
+                    } else {
+                        block[base + l] / dk
+                    };
                     block[base + l] = v;
                     src[l] = v;
                 }
@@ -581,6 +610,7 @@ impl SparseLu {
     /// is identical). A `debug_assertions` cross-check against the dense kernel guards that claim
     /// live, because a wrong DSE weight is silent — it mis-prices a row rather than failing.
     fn btran_row_norms_blocked_sparse<const B: usize>(&self, norms: &mut [f64], block: &mut [f64]) {
+        let recip = self.recip_pivots.get();
         let m = self.m;
         let mut reach = self.reach.borrow_mut();
         // Support of the previous tile — the only entries that can be dirty.
@@ -618,10 +648,15 @@ impl SparseLu {
                 let b = self.u_perm[i];
                 let base = b * B;
                 let dk = self.diag[i];
+                let dk_inv = 1.0 / dk;
                 let mut src = [0.0f64; B];
                 let mut any = false;
                 for l in 0..B {
-                    let v = block[base + l] / dk;
+                    let v = if recip {
+                        block[base + l] * dk_inv
+                    } else {
+                        block[base + l] / dk
+                    };
                     block[base + l] = v;
                     src[l] = v;
                     any |= v != 0.0;
@@ -706,12 +741,35 @@ impl SparseLu {
         seeds: impl Iterator<Item = usize>,
         children: impl Fn(usize, &mut dyn FnMut(usize)),
     ) {
+        let completed = Self::reach_dfs_budget(reach, seeds, children, usize::MAX);
+        debug_assert!(
+            completed,
+            "an unbounded reachability pass cannot be cancelled"
+        );
+    }
+
+    /// [`reach_dfs`](Self::reach_dfs) with a **cancel budget** — the hyper-sparse cancel:
+    /// the pass gives up, returning `false`, the moment more than `budget` steps have been
+    /// marked (on the stack or already in `topo`), so a seed whose closure turns out dense costs
+    /// at most `budget` DFS steps before the caller falls back to the dense sweep. Every step's
+    /// edges are still examined at most once, so the abandoned work is bounded by the budget's
+    /// fan-out, never by the factor. `usize::MAX` is the unbudgeted pass; `topo` is meaningful
+    /// only when `true` is returned.
+    pub(super) fn reach_dfs_budget(
+        reach: &mut Reach,
+        seeds: impl Iterator<Item = usize>,
+        children: impl Fn(usize, &mut dyn FnMut(usize)),
+        budget: usize,
+    ) -> bool {
         reach.begin();
         for s in seeds {
             if reach.seen(s) {
                 continue;
             }
             Self::push_frame(reach, s, &children);
+            if reach.topo.len() + reach.stack.len() > budget {
+                return false;
+            }
             // Iterative DFS: walk the top frame's materialized children via its cursor, descending
             // the first unseen one; pop (and emit to `topo`) once the cursor exhausts the run.
             while !reach.stack.is_empty() {
@@ -734,7 +792,12 @@ impl SparseLu {
                 // Record how far we consumed (the top frame may move once we push, so write first).
                 reach.stack[top].cursor = cur;
                 match next {
-                    Some(c) => Self::push_frame(reach, c, &children),
+                    Some(c) => {
+                        Self::push_frame(reach, c, &children);
+                        if reach.topo.len() + reach.stack.len() > budget {
+                            return false;
+                        }
+                    }
                     None => {
                         // Fully explored: pop, emit, and free this frame's child run (it is the
                         // buffer's tail, so a truncate to `base` reclaims it in O(1)).
@@ -745,6 +808,7 @@ impl SparseLu {
                 }
             }
         }
+        true
     }
 
     /// Mark `node` seen, materialize its children into [`Reach::child_buf`] (the new tail run), and
@@ -775,7 +839,8 @@ impl SparseLu {
         out: &mut [f64],
         rhs_steps: &[usize],
         support: &mut Vec<usize>,
-    ) {
+        budget: usize,
+    ) -> bool {
         // this route can stash too (below, after the eta pass) — but any *unarmed* sparse
         // solve still retires whatever is held, so only the armed entering solve leaves a stash.
         if !(self.spike_stash_armed.get() && self.ft_spike_reuse_sparse) {
@@ -792,11 +857,30 @@ impl SparseLu {
 
         // --- L forward solve: y[step] -= mult·y[k] for (step,mult) in l_cols[k]. Reachable set over
         // edges k→step. ---
-        Self::reach_dfs(&mut reach, rhs_steps.iter().copied(), |k, push| {
-            for &step in self.l_cols.row_idx(k) {
-                push(step as usize);
+        let l_ok = Self::reach_dfs_budget(
+            &mut reach,
+            rhs_steps.iter().copied(),
+            |k, push| {
+                for &step in self.l_cols.row_idx(k) {
+                    push(step as usize);
+                }
+            },
+            budget,
+        );
+        if !l_ok {
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.sp_cancel_l.set(self.sp_cancel_l.get() + 1);
+                self.sp_cancel_steps.set(
+                    self.sp_cancel_steps.get() + (reach.topo.len() + reach.stack.len()) as u64,
+                );
             }
-        });
+            // the cancel, before any arithmetic: only the seeds are live in `out`.
+            for &k in rhs_steps {
+                out[k] = 0.0;
+            }
+            return false;
+        }
         #[cfg(feature = "ftran-profile")]
         {
             sp_t = Self::sp_bump(&self.sp_l_reach_nanos, sp_t);
@@ -936,8 +1020,8 @@ impl SparseLu {
         // lookup on the same edge (`u_pivot_lookup`). Order within a list is irrelevant either way:
         // `reach.topo` is sorted before the numeric pass, so only the reachable SET is observable.
         // Two closures, one branch outside the DFS — never one inside its edge loop.
-        if self.u_anchor {
-            Self::reach_dfs(
+        let u_ok = if self.u_anchor {
+            Self::reach_dfs_budget(
                 &mut reach,
                 l_support.iter().map(|&b| self.u_perm_inv[b]),
                 |i, push| {
@@ -945,9 +1029,10 @@ impl SparseLu {
                         push(self.u_perm_inv[b as usize]);
                     }
                 },
-            );
+                budget,
+            )
         } else {
-            Self::reach_dfs(
+            Self::reach_dfs_budget(
                 &mut reach,
                 l_support.iter().map(|&b| self.u_perm_inv[b]),
                 |i, push| {
@@ -955,14 +1040,34 @@ impl SparseLu {
                         push(k as usize);
                     }
                 },
-            );
-        }
+                budget,
+            )
+        };
         drop(u_adj);
+        if !u_ok {
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.sp_cancel_u.set(self.sp_cancel_u.get() + 1);
+                self.sp_cancel_steps.set(
+                    self.sp_cancel_steps.get() + (reach.topo.len() + reach.stack.len()) as u64,
+                );
+            }
+            // the cancel, after the L leg: everything the L solve and the etas wrote sits on
+            // `l_support` (the eta targets were pushed onto it), so zeroing it restores `out`.
+            // A spike stashed above is the L leg's alone and stays valid — the dense sweep the
+            // caller runs now would stash the same vector.
+            for &k in l_support.iter() {
+                out[k] = 0.0;
+            }
+            return false;
+        }
         #[cfg(feature = "ftran-profile")]
         {
             sp_t = Self::sp_bump(&self.sp_u_reach_nanos, sp_t);
         }
         reach.topo.sort_unstable();
+        let recip = self.recip_pivots.get();
+        let inv_diag = self.inv_diag.borrow();
         // Descending U-position is the valid topological order for the back solve.
         for idx in (0..reach.topo.len()).rev() {
             let i = reach.topo[idx];
@@ -975,7 +1080,11 @@ impl SparseLu {
             for (&cb, &val) in ix.iter().zip(vx) {
                 acc -= val * solve_get(out, cb as usize);
             }
-            out[b] = acc / self.diag[i];
+            out[b] = if recip {
+                acc * inv_diag[i]
+            } else {
+                acc / self.diag[i]
+            };
         }
         support.clear();
         // Return the support in the base frame (the caller scatters via base-indexed `piv_col`).
@@ -984,6 +1093,7 @@ impl SparseLu {
         {
             let _ = Self::sp_bump(&self.sp_u_num_nanos, sp_t);
         }
+        true
     }
 
     /// Sparse `(L U)ᵀ w = rhs` (BTRAN's LU part), writing the step-indexed solution into `out` and
@@ -995,7 +1105,8 @@ impl SparseLu {
         out: &mut [f64],
         rhs_steps: &[usize],
         support: &mut Vec<usize>,
-    ) {
+        budget: usize,
+    ) -> bool {
         // any solve other than the armed dense FTRAN retires the spike stash, so a stale
         // intermediate can never reach the update.
         self.spike_stash_armed.set(false);
@@ -1008,7 +1119,7 @@ impl SparseLu {
         // base frame under Z) map in via `u_perm_inv`, and a U-position `i` expands through its base
         // column entries (`u_perm_inv[cb]`). ---
         // `u_rows[i]` is off-diagonals only → every entry is a genuine off-diagonal edge.
-        Self::reach_dfs(
+        let u_ok = Self::reach_dfs_budget(
             &mut reach,
             rhs_steps.iter().map(|&b| self.u_perm_inv[b]),
             |i, push| {
@@ -1016,12 +1127,26 @@ impl SparseLu {
                     push(self.u_perm_inv[cb as usize]);
                 }
             },
+            budget,
         );
+        if !u_ok {
+            // the cancel, before any arithmetic: only the seeds are live in `out`.
+            for &b in rhs_steps {
+                out[b] = 0.0;
+            }
+            return false;
+        }
         reach.topo.sort_unstable();
+        let recip = self.recip_pivots.get();
+        let inv_diag = self.inv_diag.borrow();
         for idx in 0..reach.topo.len() {
             let i = reach.topo[idx];
             let b = self.u_perm[i];
-            let sk = out[b] / self.diag[i];
+            let sk = if recip {
+                out[b] * inv_diag[i]
+            } else {
+                out[b] / self.diag[i]
+            };
             out[b] = sk;
             if sk != 0.0 {
                 let (ix, vx) = self.u_rows.row(i);
@@ -1077,11 +1202,24 @@ impl SparseLu {
         // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill
         // propagates step→k — the transpose of the row view. Reachability over l_col_adj (column
         // view: s → {k : s ∈ l_cols[k]}) from the Uᵀ-support; process descending. ---
-        Self::reach_dfs(&mut reach, u_support.iter().copied(), |s, push| {
-            for &k in &self.l_col_adj[s] {
-                push(k);
+        let l_ok = Self::reach_dfs_budget(
+            &mut reach,
+            u_support.iter().copied(),
+            |s, push| {
+                for &k in &self.l_col_adj[s] {
+                    push(k);
+                }
+            },
+            budget,
+        );
+        if !l_ok {
+            // the cancel, after the U leg: the U solve and the etas wrote only `u_support`
+            // positions (the eta sources were pushed onto it).
+            for &b in u_support.iter() {
+                out[b] = 0.0;
             }
-        });
+            return false;
+        }
         reach.topo.sort_unstable();
         for idx in (0..reach.topo.len()).rev() {
             let k = reach.topo[idx];
@@ -1096,5 +1234,6 @@ impl SparseLu {
         }
         support.clear();
         support.extend_from_slice(&reach.topo);
+        true
     }
 }

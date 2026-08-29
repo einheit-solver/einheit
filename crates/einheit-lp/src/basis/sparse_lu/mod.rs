@@ -1286,6 +1286,22 @@ pub struct SparseLu {
     sp_u_reach_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     sp_u_num_nanos: std::cell::Cell<u64>,
+    /// cancel probe: where the budget fired (L or U leg), the marked steps at the cancel, and on
+    /// completed τ sparse solves the structural support against its numeric (`> 1e-12`) count.
+    #[cfg(feature = "ftran-profile")]
+    sp_cancel_l: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_cancel_u: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_cancel_steps: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_struct_sum: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_numeric_sum: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_struct_over_bar: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_numeric_under_bar: std::cell::Cell<u64>,
 
     /// **STEP-2 scaffolding.** When set, `btran_sparse` routes via the per-call
     /// `btran_route_dense` cost model instead of the fixed `K_HYPER_BTRAN` density threshold.
@@ -1294,6 +1310,24 @@ pub struct SparseLu {
     /// off and unwired to a driver flag until the STEP-1 profile calibrates the cost constants and the
     /// pivot-order impact is handshaked with the math engineer; toggled in tests + the PROVE harness.
     btran_cost_model: std::cell::Cell<bool>,
+    /// **The hyper-sparse cancel** (`Some(fraction)`): every input-sparse FTRAN/BTRAN attempts the
+    /// reachability pass under a budget of `fraction · m` marked steps and falls back to the
+    /// dense sweep when its closure turns out dense, and the chain/class density estimates stop
+    /// gating the sparse path. `None` (the carry) keeps the estimate-gated routing with no
+    /// budget. The same per-triangle device the field applies, at its published 0.05.
+    hyper_cancel: std::cell::Cell<Option<f64>>,
+    /// Solves the cancel sent to the dense sweep — the lever's firing observable.
+    hyper_cancels: std::cell::Cell<u64>,
+    /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
+    /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
+    /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
+    /// critical path of every row while a multiply is a quarter of it. Not bit-identical to the
+    /// division (`x * (1/d)` can differ from `x / d` in the last place), so it ships default-off
+    /// behind its own gate. `inv_diag` is maintained only while this is set — refreshed from
+    /// `diag` at every refactorize and at the two places an update writes a pivot.
+    recip_pivots: std::cell::Cell<bool>,
+    /// `1 / diag[i]` per U-position, valid only while `recip_pivots` is set (see there).
+    inv_diag: std::cell::RefCell<Vec<f64>>,
 
     /// **batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every
     /// exact edge weight through the one-pass blocked [`btran_row_norms_batched`](Self::btran_row_norms_batched)
@@ -1685,6 +1719,17 @@ impl Drop for SparseLu {
                     self.sp_u_num_nanos.get(),
                 );
             }
+            eprintln!(
+                "ftran-profile: sp_cancel_l={} sp_cancel_u={} sp_cancel_steps={} sp_struct_sum={} \
+                 sp_numeric_sum={} sp_struct_over_bar={} sp_numeric_under_bar={}",
+                self.sp_cancel_l.get(),
+                self.sp_cancel_u.get(),
+                self.sp_cancel_steps.get(),
+                self.sp_struct_sum.get(),
+                self.sp_numeric_sum.get(),
+                self.sp_struct_over_bar.get(),
+                self.sp_numeric_under_bar.get(),
+            );
             // the per-pivot ft_update alloc share — the malloc/free a hoisted spike/gathered
             // buffer would remove (NOT the O(m) zeroing). A tiny share = the "too cheap to cash"
             // regime confirmed; a large share = the hoist could cash.
@@ -2371,7 +2416,25 @@ impl SparseLu {
             sp_u_reach_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_u_num_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_cancel_l: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_cancel_u: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_cancel_steps: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_struct_sum: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_numeric_sum: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_struct_over_bar: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_numeric_under_bar: std::cell::Cell::new(0),
             btran_cost_model: std::cell::Cell::new(false),
+            hyper_cancel: std::cell::Cell::new(None),
+            hyper_cancels: std::cell::Cell::new(0),
+            recip_pivots: std::cell::Cell::new(false),
+            inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
             dse_batch_block: std::cell::RefCell::new(Vec::new()),
             dse_batch_tile: std::cell::Cell::new(DSE_BATCH_LANES),
@@ -2451,6 +2514,57 @@ impl SparseLu {
     /// unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order, so
     /// it is NOT bit-identical and stays math-gated; this seam exists for tests and the PROVE harness
     /// (and, eventually, a driver flag) — see the private `btran_route_dense` for the per-call decision.
+    /// Arm (`Some(fraction)`) or disarm (`None`, the carry) the hyper-sparse cancel — see the
+    /// field's doc. The budget floors at 16 marked steps so a tiny `m` still gets a real attempt.
+    pub fn set_hyper_cancel(&self, fraction: Option<f64>) {
+        self.hyper_cancel.set(fraction);
+    }
+
+    /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.
+    #[must_use]
+    pub fn hyper_cancel(&self) -> Option<f64> {
+        self.hyper_cancel.get()
+    }
+
+    /// Arm or disarm the reciprocal pivots (`recip_pivots`). Arming refreshes `inv_diag` from
+    /// the current factor, so it may be called before or after the first `refactorize`.
+    pub fn set_recip_pivots(&self, on: bool) {
+        self.recip_pivots.set(on);
+        if on {
+            self.refresh_inv_diag();
+        }
+    }
+
+    /// Whether the reciprocal pivots are armed.
+    #[must_use]
+    pub fn recip_pivots(&self) -> bool {
+        self.recip_pivots.get()
+    }
+
+    /// Rebuild `inv_diag` from `diag` (a no-op while the reciprocal pivots are disarmed).
+    pub(super) fn refresh_inv_diag(&self) {
+        if !self.recip_pivots.get() {
+            return;
+        }
+        let mut inv = self.inv_diag.borrow_mut();
+        inv.clear();
+        inv.extend(self.diag.iter().map(|&d| 1.0 / d));
+    }
+
+    /// The cancel budget in marked steps for the current `m` (`usize::MAX` when disarmed).
+    #[inline]
+    pub(super) fn cancel_budget(&self) -> usize {
+        match self.hyper_cancel.get() {
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            Some(f) => ((f * self.m as f64) as usize).max(16),
+            None => usize::MAX,
+        }
+    }
+
     pub fn set_btran_cost_model(&self, on: bool) {
         self.btran_cost_model.set(on);
     }

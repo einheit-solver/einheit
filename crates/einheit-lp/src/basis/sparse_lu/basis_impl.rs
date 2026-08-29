@@ -8,6 +8,10 @@
 use super::*;
 
 impl Basis for SparseLu {
+    fn hyper_cancels(&self) -> u64 {
+        self.hyper_cancels.get()
+    }
+
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the
@@ -85,8 +89,17 @@ impl Basis for SparseLu {
         // dense). Chained solves are additionally gated on the *result*-density estimator: a long
         // chain can blow a 1-nnz RHS up to a dense result, where reachability + sorting cost more
         // than the dense sweep (measured ×1.32 SGM ungated).
-        let predicted_dense =
-            !self.ft_etas.is_empty() && self.ftran_density.get() > self.hyper_ftran;
+        //
+        // With the hyper-sparse cancel armed (`hyper_cancel`) the chain gate is dropped: every
+        // input-sparse call attempts the reachability pass under a budget and falls back to the
+        // dense sweep the moment its closure turns out dense, so the class estimate no longer
+        // decides for a call it cannot see. On a bimodal cell (loue: half the τ results under 5 %
+        // of `m`, the other half above 30 %) the estimate parked over the bar and routed 2471 of
+        // the 3957 dense-routed solves dense on results the sparse path handles at a tenth of the
+        // cost.
+        let predicted_dense = self.hyper_cancel.get().is_none()
+            && !self.ft_etas.is_empty()
+            && self.ftran_density.get() > self.hyper_ftran;
         if predicted_dense || !rhs.is_sparse(self.hyper_ftran) {
             self.ftran_dense_fallback(rhs, out, &self.ftran_density);
             #[cfg(feature = "ftran-profile")]
@@ -95,9 +108,35 @@ impl Basis for SparseLu {
                 .record(out.index.len(), m, true, self.hyper_ftran);
             return;
         }
+        let Some(support_len) = self.ftran_sparse_core(rhs, out) else {
+            // the cancel: `out` is clear again; the dense sweep on the original right-hand side.
+            self.hyper_cancels.set(self.hyper_cancels.get() + 1);
+            self.ftran_dense_fallback(rhs, out, &self.ftran_density);
+            #[cfg(feature = "ftran-profile")]
+            self.ftran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true, self.hyper_ftran);
+            return;
+        };
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
-        let support_len = self.ftran_sparse_core(rhs, out);
         Self::observe_density(&self.ftran_density, support_len, m);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let numeric = out.values.iter().filter(|v| v.abs() > 1e-12).count();
+            self.sp_struct_sum
+                .set(self.sp_struct_sum.get() + support_len as u64);
+            self.sp_numeric_sum
+                .set(self.sp_numeric_sum.get() + numeric as u64);
+            let bar = (0.05 * m as f64) as usize;
+            if support_len > bar {
+                self.sp_struct_over_bar
+                    .set(self.sp_struct_over_bar.get() + 1);
+                if numeric <= bar {
+                    self.sp_numeric_under_bar
+                        .set(self.sp_numeric_under_bar.get() + 1);
+                }
+            }
+        }
         #[cfg(feature = "ftran-profile")]
         self.ftran_profile
             .borrow_mut()
@@ -120,14 +159,20 @@ impl Basis for SparseLu {
         // input gate already bounds the no-chain case, and the class EWMA parks the path whenever
         // col results run dense — the per-call density gate the verdict said the router
         // lacked, which is what keeps a dense-fanning cell (25fv47's BTRAN sibling) regret-free.
-        let predicted_dense = self.col_density.get() > super::K_HYPER_COL_CLASS;
+        // Under the cancel the class ceiling is dropped for the same reason as the τ chain gate.
+        let predicted_dense =
+            self.hyper_cancel.get().is_none() && self.col_density.get() > super::K_HYPER_COL_CLASS;
         if predicted_dense || !rhs.is_sparse(super::K_HYPER_COL_INPUT) {
             self.ftran_dense_fallback(rhs, out, &self.col_density);
             return;
         }
+        let Some(support_len) = self.ftran_sparse_core(rhs, out) else {
+            self.hyper_cancels.set(self.hyper_cancels.get() + 1);
+            self.ftran_dense_fallback(rhs, out, &self.col_density);
+            return;
+        };
         self.sparse_col_ftran_hits
             .set(self.sparse_col_ftran_hits.get() + 1);
-        let support_len = self.ftran_sparse_core(rhs, out);
         Self::observe_density(&self.col_density, support_len, m);
     }
 
@@ -158,8 +203,9 @@ impl Basis for SparseLu {
         // walk, none stale through an FT update, so support stays matched mid-chain; the residual is
         // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
         // verdict).
-        let predicted_dense =
-            !self.ft_etas.is_empty() && self.btran_density.get() > self.hyper_btran;
+        let predicted_dense = self.hyper_cancel.get().is_none()
+            && !self.ft_etas.is_empty()
+            && self.btran_density.get() > self.hyper_btran;
         let carry_dense = predicted_dense || !rhs.is_sparse(self.hyper_btran);
         let route_dense = if self.btran_cost_model.get() {
             // STEP-2: override the carry decision ONLY for the near-empty unit-`e_p` class (route
@@ -195,13 +241,33 @@ impl Basis for SparseLu {
             step_seeds.push(step);
         }
         let mut step_support = self.step_support_buf.borrow_mut();
-        match self.ft_scheme {
-            FtScheme::Carry => {
-                self.lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support)
-            }
+        let completed = match self.ft_scheme {
+            FtScheme::Carry => self.lu_btran_sparse(
+                &mut out.values,
+                &step_seeds,
+                &mut step_support,
+                self.cancel_budget(),
+            ),
             FtScheme::Append => {
                 self.ap_lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+                true
             }
+        };
+        if !completed {
+            // the cancel: `out.values` is all-zero again; the dense path on the original
+            // right-hand side, exactly as a dense-routed call.
+            drop(step_seeds);
+            drop(step_support);
+            self.hyper_cancels.set(self.hyper_cancels.get() + 1);
+            let mut dense_out = self.sparse_work.borrow_mut();
+            self.btran(&rhs.values, &mut dense_out);
+            out.scatter_from_dense(&dense_out);
+            Self::observe_density(&self.btran_density, out.index.len(), m);
+            #[cfg(feature = "btran-profile")]
+            self.btran_profile
+                .borrow_mut()
+                .record(out.index.len(), m, true, self.hyper_btran);
+            return;
         }
 
         // Scatter step-indexed solution back to original row indices (y = Pᵀ w) via `sparse_work`.
@@ -445,7 +511,11 @@ impl SparseLu {
     /// space from `rhs`, run the reachability LU solve (FT-aware), and scatter back to
     /// original column indices. Returns the step-support length — the caller's result-density
     /// observation. `out` must be cleared on entry.
-    fn ftran_sparse_core(&self, rhs: &super::SparseVec, out: &mut super::SparseVec) -> usize {
+    fn ftran_sparse_core(
+        &self,
+        rhs: &super::SparseVec,
+        out: &mut super::SparseVec,
+    ) -> Option<usize> {
         // Use `out.values` as the step-indexed work buffer (empty/zero on entry after `clear`). Seed
         // it with the RHS in step space: y[row_step[r]] = rhs[r]. The seed list and the returned
         // support are reused scratch (`step_seeds_buf`/`step_support_buf`) — no per-call allocation
@@ -466,13 +536,20 @@ impl SparseLu {
         self.tau_share_nanos
             .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         let mut step_support = self.step_support_buf.borrow_mut();
-        match self.ft_scheme {
-            FtScheme::Carry => {
-                self.lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support)
-            }
+        let completed = match self.ft_scheme {
+            FtScheme::Carry => self.lu_ftran_sparse(
+                &mut out.values,
+                &step_seeds,
+                &mut step_support,
+                self.cancel_budget(),
+            ),
             FtScheme::Append => {
                 self.ap_lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+                true
             }
+        };
+        if !completed {
+            return None; // `out.values` is all-zero again; the caller takes the dense path
         }
 
         // Scatter the step-indexed solution to original column indices via the `sparse_work` buffer,
@@ -488,6 +565,6 @@ impl SparseLu {
             out.push(col, work[col]);
             work[col] = 0.0;
         }
-        step_support.len()
+        Some(step_support.len())
     }
 }

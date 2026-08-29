@@ -1080,6 +1080,12 @@ impl SparseLu {
         for &(dest, diag_k) in &shifted_meta {
             self.diag[dest] = diag_k;
         }
+        if self.recip_pivots.get() {
+            let mut inv = self.inv_diag.borrow_mut();
+            for &(dest, diag_k) in &shifted_meta {
+                inv[dest] = 1.0 / diag_k;
+            }
+        }
         #[cfg(feature = "iter-profile")]
         let ftp_t = {
             self.ftp_commit_nanos
@@ -1115,6 +1121,9 @@ impl SparseLu {
         // the base column ids by `u_perm_inv` (their U-position — all `> t`, outside the window, so
         // their positions are final).
         self.diag[t] = acc[bump_base];
+        if self.recip_pivots.get() {
+            self.inv_diag.borrow_mut()[t] = 1.0 / acc[bump_base];
+        }
         acc_support.sort_unstable_by_key(|&c| self.u_perm_inv[c]);
         let mut bump_row = std::mem::take(&mut self.ft_bump_row);
         bump_row.clear();

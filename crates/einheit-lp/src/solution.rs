@@ -373,6 +373,9 @@ pub struct Solution {
     /// (`vol1`), where the floor turns a singular-repair loop into the no-entering signal the
     /// Farkas-verified declaration consumes. Diagnostics only.
     pub dual_small_pivot_rejects: u64,
+    /// Hyper-sparse solves the **cancel** sent to the dense sweep — the lever's firing
+    /// observable (`0` whenever the cancel is disarmed, which is the carry).
+    pub hyper_cancels: u64,
     /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
     /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
@@ -810,6 +813,7 @@ impl Solution {
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
             dual_small_pivot_rejects: 0,
+            hyper_cancels: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
             dual_strip_reshifts: 0,

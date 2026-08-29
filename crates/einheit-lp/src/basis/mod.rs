@@ -388,6 +388,13 @@ pub trait Basis {
     /// halfway through the chain. Defaults to `usize::MAX` for factorizations without a count
     /// cap (e.g. the dense inverse), which keeps their threshold effectively infinite (the guard
     /// never fires, since `eta_count` always returns 0 for those).
+    /// How many hyper-sparse solves the **cancel** sent to the dense sweep (the reachability
+    /// pass overran its budget). `0` for an implementation without the device, and for the
+    /// carry, which never arms it.
+    fn hyper_cancels(&self) -> u64 {
+        0
+    }
+
     fn eta_budget(&self) -> usize {
         usize::MAX
     }

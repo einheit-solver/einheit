@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -335,6 +335,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve-dup-cols",
     "--presolve-absorb-slack",
     "--presolve-dominated-cols",
+    "--hyper-cancel",
     "--presolve-implied-layer",
     "--dual-movability-screen",
     "--presolve-dual-pin",
@@ -567,6 +568,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // reassociation of ‖ρ‖² → DSE accept/reject → pivot order, so it is math-gated (only meaningful
     // under `--edge-weight steepest`, where the DSE validation-BTRAN storm exercises the gate).
     let mut btran_cost_model = false;
+    // reciprocal pivots in every triangular solve (default off, math-gated).
+    let mut recip_pivots = false;
+    // the hyper-sparse cancel: `--hyper-cancel F` arms it at fraction F of m, `off` is the carry.
+    let mut hyper_cancel: Option<Option<f64>> = None;
     // route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
     // stream per tile) instead of m per-row BTRANs. NOT bit-identical (reassociates each ‖ρ‖² by
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
@@ -1101,6 +1106,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 }
             }
+            "--hyper-cancel" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --hyper-cancel needs a value (F|off)");
+                    return ExitCode::FAILURE;
+                };
+                hyper_cancel = if value.eq_ignore_ascii_case("off") {
+                    Some(None)
+                } else {
+                    match value.parse::<f64>() {
+                        Ok(f) if f > 0.0 && f <= 1.0 => Some(Some(f)),
+                        _ => {
+                            eprintln!("einheit lp: --hyper-cancel needs 0 < F <= 1 or off");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                };
+            }
+            "--recip-pivots" => recip_pivots = true,
             "--btran-cost-model" => {
                 // per-call BTRAN sparse-vs-dense routing cost model (default off, math-gated).
                 btran_cost_model = true;
@@ -1957,6 +1980,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // opt into the per-call BTRAN routing cost model (default off → shipped path is the
         // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
         basis.set_btran_cost_model(btran_cost_model);
+        basis.set_recip_pivots(recip_pivots);
+        // the hyper-sparse cancel: chained only when the flag was passed (no flag = the
+        // compiled default).
+        if let Some(fraction) = hyper_cancel {
+            basis.set_hyper_cancel(fraction);
+        }
         // the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
         // `--no-dse-recompute-batched` sets `dse_recompute_batched=false` → the per-row BTRAN carry.
         basis.set_dse_recompute_batched(dse_recompute_batched);
@@ -2305,6 +2334,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!(
             "stats.dual_small_pivot_rejects={}",
             sol.dual_small_pivot_rejects
+        );
+        println!("stats.hyper_cancels={}", sol.hyper_cancels);
+        println!(
+            "stats.recip_pivots={}",
+            if recip_pivots { "on" } else { "off" }
         );
         // dual-side strip rounds on the cost-shift phase-1 path — the flips / re-shifts the
         // strip applied. Zero on the bound-flip carry and under --no-costshift-dual-strip.

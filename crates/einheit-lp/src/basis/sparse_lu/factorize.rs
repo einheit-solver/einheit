@@ -1962,6 +1962,7 @@ impl SparseLu {
         self.l_cols.clear();
         self.u_rows.clear();
         self.diag.clear();
+        self.inv_diag.borrow_mut().clear();
         self.u_col_adj.borrow_mut().clear();
         self.u_col_adj_valid.set(false);
         self.l_col_adj.clear();
@@ -2002,6 +2003,7 @@ impl SparseLu {
         // the append scheme's pivot sequence resets to the identity over the fresh factor
         // (no-op under the carry).
         self.ap_reset_after_refactorize();
+        self.refresh_inv_diag();
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();
         true
