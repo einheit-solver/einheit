@@ -1291,6 +1291,12 @@ pub struct SparseLu {
     #[cfg(feature = "ftran-profile")]
     sp_cancel_l: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
+    sp_u_entries: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_u_zero_entries: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_u_zero_nodes: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
     sp_cancel_u: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     sp_cancel_steps: std::cell::Cell<u64>,
@@ -1318,6 +1324,15 @@ pub struct SparseLu {
     hyper_cancel: std::cell::Cell<Option<f64>>,
     /// Solves the cancel sent to the dense sweep — the lever's firing observable.
     hyper_cancels: std::cell::Cell<u64>,
+    /// **Per-triangle routing.** `Some(f)`: every input-sparse solve takes the reachability
+    /// path for its first triangle (FTRAN's `L`, BTRAN's `Uᵀ`) and decides the second on what
+    /// that leg found — the base-frame dense sweep when the first leg's support exceeds `f·m`,
+    /// the reachability pass otherwise — the way the field routes each triangle on its own
+    /// count. The chain and class density estimates that route a whole solve dense are dropped
+    /// while it is armed; the input-density gates stay. `None` is the carry.
+    hyper_triangle: std::cell::Cell<Option<f64>>,
+    /// Second legs the per-triangle routing sent dense — the lever's firing observable.
+    hyper_triangle_dense_legs: std::cell::Cell<u64>,
     /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
     /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
     /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
@@ -1719,6 +1734,12 @@ impl Drop for SparseLu {
                     self.sp_u_num_nanos.get(),
                 );
             }
+            eprintln!(
+                "ftran-profile: sp_u_entries={} sp_u_zero_entries={} sp_u_zero_nodes={}",
+                self.sp_u_entries.get(),
+                self.sp_u_zero_entries.get(),
+                self.sp_u_zero_nodes.get()
+            );
             eprintln!(
                 "ftran-profile: sp_cancel_l={} sp_cancel_u={} sp_cancel_steps={} sp_struct_sum={} \
                  sp_numeric_sum={} sp_struct_over_bar={} sp_numeric_under_bar={}",
@@ -2419,6 +2440,12 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             sp_cancel_l: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
+            sp_u_entries: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_u_zero_entries: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_u_zero_nodes: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
             sp_cancel_u: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_cancel_steps: std::cell::Cell::new(0),
@@ -2433,6 +2460,8 @@ impl SparseLu {
             btran_cost_model: std::cell::Cell::new(false),
             hyper_cancel: std::cell::Cell::new(None),
             hyper_cancels: std::cell::Cell::new(0),
+            hyper_triangle: std::cell::Cell::new(None),
+            hyper_triangle_dense_legs: std::cell::Cell::new(0),
             recip_pivots: std::cell::Cell::new(false),
             inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
@@ -2518,6 +2547,18 @@ impl SparseLu {
     /// field's doc. The budget floors at 16 marked steps so a tiny `m` still gets a real attempt.
     pub fn set_hyper_cancel(&self, fraction: Option<f64>) {
         self.hyper_cancel.set(fraction);
+    }
+
+    /// Arm (`Some(fraction)`) or disarm (`None`, the carry) the per-triangle routing — see the
+    /// field's doc.
+    pub fn set_hyper_triangle(&self, fraction: Option<f64>) {
+        self.hyper_triangle.set(fraction);
+    }
+
+    /// Whether the per-triangle routing is armed, and at which fraction of `m`.
+    #[must_use]
+    pub fn hyper_triangle(&self) -> Option<f64> {
+        self.hyper_triangle.get()
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.

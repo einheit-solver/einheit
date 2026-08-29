@@ -12,6 +12,10 @@ impl Basis for SparseLu {
         self.hyper_cancels.get()
     }
 
+    fn hyper_triangle_dense_legs(&self) -> u64 {
+        self.hyper_triangle_dense_legs.get()
+    }
+
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the
@@ -98,6 +102,7 @@ impl Basis for SparseLu {
         // the 3957 dense-routed solves dense on results the sparse path handles at a tenth of the
         // cost.
         let predicted_dense = self.hyper_cancel.get().is_none()
+            && self.hyper_triangle.get().is_none()
             && !self.ft_etas.is_empty()
             && self.ftran_density.get() > self.hyper_ftran;
         if predicted_dense || !rhs.is_sparse(self.hyper_ftran) {
@@ -160,8 +165,9 @@ impl Basis for SparseLu {
         // col results run dense — the per-call density gate the verdict said the router
         // lacked, which is what keeps a dense-fanning cell (25fv47's BTRAN sibling) regret-free.
         // Under the cancel the class ceiling is dropped for the same reason as the τ chain gate.
-        let predicted_dense =
-            self.hyper_cancel.get().is_none() && self.col_density.get() > super::K_HYPER_COL_CLASS;
+        let predicted_dense = self.hyper_cancel.get().is_none()
+            && self.hyper_triangle.get().is_none()
+            && self.col_density.get() > super::K_HYPER_COL_CLASS;
         if predicted_dense || !rhs.is_sparse(super::K_HYPER_COL_INPUT) {
             self.ftran_dense_fallback(rhs, out, &self.col_density);
             return;
@@ -204,6 +210,7 @@ impl Basis for SparseLu {
         // benign `‖ρ‖²` reassociation, gated by the PROVE 1e-9 equivalence canary + the all-9-Optimal
         // verdict).
         let predicted_dense = self.hyper_cancel.get().is_none()
+            && self.hyper_triangle.get().is_none()
             && !self.ft_etas.is_empty()
             && self.btran_density.get() > self.hyper_btran;
         let carry_dense = predicted_dense || !rhs.is_sparse(self.hyper_btran);
@@ -281,15 +288,20 @@ impl Basis for SparseLu {
             out.values[k] = 0.0;
         }
         debug_assert!(out.index.is_empty());
+        // numeric support, the dense path's own drop (see `ftran_sparse_core`).
         for &k in step_support.iter() {
             let row = self.piv_row[k];
-            out.push(row, work[row]);
+            let v = work[row];
             work[row] = 0.0;
+            if v.abs() > crate::basis::SPARSE_ZERO_TOL {
+                out.push(row, v);
+            }
         }
         drop(work);
         #[cfg(feature = "ftran-profile")]
         self.tau_share_nanos
             .set(self.tau_share_nanos.get() + unperm_t0.elapsed().as_nanos() as u64);
+        // structural count to the estimate (what the sparse path pays), numeric support handed on
         Self::observe_density(&self.btran_density, step_support.len(), m);
         #[cfg(feature = "btran-profile")]
         self.btran_profile
@@ -560,11 +572,23 @@ impl SparseLu {
             out.values[k] = 0.0;
         }
         debug_assert!(out.index.is_empty());
+        // ADR 0073 (the hyper-sparse solves hand on a numeric support): the support handed out
+        // is the NUMERIC one — the same `SPARSE_ZERO_TOL` drop the dense path applies in
+        // `scatter_from_dense`. The structural closure is what the reach marks,
+        // and on an FT-chained node LP about half of it carries an exact zero (a zero seed's
+        // whole downstream); handing those on as the next solve's seeds (τ's seeds are the
+        // BTRAN's output) grows every later reach and the class density estimates with it.
         for &k in step_support.iter() {
             let col = self.piv_col[k];
-            out.push(col, work[col]);
+            let v = work[col];
             work[col] = 0.0;
+            if v.abs() > crate::basis::SPARSE_ZERO_TOL {
+                out.push(col, v);
+            }
         }
+        // The routing estimate keeps reading the STRUCTURAL count: it is what the sparse path
+        // pays (the reach it marks and sorts), and a numeric count under it routes dense-reach
+        // calls sparse. Only the handed-on support is numeric.
         Some(step_support.len())
     }
 }

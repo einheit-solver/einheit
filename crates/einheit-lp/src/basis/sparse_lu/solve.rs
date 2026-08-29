@@ -978,6 +978,40 @@ impl SparseLu {
         // view: s → {k : s ∈ u_rows[k]}, a superset of the true edges under an active chain —
         // every FT commit invalidates it, and the first sparse FTRAN after the update pays this
         // full O(nnz U) rebuild on demand) from the L-support gives U's fill; process descending. ---
+        // **Per-triangle routing — the second leg decided on the first leg's count.** The L
+        // leg's support (after the etas) is what the U back-solve will fill from; when it is
+        // already dense the reachability pass would mark most of `m` and sort it, and the dense
+        // sweep over the base-frame `out` is the cheaper U leg. `out` is base-indexed and zero
+        // everywhere off `l_support`, which is exactly the dense loop's entry state, so the sweep
+        // is the dense path's own U leg; the support it returns is the numeric one.
+        if let Some(frac) = self.hyper_triangle.get()
+            && l_support.len() as f64 > frac * self.m as f64
+        {
+            self.hyper_triangle_dense_legs
+                .set(self.hyper_triangle_dense_legs.get() + 1);
+            let recip = self.recip_pivots.get();
+            let inv_diag = self.inv_diag.borrow();
+            for i in (0..self.m).rev() {
+                let b = self.u_perm[i];
+                let mut acc = out[b];
+                let (ix, vx) = self.u_rows.row(i);
+                for (&cb, &val) in ix.iter().zip(vx) {
+                    acc -= val * solve_get(out, cb as usize);
+                }
+                out[b] = if recip {
+                    acc * inv_diag[i]
+                } else {
+                    acc / self.diag[i]
+                };
+            }
+            support.clear();
+            support.extend((0..self.m).filter(|&b| out[b] != 0.0));
+            #[cfg(feature = "ftran-profile")]
+            {
+                let _ = Self::sp_bump(&self.sp_u_num_nanos, sp_t);
+            }
+            return true;
+        }
         // wide-bump-probe: the sparse-reachability U solve is the other store consumer — count
         // the read and any cold-store rebuild it forces (same accounting as the colscatter path).
         #[cfg(feature = "wide-bump-probe")]
@@ -1075,6 +1109,16 @@ impl SparseLu {
             let mut acc = out[b];
             // `u_rows[i]` is off-diagonals only → branchless.: base entries.
             let (ix, vx) = self.u_rows.row(i);
+            #[cfg(feature = "ftran-profile")]
+            {
+                self.sp_u_entries
+                    .set(self.sp_u_entries.get() + ix.len() as u64);
+                self.sp_u_zero_entries.set(
+                    self.sp_u_zero_entries.get() + vx.iter().filter(|&&v| v == 0.0).count() as u64,
+                );
+                self.sp_u_zero_nodes
+                    .set(self.sp_u_zero_nodes.get() + u64::from(out[b] == 0.0));
+            }
             #[cfg(feature = "solve-fma-count")]
             self.bump_fma(ix.len());
             for (&cb, &val) in ix.iter().zip(vx) {
@@ -1202,6 +1246,26 @@ impl SparseLu {
         // --- Back Lᵀ w = s: w[k] = s[k] - Σ mult·w[step] for (step,mult) in l_cols[k] (step>k). Fill
         // propagates step→k — the transpose of the row view. Reachability over l_col_adj (column
         // view: s → {k : s ∈ l_cols[k]}) from the Uᵀ-support; process descending. ---
+        // **Per-triangle routing** (mirror of the FTRAN switch): the Uᵀ leg's support decides
+        // the Lᵀ leg. `out` is step-indexed and zero off `u_support` — the dense Lᵀ loop's entry
+        // state — so the sweep is the dense path's own back leg.
+        if let Some(frac) = self.hyper_triangle.get()
+            && u_support.len() as f64 > frac * self.m as f64
+        {
+            self.hyper_triangle_dense_legs
+                .set(self.hyper_triangle_dense_legs.get() + 1);
+            for k in (0..self.m).rev() {
+                let mut acc = out[k];
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    acc -= mult * solve_get(out, step as usize);
+                }
+                out[k] = acc;
+            }
+            support.clear();
+            support.extend((0..self.m).filter(|&k| out[k] != 0.0));
+            return true;
+        }
         let l_ok = Self::reach_dfs_budget(
             &mut reach,
             u_support.iter().copied(),

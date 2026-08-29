@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -337,6 +337,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve-dominated-cols",
     "--presolve-free-singleton",
     "--hyper-cancel",
+    "--hyper-triangle",
     "--presolve-implied-layer",
     "--dual-movability-screen",
     "--presolve-dual-pin",
@@ -580,6 +581,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut recip_pivots = false;
     // the hyper-sparse cancel: `--hyper-cancel F` arms it at fraction F of m, `off` is the carry.
     let mut hyper_cancel: Option<Option<f64>> = None;
+    // per-triangle routing: `--hyper-triangle F` arms it at fraction F of m, `off` is the carry.
+    let mut hyper_triangle: Option<Option<f64>> = None;
     // route the DSE-weight recompute through the blocked B⁻ᵀ row-norms kernel (one factor
     // stream per tile) instead of m per-row BTRANs. NOT bit-identical (reassociates each ‖ρ‖² by
     // ≤1 ulp) → same-optimum-gated; only meaningful under `--edge-weight steepest`. **Default-ON**
@@ -1114,6 +1117,23 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+            }
+            "--hyper-triangle" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --hyper-triangle needs a value (F|off)");
+                    return ExitCode::FAILURE;
+                };
+                hyper_triangle = if value.eq_ignore_ascii_case("off") {
+                    Some(None)
+                } else {
+                    match value.parse::<f64>() {
+                        Ok(f) if f > 0.0 && f <= 1.0 => Some(Some(f)),
+                        _ => {
+                            eprintln!("einheit lp: --hyper-triangle needs 0 < F <= 1 or off");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                };
             }
             "--hyper-cancel" => {
                 let Some(value) = args.next() else {
@@ -2009,6 +2029,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         if let Some(fraction) = hyper_cancel {
             basis.set_hyper_cancel(fraction);
         }
+        if let Some(fraction) = hyper_triangle {
+            basis.set_hyper_triangle(fraction);
+        }
         // the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
         // `--no-dse-recompute-batched` sets `dse_recompute_batched=false` → the per-row BTRAN carry.
         basis.set_dse_recompute_batched(dse_recompute_batched);
@@ -2360,6 +2383,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             sol.dual_small_pivot_rejects
         );
         println!("stats.hyper_cancels={}", sol.hyper_cancels);
+        println!(
+            "stats.hyper_triangle_dense_legs={}",
+            sol.hyper_triangle_dense_legs
+        );
         println!(
             "stats.recip_pivots={}",
             if recip_pivots { "on" } else { "off" }

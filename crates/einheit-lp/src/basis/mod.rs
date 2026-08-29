@@ -395,6 +395,12 @@ pub trait Basis {
         0
     }
 
+    /// Second triangles the per-triangle routing sent dense (`0` without the device or with it
+    /// disarmed, which is the carry).
+    fn hyper_triangle_dense_legs(&self) -> u64 {
+        0
+    }
+
     fn eta_budget(&self) -> usize {
         usize::MAX
     }
