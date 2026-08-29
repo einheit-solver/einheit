@@ -95,7 +95,15 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/sierra.mps",
         sha256: "c0ae5d1f31061ec8f7419107ec312ad63d90b4aa9b1ec4e360f796b295d95f0e",
         transform: Transform::Plain,
-        used_by: "optimal_point_audit_gate.rs (sierra_reaches_the_published_optimum_on_a_feasible_point)",
+        used_by: "optimal_point_audit_gate.rs (sierra_reaches_the_published_optimum_on_a_feasible_point), implied_layer_certify_gate.rs (the_incident_cells_land_the_published_optimum_under_admit)",
+    },
+    InstanceSpec {
+        name: "d2q06c",
+        dest: "netlib/d2q06c.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/d2q06c.mps",
+        sha256: "7e284eca79a87fe4b528a710e93a395a6e646f6df381ee131a38ace1fc1bf808",
+        transform: Transform::Plain,
+        used_by: "implied_layer_certify_gate.rs (the_incident_cells_land_the_published_optimum_under_admit)",
     },
     // --- Netlib infeasible set: emps-packed, uncompressed --------------------------------------
     InstanceSpec {

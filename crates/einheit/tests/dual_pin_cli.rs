@@ -70,23 +70,11 @@ fn both_flags_are_parsed_and_reject_an_invalid_value() {
 }
 
 #[test]
-fn the_shipped_default_is_off_and_the_flag_reaches_the_rule() {
+fn the_shipped_default_pins_and_the_off_switch_reaches_the_rule() {
     // 80bau3b is the cell the rule fires on; afiro pins nothing, so it cannot tell a flag that
-    // works from one that is ignored.
-    let off = run_lp("80bau3b.mps", &[]);
-    assert!(off.status.success());
-    let off_out = String::from_utf8(off.stdout).expect("utf-8");
-    assert_eq!(
-        stat(&off_out, "stats.presolve.pinned_rows=").as_deref(),
-        Some("0"),
-        "the lever ships OFF — a nonzero count here means the compiled default flipped"
-    );
-    assert_eq!(
-        stat(&off_out, "stats.presolve.pin_fallback=").as_deref(),
-        Some("false")
-    );
-
-    let on = run_lp("80bau3b.mps", &["--presolve-dual-pin", "on"]);
+    // works from one that is ignored. ADR 0072 (the certified implied-bound layer and the
+    // layer-fed dual pin are the shipped presolve default): the pin ships ON.
+    let on = run_lp("80bau3b.mps", &[]);
     assert!(on.status.success());
     let on_out = String::from_utf8(on.stdout).expect("utf-8");
     let pinned: u32 = stat(&on_out, "stats.presolve.pinned_rows=")
@@ -95,7 +83,20 @@ fn the_shipped_default_is_off_and_the_flag_reaches_the_rule() {
         .expect("pinned_rows is a number");
     assert!(
         pinned > 0,
-        "the flag reached the binary but not the rule — accepted and inert is the failure this \
-         arm exists for"
+        "the lever ships ON — a zero count here means the compiled default flipped back"
+    );
+    assert_eq!(
+        stat(&on_out, "stats.presolve.pin_fallback=").as_deref(),
+        Some("false")
+    );
+
+    let off = run_lp("80bau3b.mps", &["--presolve-dual-pin", "off"]);
+    assert!(off.status.success());
+    let off_out = String::from_utf8(off.stdout).expect("utf-8");
+    assert_eq!(
+        stat(&off_out, "stats.presolve.pinned_rows=").as_deref(),
+        Some("0"),
+        "the off switch reached the binary but not the rule — accepted and inert is the failure \
+         this arm exists for"
     );
 }

@@ -10,6 +10,7 @@
 //! `var_status`, recurse.
 
 use einheit_lp::simplex::DualPhase1Mode;
+use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{
     BasisStatus, Driver, Lp, LpBuilder, Options, Sense, Solution, Status, WarmStart, reoptimize,
     solve,
@@ -18,6 +19,12 @@ use einheit_lp::{
 fn dual_opts() -> Options {
     Options {
         driver: Driver::Dual,
+        // The gate compares the warm start's simplex effort against a cold solve of the same
+        // node; presolve is orthogonal to that comparison, and since ADR 0072 (the certified
+        // implied-bound layer and the layer-fed dual pin are the shipped presolve default) the
+        // shipped presolve solves the two-row child outright (0 pivots), which the warm path
+        // — which reoptimizes the raw model — cannot be measured against.
+        presolve: PresolveMode::Off,
         ..Options::default()
     }
 }

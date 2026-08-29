@@ -274,29 +274,28 @@ fn layer_reaches_the_no_presolve_optimum_on_the_roster() {
 /// layer's admissibility decides — it is the B arm of the eventual fix. Without this, a
 /// future default drift silently turns ABBA arms into the same lever.
 #[test]
-fn shipped_default_is_the_layer_off_arm() {
+fn shipped_default_is_the_layer_admit_arm() {
+    // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
+    // the no-flag config is the Admit arm; `off` is the pre-flip carry and must stay reachable
+    // and different, so an ABBA can still build both arms from one binary.
     let lp = cross_row_implied_free_lp();
     let noflag = DefaultPresolve::shipped().presolve(&lp);
-    let off = DefaultPresolve::shipped()
-        .implied_layer(ImpliedLayer::Off)
-        .presolve(&lp);
     let admit = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Admit)
         .presolve(&lp);
+    let off = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .presolve(&lp);
     assert_eq!(
-        noflag.model.val, off.model.val,
-        "the no-flag shipped config must be byte-identical to the layer-OFF arm (revert)"
+        noflag.model.val, admit.model.val,
+        "the no-flag shipped config must be byte-identical to the Admit arm"
     );
-    assert_eq!(
-        noflag.model.col_lower, off.model.col_lower,
-        "the no-flag shipped config must not move a single column bound"
-    );
+    assert_eq!(noflag.model.col_lower, admit.model.col_lower);
     assert!(
-        admit.model.num_cols() < noflag.model.num_cols(),
-        "the Admit arm must stay reachable and actually different (shipped={} cols, admit={} \
-         cols) — it is the Admit arm this gate tracks against a known optimality bug on sierra",
+        off.model.num_cols() > noflag.model.num_cols(),
+        "the Off arm must stay reachable and actually different (shipped={} cols, off={} cols)",
         noflag.model.num_cols(),
-        admit.model.num_cols()
+        off.model.num_cols()
     );
 }
 

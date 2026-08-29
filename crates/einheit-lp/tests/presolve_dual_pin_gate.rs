@@ -39,7 +39,7 @@
 
 use einheit_lp::model::{Lp, Sense, VarType};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
@@ -52,8 +52,16 @@ const FEAS_TOL: f64 = 1e-6;
 const INF: f64 = f64::INFINITY;
 
 /// One presolve arm end to end: `(rows, cols, pinned_rows, objective, postsolved x)`.
+/// The pre-flip carry this gate's arms build on: layer off, pin off — the pin's own mechanism,
+/// without the layer's certified-redundant reading feeding it.
+fn carry_base() -> DefaultPresolve {
+    DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dual_pin(false)
+}
+
 fn arm(lp: &Lp, on: bool) -> (usize, usize, u32, f64, Vec<f64>) {
-    let result = DefaultPresolve::shipped().dual_pin(on).presolve(lp);
+    let result = carry_base().dual_pin(on).presolve(lp);
     assert!(
         matches!(result.status, PresolveStatus::Reduced),
         "presolve must reduce, not decide, on this roster (dual_pin={on})"
@@ -308,8 +316,8 @@ fn fires_on_80bau3b_which_has_no_equality_rows() {
         input_equalities, 0,
         "the premise of this gate is that 80bau3b has no equality rows on input"
     );
-    let on = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
-    let off = DefaultPresolve::shipped().presolve(&lp);
+    let on = carry_base().dual_pin(true).presolve(&lp);
+    let off = carry_base().presolve(&lp);
     assert_eq!(off.pinned_rows, 0, "the carry must not convert");
     assert!(
         on.pinned_rows > 0,
@@ -341,54 +349,33 @@ fn fires_on_80bau3b_which_has_no_equality_rows() {
 
 /// The lever ships default-off and the OFF arm must be the carry, model for model.
 #[test]
-fn default_is_off_and_off_arm_matches_the_carry() {
-    // **The roster alone cannot see a default flip.** afiro and adlittle pin ZERO rows even with
-    // the lever explicitly ON, so `carry.pinned_rows == 0` would still hold if `shipped()` flipped
-    // `dual_pin` to true tomorrow, and both models would still match — the arm would stay green
-    // through exactly the drift it exists to catch (`lever-gate`'s named trap: a gate whose A arm
-    // is the default, with no assertion that the default is still that). The crafted fixture is
-    // the one that can tell, because `shipped()` gives 0 there today and a flipped default gives 1.
+fn the_shipped_default_pins_and_the_off_arm_is_the_carry() {
+    // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
+    // the pin ships ON, so a no-flag run pins the crafted row and `--presolve-dual-pin off` is
+    // the pre-flip carry. Every other arm in this gate builds on `carry_base()` (layer off, pin
+    // off) so it measures the pin's own mechanism, not the layer's reading.
     let crafted = dual_pin_lp();
     assert_eq!(
         DefaultPresolve::shipped().presolve(&crafted).pinned_rows,
-        0,
-        "shipped() must not pin — if this reads 1 the compiled default has flipped, and every \
-         other arm in this gate is measuring a different carry than it thinks"
+        1,
+        "shipped() pins the fixture — if this reads 0 the compiled default has flipped back"
     );
     assert_eq!(
         DefaultPresolve::shipped()
-            .dual_pin(true)
+            .dual_pin(false)
             .presolve(&crafted)
             .pinned_rows,
-        1,
-        "…and the fixture must genuinely be one the lever acts on, or the assertion above is \
-         itself vacuous"
+        0,
+        "the off switch reaches the rule"
     );
-
     for name in ["afiro.mps", "adlittle.mps"] {
         let lp = parse_mps(&fixture(name)).expect("fixture parses");
-        let carry = DefaultPresolve::shipped().presolve(&lp);
-        let explicit_off = DefaultPresolve::shipped().dual_pin(false).presolve(&lp);
-        assert_eq!(carry.pinned_rows, 0, "{name}: shipped default is OFF");
+        let off = DefaultPresolve::shipped().dual_pin(false).presolve(&lp);
+        assert_eq!(off.pinned_rows, 0, "{name}: the off arm pins nothing");
         assert!(
-            !carry.pin_fallback,
-            "{name}: the carry must not take the fallback"
+            !off.pin_fallback,
+            "{name}: the off arm never takes the fallback"
         );
-        assert_eq!(
-            carry.model.num_rows(),
-            explicit_off.model.num_rows(),
-            "{name}: explicit off must equal the carry"
-        );
-        assert_eq!(
-            carry.model.num_cols(),
-            explicit_off.model.num_cols(),
-            "{name}: explicit off must equal the carry"
-        );
-        assert_eq!(carry.model.row_lower, explicit_off.model.row_lower);
-        assert_eq!(carry.model.row_upper, explicit_off.model.row_upper);
-        assert_eq!(carry.model.col_lower, explicit_off.model.col_lower);
-        assert_eq!(carry.model.col_upper, explicit_off.model.col_upper);
-        assert_eq!(carry.model.val, explicit_off.model.val);
     }
 }
 
@@ -417,7 +404,7 @@ fn an_unbounded_model_is_not_converted_into_an_infeasible_one() {
         vec![2.0],
         vec![INF],
     );
-    let on = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
+    let on = carry_base().dual_pin(true).presolve(&lp);
     assert_eq!(
         on.pinned_rows, 0,
         "a vacuously-derived bound must not be acted on"
@@ -529,7 +516,7 @@ fn the_pin_fallback_executes_when_a_pinned_reduction_reaches_infeasible() {
         vec![INF, INF, INF],
     );
 
-    let on = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
+    let on = carry_base().dual_pin(true).presolve(&lp);
     assert!(
         on.pin_fallback,
         "NON-VACUITY: the fallback never executed — either the pin did not fire on R1 or the \
@@ -542,7 +529,7 @@ fn the_pin_fallback_executes_when_a_pinned_reduction_reaches_infeasible() {
 
     // Control: with the lever off there is no pin to distrust, so the fallback must stay unused
     // and the same verdict must be reached directly.
-    let off = DefaultPresolve::shipped().presolve(&lp);
+    let off = carry_base().presolve(&lp);
     assert!(!off.pin_fallback, "the carry must never take the fallback");
     assert!(matches!(off.status, PresolveStatus::Infeasible));
 
@@ -557,9 +544,7 @@ fn the_pin_fallback_executes_when_a_pinned_reduction_reaches_infeasible() {
         vec![5.0],
         vec![INF],
     );
-    let u = DefaultPresolve::shipped()
-        .dual_pin(true)
-        .presolve(&untouched);
+    let u = carry_base().dual_pin(true).presolve(&untouched);
     assert!(
         !u.pin_fallback,
         "no pin fired here, so the reduction IS the carry's and its verdict needs no second run"
@@ -572,7 +557,7 @@ fn the_pin_fallback_executes_when_a_pinned_reduction_reaches_infeasible() {
 /// because these arms must assert on a STATUS: the failure mode they guard is a wrong *answer*,
 /// not a missed reduction.
 fn status_under_pin(lp: &Lp, on: bool) -> Status {
-    let r = DefaultPresolve::shipped().dual_pin(on).presolve(lp);
+    let r = carry_base().dual_pin(on).presolve(lp);
     if matches!(r.status, PresolveStatus::Infeasible) {
         return Status::Infeasible;
     }
@@ -632,7 +617,7 @@ fn two_mutually_blocking_pins_must_not_bound_an_unbounded_model() {
     // the filter still cuts the interlock to one pin and the status still survives, so a
     // status-only assertion would stay green and this arm would stop watching anything: the count
     // is what goes 0 -> 1 under that mutation.
-    let r = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
+    let r = carry_base().dual_pin(true).presolve(&lp);
     assert_eq!(
         r.pinned_rows, 0,
         "the empty implied dual box ({{impl_lo[R1] = 1}} vs {{impl_hi[R1] = -1}}) must refuse the \
@@ -681,7 +666,7 @@ fn an_interlock_with_no_detectable_contradiction_is_cut_to_one_pin() {
         "premise: the carry reports this model unbounded"
     );
 
-    let r = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
+    let r = carry_base().dual_pin(true).presolve(&lp);
     assert_eq!(
         r.pinned_rows, 1,
         "the independence filter must admit exactly ONE of the two interlocking pins \
@@ -782,8 +767,8 @@ fn the_pin_set_does_not_depend_on_column_order() {
 
     let a = build_pair(false);
     let b = build_pair(true);
-    let ra = DefaultPresolve::shipped().dual_pin(true).presolve(&a);
-    let rb = DefaultPresolve::shipped().dual_pin(true).presolve(&b);
+    let ra = carry_base().dual_pin(true).presolve(&a);
+    let rb = carry_base().dual_pin(true).presolve(&b);
     assert_eq!(
         ra.pinned_rows, rb.pinned_rows,
         "the same model written with its columns in the other order pinned a different number of \
@@ -815,8 +800,8 @@ fn the_pin_set_does_not_depend_on_column_order() {
 #[ignore = "slow large Netlib LPs; nightly --run-ignored all"]
 fn the_first_pass_restriction_costs_no_reduction() {
     let lp = parse_mps(&fixture("80bau3b.mps")).expect("fixture parses");
-    let shipped = DefaultPresolve::shipped().dual_pin(true).presolve(&lp);
-    let all = DefaultPresolve::shipped()
+    let shipped = carry_base().dual_pin(true).presolve(&lp);
+    let all = carry_base()
         .dual_pin(true)
         .dual_pin_all_passes(true)
         .presolve(&lp);

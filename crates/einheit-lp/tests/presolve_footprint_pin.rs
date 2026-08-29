@@ -25,6 +25,11 @@
 //! 710 → 706 rows (subst 63 → 67), greenbea 1408 → 1343 (561 → 646, 8 → 5 passes), 80bau3b
 //! 9175 → 9155 cols (fixed 551 → 571 — emptied columns the carry left in the model).
 //!
+//! Re-pinned 2026-08-29 for ADR 0072 (the certified implied-bound layer and the layer-fed dual pin
+//! are the shipped presolve default): the layer's certified admissions and the post-propagation pin
+//! — afiro 21 → 6 rows (subst 2 → 14), 80bau3b 1991 → 1727 rows (subst 0 → 260), 25fv47 705 → 684,
+//! greenbea 1342 → 1310, degen3 1412 → 1408, sct2 1606 → 1604.
+//!
 //! Re-pinned 2026-08-29 for the dominated-column rule (`DefaultPresolve::dominated_cols`, ADR
 //! 0071 (the dominated-column rule is the shipped presolve default)): a column whose reduced cost
 //! cannot change sign over the implied row-dual box is fixed at the bound that sign favours —
@@ -64,7 +69,7 @@ fn footprint(name: &str) -> String {
 const PINNED: &[(&str, &str)] = &[
     (
         "afiro.mps",
-        "rows=21 cols=29 nnz=72 fixed=1 subst=2 merged=0 absorbed=0 passes=2",
+        "rows=6 cols=9 nnz=26 fixed=9 subst=14 merged=0 absorbed=0 passes=7",
     ),
     (
         "adlittle.mps",
@@ -72,23 +77,23 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=705 cols=1471 nnz=9535 fixed=28 subst=68 merged=0 absorbed=4 passes=4",
+        "rows=684 cols=1449 nnz=9488 fixed=29 subst=89 merged=0 absorbed=4 passes=5",
     ),
     (
         "80bau3b.mps",
-        "rows=1991 cols=9013 nnz=19634 fixed=713 subst=0 merged=49 absorbed=24 passes=3",
+        "rows=1727 cols=8758 nnz=19080 fixed=708 subst=260 merged=49 absorbed=24 passes=4",
     ),
     (
         "greenbea.mps",
-        "rows=1342 cols=3377 nnz=20957 fixed=1226 subst=646 merged=133 absorbed=23 passes=5",
+        "rows=1310 cols=3345 nnz=20949 fixed=1218 subst=686 merged=133 absorbed=23 passes=6",
     ),
     (
         "degen3.mps",
-        "rows=1412 cols=1727 nnz=24464 fixed=0 subst=91 merged=0 absorbed=0 passes=2",
+        "rows=1408 cols=1723 nnz=24430 fixed=0 subst=95 merged=0 absorbed=0 passes=2",
     ),
     (
         "ran14x18-disj-8.mps",
-        "rows=447 cols=504 nnz=10277 fixed=0 subst=0 merged=0 absorbed=0 passes=1",
+        "rows=446 cols=503 nnz=10275 fixed=0 subst=1 merged=0 absorbed=0 passes=2",
     ),
     (
         "sections.mps",
@@ -100,7 +105,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "node-lp-root-sct2.mps",
-        "rows=1606 cols=3609 nnz=20068 fixed=2276 subst=0 merged=0 absorbed=0 passes=3",
+        "rows=1604 cols=3598 nnz=19940 fixed=2276 subst=11 merged=0 absorbed=0 passes=3",
     ),
     (
         "node-lp-root-neos-5107597-kakapo.mps",

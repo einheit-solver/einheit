@@ -33,11 +33,11 @@ struct Golden {
 const GOLDENS: &[Golden] = &[
     Golden {
         name: "afiro.mps",
-        obj_bits: 13870255676800256592,
-        x_fnv: 798825189349002999,
-        bv_fnv: 8919953576924035022,
+        obj_bits: 13870255676800256591,
+        x_fnv: 2700489332629207682,
+        bv_fnv: 10612657574787672519,
         x_len: 32,
-        bv_len: 21,
+        bv_len: 6,
     },
     // Re-captured with the refactor golden when the library `solve` started honouring
     // `Options::scale`: the residual gate fires on afiro (16 → 18 pivots, objective bits

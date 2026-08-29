@@ -18,7 +18,7 @@
 
 use einheit_lp::model::{Lp, Sense, VarType};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
@@ -35,7 +35,10 @@ fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
     // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the keep-gate from `shipped()`; the REVERT arm this file gates only
     // exists behind an explicit `aggregator_row_gate`, so pin an impossible 1.0 bar (every
     // fixture reverts — the pre-0057 shipped path for low-reduction instances).
+    // the drip fixture is shaped for the pre-flip carry: layer off, pin off
     let result = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dual_pin(false)
         .aggregator_row_gate(Some(1.0))
         .revert_multi_sub(multi)
         .presolve(lp);

@@ -402,6 +402,9 @@ pub struct PresolveResult {
     /// **** — columns the **dominated-column rule** fixed (`fix_dominated_columns`, private):
     /// the lever's non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
     pub dominated_columns: u32,
+    /// Columns the implied-free singleton rule substituted out of an inequality row
+    /// (`substitute_free_singletons`, private): that lever's non-vacuity observable.
+    pub free_singletons: u32,
 }
 
 impl PresolveResult {
@@ -432,6 +435,7 @@ impl PresolveResult {
             pin_fallback: self.pin_fallback,
             per_side_pivots: self.per_side_pivots,
             dominated_columns: self.dominated_columns,
+            free_singletons: self.free_singletons,
         }
     }
 }
@@ -476,6 +480,9 @@ pub struct PresolveStats {
     /// Columns the dominated-column rule fixed (see [`DefaultPresolve::dominated_cols`]) — that
     /// lever's non-vacuity observable.
     pub dominated_columns: u32,
+    /// Columns the implied-free singleton rule substituted out of an inequality row
+    /// (`substitute_free_singletons`, private): that lever's non-vacuity observable.
+    pub free_singletons: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -512,6 +519,7 @@ impl Presolver for IdentityPresolve {
             pin_fallback: false,
             per_side_pivots: 0,
             dominated_columns: 0,
+            free_singletons: 0,
         }
     }
 }
@@ -655,6 +663,7 @@ pub struct DefaultPresolve {
     /// `default()` / the presets (the byte-identical carry); `true` in
     /// [`shipped()`](Self::shipped).
     dominated_cols: bool,
+    free_singleton: bool,
     /// **implied column-bound layer** (`false` — the byte-identical carry). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
     /// the same layered structure HiGHS keeps) instead of materializing them into the model's own
@@ -828,6 +837,7 @@ impl DefaultPresolve {
             dup_cols: false,
             absorb_slack_cols: true,
             dominated_cols: false,
+            free_singleton: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -862,6 +872,7 @@ impl DefaultPresolve {
             dup_cols: false,
             absorb_slack_cols: true,
             dominated_cols: false,
+            free_singleton: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
             // byte-identical and no arm inherits it by construction.
@@ -966,6 +977,17 @@ impl DefaultPresolve {
     #[must_use]
     pub fn dominated_cols(mut self, on: bool) -> Self {
         self.dominated_cols = on;
+        self
+    }
+
+    /// **implied-free column singleton in an inequality row** (`substitute_free_singletons`,
+    /// private): a singleton column with a cost whose box the rows imply is substituted out of
+    /// its inequality row, which binds at the side the column's reduced cost picks — the field's
+    /// free-column substitution on a row whose dual sign is implied. Default off; `shipped()`
+    /// carries the measured default.
+    #[must_use]
+    pub fn free_singleton(mut self, on: bool) -> Self {
+        self.free_singleton = on;
         self
     }
 
@@ -1089,13 +1111,16 @@ impl DefaultPresolve {
             // load-bearing: unfloored, the candidate scan's O(nnz) fixed cost reads as a real
             // node-leg loss on sub-10 ms solves.
             .dup_cols(true)
-        // `ImpliedLayer::Admit` was shipped by ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) and REVERTED the same day —
-        // on sierra it returns 12,495,559.5 against the published 15,394,362.18 (d2q06c
-        // 122,768.12 vs 122,784.21; pilotnov's point violates 14 column bounds): the layer's
-        // admission drops binding structure, so the reduced model is a relaxation. Correctness
-        // is absolute; the layer stays reachable behind `--presolve-implied-layer` for the
-        // fix's own gate. The retired keep-gate (the other ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) half) measured CLEAN on
-        // the same triage and stays retired.
+            // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
+            // every admission the layer makes is certified from its source row's live members at
+            // the moment of use (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day)'s
+            // un-certified `Admit` had returned sierra at 12.50M against the published 15.39M), a
+            // certified-redundant bound is read as absent in a column's dual constraint, and the
+            // dual pin gets a second turn after propagation. The three reach the field's second
+            // presolve round on atrato (1946 → 987 rows, 4687 → 1286 pivots).
+            // `--presolve-implied-layer off --presolve-dual-pin off` is the pre-flip carry.
+            .implied_layer(ImpliedLayer::Admit)
+            .dual_pin(true)
     }
 }
 
@@ -1140,6 +1165,7 @@ impl DefaultPresolve {
                 dup_cols,
                 self.absorb_slack_cols,
                 self.dominated_cols,
+                self.free_singleton,
                 self.implied_layer,
                 self.dual_pin,
                 self.dual_pin_all_passes,
@@ -1170,6 +1196,7 @@ impl DefaultPresolve {
             dup_cols,
             self.absorb_slack_cols,
             self.dominated_cols,
+            self.free_singleton,
             self.implied_layer,
             self.dual_pin,
             self.dual_pin_all_passes,
@@ -1210,6 +1237,7 @@ impl DefaultPresolve {
             dup_cols,
             self.absorb_slack_cols,
             self.dominated_cols,
+            self.free_singleton,
             self.implied_layer,
             // The lever is one global axis: the REVERT arm inherits it too, so an ABBA
             // measures a single configuration rather than a per-arm mixture.
@@ -1371,6 +1399,14 @@ struct Working {
     /// idiom the factorization scratch uses. Stamped by a monotone generation so neither array is
     /// ever cleared; retained across passes, so the hot path allocates nothing.
     fill_scan: RefCell<FillScanScratch>,
+    /// **Row/bound generation** for the certificate cache: bumped by every row mutation
+    /// (`dirty_row`) and every column-bound write, so a cached row activity is exactly as fresh
+    /// as the model it was read from.
+    act_gen: Cell<u64>,
+    /// Per-row activity over the members' MODEL boxes, tagged with the generation it was built
+    /// at (`row_activity_model`). The certificate's O(1) read: a row is summed at most once per
+    /// generation, whatever the number of columns that certify from it.
+    row_act_cache: RefCell<Vec<(u64, RowActivity)>>,
 }
 
 /// scratch for the exact net-fill scan. `dep_stamp[col] == dep_gen` marks a dependency of the
@@ -1704,6 +1740,7 @@ fn run_default(
     absorb_slack_cols: bool,
     // the dominated-column rule.
     dominated_cols: bool,
+    free_singleton: bool,
     implied_layer: ImpliedLayer,
     dual_pin: bool,
     all_passes: bool,
@@ -1725,6 +1762,7 @@ fn run_default(
                 dup_cols,
                 absorb_slack_cols,
                 dominated_cols,
+                free_singleton,
                 implied_layer,
                 all_passes,
             )
@@ -1783,6 +1821,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     absorb_slack_cols: bool,
     // the dominated-column rule.
     dominated_cols: bool,
+    free_singleton: bool,
     implied_layer: ImpliedLayer,
     all_passes: bool,
 ) -> PresolveResult {
@@ -1833,6 +1872,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         impl_shield: implied_layer.shields_geometry(),
         // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
         // the model's own bounds — the carry stays byte-identical.
+        act_gen: Cell::new(1),
+        row_act_cache: RefCell::new(vec![(0, RowActivity::default()); m]),
         fill_scan: RefCell::new(FillScanScratch {
             dep_stamp: vec![0; n],
             seen_stamp: vec![0; n],
@@ -1877,6 +1918,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut pin_live = PIN;
     let mut pinned_rows = 0u32;
     let mut dominated_columns = 0u32;
+    let mut free_singletons = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2005,6 +2047,18 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
         let _pb = propagate_bounds::<LAYER>(&mut w, implied_width_bar);
+        // Under the layer the pin gets a second turn AFTER propagation: the certified-redundant
+        // sides that give a boxed column a dual constraint exist only once the pass has derived
+        // the layer's bounds, and the top-of-pass pin ran before any of them did. The dual box
+        // read here is the same derivation, one stage later; a row it pins is tight by
+        // complementary slackness in the equivalent model the redundancy reading describes.
+        if PIN && LAYER {
+            let converted = convert_dual_pin(&mut w, &mut dual_scratch, obj_sign);
+            pinned_rows += converted;
+            if converted > 0 {
+                changed = true;
+            }
+        }
         #[cfg(feature = "presolve-profile")]
         pprof::add("c-propagate", _t.elapsed());
         if _pb == BoundChange::Infeasible {
@@ -2169,6 +2223,13 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // the dominated-column rule (i) reads whether this pass substituted anything: a
         // substitution's cost transfer is what creates new domination, so a pass with neither a
         // fix nor a substitution is the rule's fixpoint and retires it for the rest of the run.
+        if free_singleton {
+            let n_sub = substitute_free_singletons::<LAYER>(&mut w, &mut steps);
+            if n_sub > 0 {
+                free_singletons += n_sub;
+                changed = true;
+            }
+        }
         let steps_before_e = steps.len();
         // (e) Substitute one variable out via an equality row per outer pass
         //     (doubleton always; longer aggregator/free-column rows only when
@@ -2389,6 +2450,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         pin_fallback: false,
         per_side_pivots: w.per_side_pivots.get(),
         dominated_columns,
+        free_singletons,
     }
 }
 
@@ -2411,10 +2473,12 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
     let mut changed = false;
     if lo > w.col_lower[j] + FIX_TOL {
         w.col_lower[j] = lo;
+        w.bump_act_gen();
         changed = true;
     }
     if hi < w.col_upper[j] - FIX_TOL {
         w.col_upper[j] = hi;
+        w.bump_act_gen();
         changed = true;
     }
     if w.col_upper[j] < w.col_lower[j] - PRIMAL_FEAS_TOL {
@@ -2428,6 +2492,7 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
         let mid = 0.5 * (w.col_lower[j] + w.col_upper[j]);
         w.col_lower[j] = mid;
         w.col_upper[j] = mid;
+        w.bump_act_gen();
         changed = true;
     }
     if changed {
@@ -2456,9 +2521,11 @@ fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper
     }
     if lower && w.impl_col_lower[j] > w.col_lower[j] {
         w.col_lower[j] = w.impl_col_lower[j];
+        w.bump_act_gen();
     }
     if upper && w.impl_col_upper[j] < w.col_upper[j] {
         w.col_upper[j] = w.impl_col_upper[j];
+        w.bump_act_gen();
     }
 }
 
@@ -2467,7 +2534,7 @@ fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper
 /// summed with compensation** ([`Compensated`]). Nothing infinite ever enters a floating sum
 /// (the carry's `−∞ + ∞ = NaN` silently disabled a row's propagation for the rest of a pass), and
 /// a member's residual is [`Compensated::value_without`] — the read that needed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct RowActivity {
     fin_min: Compensated,
     fin_max: Compensated,
@@ -2486,6 +2553,30 @@ impl RowActivity {
         };
         for &(j, a) in entries {
             let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
+            let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
+            if min_b.is_finite() {
+                act.fin_min.add(a * min_b);
+            } else {
+                act.inf_min += 1;
+            }
+            if max_b.is_finite() {
+                act.fin_max.add(a * max_b);
+            } else {
+                act.inf_max += 1;
+            }
+        }
+        act
+    }
+
+    /// [`of_model`](Self::of_model) over row `k`'s live members, read off the maintained row
+    /// index (stale entries of removed columns filtered).
+    fn of_model_row(w: &Working, k: usize) -> Self {
+        let mut act = Self::default();
+        for &(j, a) in &w.row_entries[k] {
+            if w.cols[j].is_none() {
+                continue;
+            }
+            let (cl, cu) = (w.col_lower[j], w.col_upper[j]);
             let (min_b, max_b) = if a > 0.0 { (cl, cu) } else { (cu, cl) };
             if min_b.is_finite() {
                 act.fin_min.add(a * min_b);
@@ -3223,8 +3314,20 @@ fn pivot_is_implied_free(
     // Both are consequences of LIVE rows (`Working::forget_implied_from`), so the pivot's box is
     // genuinely redundant and the substitution drops no constraint.
     if w.impl_layer {
-        let lower_implied = lo_p == f64::NEG_INFINITY || w.impl_col_lower[cand_j] >= lo_p - FIX_TOL;
-        let upper_implied = hi_p == f64::INFINITY || w.impl_col_upper[cand_j] <= hi_p + FIX_TOL;
+        // **Certify at use.** The layer's word is a screen, never the proof: a stored bound was
+        // derived from its source row's form at some earlier pass, and the row may since have
+        // been rewritten by a substitution (the column the bound came through may have left it)
+        // while the entry survived — `forget_implied_from` fires on row death, not on mutation.
+        // Dropping the pivot's box is an equivalence only if the system that REMAINS implies it,
+        // so each finite side is re-derived here from its source row's live members with their
+        // model boxes, and refused when the row no longer carries it. Every admission is then an
+        // equivalence of the current system, whatever later happens to the certifying row.
+        let lower_implied = lo_p == f64::NEG_INFINITY
+            || (w.impl_col_lower[cand_j] >= lo_p - FIX_TOL
+                && layer_side_certified(w, cand_j, w.impl_src_lower[cand_j], lo_p, true));
+        let upper_implied = hi_p == f64::INFINITY
+            || (w.impl_col_upper[cand_j] <= hi_p + FIX_TOL
+                && layer_side_certified(w, cand_j, w.impl_src_upper[cand_j], hi_p, false));
         let layer_ok = lower_implied && upper_implied;
         // The UNION of the two tests, not a replacement. Both are independently sound, and
         // neither dominates: the layer sees every row but is only as fresh as the last
@@ -3248,6 +3351,69 @@ fn pivot_is_implied_free(
         return admitted;
     }
     pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act, per_side)
+}
+
+/// Is column `j`'s explicit `lower` / upper bound **certified redundant** — finite, matched or
+/// beaten by the layer's implied bound, and that implication re-derived now from its source row's
+/// live members with their model boxes ([`layer_side_certified`])? Layer only; `false` off it.
+fn side_redundant(w: &Working, j: usize, lower: bool) -> bool {
+    if !w.impl_layer {
+        return false;
+    }
+    if lower {
+        let lo = w.col_lower[j];
+        lo.is_finite()
+            && w.impl_col_lower[j] >= lo - FIX_TOL
+            && layer_side_certified(w, j, w.impl_src_lower[j], lo, true)
+    } else {
+        let hi = w.col_upper[j];
+        hi.is_finite()
+            && w.impl_col_upper[j] <= hi + FIX_TOL
+            && layer_side_certified(w, j, w.impl_src_upper[j], hi, false)
+    }
+}
+
+/// Does row `k`, **as it stands now**, imply `x_j ≥ bound` (`lower`) / `x_j ≤ bound` (`!lower`)
+/// from the model boxes of its other live members? The layer's certificate for one side of a
+/// pivot's box, re-derived at the moment of use (see [`pivot_is_implied_free`]). `false` when the
+/// layer never sourced the side, the row is gone, or the column no longer appears in it — the
+/// caller then falls through to the row-local derivation on the pivot row.
+fn layer_side_certified(w: &Working, j: usize, k: usize, bound: f64, lower: bool) -> bool {
+    if k == usize::MAX || !w.row_alive[k] {
+        return false;
+    }
+    // The column's coefficient in row `k`, read off the column (short) rather than the row
+    // (possibly thousands long: eil33-2's 32 rows carry 4516 columns each).
+    let Some(entries) = w.cols[j].as_ref() else {
+        return false;
+    };
+    let Some(&(_, a_j)) = entries.iter().find(|&&(r, _)| r == k) else {
+        return false; // the column left the row: the certificate is void
+    };
+    if a_j == 0.0 {
+        return false;
+    }
+    // The row's activity over its live members' model boxes — cached per generation, so a row
+    // is summed once however many of its columns certify from it — with `j`'s own contribution
+    // retired by the compensated residual.
+    let act = w.row_activity_model(k);
+    let (rest_min, rest_max) = act.residual_deps(a_j, w.col_lower[j], w.col_upper[j]);
+    let (lk, uk) = (w.row_lower[k], w.row_upper[k]);
+    // `a_j·x_j = row − rest`: the side's implied bound needs the matching row end and the opposite
+    // residual end both finite; an infinite pair is "nothing derivable", never a NaN.
+    let derive = |row_end: f64, rest_end: f64| -> Option<f64> {
+        (row_end.is_finite() && rest_end.is_finite()).then(|| (row_end - rest_end) / a_j)
+    };
+    let implied = if lower == (a_j > 0.0) {
+        derive(lk, rest_max)
+    } else {
+        derive(uk, rest_min)
+    };
+    match implied {
+        Some(b) if lower => b >= bound - FIX_TOL,
+        Some(b) => b <= bound + FIX_TOL,
+        None => false,
+    }
 }
 
 /// non-vacuity counter for the implied-free layer — measurement only, fully gated.
@@ -3477,16 +3643,22 @@ fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
         // — so this is the first rule that must know, and getting it wrong on a `Sense::Maximize`
         // model would invert every conclusion into a wrong answer rather than a missed reduction.
         let cost = obj_sign * w.col_obj[j];
-        let dr_lo = if w.col_lower[j] == f64::NEG_INFINITY {
+        // A **certified-redundant** explicit bound is read as absent (the same reading the
+        // field gives a strictly implied primal bound): the rows imply it, so the model without
+        // it is equivalent, and in that model the column's reduced cost carries the sign
+        // constraint of a one-sided column. Under the layer only — `side_redundant` re-derives
+        // the implication from the source row's live members with their model boxes at this
+        // moment, the same certificate the implied-free admission takes.
+        let lower_absent =
+            w.col_lower[j] == f64::NEG_INFINITY || (w.impl_layer && side_redundant(w, j, true));
+        let upper_absent =
+            w.col_upper[j] == f64::INFINITY || (w.impl_layer && side_redundant(w, j, false));
+        let dr_lo = if lower_absent {
             cost
         } else {
             f64::NEG_INFINITY
         };
-        let dr_hi = if w.col_upper[j] == f64::INFINITY {
-            cost
-        } else {
-            f64::INFINITY
-        };
+        let dr_hi = if upper_absent { cost } else { f64::INFINITY };
         if dr_lo == f64::NEG_INFINITY && dr_hi == f64::INFINITY {
             continue; // a boxed column restricts no dual row
         }
@@ -4001,6 +4173,7 @@ fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reducti
             // Pin the box to the forced value so the fold is exact, then remove.
             w.col_lower[j] = value;
             w.col_upper[j] = value;
+            w.bump_act_gen();
             w.obj_offset += w.col_obj[j] * value;
             remove_fixed_column(w, j, value);
             steps.push(Reduction::Fixed { orig_col: j, value });
@@ -4278,9 +4451,11 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                 if lambda > 0.0 {
                     w.col_lower[j] = kept_lo + lambda * twin_lo;
                     w.col_upper[j] = kept_hi + lambda * twin_hi;
+                    w.bump_act_gen();
                 } else {
                     w.col_lower[j] = kept_lo + lambda * twin_hi;
                     w.col_upper[j] = kept_hi + lambda * twin_lo;
+                    w.bump_act_gen();
                 }
                 // Remove the twin from every live row's CSR entry; its column store goes whole.
                 let twin_rows: Vec<(usize, f64)> =
@@ -4402,6 +4577,105 @@ fn remove_dependent_equations(w: &mut Working) -> Result<bool, ()> {
         }
     }
     Ok(dropped)
+}
+
+/// **Implied-free column singleton in an inequality row** — Andersen & Andersen (1995)'s free
+/// column singleton, on the field's reading of a row whose dual sign is implied. `x_j` appears in
+/// one row `r` (`l ≤ a·x_j + Σ_k a_k x_k ≤ u`) with cost `c ≠ 0`, and its box is implied — each
+/// finite side certified from `r` itself with the other members' model boxes, or (under the layer)
+/// from its source row. A free column's dual constraint is an equation, `y_r = c / a`, so the
+/// row's dual sign is known and complementary slackness binds the row at one side: `y_r > 0` at
+/// `l`, `y_r < 0` at `u`. Equivalently, from any feasible point `x_j` alone (it is in no other
+/// row) can be moved toward that side at a strictly improving cost until the row binds, staying
+/// inside the box the row implies — so an optimal solution with the row tight exists, the row
+/// becomes an equality there, and `x_j` is eliminated through it with no fill (nothing else
+/// carries the column). The chosen side infinite means the objective is unbounded along `x_j`;
+/// the rule leaves that to the solver. Zero cost is the slack absorption's case.
+///
+/// Objective: `obj_offset += c·side/a`, `col_obj[k] −= c·a_k/a`; postsolve rebuilds
+/// `x_j = side/a − Σ_k (a_k/a)·x_k` from [`Reduction::Substituted`]. Returns how many columns
+/// were substituted.
+fn substitute_free_singletons<const LAYER: bool>(
+    w: &mut Working,
+    steps: &mut Vec<Reduction>,
+) -> u32 {
+    let n = w.cols.len();
+    let mut count = 0u32;
+    for j in 0..n {
+        let (i, a) = {
+            let Some(entries) = w.cols[j].as_ref() else {
+                continue;
+            };
+            if entries.len() != 1 {
+                continue;
+            }
+            entries[0]
+        };
+        if !w.row_alive[i] || a == 0.0 {
+            continue;
+        }
+        let (lo_r, hi_r) = (w.row_lower[i], w.row_upper[i]);
+        if lo_r == hi_r {
+            continue; // an equality row: the substitution scan's business
+        }
+        let c = w.col_obj[j];
+        if c.abs() <= FIX_TOL {
+            continue; // zero cost: the slack absorption's business
+        }
+        // The pivot must be a stable one against the row it is eliminated through.
+        let max_abs = w.row_entries[i]
+            .iter()
+            .filter(|&&(k, _)| w.cols[k].is_some())
+            .map(|&(_, v)| v.abs())
+            .fold(0.0, f64::max);
+        if a.abs() < (SUBST_PIVOT_STABILITY * max_abs).max(PIVOT_TOL) {
+            continue;
+        }
+        let (lo_j, hi_j) = (w.col_lower[j], w.col_upper[j]);
+        let lower_ok = lo_j == f64::NEG_INFINITY
+            || layer_side_certified(w, j, i, lo_j, true)
+            || (LAYER && side_redundant(w, j, true));
+        if !lower_ok {
+            continue;
+        }
+        let upper_ok = hi_j == f64::INFINITY
+            || layer_side_certified(w, j, i, hi_j, false)
+            || (LAYER && side_redundant(w, j, false));
+        if !upper_ok {
+            continue;
+        }
+        // `y_r = c / a`: positive binds the row at its lower side, negative at its upper.
+        let side = if c / a > 0.0 { lo_r } else { hi_r };
+        if !side.is_finite() {
+            continue; // unbounded along x_j — the solver reports it
+        }
+        let intercept = side / a;
+        let deps: Vec<(usize, f64)> = w.row_entries[i]
+            .iter()
+            .filter(|&&(k, _)| k != j && w.cols[k].is_some())
+            .map(|&(k, b)| (k, b / a))
+            .collect();
+        w.obj_offset += c * intercept;
+        for &(k, sub_coeff) in &deps {
+            w.col_obj[k] -= c * sub_coeff;
+        }
+        for &(k, _) in &deps {
+            if let Some(ce) = w.cols[k].as_mut() {
+                ce.retain(|&(r, _)| r != i);
+            }
+        }
+        drop_row(w, i);
+        w.cols[j] = None;
+        w.forget_implied_col(j);
+        w.refresh_singletons();
+        steps.push(Reduction::Substituted {
+            orig_col: j,
+            intercept,
+            deps,
+        });
+        count += 1;
+    }
+    count
 }
 
 fn drop_row(w: &mut Working, i: usize) {
@@ -4551,6 +4825,27 @@ impl Working {
         if self.singleton_dirty.last() != Some(&i) {
             self.singleton_dirty.push(i);
         }
+        self.bump_act_gen();
+    }
+
+    /// The model changed under the certificate cache (a row mutated, a column bound moved).
+    fn bump_act_gen(&self) {
+        self.act_gen.set(self.act_gen.get().wrapping_add(1));
+    }
+
+    /// Row `k`'s activity over its live members' model boxes, from the cache when the model has
+    /// not moved since it was built, else summed once and cached.
+    fn row_activity_model(&self, k: usize) -> RowActivity {
+        let generation = self.act_gen.get();
+        {
+            let cache = self.row_act_cache.borrow();
+            if cache[k].0 == generation {
+                return cache[k].1;
+            }
+        }
+        let act = RowActivity::of_model_row(self, k);
+        self.row_act_cache.borrow_mut()[k] = (generation, act);
+        act
     }
 
     /// Bring `row_singleton` up to date —: only the rows a mutation touched since the last
@@ -4704,6 +4999,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         pin_fallback: false,
         per_side_pivots: 0,
         dominated_columns: 0,
+        free_singletons: 0,
     }
 }
 
@@ -4774,10 +5070,9 @@ mod tests {
         );
         assert_eq!(
             s.implied_layer,
-            ImpliedLayer::Off,
-            ": the implied column-bound layer ships OFF — Admit returned a wrong optimum \
-             on sierra/d2q06c and was reverted; it returns only through a sound admission plus \
-             the full promotion protocol"
+            ImpliedLayer::Admit,
+            "ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default): \
+             the layer ships `Admit`, every admission certified at use"
         );
         assert!(
             s.revert_multi_sub,
@@ -4785,9 +5080,9 @@ mod tests {
         );
         assert!(s.parallel_rows, "parallel-row merge on (flip)");
         assert!(
-            !s.dual_pin,
-            "the dual pin ships OFF — the lever is default-off until a wall verdict \
-             says otherwise, and the ABBA's A arm is this config"
+            s.dual_pin,
+            "ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default): \
+             the dual pin ships ON — it is the link that turns a strictly signed row dual into an equation"
         );
         assert!(
             s.fill.doubleton_uncapped,

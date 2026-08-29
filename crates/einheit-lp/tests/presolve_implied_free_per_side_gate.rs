@@ -25,7 +25,7 @@
 
 use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
-use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 
@@ -37,6 +37,15 @@ const OPT_TOL: f64 = 1e-6;
 
 /// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the same local helper shape as
 /// `presolve_doubleton_uncapped_gate.rs`).
+/// The row-local per-side predicate in isolation: the pre-flip carry (layer off, pin off) —
+/// the layer admits a singleton on its own per-side reading and the pin turns rows into
+/// equations, either of which would mask what this gate measures.
+fn carry_base() -> DefaultPresolve {
+    DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dual_pin(false)
+}
+
 fn build(
     sense: Sense,
     obj: &[f64],
@@ -153,8 +162,8 @@ fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
 fn per_side_admits_the_implied_free_singleton_and_stays_same_optimum() {
     for (sense, optimum) in [(Sense::Minimize, 8.0), (Sense::Maximize, -8.0)] {
         let lp = one_sided_lp(sense);
-        let carry = DefaultPresolve::shipped().implied_free_per_side(false);
-        let lever = DefaultPresolve::shipped();
+        let carry = carry_base().implied_free_per_side(false);
+        let lever = carry_base();
 
         let ((carry_rows, carry_cols, _), carry_fired) = shape(&carry, &lp);
         let ((lever_rows, lever_cols, _), lever_fired) = shape(&lever, &lp);
@@ -197,7 +206,7 @@ fn per_side_admits_the_implied_free_singleton_and_stays_same_optimum() {
 fn the_empty_column_rule_respects_the_favoured_bound() {
     let mut lp = one_sided_lp(Sense::Minimize);
     lp.col_lower[2] = -2.0;
-    let lever = DefaultPresolve::shipped();
+    let lever = carry_base();
     let ((rows, cols, _), fired) = shape(&lever, &lp);
     assert_eq!((rows, cols, fired), (1, 3, 1));
     let opt = optimum_via(&lever, &lp);
@@ -247,15 +256,12 @@ fn flag_off_is_the_carry() {
         "explicit false must be byte-identical to the default"
     );
     assert_eq!(
-        shape(&DefaultPresolve::shipped(), &lp),
-        shape(&DefaultPresolve::shipped().implied_free_per_side(true), &lp),
+        shape(&carry_base(), &lp),
+        shape(&carry_base().implied_free_per_side(true), &lp),
         "shipped() with explicit true must be byte-identical to shipped()"
     );
-    let (shipped_shape, shipped_fired) = shape(&DefaultPresolve::shipped(), &lp);
-    let (carry_shape, carry_fired) = shape(
-        &DefaultPresolve::shipped().implied_free_per_side(false),
-        &lp,
-    );
+    let (shipped_shape, shipped_fired) = shape(&carry_base(), &lp);
+    let (carry_shape, carry_fired) = shape(&carry_base().implied_free_per_side(false), &lp);
     assert_ne!(
         shipped_shape, carry_shape,
         "the flip's non-vacuity pin: the pre-flip carry must differ from shipped() here"
@@ -289,10 +295,10 @@ fn maros_r7_per_side_reaches_the_fields_reduction_at_the_published_optimum() {
     // The dominated-column rule — ADR 0071 (the dominated-column rule is the shipped presolve default) — rides on top of this one: it takes 835 more columns
     // once the substitutions have transferred their costs, so both arms switch it off here and
     // the arm measures the per-side reach alone.
-    let carry = DefaultPresolve::shipped()
+    let carry = carry_base()
         .implied_free_per_side(false)
         .dominated_cols(false);
-    let lever = DefaultPresolve::shipped().dominated_cols(false);
+    let lever = carry_base().dominated_cols(false);
     let ((carry_rows, carry_cols, _), carry_fired) = shape(&carry, &lp);
     assert_eq!(
         (carry_rows, carry_cols, carry_fired),
