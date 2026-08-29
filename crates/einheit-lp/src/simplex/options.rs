@@ -1100,6 +1100,31 @@ pub struct Options {
     /// exposes `--adaptive-compound` / `--no-adaptive-compound`, and an explicit `--edge-weight` (a
     /// pin on the routed knob itself) always wins over the route.
     pub adaptive_compound: Option<bool>,
+    /// **— the instance-adaptive FT-chain route.** When armed, the solve entry decides, per
+    /// instance, which refactor-clock × FT-update-scheme pair this model runs under: the shipped
+    /// pair, the clock disarmed, or the append scheme
+    /// ([`crate::adaptive::instance::FtChainRoute`]). The prize is a split both constants showed
+    /// on the Tempo cross-section — each wins the node-shaped leg and loses the dense one — whose
+    /// per-cell oracle reads 0.944 against the carry where neither constant reaches 0.99.
+    ///
+    /// Features are the **solve-time model dimensions** ([`crate::adaptive::instance::ModelDims`]),
+    /// computed in-process at the point the knobs are set, identical to how the training rows
+    /// were measured. The routed clock α reaches the factorization through
+    /// [`Basis::set_refactor_clock_hint`](crate::basis::Basis::set_refactor_clock_hint); the
+    /// routed scheme reaches it through an amended copy of these options
+    /// ([`ft_scheme_append`](Self::ft_scheme_append)), the same seam the slipstream route uses.
+    /// The decision is surfaced on
+    /// [`Solution::adaptive_ft_chain`](crate::solution::Solution::adaptive_ft_chain).
+    ///
+    /// **Tri-state.** `None` (the default) is *unset* — the unit takes einheit's compiled default,
+    /// [`crate::adaptive::instance::FT_CHAIN_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
+    /// setting that outranks it. Read it through
+    /// [`adaptive_ft_chain_enabled`](Self::adaptive_ft_chain_enabled), never directly. The CLI
+    /// exposes `--adaptive-ft-chain` / `--no-adaptive-ft-chain`, and an explicit `--refactor-clock`
+    /// or `--ft-scheme` (a pin on a routed knob itself) always wins over the route. Armed beside
+    /// [`adaptive_refactor_clock`](Self::adaptive_refactor_clock), this route's α is the one that
+    /// lands: it is applied after the clock route's.
+    pub adaptive_ft_chain: Option<bool>,
     /// **slipstream increment 6 — the size route.** When `true`, the solve entry decides from
     /// the solve-time model's shape ([`crate::adaptive::instance::ModelDims`], post-presolve in the
     /// presolved pipelines) whether the slipstream configuration's two members engage, and
@@ -1167,6 +1192,15 @@ impl Options {
     pub fn adaptive_compound_enabled(&self) -> bool {
         self.adaptive_compound
             .unwrap_or(crate::adaptive::instance::COMPOUND_DEFAULT)
+    }
+
+    /// Whether the instance-adaptive FT-chain route runs — the same shape as
+    /// [`adaptive_dse_batch_enabled`](Self::adaptive_dse_batch_enabled), over
+    /// [`crate::adaptive::instance::FT_CHAIN_DEFAULT`].
+    #[must_use]
+    pub fn adaptive_ft_chain_enabled(&self) -> bool {
+        self.adaptive_ft_chain
+            .unwrap_or(crate::adaptive::instance::FT_CHAIN_DEFAULT)
     }
 }
 
@@ -1312,6 +1346,7 @@ impl Default for Options {
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
             adaptive_compound: None,
+            adaptive_ft_chain: None,
         }
     }
 }
@@ -1443,6 +1478,7 @@ mod tests {
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
+            adaptive_ft_chain,
             slipstream_route,
         } = Options::default();
 
@@ -1581,6 +1617,8 @@ mod tests {
         // to stay unset, on top of `COMPOUND_DEFAULT` being `false`: its tree is still the
         // placeholder (`COMPOUND_FITTED == false`), so there is nothing fitted to arm.
         assert_eq!(adaptive_compound, None);
+        // the instance-adaptive FT-chain route is UNSET too (`FT_CHAIN_DEFAULT` is `false`).
+        assert_eq!(adaptive_ft_chain, None);
         // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,
         // `XB_RESYNC_PERIOD` 64), so the shipped cadence stays compile-time and byte-identical
         // to the pre-seam carry.
@@ -1590,6 +1628,7 @@ mod tests {
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());
         assert!(!Options::default().adaptive_compound_enabled());
+        assert!(!Options::default().adaptive_ft_chain_enabled());
 
         // The enum's own `Default` must agree with the field default (both are the carry).
         assert_eq!(Phase1Strategy::default(), Phase1Strategy::Adaptive);

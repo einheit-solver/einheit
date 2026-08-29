@@ -21,6 +21,7 @@
 
 mod compound_tree;
 mod dse_batch_tree;
+mod ft_chain_tree;
 mod refactor_clock_tree;
 mod slipstream_tree;
 
@@ -42,6 +43,9 @@ pub const REFACTOR_CLOCK_DEFAULT: bool = false;
 /// [`REFACTOR_CLOCK_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's
 /// pre-registered prize tier (Cruise, ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)) **and** Sprint no-regression.
 pub const COMPOUND_DEFAULT: bool = false;
+/// The compiled default of the **FT-chain route** ([`ft_chain`]) — `false`: the carry runs the
+/// shipped clock and scheme on every instance. A race arm until the ship-gate says otherwise.
+pub const FT_CHAIN_DEFAULT: bool = false;
 
 /// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
 /// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis
@@ -488,6 +492,67 @@ impl CompoundRoute {
 #[must_use]
 pub fn compound(features: &ModelDims) -> CompoundRoute {
     compound_tree::route(features)
+}
+
+/// The **FT-chain route** — which refactor-clock × FT-update-scheme pair this instance's solve
+/// runs under, chosen on the grid and held for the race.
+///
+/// Both knobs act on the same object, the Forrest-Tomlin eta chain between refactorizations: the
+/// clock bounds how long the chain may grow before a from-scratch factorization resets it, the
+/// scheme decides what each link costs to apply. Measured as constants against the shipped carry,
+/// each split the goal tier the same way — the node-shaped leg wins, the dense leg loses — which is
+/// the shape an instance-adaptive decision is for. `Carry` is the shipped pair and resolves to the
+/// compiled defaults themselves, never to a copy of their values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FtChainRoute {
+    /// The shipped pair: the synthetic clock at the compiled default α (`2.0`) and the
+    /// sequence-anchored update scheme.
+    #[default]
+    Carry,
+    /// The synthetic refactorize clock disarmed; the chain grows until the eta budget or a
+    /// residual trigger refactorizes.
+    ClockOff,
+    /// The sequence-end delete/append update kernel
+    /// ([`Options::ft_scheme_append`](crate::simplex::Options::ft_scheme_append)), under the
+    /// shipped clock.
+    Append,
+}
+
+impl FtChainRoute {
+    /// The routed synthetic-clock α — `None` disarms the clock, exactly as `--refactor-clock off`.
+    #[must_use]
+    pub fn alpha(self) -> Option<f64> {
+        match self {
+            Self::ClockOff => None,
+            Self::Carry | Self::Append => Some(DEFAULT_REFACTOR_CLOCK_ALPHA),
+        }
+    }
+
+    /// Whether the routed pair runs the append update scheme.
+    #[must_use]
+    pub fn append(self) -> bool {
+        matches!(self, Self::Append)
+    }
+
+    /// The class's integer id — the dataset's class order (`carry`, `clock_off`, `append`), so a
+    /// stats line can carry the route as a number.
+    #[must_use]
+    pub fn class_id(self) -> u8 {
+        match self {
+            Self::Carry => 0,
+            Self::ClockOff => 1,
+            Self::Append => 2,
+        }
+    }
+}
+
+/// Which FT-chain pair this instance's solve runs under — the fitted tree in `ft_chain_tree` over
+/// the refactor-clock unit's eleven features (the chain's fill drivers: base fill from the row
+/// degree tail, eta fill from the column degree tail, pivots per unit progress from objective
+/// ties); see the tree's provenance header for the dataset and fit it was drawn from.
+#[must_use]
+pub fn ft_chain(features: &ModelDims) -> FtChainRoute {
+    ft_chain_tree::route(features)
 }
 
 #[cfg(test)]

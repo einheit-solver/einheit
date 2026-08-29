@@ -767,6 +767,14 @@ pub struct Solution {
     /// — to claim the pricer actually moved, the same non-vacuity rule the training labels are
     /// screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
     pub adaptive_compound: Option<crate::adaptive::instance::CompoundRoute>,
+    /// **— which FT-chain pair the route chose for this solve.** `None` means the unit was **not
+    /// armed** — the resolver
+    /// ([`adaptive_ft_chain_enabled`](crate::simplex::Options::adaptive_ft_chain_enabled)) said no,
+    /// so no decision was taken; it is not a fourth class. `Some(route)` records what
+    /// [`crate::adaptive::instance::ft_chain`] chose. Recording a route proves the unit ran, not
+    /// that any work changed: pair a `ClockOff` route with [`refactorizes`](Self::refactorizes)
+    /// and an `Append` route with [`append_updates`](Self::append_updates) to claim the knob moved.
+    pub adaptive_ft_chain: Option<crate::adaptive::instance::FtChainRoute>,
 }
 
 impl Solution {
@@ -910,6 +918,7 @@ impl Solution {
             adaptive_refactor_clock: None,
             slipstream_route: None,
             adaptive_compound: None,
+            adaptive_ft_chain: None,
         }
     }
 }

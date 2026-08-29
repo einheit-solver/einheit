@@ -856,6 +856,7 @@ struct InstanceRouting {
     refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
     slipstream: Option<bool>,
     compound: Option<crate::adaptive::instance::CompoundRoute>,
+    ft_chain: Option<crate::adaptive::instance::FtChainRoute>,
 }
 
 impl InstanceRouting {
@@ -865,6 +866,7 @@ impl InstanceRouting {
         sol.adaptive_refactor_clock = self.refactor_clock;
         sol.slipstream_route = self.slipstream;
         sol.adaptive_compound = self.compound;
+        sol.adaptive_ft_chain = self.ft_chain;
     }
 }
 
@@ -891,8 +893,9 @@ fn route_instance<B: Basis>(
     let dims = (opts.adaptive_dse_batch_enabled()
         || opts.adaptive_refactor_clock_enabled()
         || opts.slipstream_route
-        || compound_armed)
-        .then(|| crate::adaptive::instance::ModelDims::of(lp));
+        || compound_armed
+        || opts.adaptive_ft_chain_enabled())
+    .then(|| crate::adaptive::instance::ModelDims::of(lp));
     // the DSE-recompute route: a hint on the basis, a no-op on basis impls without the batched
     // kernel.
     let predicted = if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_dse_batch_enabled())
@@ -944,12 +947,28 @@ fn route_instance<B: Basis>(
     } else {
         None
     };
+    // the FT-chain route: the clock half is a basis hint (applied after the clock route's, so
+    // armed together this is the α that lands), the scheme half is an `Options` member and goes
+    // through the amended copy exactly as the slipstream route's do. A `Carry` route amends
+    // nothing and hints the compiled default, so it is the shipped pair, not a copy of it.
+    let predicted_chain =
+        if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_ft_chain_enabled()) {
+            let route = crate::adaptive::instance::ft_chain(dims);
+            basis.set_refactor_clock_hint(route.alpha());
+            if route.append() {
+                routed.get_or_insert_with(|| opts.clone()).ft_scheme_append = true;
+            }
+            Some(route)
+        } else {
+            None
+        };
     InstanceRouting {
         opts: routed,
         dse_batch: predicted,
         refactor_clock: predicted_clock,
         slipstream: slipstream_route,
         compound: predicted_compound,
+        ft_chain: predicted_chain,
     }
 }
 

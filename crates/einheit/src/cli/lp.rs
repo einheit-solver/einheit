@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -112,6 +112,14 @@
 //!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
 //!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
 //!   stats block stays numeric throughout).
+//! - `--adaptive-ft-chain`: **instance-adaptive FT chain** — decide, per instance, which
+//!   refactor-clock × FT-update-scheme pair this model runs under (the shipped pair, the clock
+//!   disarmed, or the append scheme), from the same solve-time model dimensions. Default-off race
+//!   arm; `--no-adaptive-ft-chain` is the OFF arm, and an explicit `--refactor-clock` or
+//!   `--ft-scheme` — a pin on a routed knob itself — always wins over the route. The routed pair is
+//!   on `stats.adaptive.ft_chain` (`0` carry, `1` clock off, `2` append; absent when the route did
+//!   not run); it is a firing canary only — pair `1` with `stats.refactorizes` and `2` with
+//!   `stats.append_updates` to prove the knob actually moved.
 //! - `--adaptive-compound`: **instance-adaptive dual pricer** — the `compound` unit: decide,
 //!   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
 //!   the carry) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen on
@@ -599,6 +607,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `--edge-weight` — a pin on the routed knob itself — outranks it, tracked by
     // `edge_weight_explicit` exactly as `dse_explicit` tracks the knob's pin.
     let mut adaptive_compound = defaults.adaptive_compound;
+    let mut adaptive_ft_chain = defaults.adaptive_ft_chain;
+    // an explicit `--ft-scheme` pins a knob the FT-chain route would decide (`refactor_clock`'s
+    // `Option` already tracks the other), so the route stands down.
+    let mut ft_scheme_explicit = false;
     let mut edge_weight_explicit = false;
     // sizing knob: batched-recompute tile width (unit-RHS lanes per blocked pass). `None` keeps
     // the compiled default; a value dispatches the const-generic kernel over {4,8,16,32,64}.
@@ -850,6 +862,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // timing the carry, and the explicit `carry` value is the A-arm if the compiled
             // default ever flips (default-flip-drift-trap-16 discipline).
             "--ft-scheme" => {
+                ft_scheme_explicit = true;
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --ft-scheme needs a value (carry|append)");
                     return ExitCode::FAILURE;
@@ -1183,6 +1196,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // arming it is a no-op — it answers the hard compound (the carry pricer) for every model.
             "--adaptive-compound" => adaptive_compound = Some(true),
             "--no-adaptive-compound" => adaptive_compound = Some(false),
+            "--adaptive-ft-chain" => adaptive_ft_chain = Some(true),
+            "--no-adaptive-ft-chain" => adaptive_ft_chain = Some(false),
             "--dse-batch-tile" => {
                 // sizing sweep: unit-RHS lanes per blocked pass (dispatched over {4,8,16,32,64}).
                 let Some(value) = args.next() else {
@@ -1788,7 +1803,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -1866,6 +1881,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     if edge_weight_explicit {
         adaptive_compound = Some(false);
     }
+    // likewise, an explicit `--refactor-clock` or `--ft-scheme` pins a knob the FT-chain route
+    // would decide, so that route stands down — `Some(false)`, an explicit stand-down, for the
+    // same reason as above.
+    if refactor_clock.is_some() || ft_scheme_explicit {
+        adaptive_ft_chain = Some(false);
+    }
     // inc6: likewise, naming a slipstream member knob directly (`--chuzr-set`,
     // `--xfold-sparse`, or either negation) pins what the route would decide, so the route stands
     // down and the argv's members are what run. `--slipstream-force` is the same intent spelled as
@@ -1935,6 +1956,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         adaptive_dse_batch,
         adaptive_refactor_clock,
         adaptive_compound,
+        adaptive_ft_chain,
         slipstream_route,
         // guard rails — CLI caps over the library defaults (1M iters, no time limit).
         max_iters: max_iters.unwrap_or(defaults.max_iters),
@@ -2280,6 +2302,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     CompoundRoute::Soft => "soft",
                 }
             );
+        }
+        // the routed FT-chain pair, present only when the route ran — the class id, so the whole
+        // stats block stays parseable as numbers; `0` IS the carry, so it is a firing canary only.
+        if let Some(route) = sol.adaptive_ft_chain {
+            println!("stats.adaptive.ft_chain={}", route.class_id());
         }
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
