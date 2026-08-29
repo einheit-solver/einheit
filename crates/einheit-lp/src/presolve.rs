@@ -31,7 +31,7 @@
 //! `let (reduced, log) = presolver.presolve(&lp); … solve(&reduced) …;
 //! let x = log.postsolve(&sol.x);`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::compensated::Compensated;
 use crate::model::{Lp, Sense};
@@ -395,6 +395,10 @@ pub struct PresolveResult {
     /// rare path that silently never fires would pass a status-only test while the hole it was
     /// written for stays open.
     pub pin_fallback: bool,
+    /// **** — substitution pivots the **per-side implied-free test** admitted that the
+    /// two-sided carry would have refused ([`FillRules::implied_free_per_side`]). The lever's
+    /// non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
+    pub per_side_pivots: u32,
 }
 
 impl PresolveResult {
@@ -423,6 +427,7 @@ impl PresolveResult {
             passes: self.passes,
             pinned_rows: self.pinned_rows,
             pin_fallback: self.pin_fallback,
+            per_side_pivots: self.per_side_pivots,
         }
     }
 }
@@ -461,6 +466,9 @@ pub struct PresolveStats {
     /// Zero-cost singleton columns absorbed into their row's bounds — the lever's
     /// non-vacuity observable.
     pub absorbed_columns: usize,
+    /// Substitution pivots admitted by the per-side implied-free test that the two-sided form
+    /// refuses (see [`FillRules::implied_free_per_side`]) — that lever's non-vacuity observable.
+    pub per_side_pivots: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -495,6 +503,7 @@ impl Presolver for IdentityPresolve {
             passes: 0,
             pinned_rows: 0,
             pin_fallback: false,
+            per_side_pivots: 0,
         }
     }
 }
@@ -748,6 +757,22 @@ pub struct FillRules {
     /// [`shipped()`](DefaultPresolve::shipped) since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)** (Cruise 0.8641;
     /// `--presolve-doubleton-capped` restores the pre-flip carry).
     pub doubleton_uncapped: bool,
+    /// **per-side implied-free admission.** The substitution pivot's implied box is derived
+    /// from its equality row and the deps' boxes, one side at a time: the lower side is implied
+    /// when the deps' activity bounds it at least as tightly as the explicit lower bound *or* the
+    /// explicit lower bound is infinite, and the upper side symmetrically. `false` is the carry's
+    /// two-sided form, which refuses any candidate whose deps' activity is unbounded on *either*
+    /// end — including the end whose explicit bound is itself infinite and so needs nothing
+    /// implied. That refusal is what kept every implied-free column singleton with a cost out of
+    /// reach: in `aᵀx − n + p = b` with `a ≥ 0`, `x ≥ 0`, `b < 0`, the activity of the rest is
+    /// `[0, ∞)`, so `n ≥ −b > 0` is implied and `n`'s upper side is explicitly infinite — the
+    /// Andersen & Andersen (1995) implied-free column singleton, which the two-sided test cannot
+    /// see because `act_max = ∞`. Per side, the row folds into `n`'s substitution (its cost
+    /// transfers to the deps) and the row leaves the model; the empty column that can be left
+    /// behind is fixed by the empty-column rule this flag also arms. `false` in `default()` /
+    /// `strict()`; `true` in [`shipped()`](DefaultPresolve::shipped)
+    /// (`--presolve-implied-free-two-sided` restores the pre-flip carry).
+    pub implied_free_per_side: bool,
 }
 
 impl FillRules {
@@ -759,6 +784,7 @@ impl FillRules {
             cap: SUBSTITUTION_FILL_CAP,
             max_row_fill: SUBST_MAX_ROW_FILL,
             doubleton_uncapped: false,
+            implied_free_per_side: false,
         }
     }
 }
@@ -810,6 +836,7 @@ impl DefaultPresolve {
                 cap,
                 max_row_fill,
                 doubleton_uncapped: false,
+                implied_free_per_side: false,
             },
             multi_substitution: false,
             drain_cursor: true,
@@ -856,6 +883,7 @@ impl DefaultPresolve {
             cap,
             max_row_fill,
             doubleton_uncapped: self.fill.doubleton_uncapped,
+            implied_free_per_side: self.fill.implied_free_per_side,
         };
         self
     }
@@ -970,6 +998,15 @@ impl DefaultPresolve {
         self
     }
 
+    /// Per-side implied-free admission for substitution pivots plus the empty-column rule —
+    /// [`FillRules::implied_free_per_side`]. Default off (the byte-identical carry); `true` in
+    /// [`shipped()`](Self::shipped).
+    #[must_use]
+    pub fn implied_free_per_side(mut self, on: bool) -> Self {
+        self.fill.implied_free_per_side = on;
+        self
+    }
+
     /// **The shipped default presolve config (ADR ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
     /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
     /// **ungated** (/ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
@@ -997,6 +1034,15 @@ impl DefaultPresolve {
             // filed as (ADR 0046 (the suite decides, not a leg or a cell; the verdict tier is the goal's): reported and filed, not a veto). `--presolve-doubleton-capped`
             // is the pre-flip carry.
             .doubleton_uncapped(true)
+            // the implied-free test judges each side of the pivot's box on its own, so an
+            // implied-free column singleton with a cost — the Andersen & Andersen (1995) rule —
+            // is substituted out with its row, and the empty column the substitution can leave
+            // behind is fixed. The two-sided carry refused every such candidate because the deps'
+            // activity is unbounded on the side that needs nothing: maros-r7's 984 rows and 2803
+            // columns (3136 → 2152 rows, the field's reduction), where einheit's dual then takes
+            // 0.62 s on the reduced model against 2.47 s on the input.
+            // `--presolve-implied-free-two-sided` is the pre-flip carry.
+            .implied_free_per_side(true)
             // the revert arm inherits the multi-substitution drain — the node-leg
             // fixpoint-drip fix (binkar10_1 root 201 passes/120 ms → 2 passes/20 ms; node
             // ladders B/A 0.9556, Sprint control 0.9902 — verified both suites).
@@ -1119,6 +1165,7 @@ impl DefaultPresolve {
             false,
             FillRules {
                 doubleton_uncapped: self.fill.doubleton_uncapped,
+                implied_free_per_side: self.fill.implied_free_per_side,
                 ..FillRules::strict()
             },
             // the revert arm's substitution mode. The carry pins it to the
@@ -1255,6 +1302,11 @@ struct Working {
     /// CSR-style row adjacency: `row_entries[i]` = live `(col, coeff)` for row i.
     /// Maintained in sync with `cols` to avoid O(n*m) column scans.
     row_entries: Vec<Vec<(usize, f64)>>,
+    /// Substitution pivots the per-side implied-free test admitted that the two-sided carry
+    /// would have refused ([`FillRules::implied_free_per_side`]) — the lever's non-vacuity
+    /// observable, surfaced as [`PresolveStats::per_side_pivots`]. A `Cell` because the test
+    /// runs under a shared borrow of the working form. `0` whenever the lever is off.
+    per_side_pivots: Cell<u32>,
     /// Accumulated objective offset from fixed and substituted columns.
     obj_offset: f64,
     /// **implied-bound layer.** When `true`, propagation-derived column bounds are kept
@@ -1738,6 +1790,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         singleton_dirty: Vec::new(),
         row_entries,
         obj_offset: lp.obj_offset,
+        per_side_pivots: Cell::new(0),
         impl_layer: implied_layer.is_on(),
         impl_shield: implied_layer.shields_geometry(),
         // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
@@ -1925,6 +1978,36 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         for j in 0..n {
             if w.cols[j].is_none() {
                 continue;
+            }
+            // (d0) empty columns — a live column with no live row (a substitution folded its
+            // last row away, or every row it lived in was dropped) constrains nothing, so it is
+            // fixed at the bound its cost favours: the lower bound under a positive cost, the
+            // upper under a negative one, the box point nearest zero under none. A favoured
+            // bound that is infinite means the objective is unbounded along the column, which is
+            // the simplex's verdict to give, so the column is left in place for it. Armed with
+            // the per-side admission, which is what produces empty columns in the shipped
+            // pipeline.
+            if fill.implied_free_per_side && w.cols[j].as_ref().is_some_and(Vec::is_empty) {
+                let cost = obj_sign * w.col_obj[j];
+                let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
+                let value = if cost > FIX_TOL {
+                    lo
+                } else if cost < -FIX_TOL {
+                    hi
+                } else if lo <= 0.0 && 0.0 <= hi {
+                    0.0
+                } else if lo > 0.0 {
+                    lo
+                } else {
+                    hi
+                };
+                if value.is_finite() {
+                    w.obj_offset += w.col_obj[j] * value;
+                    remove_fixed_column(&mut w, j, value);
+                    steps.push(Reduction::Fixed { orig_col: j, value });
+                    changed = true;
+                    continue;
+                }
             }
             // reason on the EFFECTIVE box (model ∩ implied layer). A column the layer
             // pins is genuinely pinned in every feasible point, and fixing it materializes the
@@ -2231,6 +2314,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         passes,
         pinned_rows,
         pin_fallback: false,
+        per_side_pivots: w.per_side_pivots.get(),
     }
 }
 
@@ -2915,7 +2999,17 @@ fn choose_substitution_pivot(
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
         // coupling bound constraint. Doubleton pivots are always admissible.
-        if !is_doubleton && !pivot_is_implied_free(w, i, cand_j, cand_a, entries, &row_act) {
+        if !is_doubleton
+            && !pivot_is_implied_free(
+                w,
+                i,
+                cand_j,
+                cand_a,
+                entries,
+                &row_act,
+                fill.implied_free_per_side,
+            )
+        {
             #[cfg(feature = "presolve-profile")]
             {
                 n_rej_free += 1;
@@ -3039,6 +3133,7 @@ fn pivot_is_implied_free(
     cand_a: f64,
     entries: &[(usize, f64)],
     row_act: &RowActivity,
+    per_side: bool,
 ) -> bool {
     let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
     if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
@@ -3064,19 +3159,21 @@ fn pivot_is_implied_free(
         // (HiGHS needs no such fallback because it maintains its implied bounds incrementally.)
         // Short-circuiting on `layer_ok` also makes the common case CHEAPER than the carry — the
         // O(row) re-derivation only runs on candidates the layer cannot settle.
-        let admitted =
-            layer_ok || pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act);
+        let admitted = layer_ok
+            || pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act, per_side);
         // Non-vacuity counter (`stats` only, and the whole re-derivation scan compiles out with
         // it): how many pivots the layer form admits that the row-local derivation below would
         // have rejected. This is the arm that proves the lever FIRED — expected > 0 on the
         // equality-rich greenbea and 0 on the equality-free 80bau3b.
         #[cfg(feature = "stats")]
-        if layer_ok && !pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act) {
+        if layer_ok
+            && !pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act, per_side)
+        {
             admit_probe::bump();
         }
         return admitted;
     }
-    pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act)
+    pivot_is_implied_free_rowlocal(w, i, cand_j, cand_a, entries, row_act, per_side)
 }
 
 /// non-vacuity counter for the implied-free layer — measurement only, fully gated.
@@ -3106,6 +3203,7 @@ fn pivot_is_implied_free_rowlocal(
     cand_a: f64,
     entries: &[(usize, f64)],
     row_act: &RowActivity,
+    per_side: bool,
 ) -> bool {
     let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
     if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
@@ -3128,12 +3226,17 @@ fn pivot_is_implied_free_rowlocal(
     // the candidate's own contribution retired (compensated); an infinite dep box (any end
     // unbounded once the candidate is out) ends the test at once.
     let (act_min, act_max) = row_act.residual_deps(cand_a, lo_p, hi_p);
-    if !act_min.is_finite() || !act_max.is_finite() {
+    let both_finite = act_min.is_finite() && act_max.is_finite();
+    if !per_side && !both_finite {
         #[cfg(feature = "presolve-profile")]
         pprof::counts(|c| c.rowlocal_rej_inf += 1);
         return false; // unbounded deps can't imply a finite box
     }
 
+    // `rhs` is finite (an equality row) and each activity end is finite or a signed infinity,
+    // so an infinite end maps to a signed infinite implied bound and never to a NaN — which is
+    // exactly the per-side reading: an implied `−∞` lower bound is admissible only against an
+    // explicit `−∞`, an implied `+∞` upper only against an explicit `+∞`.
     let rhs = w.row_lower[i];
     let (imp_lo, imp_hi) = if cand_a > 0.0 {
         ((rhs - act_max) / cand_a, (rhs - act_min) / cand_a)
@@ -3141,7 +3244,14 @@ fn pivot_is_implied_free_rowlocal(
         ((rhs - act_min) / cand_a, (rhs - act_max) / cand_a)
     };
     // Implied box must be no looser than the explicit box (allow a tolerance).
-    imp_lo >= lo_p - FIX_TOL && imp_hi <= hi_p + FIX_TOL
+    let admitted = imp_lo >= lo_p - FIX_TOL && imp_hi <= hi_p + FIX_TOL;
+    if admitted && !both_finite {
+        // the per-side form admitted a pivot the two-sided carry refused — the lever's
+        // firing observable (`PresolveStats::per_side_pivots`). Counted per admitted candidate,
+        // on the admitted path only.
+        w.per_side_pivots.set(w.per_side_pivots.get() + 1);
+    }
+    admitted
 }
 
 /// Reusable scratch for the implied row-dual layer, allocated once per `run_default_impl` and
@@ -4385,6 +4495,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         passes: 0,
         pinned_rows: 0,
         pin_fallback: false,
+        per_side_pivots: 0,
     }
 }
 

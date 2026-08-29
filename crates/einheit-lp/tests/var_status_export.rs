@@ -12,6 +12,7 @@
 //! 4. the reconstructed point: nonbasic statuses + bounds reproduce the reported `x` exactly for
 //!    nonbasic structurals.
 
+use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{BasisStatus, Driver, LpBuilder, Options, Status, solve};
 
 const INF: f64 = f64::INFINITY;
@@ -87,7 +88,15 @@ fn free_variable_reads_free() {
     let _y = b.add_var("y", 0.0, f64::NEG_INFINITY, INF);
     b.add_constraint("r", &[(x, 1.0)], 1.0, INF);
     let lp = b.build().expect("free model is valid");
-    let sol = solve(&lp, &Options::default());
+    // The export under test is the simplex's, so the model is solved as written: presolve's
+    // empty-column rule (ADR 0070 (the implied-free admission is judged per side, and the empty-column rule ships with it)) — a column with no live row is fixed at the box point its cost
+    // favours — would fix the unconstrained `y` at 0 and remove it, and `var_status` is the
+    // reduced model's statement under presolve.
+    let opts = Options {
+        presolve: PresolveMode::Off,
+        ..Options::default()
+    };
+    let sol = solve(&lp, &opts);
     assert_eq!(sol.status, Status::Optimal);
     // y never enters: it reads Free and sits at 0.
     assert_eq!(sol.var_status[1], BasisStatus::NonbasicFree);

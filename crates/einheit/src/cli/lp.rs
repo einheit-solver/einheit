@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -356,6 +356,10 @@ struct PresolveFlags {
     /// ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): `--presolve-doubleton-capped` — the pre-flip carry (doubletons under the net-fill
     /// cap), the A arm of the exemption's re-race.
     doubleton_capped: bool,
+    /// Per-side implied-free admission (`--presolve-implied-free-per-side`) and its pre-flip
+    /// carry (`--presolve-implied-free-two-sided`, the A arm of the flip's re-race).
+    implied_free_per_side: bool,
+    implied_free_two_sided: bool,
     implied_width_bar: Option<f64>,
     drain: Option<bool>,
     revert_sub: Option<bool>,
@@ -416,6 +420,16 @@ impl PresolveFlags {
             presolver.doubleton_uncapped(true)
         } else if self.doubleton_capped {
             presolver.doubleton_uncapped(false)
+        } else {
+            presolver
+        };
+        // per-side implied-free admission: chained only when a switch was passed — the shipped
+        // default (ON) is left alone otherwise. `--presolve-implied-free-two-sided` is the
+        // pre-flip carry.
+        let presolver = if self.implied_free_per_side {
+            presolver.implied_free_per_side(true)
+        } else if self.implied_free_two_sided {
+            presolver.implied_free_per_side(false)
         } else {
             presolver
         };
@@ -592,6 +606,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // Default off = the byte-identical carry.
     let mut presolve_doubleton_uncapped = false;
     let mut presolve_doubleton_capped = false;
+    // per-side implied-free admission (the shipped default) and its pre-flip carry.
+    let mut presolve_implied_free_per_side = false;
+    let mut presolve_implied_free_two_sided = false;
     // drain-cursor seam (gate wiring): Some(true)=cursor, Some(false)=rescan (the pre-
     // carry), None = the compiled default.
     let mut presolve_drain: Option<bool> = None;
@@ -1143,6 +1160,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--presolve-doubleton-uncapped" => presolve_doubleton_uncapped = true,
             // ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): the pre-flip carry — doubletons back under the net-fill cap.
             "--presolve-doubleton-capped" => presolve_doubleton_capped = true,
+            // per-side implied-free admission for substitution pivots (+ the empty-column
+            // rule); the two-sided switch is the pre-flip carry.
+            "--presolve-implied-free-per-side" => presolve_implied_free_per_side = true,
+            "--presolve-implied-free-two-sided" => presolve_implied_free_two_sided = true,
             // diagnostic: dump the presolved model as MPS before solving.
             "--presolve-dump" => {
                 let Some(value) = args.next() else {
@@ -1676,7 +1697,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -1956,6 +1977,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         agg_gate: presolve_agg_gate,
         doubleton_uncapped: presolve_doubleton_uncapped,
         doubleton_capped: presolve_doubleton_capped,
+        implied_free_per_side: presolve_implied_free_per_side,
+        implied_free_two_sided: presolve_implied_free_two_sided,
         implied_width_bar: presolve_implied_width_bar,
         drain: presolve_drain,
         revert_sub: presolve_revert_sub,
@@ -2413,6 +2436,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             passes,
             pinned_rows,
             pin_fallback,
+            per_side_pivots,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");
@@ -2427,6 +2451,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.passes={passes}");
             println!("stats.presolve.pinned_rows={pinned_rows}");
             println!("stats.presolve.pin_fallback={pin_fallback}");
+            println!("stats.presolve.per_side_pivots={per_side_pivots}");
         }
         // structure features of the solve-time model — the degree tails and the tie proxy
         // the refactor-clock router reads. Named under `presolve.` beside the other solve-time

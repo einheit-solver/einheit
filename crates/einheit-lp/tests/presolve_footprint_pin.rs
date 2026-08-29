@@ -19,6 +19,11 @@
 //! Re-pinned 2026-08-16 for ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) (the doubleton exemption ships): 25fv47 729 → 720 rows
 //! (subst 44 → 53), greenbea 1411 → 1408 (558 → 561), degen3 1487 → 1412 (16 → 91) — the
 //! net-fill-positive doubletons the strict revert arm used to refuse.
+//!
+//! Re-pinned 2026-08-29 for the per-side implied-free admission (`FillRules::implied_free_per_side`,
+//! the implied-free column singleton with a cost, plus the empty-column rule it arms): 25fv47
+//! 710 → 706 rows (subst 63 → 67), greenbea 1408 → 1343 (561 → 646, 8 → 5 passes), 80bau3b
+//! 9175 → 9155 cols (fixed 551 → 571 — emptied columns the carry left in the model).
 
 mod common;
 
@@ -60,15 +65,15 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=710 cols=1479 nnz=9974 fixed=25 subst=63 merged=0 absorbed=4 passes=3",
+        "rows=706 cols=1475 nnz=9864 fixed=25 subst=67 merged=0 absorbed=4 passes=3",
     ),
     (
         "80bau3b.mps",
-        "rows=2012 cols=9175 nnz=19799 fixed=551 subst=0 merged=49 absorbed=24 passes=3",
+        "rows=2012 cols=9155 nnz=19799 fixed=571 subst=0 merged=49 absorbed=24 passes=3",
     ),
     (
         "greenbea.mps",
-        "rows=1408 cols=3445 nnz=21539 fixed=1235 subst=561 merged=141 absorbed=23 passes=8",
+        "rows=1343 cols=3379 nnz=20960 fixed=1224 subst=646 merged=133 absorbed=23 passes=5",
     ),
     (
         "degen3.mps",
