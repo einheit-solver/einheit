@@ -1453,6 +1453,10 @@ impl<
         // thread the opt-in append Forrest-Tomlin-update scheme the same way (default off —
         // the carry's bump retriangularization ships; the scheme is the raced challenger).
         basis_fact.set_ft_scheme_append(opts.ft_scheme_append);
+        // ...and the packed scheme — the shipped default since
+        // ADR 0074 (the packed FT-update scheme is the shipped default) — applied after
+        // `append`, on which an explicit request keeps precedence.
+        basis_fact.set_ft_scheme_packed(opts.ft_scheme_packed);
         // Commit B: arm the column-driven FT-update delete bookkeeping (default off — the
         // row-driven carry ships; byte-identical when on).
         basis_fact.set_ft_update_column_u(opts.ft_update_column_u);

@@ -107,7 +107,8 @@ this page exactly once.
 | `drift_check_alpha` | `--no-drift-check-alpha` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
 | `chuzr_set` | `--chuzr-set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
 | `u_back_colscatter` | `--u-back-colscatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
-| `ft_scheme_append` | `--ft-scheme carry\|append` | <B k="off">carry</B> <B k="path">path change</B> | Race the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) in place of bump retriangularization — zero U fill per update. |
+| `ft_scheme_append` | `--ft-scheme carry\|append\|packed` | <B k="off">carry</B> <B k="path">path change</B> | Race the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) in place of bump retriangularization — zero U fill per update. |
+| `ft_scheme_packed` | `--ft-scheme carry` | <B k="carry">packed</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `--ft-scheme carry` is the pre-flip bump retriangularization. |
 
 ## Factorization — basis setters
 

@@ -62,6 +62,7 @@ impl Basis for SparseLu {
         match self.ft_scheme {
             FtScheme::Carry => self.lu_ftran(rhs, out),
             FtScheme::Append => self.ap_lu_ftran(rhs, out),
+            FtScheme::Packed => self.pk_lu_ftran(rhs, out),
         }
     }
 
@@ -71,6 +72,7 @@ impl Basis for SparseLu {
         match self.ft_scheme {
             FtScheme::Carry => self.lu_btran(rhs, out),
             FtScheme::Append => self.ap_lu_btran(rhs, out),
+            FtScheme::Packed => self.pk_lu_btran(rhs, out),
         }
     }
 
@@ -259,6 +261,12 @@ impl Basis for SparseLu {
                 self.ap_lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
                 true
             }
+            FtScheme::Packed => self.pk_lu_btran_sparse(
+                &mut out.values,
+                &step_seeds,
+                &mut step_support,
+                self.cancel_budget(),
+            ),
         };
         if !completed {
             // the cancel: `out.values` is all-zero again; the dense path on the original
@@ -328,6 +336,13 @@ impl Basis for SparseLu {
         if self.ft_scheme == FtScheme::Append {
             return false;
         }
+        // The packed scheme shares the carry's frames exactly while the sequence is the
+        // identity — a fresh factor with no update yet (`u_rows`, `diag`, identity `u_perm`),
+        // which is where the refactorize-time recompute runs. Past the first update the
+        // sequence order and the pivots diverge from those frames: the per-row route.
+        if self.ft_scheme == FtScheme::Packed && !self.ft_etas.is_empty() {
+            return false;
+        }
         // armed → the blocked multi-RHS kernel; off → false, caller keeps the per-row carry.
         if !self.dse_recompute_batched.get() {
             return false;
@@ -378,6 +393,15 @@ impl Basis for SparseLu {
         }
     }
 
+    fn arm_pivot_row_stash(&self, row: usize) {
+        // Only the packed scheme consumes the partial; the arm names the pivot row the caller
+        // is about to BTRAN (`e_row` seeds base row `col_step[row]`), so the update can verify
+        // the stash is the leaving row's before consuming it.
+        if self.ft_scheme == FtScheme::Packed {
+            self.pk_rho_arm.set(self.col_step[row] as u32);
+        }
+    }
+
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
         if ftran_col[leaving].abs() <= ZERO_PIVOT {
             return false;
@@ -389,6 +413,7 @@ impl Basis for SparseLu {
         let ok = match self.ft_scheme {
             FtScheme::Carry => self.ft_update(leaving, entering_col),
             FtScheme::Append => self.ap_update(leaving, ftran_col, entering_col),
+            FtScheme::Packed => self.pk_update(leaving, ftran_col, entering_col),
         };
         #[cfg(feature = "ftran-profile")]
         self.ft_update_nanos
@@ -469,6 +494,23 @@ impl Basis for SparseLu {
         } else {
             FtScheme::Carry
         };
+    }
+
+    fn set_ft_scheme_packed(&mut self, on: bool) {
+        // Applied after the append setter at construction. `packed` is the shipped default, so an
+        // explicitly named `append` keeps precedence over it: `on` only lands on a scheme nothing
+        // else claimed (the carry).
+        if on {
+            if self.ft_scheme == FtScheme::Carry {
+                self.ft_scheme = FtScheme::Packed;
+            }
+        } else if self.ft_scheme == FtScheme::Packed {
+            self.ft_scheme = FtScheme::Carry;
+        }
+    }
+
+    fn packed_update_count(&self) -> u64 {
+        SparseLu::packed_update_count(self)
     }
 
     fn set_ft_update_column_u(&mut self, on: bool) {
@@ -559,6 +601,12 @@ impl SparseLu {
                 self.ap_lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
                 true
             }
+            FtScheme::Packed => self.pk_lu_ftran_sparse(
+                &mut out.values,
+                &step_seeds,
+                &mut step_support,
+                self.cancel_budget(),
+            ),
         };
         if !completed {
             return None; // `out.values` is all-zero again; the caller takes the dense path

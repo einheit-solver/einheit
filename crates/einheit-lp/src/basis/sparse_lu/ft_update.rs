@@ -22,7 +22,10 @@ impl SparseLu {
                 self.l_col_adj[s as usize].push(k);
             }
         }
-        self.rebuild_u_col_adj();
+        // The packed scheme reads its own column store, never `u_col_adj` — skip the build.
+        if self.ft_scheme != FtScheme::Packed {
+            self.rebuild_u_col_adj();
+        }
     }
 
     /// Rebuild `u_col_adj` from the current `u_rows` and mark it valid. `O(nnz(U))`. Runs at every

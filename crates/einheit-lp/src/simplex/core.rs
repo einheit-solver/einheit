@@ -464,6 +464,9 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     pub(super) fn btran_leaving_row(&mut self, row: usize) -> f64 {
         self.e_buf.clear();
         self.e_buf.push(row, 1.0);
+        // this BTRAN's `Uᵀ`-leg partial is the packed FT scheme's row eta — arm the capture.
+        // Advisory and self-retiring, like `arm_spike_stash`.
+        self.basis_fact.arm_pivot_row_stash(row);
         self.orchestrator
             .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
         self.rho_row = Some(row); // tag ρ's row for the update seam's handshake

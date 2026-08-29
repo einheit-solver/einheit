@@ -1,0 +1,915 @@
+//! **The packed FT-update scheme** — the Forrest–Tomlin update (Forrest & Tomlin 1972) in its
+//! sequence-end form on a **packed, column-wise U**, the same store shape HiGHS's factorization
+//! runs. It shares the [`append`](super::append) scheme's algebra and sequence bookkeeping and
+//! changes three things that scheme's per-leg profile priced as its whole cost:
+//!
+//! 1. **The column store is packed once per refactorize and never re-packed.** Every column
+//!    (base or appended) is a contiguous `(pivot row id, value)` run in one index lane and one
+//!    value lane ([`PackedCols`]). A deleted entry is removed by swap-with-last, an appended
+//!    column lands at the arena tail; no sorted insert, no per-update patching of a maintained
+//!    adjacency, no rebuild between refactorizations. The row-wise copy is `u_rows` itself,
+//!    appended to and swap-deleted from the same way.
+//! 2. **The spike is the entering FTRAN's own intermediate.** The update takes `R⁻¹L⁻¹a_q` from
+//!    the spike stash (the entering FTRAN's pre-U vector — dense or sparse route) instead of
+//!    re-solving `L` and re-applying the eta file from the raw column; the sparse stash is already
+//!    the `(row, value)` pair list the appended column needs, so the update never densifies it.
+//! 3. **The pivotal-row eta is the pivotal-row BTRAN's own partial.** With `ρ̂ = U⁻ᵀe_r` the eta
+//!    multipliers are `f_j = −ρ̂_j·d_p` (`j ≠ r`), and `ρ̂` is exactly the state of the dual
+//!    simplex's CHUZR BTRAN after its `Uᵀ` leg and before the transposed etas. The driver arms
+//!    that BTRAN ([`Basis::arm_pivot_row_stash`]); the packed BTRAN arms capture the partial
+//!    (support and values) and the update consumes it when it names the leaving row. Only an
+//!    unarmed path (a primal driver, an intervening BTRAN) falls back to the append scheme's
+//!    reach solve.
+//!
+//! The update is therefore `O(nnz(row r) · |column| + nnz(column r) · |row| + nnz(spike) +
+//! nnz(ρ̂))`, with no triangular solve and no `O(m)` pass on the sparse-stash arm.
+//!
+//! ## The solves
+//!
+//! FTRAN: the permutation seed, the `L` forward solve and the eta file forward are the carry's
+//! loops; the U back-solve walks the **sequence positions descending**, finalizes `x_r =
+//! y_r / d_pos` and, **only when `x_r ≠ 0`**, scatters the packed column down — the zero test
+//! is what the row-oriented dot-product U leg cannot have, and on a dense-factor cell it skips the
+//! ~80 % of columns whose `x` is zero. BTRAN: `Uᵀ` forward over the sequence ascending with the
+//! same zero test over `u_rows`, the etas reversed and transposed, the `Lᵀ` back-solve. The
+//! hyper-sparse arms reach over the packed columns (FTRAN) and the row store (BTRAN), keep the
+//! carry's cancel budget and per-triangle routing, and sort their reach by sequence position.
+//!
+//! NOT bit-identical to the carry even at a fresh factor (column scatters reassociate the sums),
+//! so the scheme is same-optimum-gated (`ft_scheme_packed_gate`), never fingerprint-gated. The
+//! shipped default since ADR 0074 (the packed FT-update scheme is the shipped default):
+//! promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994 with every leg winning and the same
+//! optimum on every cell; `--ft-scheme carry` is the pre-flip carry.
+//!
+//! [`Basis::arm_pivot_row_stash`]: crate::basis::Basis::arm_pivot_row_stash
+
+use super::*;
+use crate::unchecked::IndexUnchecked;
+
+/// "No row" marker for the packed scheme's pivotal-row stash cells (`m ≪ u32::MAX`).
+pub(super) const PK_NONE: u32 = u32::MAX;
+
+/// The packed column-wise U store: column `pos` (a sequence position) is the contiguous run
+/// `idx[start[pos]..end[pos]]` / `val[..]` of `(pivot row id, value)` off-pivot entries. Base
+/// columns `0..m` are packed back-to-back at refactorize (a two-pass counting build over the row
+/// store); appended columns are pushed at the arena tail. Deletion is swap-with-last inside the
+/// run, so `end[pos]` only ever shrinks and `start` never moves — nothing is re-packed until the
+/// next refactorize clears the whole store.
+///
+/// **Arena invariant** (unchecked accesses): `start.len() == end.len()`, `start[pos] <= end[pos]
+/// <= idx.len() == val.len()` for every column. Every mutator preserves it.
+pub(super) struct PackedCols {
+    idx: Vec<u32>,
+    val: Vec<f64>,
+    start: Vec<u32>,
+    end: Vec<u32>,
+}
+
+impl PackedCols {
+    pub(super) fn new() -> Self {
+        Self {
+            idx: Vec::new(),
+            val: Vec::new(),
+            start: Vec::new(),
+            end: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.idx.clear();
+        self.val.clear();
+        self.start.clear();
+        self.end.clear();
+    }
+
+    /// The column's index and value runs.
+    #[inline]
+    fn col(&self, pos: usize) -> (&[u32], &[f64]) {
+        debug_assert!(pos < self.start.len(), "column {pos} out of bounds");
+        // SAFETY: `pos` asserted above; `start <= end <= idx.len() == val.len()` by the invariant.
+        unsafe {
+            let s = *self.start.get_unchecked(pos) as usize;
+            let e = *self.end.get_unchecked(pos) as usize;
+            (self.idx.get_unchecked(s..e), self.val.get_unchecked(s..e))
+        }
+    }
+
+    /// The column's index run only (structure walks).
+    #[inline]
+    fn col_idx(&self, pos: usize) -> &[u32] {
+        debug_assert!(pos < self.start.len(), "column {pos} out of bounds");
+        // SAFETY: as in `col`.
+        unsafe {
+            let s = *self.start.get_unchecked(pos) as usize;
+            let e = *self.end.get_unchecked(pos) as usize;
+            self.idx.get_unchecked(s..e)
+        }
+    }
+
+    /// Append a column at the arena tail.
+    fn push_col(&mut self, entries: &[(u32, f64)]) {
+        let s = self.idx.len() as u32;
+        self.start.push(s);
+        for &(i, v) in entries {
+            self.idx.push(i);
+            self.val.push(v);
+        }
+        self.end.push(self.idx.len() as u32);
+    }
+
+    /// Remove column `pos`'s entry for `row` by swap-with-last. Returns whether one was removed.
+    fn remove_swap(&mut self, pos: usize, row: u32) -> bool {
+        debug_assert!(pos < self.start.len(), "column {pos} out of bounds");
+        let s = self.start[pos] as usize;
+        let e = self.end[pos] as usize;
+        let Some(p) = self.idx[s..e].iter().position(|&i| i == row) else {
+            return false;
+        };
+        self.idx[s + p] = self.idx[e - 1];
+        self.val[s + p] = self.val[e - 1];
+        self.end[pos] = (e - 1) as u32;
+        true
+    }
+
+    /// Empty column `pos` (its run becomes dead arena space until the next refactorize).
+    fn truncate(&mut self, pos: usize) {
+        debug_assert!(pos < self.start.len(), "column {pos} out of bounds");
+        self.end[pos] = self.start[pos];
+    }
+
+    fn len(&self) -> usize {
+        self.start.len()
+    }
+
+    /// Live entry count, `Σ (end − start)`. Cold (the consistency check).
+    fn total_nnz(&self) -> usize {
+        self.start
+            .iter()
+            .zip(&self.end)
+            .map(|(&s, &e)| (e - s) as usize)
+            .sum()
+    }
+}
+
+impl SparseLu {
+    /// Rebuild the packed scheme's state over a fresh factor: the identity sequence (pivots =
+    /// `diag`), the packed column store transposed from `u_rows` (column `c` = base step `c`,
+    /// entries in ascending row order), no appended columns, and both stashes retired. No-op
+    /// under the other schemes.
+    pub(super) fn pk_reset_after_refactorize(&mut self) {
+        if self.ft_scheme != FtScheme::Packed {
+            return;
+        }
+        let m = self.m;
+        self.ap_seq_rows.clear();
+        self.ap_seq_rows.extend(0..m as u32);
+        self.ap_seq_pivots.clear();
+        self.ap_seq_pivots.extend_from_slice(&self.diag);
+        self.ap_row_pos.clear();
+        self.ap_row_pos.extend(0..m as u32);
+        self.pk_rho_arm.set(PK_NONE);
+        self.pk_rho_seed.set(PK_NONE);
+        // Two-pass counting build into the retained lanes: count per column, prefix-sum the
+        // starts, scatter row-ascending. Zero steady-state allocation once warm.
+        let cols = &mut self.pk_cols;
+        cols.clear();
+        cols.start.resize(m, 0);
+        cols.end.resize(m, 0);
+        for j in 0..m {
+            for &c in self.u_rows.row_idx(j) {
+                cols.end[c as usize] += 1;
+            }
+        }
+        let mut acc = 0u32;
+        for c in 0..m {
+            cols.start[c] = acc;
+            acc += cols.end[c];
+            cols.end[c] = cols.start[c]; // the fill cursor
+        }
+        cols.idx.resize(acc as usize, 0);
+        cols.val.resize(acc as usize, 0.0);
+        for j in 0..m {
+            let (ix, vx) = self.u_rows.row(j);
+            for (&c, &v) in ix.iter().zip(vx) {
+                let cur = &mut cols.end[c as usize];
+                cols.idx[*cur as usize] = j as u32;
+                cols.val[*cur as usize] = v;
+                *cur += 1;
+            }
+        }
+        #[cfg(debug_assertions)]
+        self.pk_debug_assert_consistent();
+    }
+
+    /// One **packed-scheme** basis update — the append scheme's delete / append / eta commit on
+    /// the packed store, with the spike and `ρ̂` taken from the solve by-products when they are
+    /// live. Returns `false` (factorization untouched) when the new pivot `d_p·α` is unusable.
+    pub(super) fn pk_update(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        entering_col: &[(usize, f64)],
+    ) -> bool {
+        let m = self.m;
+        debug_assert!(
+            self.factorized,
+            "packed update against an unfactorized basis"
+        );
+        let r = self.col_step[leaving];
+        let q_pos = self.ap_row_pos[r] as usize;
+        let d_p = self.ap_seq_pivots[q_pos];
+        let alpha = ftran_col[leaving];
+        let d_new = d_p * alpha;
+        if d_new.abs() <= ZERO_PIVOT {
+            // The stashes describe a factor this refused update leaves unchanged, but the driver
+            // refactorizes on a refusal; retire them so nothing stale can be consumed.
+            self.pk_rho_seed.set(PK_NONE);
+            self.spike_stash_valid.set(false);
+            return false;
+        }
+
+        // --- the pivotal-row eta: f_j = −ρ̂_j·d_p over ρ̂'s support, j ≠ r. From the pivotal-row
+        //     BTRAN's captured `Uᵀ` partial when it names this row; the append scheme's reach
+        //     solve otherwise. ---
+        let mut mults = std::mem::take(&mut self.ft_mults);
+        if self.pk_rho_seed.get() == r as u32 {
+            mults.clear();
+            let stash = self.pk_rho_hat.borrow();
+            for &(j, v) in stash.iter() {
+                if j as usize != r {
+                    mults.push((j as usize, -v * d_p));
+                }
+            }
+            #[cfg(feature = "iter-profile")]
+            self.pk_rho_hits.set(self.pk_rho_hits.get() + 1);
+        } else {
+            self.ap_pivotal_row_etas(r, d_p, &mut mults);
+            #[cfg(feature = "iter-profile")]
+            self.pk_rho_misses.set(self.pk_rho_misses.get() + 1);
+        }
+        self.pk_rho_seed.set(PK_NONE);
+
+        // --- the appended column: the spike's off-pivot support as (row, value) pairs. ---
+        let mut col = std::mem::take(&mut self.pk_col_buf);
+        col.clear();
+        if self.ft_spike_reuse && self.spike_stash_valid.get() {
+            if self.spike_stash_is_sparse.get() {
+                let stash = self.spike_stash_sparse.borrow();
+                col.extend(stash.iter().copied().filter(|&(k, _)| k as usize != r));
+            } else {
+                let stash = self.spike_stash.borrow();
+                debug_assert_eq!(stash.len(), m, "stash length must match m");
+                for (k, &v) in stash.iter().enumerate() {
+                    if v != 0.0 && k != r {
+                        col.push((k as u32, v));
+                    }
+                }
+            }
+            #[cfg(feature = "iter-profile")]
+            self.pk_spike_hits.set(self.pk_spike_hits.get() + 1);
+        } else {
+            // The recompute: seed in base step space, forward-solve L, push through the eta file
+            // (the carry `ft_update`'s exact preamble), then read the support out.
+            #[cfg(feature = "iter-profile")]
+            self.pk_spike_misses.set(self.pk_spike_misses.get() + 1);
+            let mut spike = std::mem::take(&mut self.ft_spike);
+            spike.clear();
+            spike.resize(m, 0.0);
+            for &(row, v) in entering_col {
+                spike[self.row_step[row]] = v;
+            }
+            for k in 0..m {
+                let yk = spike[k];
+                if yk != 0.0 {
+                    let (ix, vx) = self.l_cols.row(k);
+                    for (&step, &mult) in ix.iter().zip(vx) {
+                        spike[step as usize] -= mult * yk;
+                    }
+                }
+            }
+            for e in 0..self.ft_etas.len() {
+                let target = self.ft_etas.target[e] as usize;
+                let mut acc = spike[target];
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    acc -= f * spike[src as usize];
+                }
+                spike[target] = acc;
+            }
+            for (k, &v) in spike.iter().enumerate() {
+                if v != 0.0 && k != r {
+                    col.push((k as u32, v));
+                }
+            }
+            self.ft_spike = spike;
+        }
+        self.spike_stash_valid.set(false);
+        self.spike_stash_armed.set(false);
+
+        // --- COMMIT (all mutation from here) ---
+
+        // Delete the pivotal ROW `r` from every column containing it (row `r`'s own row view
+        // enumerates exactly those columns), then empty the row view.
+        for e in 0..self.u_rows.row_len(r) {
+            let c = self.u_rows.row_idx(r)[e] as usize;
+            let pos_c = self.ap_row_pos[c] as usize;
+            let ok = self.pk_cols.remove_swap(pos_c, r as u32);
+            debug_assert!(ok, "column store missing the pivotal-row entry");
+        }
+        self.u_rows.truncate_row(r, 0);
+
+        // Delete the pivotal COLUMN (position `q_pos`) from every row view it appears in, then
+        // empty its run and tombstone the position.
+        {
+            let cols = &self.pk_cols;
+            let rows = &mut self.u_rows;
+            for &j in cols.col_idx(q_pos) {
+                let ok = rows.remove_entry_swap(j as usize, r);
+                debug_assert!(ok, "row {j} is missing its entry for column {r}");
+            }
+        }
+        self.pk_cols.truncate(q_pos);
+        self.ap_seq_rows[q_pos] = AP_TOMBSTONE;
+
+        // Append the spike column at the sequence end: pivot row `r`, pivot `d_p·α`, off-pivot
+        // entries into the column store AND each row's view.
+        let new_pos = self.ap_seq_rows.len();
+        debug_assert_eq!(self.pk_cols.len(), new_pos, "column store misaligned");
+        self.ap_seq_rows.push(r as u32);
+        self.ap_seq_pivots.push(d_new);
+        self.ap_row_pos[r] = new_pos as u32;
+        self.pk_cols.push_col(&col);
+        for &(j, v) in &col {
+            self.u_rows.append_entry(j as usize, r, v);
+        }
+
+        // The product-form eta (the shared file — application loops identical to the carry's).
+        self.ft_etas.push(r, &mults);
+        self.pk_updates.set(self.pk_updates.get() + 1);
+
+        self.ft_mults = mults;
+        self.pk_col_buf = col;
+
+        #[cfg(debug_assertions)]
+        self.pk_debug_assert_consistent();
+        true
+    }
+
+    /// Capture `ρ̂` after a BTRAN's `Uᵀ` leg when the BTRAN was armed: the nonzero `(row, value)`
+    /// pairs over `rows`, tagged with the armed pivot row. Consumes the arm.
+    #[inline]
+    fn pk_capture_rho(&self, out: &[f64], rows: impl Iterator<Item = usize>) {
+        let arm = self.pk_rho_arm.get();
+        if arm == PK_NONE {
+            return;
+        }
+        self.pk_rho_arm.set(PK_NONE);
+        let mut stash = self.pk_rho_hat.borrow_mut();
+        stash.clear();
+        for r in rows {
+            let v = out[r];
+            if v != 0.0 {
+                stash.push((r as u32, v));
+            }
+        }
+        self.pk_rho_seed.set(arm);
+    }
+
+    // --- the scheme's solve arms -----------------------------------------------------------------
+
+    /// Dense packed FTRAN: solve `B x = rhs` (`x = U'⁻¹ R⁻¹ L⁻¹ P rhs`), writing the
+    /// original-column-indexed result into `out`. Stashes the pre-U intermediate when armed.
+    pub(super) fn pk_lu_ftran(&self, rhs: &[f64], out: &mut [f64]) {
+        let m = self.m;
+        debug_assert!(rhs.len() >= m, "pk_lu_ftran: rhs shorter than m");
+        debug_assert!(out.len() >= m, "pk_lu_ftran: out shorter than m");
+        debug_assert!(self.piv_row.len() >= m && self.piv_col.len() >= m);
+        if !self.factorized {
+            out[..m].iter_mut().for_each(|o| *o = 0.0);
+            return;
+        }
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for k in 0..m {
+            // SAFETY: `k < m`; `piv_row[k] ∈ 0..m` by construction; lengths pinned at entry.
+            out.iset(k, rhs.iget(self.piv_row.iget(k)));
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
+        for k in 0..m {
+            let yk = out.iget(k);
+            if yk != 0.0 {
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    // SAFETY: factor step in `0..m` by construction.
+                    *out.iget_mut(step as usize) -= mult * yk;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
+        for e in 0..self.ft_etas.len() {
+            let target = self.ft_etas.target.iget(e) as usize;
+            let mut acc = out.iget(target);
+            let (ix, vx) = self.ft_etas.mults.row(e);
+            for (&src, &f) in ix.iter().zip(vx) {
+                acc -= f * out.iget(src as usize);
+            }
+            out.iset(target, acc);
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        // Spike stash (the carry's protocol): `out[..m]` is `R⁻¹L⁻¹P rhs` in the base frame.
+        if self.spike_stash_armed.get() {
+            self.spike_stash_armed.set(false);
+            let mut st = self.spike_stash.borrow_mut();
+            st.clear();
+            st.extend_from_slice(&out[..m]);
+            self.spike_stash_is_sparse.set(false);
+            self.spike_stash_valid.set(true);
+        } else {
+            self.spike_stash_valid.set(false);
+        }
+        // U back-solve in descending sequence order over the packed columns, with the zero test.
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
+        let cols = &self.pk_cols;
+        for pos in (0..self.ap_seq_rows.len()).rev() {
+            let r = self.ap_seq_rows.iget(pos);
+            if r == AP_TOMBSTONE {
+                continue;
+            }
+            let r = r as usize;
+            // SAFETY: `r < m` (a live pivot row id); `pos < ap_seq_pivots.len()` (parallel).
+            let x = out.iget(r);
+            if x != 0.0 {
+                let x = x / self.ap_seq_pivots.iget(pos);
+                out.iset(r, x);
+                work.iset(self.piv_col.iget(r), x);
+                let (ix, vx) = cols.col(pos);
+                for (&j, &v) in ix.iter().zip(vx) {
+                    *out.iget_mut(j as usize) -= v * x;
+                }
+            } else {
+                work.iset(self.piv_col.iget(r), 0.0);
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos
+            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// Dense packed BTRAN: solve `Bᵀ y = rhs`, writing the original-row-indexed result into
+    /// `out`. Captures `ρ̂` after the `Uᵀ` leg when armed.
+    pub(super) fn pk_lu_btran(&self, rhs: &[f64], out: &mut [f64]) {
+        // any solve other than the armed dense FTRAN retires the spike stash.
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+        let m = self.m;
+        debug_assert!(rhs.len() >= m, "pk_lu_btran: rhs shorter than m");
+        debug_assert!(out.len() >= m, "pk_lu_btran: out shorter than m");
+        if !self.factorized {
+            out[..m].iter_mut().for_each(|o| *o = 0.0);
+            return;
+        }
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        for k in 0..m {
+            out.iset(k, rhs.iget(self.piv_col.iget(k)));
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        // `Uᵀ` forward solve in ascending sequence order over the row store, zero test per row.
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
+        for pos in 0..self.ap_seq_rows.len() {
+            let r = self.ap_seq_rows.iget(pos);
+            if r == AP_TOMBSTONE {
+                continue;
+            }
+            let r = r as usize;
+            let x = out.iget(r);
+            if x != 0.0 {
+                let x = x / self.ap_seq_pivots.iget(pos);
+                out.iset(r, x);
+                let (ix, vx) = self.u_rows.row(r);
+                for (&c, &v) in ix.iter().zip(vx) {
+                    *out.iget_mut(c as usize) -= v * x;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
+        // An unarmed BTRAN retires the pivotal-row stash; an armed one refreshes it.
+        self.pk_rho_seed.set(PK_NONE);
+        self.pk_capture_rho(out, 0..m);
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
+        for e in (0..self.ft_etas.len()).rev() {
+            let yt = out.iget(self.ft_etas.target.iget(e) as usize);
+            if yt != 0.0 {
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    *out.iget_mut(src as usize) -= f * yt;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let mut work = self.work.borrow_mut();
+        for k in (0..m).rev() {
+            let mut acc = out.iget(k);
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * out.iget(step as usize);
+            }
+            out.iset(k, acc);
+            work.iset(self.piv_row.iget(k), acc);
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.u_leg_nanos
+            .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let s_t0 = std::time::Instant::now();
+        out[..m].copy_from_slice(&work[..m]);
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(work);
+            let dt = s_t0.elapsed().as_nanos() as u64;
+            self.scatter_nanos.set(self.scatter_nanos.get() + dt);
+            self.final_copy_nanos.set(self.final_copy_nanos.get() + dt);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// Hyper-sparse packed FTRAN LU core (the [`lu_ftran_sparse`](Self::lu_ftran_sparse)
+    /// contract, cancel budget included): step-space seeds pre-scattered into `out`,
+    /// reachability + sequence-order numeric passes, support returned. Returns `false` on a
+    /// cancel with `out` restored to all-zero over what it touched.
+    pub(super) fn pk_lu_ftran_sparse(
+        &self,
+        out: &mut [f64],
+        rhs_steps: &[usize],
+        support: &mut Vec<usize>,
+        budget: usize,
+    ) -> bool {
+        // Under this scheme the sparse route stashes whenever it is armed: the update consumes
+        // the pair list directly, so there is no `O(m)` clear to trade against (the reason the
+        // carry keeps its sparse stash default-off). An unarmed sparse solve retires the stash.
+        if !self.spike_stash_armed.get() {
+            self.spike_stash_valid.set(false);
+        }
+        let mut reach = self.reach.borrow_mut();
+        let l_ok = Self::reach_dfs_budget(
+            &mut reach,
+            rhs_steps.iter().copied(),
+            |k, push| {
+                for &step in self.l_cols.row_idx(k) {
+                    push(step as usize);
+                }
+            },
+            budget,
+        );
+        if !l_ok {
+            for &k in rhs_steps {
+                out[k] = 0.0;
+            }
+            return false;
+        }
+        reach.topo.sort_unstable();
+        for idx in 0..reach.topo.len() {
+            let k = reach.topo[idx];
+            let yk = out[k];
+            if yk != 0.0 {
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    *out.iget_mut(step as usize) -= mult * yk;
+                }
+            }
+        }
+        let mut l_support = self.solve_support_buf.borrow_mut();
+        l_support.clear();
+        l_support.extend_from_slice(&reach.topo);
+        // The eta file forward, membership accumulating (the carry's block; one frame).
+        if !self.ft_etas.is_empty() {
+            reach.begin();
+            for &k in l_support.iter() {
+                reach.mark(k);
+            }
+            for e in 0..self.ft_etas.len() {
+                let target = self.ft_etas.target[e] as usize;
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                let mut hit = reach.seen(target);
+                if !hit {
+                    hit = ix.iter().any(|&src| reach.seen(src as usize));
+                }
+                if !hit {
+                    continue;
+                }
+                let mut acc = out[target];
+                for (&src, &f) in ix.iter().zip(vx) {
+                    acc -= f * out[src as usize];
+                }
+                out[target] = acc;
+                if !reach.seen(target) {
+                    reach.mark(target);
+                    l_support.push(target);
+                }
+            }
+        }
+        // Sparse spike stash: the pair list over the L/eta support.
+        if self.spike_stash_armed.get() {
+            self.spike_stash_armed.set(false);
+            let mut sp = self.spike_stash_sparse.borrow_mut();
+            sp.clear();
+            for &k in l_support.iter() {
+                let v = out[k];
+                if v != 0.0 {
+                    sp.push((k as u32, v));
+                }
+            }
+            self.spike_stash_is_sparse.set(true);
+            self.spike_stash_valid.set(true);
+        }
+        // Per-triangle routing: a dense L support takes the dense U sweep (the dense arm's own
+        // loop; `out` is zero off `l_support`, its entry state).
+        if let Some(frac) = self.hyper_triangle.get()
+            && l_support.len() as f64 > frac * self.m as f64
+        {
+            self.hyper_triangle_dense_legs
+                .set(self.hyper_triangle_dense_legs.get() + 1);
+            let cols = &self.pk_cols;
+            for pos in (0..self.ap_seq_rows.len()).rev() {
+                let r = self.ap_seq_rows[pos];
+                if r == AP_TOMBSTONE {
+                    continue;
+                }
+                let r = r as usize;
+                let x = out[r];
+                if x != 0.0 {
+                    let x = x / self.ap_seq_pivots[pos];
+                    out[r] = x;
+                    let (ix, vx) = cols.col(pos);
+                    for (&j, &v) in ix.iter().zip(vx) {
+                        *out.iget_mut(j as usize) -= v * x;
+                    }
+                }
+            }
+            support.clear();
+            support.extend((0..self.m).filter(|&b| out[b] != 0.0));
+            return true;
+        }
+        // U back-solve over the reached set, descending sequence order: fill propagates down a
+        // column (pivot row → the column's off-pivot rows), so row `r`'s children are its live
+        // column's entries.
+        let cols = &self.pk_cols;
+        let u_ok = Self::reach_dfs_budget(
+            &mut reach,
+            l_support.iter().copied(),
+            |r, push| {
+                for &j in cols.col_idx(self.ap_row_pos[r] as usize) {
+                    push(j as usize);
+                }
+            },
+            budget,
+        );
+        if !u_ok {
+            for &k in l_support.iter() {
+                out[k] = 0.0;
+            }
+            return false;
+        }
+        reach.topo.sort_unstable_by_key(|&r| self.ap_row_pos[r]);
+        for idx in (0..reach.topo.len()).rev() {
+            let r = reach.topo[idx];
+            let pos = self.ap_row_pos[r] as usize;
+            let x = out[r] / self.ap_seq_pivots[pos];
+            out[r] = x;
+            if x != 0.0 {
+                let (ix, vx) = cols.col(pos);
+                for (&j, &v) in ix.iter().zip(vx) {
+                    *out.iget_mut(j as usize) -= v * x;
+                }
+            }
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+        true
+    }
+
+    /// Hyper-sparse packed BTRAN LU core (the [`lu_btran_sparse`](Self::lu_btran_sparse)
+    /// contract, cancel budget included). Captures `ρ̂` after the `Uᵀ` leg when armed.
+    pub(super) fn pk_lu_btran_sparse(
+        &self,
+        out: &mut [f64],
+        rhs_steps: &[usize],
+        support: &mut Vec<usize>,
+        budget: usize,
+    ) -> bool {
+        self.spike_stash_armed.set(false);
+        self.spike_stash_valid.set(false);
+        let mut reach = self.reach.borrow_mut();
+        // `Uᵀ` forward solve over the reached set, ascending sequence order: fill propagates
+        // along a row view (pivot row → the later columns containing it).
+        let u_ok = Self::reach_dfs_budget(
+            &mut reach,
+            rhs_steps.iter().copied(),
+            |k, push| {
+                for &c in self.u_rows.row_idx(k) {
+                    push(c as usize);
+                }
+            },
+            budget,
+        );
+        if !u_ok {
+            // The arm survives a cancel: the dense fallback the caller runs captures instead.
+            for &b in rhs_steps {
+                out[b] = 0.0;
+            }
+            return false;
+        }
+        reach.topo.sort_unstable_by_key(|&r| self.ap_row_pos[r]);
+        for idx in 0..reach.topo.len() {
+            let r = reach.topo[idx];
+            let pos = self.ap_row_pos[r] as usize;
+            let sk = out[r] / self.ap_seq_pivots[pos];
+            out[r] = sk;
+            if sk != 0.0 {
+                let (ix, vx) = self.u_rows.row(r);
+                for (&c, &v) in ix.iter().zip(vx) {
+                    *out.iget_mut(c as usize) -= v * sk;
+                }
+            }
+        }
+        let mut u_support = self.solve_support_buf.borrow_mut();
+        u_support.clear();
+        u_support.extend_from_slice(&reach.topo);
+        // An unarmed BTRAN retires the pivotal-row stash; an armed one refreshes it.
+        self.pk_rho_seed.set(PK_NONE);
+        self.pk_capture_rho(out, u_support.iter().copied());
+        // The etas reversed + transposed, membership accumulating.
+        if !self.ft_etas.is_empty() {
+            reach.begin();
+            for &k in u_support.iter() {
+                reach.mark(k);
+            }
+            for e in (0..self.ft_etas.len()).rev() {
+                let target = self.ft_etas.target[e] as usize;
+                if !reach.seen(target) {
+                    continue;
+                }
+                let yt = out[target];
+                if yt == 0.0 {
+                    continue;
+                }
+                let (ix, vx) = self.ft_etas.mults.row(e);
+                for (&src, &f) in ix.iter().zip(vx) {
+                    let src = src as usize;
+                    out[src] -= f * yt;
+                    if !reach.seen(src) {
+                        reach.mark(src);
+                        u_support.push(src);
+                    }
+                }
+            }
+        }
+        // `Lᵀ` back-solve: per-triangle routing, else reachability over the L column view.
+        if let Some(frac) = self.hyper_triangle.get()
+            && u_support.len() as f64 > frac * self.m as f64
+        {
+            self.hyper_triangle_dense_legs
+                .set(self.hyper_triangle_dense_legs.get() + 1);
+            for k in (0..self.m).rev() {
+                let mut acc = out[k];
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    acc -= mult * out.iget(step as usize);
+                }
+                out[k] = acc;
+            }
+            support.clear();
+            support.extend((0..self.m).filter(|&k| out[k] != 0.0));
+            return true;
+        }
+        let l_ok = Self::reach_dfs_budget(
+            &mut reach,
+            u_support.iter().copied(),
+            |s, push| {
+                for &k in &self.l_col_adj[s] {
+                    push(k);
+                }
+            },
+            budget,
+        );
+        if !l_ok {
+            for &b in u_support.iter() {
+                out[b] = 0.0;
+            }
+            return false;
+        }
+        reach.topo.sort_unstable();
+        for idx in (0..reach.topo.len()).rev() {
+            let k = reach.topo[idx];
+            let mut acc = out[k];
+            let (ix, vx) = self.l_cols.row(k);
+            for (&step, &mult) in ix.iter().zip(vx) {
+                acc -= mult * out.iget(step as usize);
+            }
+            out[k] = acc;
+        }
+        support.clear();
+        support.extend_from_slice(&reach.topo);
+        true
+    }
+
+    /// **Scheme structural invariants** (debug builds; after every refactorize and committed
+    /// update): the live positions' pivot rows are a bijection onto `0..m` with `ap_row_pos` their
+    /// exact inverse; every row-view entry names a live column pivotal **later** than its row and
+    /// is mirrored **bitwise** in that column's packed run; the two sides carry the same entry
+    /// count.
+    #[cfg(debug_assertions)]
+    pub(super) fn pk_debug_assert_consistent(&self) {
+        let m = self.m;
+        let mut live = 0usize;
+        for (pos, &r) in self.ap_seq_rows.iter().enumerate() {
+            if r == AP_TOMBSTONE {
+                assert_eq!(
+                    self.pk_cols.col_idx(pos).len(),
+                    0,
+                    "tombstoned position {pos} still holds entries"
+                );
+                continue;
+            }
+            live += 1;
+            assert_eq!(
+                self.ap_row_pos[r as usize] as usize, pos,
+                "ap_row_pos is not the inverse of the live sequence at position {pos}"
+            );
+        }
+        assert_eq!(live, m, "live sequence positions must number exactly m");
+        assert_eq!(self.pk_cols.len(), self.ap_seq_rows.len());
+        let full_mirror = m <= 256;
+        let mut row_entries = 0usize;
+        for j in 0..m {
+            let (ix, vx) = self.u_rows.row(j);
+            row_entries += ix.len();
+            for (&c, &v) in ix.iter().zip(vx) {
+                let c = c as usize;
+                let pos_c = self.ap_row_pos[c] as usize;
+                assert_eq!(
+                    self.ap_seq_rows[pos_c] as usize, c,
+                    "row {j} references column {c}, which is not live"
+                );
+                assert!(
+                    self.ap_row_pos[j] < pos_c as u32,
+                    "triangularity violated: row {j} (pos {}) inside column {c} (pos {pos_c})",
+                    self.ap_row_pos[j]
+                );
+                if full_mirror {
+                    let (cix, cvx) = self.pk_cols.col(pos_c);
+                    assert!(
+                        cix.iter()
+                            .zip(cvx)
+                            .any(|(&jj, &vv)| jj as usize == j && vv.to_bits() == v.to_bits()),
+                        "row-view entry (row {j}, column {c}) missing from the packed store"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            row_entries,
+            self.pk_cols.total_nnz(),
+            "row view and packed store disagree on the total entry count"
+        );
+    }
+}

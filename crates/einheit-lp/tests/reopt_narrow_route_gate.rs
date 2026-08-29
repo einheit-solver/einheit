@@ -31,6 +31,13 @@ use einheit_lp::{
 fn forced_opts(bar: Option<usize>) -> Options {
     let mut o = Options {
         driver: Driver::Dual,
+        // Pinned to the carry FT scheme: this gate's A arm is "every recompute batched", and
+        // under the packed default (ADR 0074 — the packed FT-update scheme is the shipped
+        // default) a recompute that fires mid-chain is per-row serviced (the blocked kernel
+        // walks the carry's U frames, which the packed sequence leaves after the first update),
+        // so the interval-1 probe's recomputes would read per-row for a reason that is not the
+        // narrow-route rule under test.
+        ft_scheme_packed: false,
         ..Options::default()
     };
     o.dual.dse.recompute_interval = Some(1);

@@ -1944,6 +1944,9 @@ impl SparseLu {
         // fire between the entering FTRAN and the update) — retire it.
         self.spike_stash_armed.set(false);
         self.spike_stash_valid.set(false);
+        // likewise the packed scheme's pivotal-row partial: it describes the old factor.
+        self.pk_rho_arm.set(packed::PK_NONE);
+        self.pk_rho_seed.set(packed::PK_NONE);
 
         let m = self.m;
         debug_assert_eq!(cols.len(), m);
@@ -1969,6 +1972,7 @@ impl SparseLu {
         if m == 0 {
             self.factorized = true;
             self.ap_reset_after_refactorize(); // empty sequence state, kept consistent
+            self.pk_reset_after_refactorize();
             return true;
         }
         // Phase 0: run the from-scratch INVERT through the pluggable `InvertKernel` seam. The
@@ -2001,8 +2005,9 @@ impl SparseLu {
         self.base_fill = self.base_lu_nnz();
         self.factorized = true;
         // the append scheme's pivot sequence resets to the identity over the fresh factor
-        // (no-op under the carry).
+        // (no-op under the carry); the packed scheme packs its column store here too.
         self.ap_reset_after_refactorize();
+        self.pk_reset_after_refactorize();
         self.refresh_inv_diag();
         #[cfg(debug_assertions)]
         self.debug_assert_u_offdiagonal();

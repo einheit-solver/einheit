@@ -93,6 +93,7 @@ rebuilds forced by budget exhaustion or a singular update.
 stats.col_ftran_sparse_routes=0    # entering-column FTRANs taking the sparse route
 stats.adj_guard_relaxed_patches=1  # patches the older, stricter guard would have declined
 stats.append_updates=0             # append-scheme firings (0 under the default)
+stats.packed_updates=17            # packed-scheme firings (0 under --ft-scheme carry|append)
 stats.chuzr_set_scans=0            # candidate-set CHUZR scans (0 under the default)
 ```
 

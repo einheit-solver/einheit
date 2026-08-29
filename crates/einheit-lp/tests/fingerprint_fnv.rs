@@ -39,18 +39,22 @@ const GOLDENS: &[Golden] = &[
         x_len: 32,
         bv_len: 6,
     },
-    // Re-captured with the refactor golden when the library `solve` started honouring
+    // Re-captured with the refactor golden at the packed FT-update scheme's promotion
+    // (ADR 0074 — the packed FT-update scheme is the shipped default): the column-scatter U leg
+    // reassociates the back-solve sums, so adlittle's pivot path moves (87 → 89) and its
+    // vertex/basis hashes with it; afiro is byte-identical (3 pivots, no update chain to speak of).
+    // (Prior: re-captured when the library `solve` started honouring
     // `Options::scale`: the residual gate fires on afiro (16 → 18 pivots, objective bits
     // unchanged), so its vertex/basis hashes move with the scaled pivot path; adlittle declines
-    // scaling and is byte-identical.
+    // scaling and is byte-identical.)
     // (Prior: the Admit revert — the shipped config is ungated + layer Off, so afiro returned
     // to its ungated-Off path; ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) briefly shipped Admit — afiro 16 → 6 pivots — reverted
     // same day; the dual-feasibility repair moved adlittle 91 → 87 pivots.)
     Golden {
         name: "adlittle.mps",
         obj_bits: 4686987960775506531,
-        x_fnv: 3434751715338542968,
-        bv_fnv: 3335921956404728863,
+        x_fnv: 15273865926547609920,
+        bv_fnv: 844801142111599797,
         x_len: 97,
         bv_len: 53,
     },

@@ -432,6 +432,28 @@ pub trait Basis {
         let _ = on;
     }
 
+    /// **Packed FT-update scheme** — arm the packed-store Forrest–Tomlin update (the append
+    /// scheme's sequence-end algebra on a column-wise U packed once per refactorize, the spike
+    /// and the pivotal-row partial BTRAN taken from the solves that already computed them).
+    /// Swaps the update kernel AND the four solves' U legs together. Default no-op (only
+    /// [`SparseLu`] carries it); the driver calls it once from
+    /// [`Options`](crate::simplex::Options) at construction, after the append setter; it lands
+    /// only on a scheme nothing else claimed, so an explicitly named `append` keeps precedence.
+    /// NOT bit-identical to the carry — same-optimum-gated. The shipped default since
+    /// ADR 0074 (the packed FT-update scheme is the shipped default).
+    fn set_ft_scheme_packed(&mut self, on: bool) {
+        let _ = on;
+    }
+
+    /// Arm the next BTRAN to capture its `Uᵀ`-leg partial `U⁻ᵀe_row` for the packed FT
+    /// update, whose row eta is exactly that vector (the caller is about to BTRAN the unit
+    /// vector `e_row`, the pivotal row). Advisory: an implementation may ignore it, and a
+    /// capture is consumed only by an update naming the same leaving row before any other BTRAN
+    /// or refactorize. Default: no-op.
+    fn arm_pivot_row_stash(&self, row: usize) {
+        let _ = row;
+    }
+
     /// **Commit B** — arm the column-driven FT-update delete bookkeeping (drop the leaving
     /// column via the maintained `u_col_adj` instead of scanning every above-window row). Default
     /// no-op (only [`SparseLu`] carries the variant); the driver calls it once from
@@ -496,6 +518,13 @@ pub trait Basis {
     /// scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
     /// [`Solution::append_updates`](crate::solution::Solution).
     fn append_update_count(&self) -> u64 {
+        0
+    }
+
+    /// How many per-pivot updates ran the packed FT-update scheme. Defaults to `0` — the
+    /// guard-only counter the packed gate's non-vacuity arm asserts on. Surfaced on
+    /// [`Solution::packed_updates`](crate::solution::Solution).
+    fn packed_update_count(&self) -> u64 {
         0
     }
 

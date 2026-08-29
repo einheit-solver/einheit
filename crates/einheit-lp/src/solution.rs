@@ -301,6 +301,12 @@ pub struct Solution {
     /// scheme gate's non-vacuity arm can assert `on > 0 && off == 0` — proving the Options→basis
     /// routing genuinely engaged, not just that two identical carries agreed. Diagnostics only.
     pub append_updates: u64,
+    /// **packed FT update scheme** — how many per-pivot basis updates ran the packed-store
+    /// kernel under [`Options::ft_scheme_packed`](crate::simplex::Options::ft_scheme_packed).
+    /// The shipped default since ADR 0074 (the packed FT-update scheme is the shipped default),
+    /// so this reads `> 0` on a normal solve and `0` only under `--ft-scheme carry` or `append`;
+    /// the packed gate's non-vacuity arm asserts that polarity. Diagnostics only.
+    pub packed_updates: u64,
     /// **anchored column store** — how many per-pivot FT commits ran under the anchored
     /// discipline (base-row labels, unordered lists, swap-with-last delete). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip
     /// the store is the **default**, so this reads `> 0` on a normal solve and `0` only under
@@ -809,6 +815,7 @@ impl Solution {
             col_ftran_sparse_routes: 0,
             adj_guard_relaxed_patches: 0,
             append_updates: 0,
+            packed_updates: 0,
             anchor_updates: 0,
             shift_elim_updates: 0,
             shift_elim_entries: 0,

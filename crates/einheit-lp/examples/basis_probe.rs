@@ -172,7 +172,14 @@ fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) ->
         cols: cols.to_vec(),
         basis,
     };
-    let mut lu = SparseLu::new(m);
+    // `EINHEIT_FT_SCHEME_TIMED=carry|append|packed` selects the FT-update scheme whose solve
+    // arms are timed (default: the carry). At a fresh factor the schemes differ only in their U
+    // legs' store and loop shape, so this isolates the dense-FTRAN kernel question.
+    let scheme = std::env::var("EINHEIT_FT_SCHEME_TIMED").unwrap_or_else(|_| "carry".into());
+    let mut lu = SparseLu::new(m)
+        .ft_scheme_by_name(&scheme)
+        .unwrap_or_else(|| panic!("unknown EINHEIT_FT_SCHEME_TIMED '{scheme}'"));
+    println!("[{label}] ft_scheme={}", lu.ft_scheme_name());
     let ok = lu.refactorize(&store);
     if !ok {
         println!("[{label}] SINGULAR under our factorization (basic_count={basic_count}, m={m})");

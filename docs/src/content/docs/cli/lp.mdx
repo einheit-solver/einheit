@@ -110,7 +110,7 @@ A benchmark harness should pass both, so a non-converging arm fails fast rather 
 | `--eta-budget K` | <B k="carry">200</B> | Updates before a forced rebuild. `K ≥ 1`. |
 | `--refactor-clock A\|off` | <B k="carry">2</B> | Rebuild when eta fill exceeds `A × base fill`. `off` disarms. |
 | `--factorize-backend markowitz\|flat_csc\|bump` | <B k="carry">markowitz</B> | INVERT kernel. Validated at parse — a typo fails the run. |
-| `--ft-scheme carry\|append` | <B k="carry">carry</B> | The per-pivot update scheme. |
+| `--ft-scheme carry\|append\|packed` | <B k="carry">packed</B> | The per-pivot update scheme; `carry` is the pre-flip bump retriangularization. |
 | `--ft-update-column-u` / `--no-ft-update-column-u` | <B k="carry">on</B> | Column-driven delete bookkeeping. |
 | `--adj-guard-consumption` / `--no-adj-guard-consumption` | <B k="carry">on</B> | Relaxed patch guard. **Requires** `--ft-update-column-u`. |
 | `--ftran-col-routing` / `--no-ftran-col-routing` | <B k="carry">on</B> | Class-routed entering-column FTRAN. |

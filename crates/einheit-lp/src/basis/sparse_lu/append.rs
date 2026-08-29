@@ -284,7 +284,7 @@ impl SparseLu {
     /// prefix is structurally zero, which is also why `ρ̂_r = 1/d_p` exactly), then the ascending-
     /// sequence scatter over the reached set only. `O(nnz touched)`; allocation-free (the solve
     /// scratch pools).
-    fn ap_pivotal_row_etas(&self, r: usize, d_p: f64, mults: &mut Vec<(usize, f64)>) {
+    pub(super) fn ap_pivotal_row_etas(&self, r: usize, d_p: f64, mults: &mut Vec<(usize, f64)>) {
         let mut reach = self.reach.borrow_mut();
         let mut work = self.sparse_work.borrow_mut();
         Self::reach_dfs(&mut reach, std::iter::once(r), |k, push| {

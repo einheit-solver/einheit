@@ -631,6 +631,21 @@ pub struct Options {
     ///
     /// [`SparseLu`]: crate::basis::SparseLu
     pub ft_scheme_append: bool,
+    /// **packed FT-update scheme.** When `true`, [`SparseLu`] races the packed scheme: the
+    /// append scheme's sequence-end Forrest–Tomlin update on a column-wise U that is packed once
+    /// per refactorize and only swap-deleted from or appended to, with the spike taken from the
+    /// entering FTRAN's stash and the pivotal-row eta taken from the pivotal-row BTRAN's own `Uᵀ`
+    /// leg — the update does no triangular solve of its own. Swaps the update kernel AND the four
+    /// solves' U legs together. **Default `true`** since
+    /// ADR 0074 (the packed FT-update scheme is the shipped default):
+    /// promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994, every leg
+    /// winning, the same optimum on every cell. `--ft-scheme carry` (`ft_scheme_packed: false`)
+    /// is the pre-flip carry, the A arm of any re-race. NOT bit-identical to that carry (column
+    /// scatters reassociate), same-optimum-gated. An explicit `ft_scheme_append` wins over this
+    /// default when both are set. Affects only [`SparseLu`].
+    ///
+    /// [`SparseLu`]: crate::basis::SparseLu
+    pub ft_scheme_packed: bool,
     /// **Commit B — column-driven FT-update delete bookkeeping.** When `true`, the carry FT
     /// update drops the leaving column from the above-bump rows by enumerating the maintained column
     /// store (`u_col_adj[bump_base]`) instead of scanning every above-window row — `O(nnz leaving
@@ -1238,6 +1253,9 @@ impl Default for Options {
             // retriangularization ships until the chain-curve micro-gate + Sprint ship-gate say
             // otherwise.
             ft_scheme_append: false,
+            // ADR 0074 (the packed FT-update scheme is the shipped default);
+            // `--ft-scheme carry` is the pre-flip carry.
+            ft_scheme_packed: true,
             // Commit B + consumption-aware guard: PROMOTED together as one configuration
             // (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)). The paired config won the ship-gate two-binary ABBA — Sprint B/A 0.9957,
             // Cruise B/A 0.9894, iteration-identical — recovering Commit B's dense-leg regression
@@ -1442,6 +1460,7 @@ mod tests {
                 },
             u_back_colscatter,
             ft_scheme_append,
+            ft_scheme_packed,
             bfrt_flip_sparse,
             dse_sweep_sparse,
             price_accumulate,
@@ -1533,6 +1552,10 @@ mod tests {
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
+        // packed FT-update scheme — PROMOTED: ADR 0074 (the packed FT-update scheme is the shipped default).
+        // Tempo 0.9340 / Sprint 0.8994, every leg, same optimum on every cell; `--ft-scheme
+        // carry` is the pre-flip carry.
+        assert!(ft_scheme_packed);
         // Commit B + consumption-aware guard — PROMOTED to the default as one
         // configuration (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), won the ship-gate two-binary ABBA). The old carry is
         // `--no-ft-update-column-u --no-adj-guard-consumption`.

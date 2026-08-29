@@ -142,6 +142,7 @@ fired, so it is orthogonal rather than a fifth trigger.
 | `col_ftran_sparse_routes` | Entering-column FTRANs that took the sparse route. |
 | `adj_guard_relaxed_patches` | Patches the stricter guard would have declined. |
 | `append_updates` | Append-scheme firings (`0` under the default). |
+| `packed_updates` | Packed-scheme firings (`0` under `--ft-scheme carry` or `append`). |
 | `chuzr_set_scans` | Candidate-set CHUZR scans (`0` under the default). |
 | `dse_rechooses` | CHUZR re-choices from a rejected cheap weight. |
 | `dse_recomputes` | Exact whole-vector weight recomputes. |

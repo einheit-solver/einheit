@@ -221,7 +221,7 @@ Run the dense FTRAN U-back-solve as a column-elimination scatter instead of the 
 form. The column-major accumulation reassociates the U-solve sum by ≤ 1 ulp per step, which can flip
 a ratio-test tie. Affects `SparseLu` only; the dense-inverse oracle ignores it.
 
-### `ft_scheme_append` <B k="off">carry</B> · `--ft-scheme carry|append` <B k="path">path change</B>
+### `ft_scheme_append` <B k="off">carry</B> · `--ft-scheme carry|append|packed` <B k="path">path change</B>
 
 Race an append-style update scheme against the carry's bump retriangularization. Per pivot: delete
 the pivotal row and column from the U stores, append the spike column at the end of the pivot
@@ -235,6 +235,17 @@ leg is already a column scatter). `stats.append_updates` is the non-vacuity coun
 
 A named value rather than a bare flag, deliberately: an unknown scheme then fails loudly instead of
 silently timing the carry.
+
+### `ft_scheme_packed` <B k="carry">packed</B> · `--ft-scheme carry` <B k="path">path change</B>
+
+The shipped update scheme: the append scheme's update on a **packed** column-wise U: the column store is built once per
+refactorize and only ever swap-deleted from or appended to, so no update patches or rebuilds it.
+The spike comes from the entering FTRAN's stash and the pivotal-row eta from the pivotal-row
+BTRAN's own `Uᵀ` leg, so the update does no triangular solve of its own. The dense FTRAN U leg is a
+column loop with a zero test — on a dense-factor basis it touches only the columns whose result
+entry is nonzero. `stats.packed_updates` is the non-vacuity counter. `--ft-scheme carry` is the
+pre-flip bump retriangularization (the off-switch); an explicit `append` keeps precedence over the
+packed default.
 
 ## Reference
 

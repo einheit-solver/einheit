@@ -51,6 +51,15 @@ mod basis_impl;
 /// U legs), sharing L, the seed, and the eta-application loop shapes with the carry.
 mod append;
 
+/// The **packed FT-update scheme** — the append scheme's sequence-end semantics on a
+/// column-wise U that is packed once at refactorize and only ever swap-deleted from or appended
+/// to, with the spike taken from the entering FTRAN's stash and the pivotal row's partial BTRAN
+/// taken from the pivotal-row BTRAN's own `Uᵀ` leg. The shipped default at the `Options` level
+/// since ADR 0074 (the packed FT-update scheme is the shipped default);
+/// a raw `SparseLu` constructs as [`FtScheme::Carry`].
+mod packed;
+use packed::PackedCols;
+
 /// Threshold-pivoting tolerance `τ`: a candidate pivot is rejected unless its magnitude is at least
 /// `τ` times the largest magnitude in its column of the active submatrix. `0.1` is the classic
 /// Suhl/Suhl–Suhl & most simplex-LU default — a sparsity/stability balance that keeps multipliers
@@ -428,6 +437,25 @@ impl FlatRows {
         true
     }
 
+    /// Remove row `k`'s (single) entry with index `i` by **swap-with-last** — `O(probe)`, no
+    /// tail shift; the row's entry order is not preserved. For stores whose consumers scatter to
+    /// distinct targets (the packed scheme's row store), where intra-row order never reaches the
+    /// arithmetic. Returns whether an entry was removed.
+    fn remove_entry_swap(&mut self, k: usize, i: usize) -> bool {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        let off = self.off[k] as usize;
+        let n = self.len[k] as usize;
+        let i = i as u32;
+        let Some(p) = self.idx[off..off + n].iter().position(|&c| c == i) else {
+            return false;
+        };
+        let last = off + n - 1;
+        self.idx[off + p] = self.idx[last];
+        self.val[off + p] = self.val[last];
+        self.len[k] = (n - 1) as u32;
+        true
+    }
+
     /// An **empty** arena pre-sized for `lens.len()` rows, row `k` reserving `lens[k]` slots at a
     /// contiguous offset (so a two-pass CSR build — count nonzeros, then scatter — fills each row
     /// with [`append_entry`](Self::append_entry) at zero relocation). Every row starts `len = 0`;
@@ -605,7 +633,8 @@ impl FlatLists {
 /// Which **FT-update scheme** a [`SparseLu`] runs (dual-store phase 3) — the pluggable
 /// racing seam for the per-pivot basis update, selected at construction and fixed for the solve.
 ///
-/// - [`Carry`](FtScheme::Carry) (default): the shipped bump retriangularization
+/// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `--ft-scheme carry`
+///   at the solver level): the bump retriangularization
 ///   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
 ///   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
 ///   chain-monotone U fill the probes measured as the whole U-leg premium.
@@ -617,6 +646,14 @@ impl FlatLists {
 ///   same eta budget / synthetic clock. NOT bit-identical to the carry even at a fresh factor
 ///   (its U legs run sequence-order column/row scatters — a different FP association), so it is
 ///   same-optimum-gated, never fingerprint-gated.
+/// - [`Packed`](FtScheme::Packed): the same update algebra and sequence bookkeeping as `Append`,
+///   on a **packed** column store (`pk_cols`) that is built once per refactorize and only ever
+///   swap-deleted from or appended to — no sorted-insert maintenance — with the spike taken from
+///   the entering FTRAN's stash and the pivotal-row eta taken from the pivotal-row BTRAN's own
+///   `Uᵀ` leg, so the update does no triangular solve of its own. Same-optimum-gated like
+///   `Append`; see the `packed` module. **The shipped default** at the `Options` level since
+///   ADR 0074 (the packed FT-update scheme is the shipped default);
+///   a raw `SparseLu` still constructs as `Carry` and is switched by `set_ft_scheme_packed`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FtScheme {
     /// The shipped bump-retriangularization Forrest–Tomlin update (the carry).
@@ -624,6 +661,9 @@ enum FtScheme {
     /// The append scheme (the same Forrest-Tomlin update HiGHS runs): sequence-end delete/append + product-form
     /// pivotal-row etas.
     Append,
+    /// The packed scheme: the append algebra on a packed, swap-delete column store with the two
+    /// solve by-products (spike, pivotal-row partial BTRAN) reused instead of recomputed.
+    Packed,
 }
 
 /// Tombstone marker in [`SparseLu::ap_seq_rows`]: a deleted (superseded) pivot-sequence position.
@@ -841,6 +881,38 @@ pub struct SparseLu {
     /// ([`append_update_count`](Self::append_update_count): `> 0` only when the scheme actually
     /// took an update; the carry never bumps it).
     ap_updates: std::cell::Cell<u64>,
+    // --- the packed FT-update scheme (active only under `FtScheme::Packed`; shares the
+    //     `ap_seq_rows` / `ap_seq_pivots` / `ap_row_pos` sequence arrays and `u_rows` as its row
+    //     store with the append scheme) ---
+    /// The packed column-wise U: one column per sequence position (`0..m` packed at refactorize,
+    /// appended columns at the tail), off-pivot entries as `(pivot row id, value)`. Entries are
+    /// removed by swap-with-last and never re-packed between refactorizations.
+    pk_cols: PackedCols,
+    /// The pivot row a BTRAN was armed to capture its `Uᵀ`-leg partial for
+    /// ([`Basis::arm_pivot_row_stash`]), or [`packed::PK_NONE`]. Consumed by the next BTRAN.
+    pk_rho_arm: std::cell::Cell<u32>,
+    /// The pivot row whose partial BTRAN `ρ̂ = U⁻ᵀe_r` currently sits in
+    /// [`pk_rho_hat`](Self::pk_rho_hat), or [`packed::PK_NONE`]. Retired by every unarmed BTRAN,
+    /// every update, and every refactorize; the update consumes it only when it names the
+    /// leaving row.
+    pk_rho_seed: std::cell::Cell<u32>,
+    /// `(row, ρ̂_row)` over the partial BTRAN's nonzero support.
+    pk_rho_hat: std::cell::RefCell<Vec<(u32, f64)>>,
+    /// Count of committed packed updates — the scheme gate's non-vacuity observable
+    /// ([`packed_update_count`](Self::packed_update_count)).
+    pk_updates: std::cell::Cell<u64>,
+    /// Pooled `(row, value)` pairs of the appended column, built per update.
+    pk_col_buf: Vec<(u32, f64)>,
+    /// Non-vacuity of the two by-product reuses: how often the update took the stashed spike /
+    /// the stashed `ρ̂` versus recomputing. Measurement only.
+    #[cfg(feature = "iter-profile")]
+    pk_spike_hits: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pk_spike_misses: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pk_rho_hits: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pk_rho_misses: std::cell::Cell<u64>,
 
     /// Eta-file budget: refactorize once the file reaches this many updates. Bounding the eta chain
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
@@ -1803,6 +1875,21 @@ impl Drop for SparseLu {
                 );
             }
         }
+        // Packed-scheme by-product reuse: how often the update took the stashed spike / the
+        // stashed pivotal-row partial rather than recomputing them.
+        #[cfg(feature = "iter-profile")]
+        if self.pk_updates.get() > 0 {
+            eprintln!(
+                "iter-profile: packed updates={} spike_hits={} spike_misses={} rho_hits={} \
+                 rho_misses={} eta_nnz={}",
+                self.pk_updates.get(),
+                self.pk_spike_hits.get(),
+                self.pk_spike_misses.get(),
+                self.pk_rho_hits.get(),
+                self.pk_rho_misses.get(),
+                self.ft_etas.nnz(),
+            );
+        }
         // FT-update phase decomposition (nanos totals; ÷ updates for per-update).
         // `eta_idx` = prior-eta indices π-relabeled across the solve (the O(chain-nnz) tell).
         #[cfg(feature = "iter-profile")]
@@ -2316,6 +2403,20 @@ impl SparseLu {
             ap_row_pos: Vec::new(),
             ap_spike_cols: FlatRows::new(),
             ap_updates: std::cell::Cell::new(0),
+            pk_cols: PackedCols::new(),
+            pk_rho_arm: std::cell::Cell::new(packed::PK_NONE),
+            pk_rho_seed: std::cell::Cell::new(packed::PK_NONE),
+            pk_rho_hat: std::cell::RefCell::new(Vec::new()),
+            pk_updates: std::cell::Cell::new(0),
+            pk_col_buf: Vec::new(),
+            #[cfg(feature = "iter-profile")]
+            pk_spike_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            pk_spike_misses: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            pk_rho_hits: std::cell::Cell::new(0),
+            #[cfg(feature = "iter-profile")]
+            pk_rho_misses: std::cell::Cell::new(0),
             eta_budget: k.max(1),
             hyper_ftran: K_HYPER_FTRAN,
             ft_spike_reuse: true,
@@ -3087,21 +3188,31 @@ impl SparseLu {
             FtScheme::Carry
         } else if name.eq_ignore_ascii_case("append") {
             FtScheme::Append
+        } else if name.eq_ignore_ascii_case("packed") {
+            FtScheme::Packed
         } else {
             return None;
         };
         Some(self)
     }
 
-    /// The selector name of the FT-update scheme this instance runs (`carry` / `append`) — the
-    /// scheme gate's default-pinning observable (the no-flag default must read `carry`). Cold;
-    /// never on a solve path.
+    /// The selector name of the FT-update scheme this instance runs (`carry` / `append` /
+    /// `packed`) — the scheme gate's default-pinning observable (the no-flag default must read
+    /// `carry`). Cold; never on a solve path.
     #[must_use]
     pub fn ft_scheme_name(&self) -> &'static str {
         match self.ft_scheme {
             FtScheme::Carry => "carry",
             FtScheme::Append => "append",
+            FtScheme::Packed => "packed",
         }
+    }
+
+    /// Cumulative count of committed **packed-scheme** updates — the packed gate's
+    /// non-vacuity observable: `> 0` only when the packed scheme actually took an update.
+    #[must_use]
+    pub fn packed_update_count(&self) -> u64 {
+        self.pk_updates.get()
     }
 
     /// Cumulative count of committed **append-scheme** updates — the scheme gate's

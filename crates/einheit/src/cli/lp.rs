@@ -541,6 +541,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut node_shape_select = defaults.node_shape_select; // inc2 node-shape selector (default-off)
     let mut u_back_colscatter = defaults.u_back_colscatter; // column-scatter U-back-solve
     let mut ft_scheme_append = defaults.ft_scheme_append; // append Forrest-Tomlin-update scheme
+    let mut ft_scheme_packed = defaults.ft_scheme_packed; // packed FT-update scheme
     let mut ft_update_column_u = defaults.ft_update_column_u; // B column-driven FT-update
     let mut adj_guard_consumption = defaults.adj_guard_consumption; // consumption-aware guard
     let mut u_anchor = defaults.u_anchor; // the anchored column store
@@ -864,14 +865,17 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--ft-scheme" => {
                 ft_scheme_explicit = true;
                 let Some(value) = args.next() else {
-                    eprintln!("einheit lp: --ft-scheme needs a value (carry|append)");
+                    eprintln!("einheit lp: --ft-scheme needs a value (carry|append|packed)");
                     return ExitCode::FAILURE;
                 };
-                ft_scheme_append = match value {
-                    "carry" => false,
-                    "append" => true,
+                (ft_scheme_append, ft_scheme_packed) = match value {
+                    "carry" => (false, false),
+                    "append" => (true, false),
+                    "packed" => (false, true),
                     other => {
-                        eprintln!("einheit lp: unknown --ft-scheme '{other}' (carry|append)");
+                        eprintln!(
+                            "einheit lp: unknown --ft-scheme '{other}' (carry|append|packed)"
+                        );
                         return ExitCode::FAILURE;
                     }
                 };
@@ -1933,6 +1937,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         },
         u_back_colscatter,
         ft_scheme_append,
+        ft_scheme_packed,
         ft_update_column_u,
         adj_guard_consumption,
         u_anchor,
@@ -2343,6 +2348,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // append Forrest-Tomlin-update scheme firings (0 under the carry) — the benchmark harness's
         // non-vacuity check that `--ft-scheme append` genuinely routed.
         println!("stats.append_updates={}", sol.append_updates);
+        // packed FT-update scheme firings (the shipped default; 0 under `--ft-scheme carry`) —
+        // the same non-vacuity check.
+        println!("stats.packed_updates={}", sol.packed_updates);
         println!("stats.anchor_updates={}", sol.anchor_updates);
         println!("stats.shift_elim_updates={}", sol.shift_elim_updates);
         println!("stats.shift_elim_entries={}", sol.shift_elim_entries);

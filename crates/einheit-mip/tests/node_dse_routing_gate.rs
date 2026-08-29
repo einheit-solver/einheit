@@ -15,6 +15,11 @@ use einheit_mip::{MipOptions, MipSolution, MipStatus, solve_mip};
 /// Both-arms base: the MIP carry with the recompute probe forced. `bar` is the lever under test.
 fn opts(bar: Option<usize>) -> MipOptions {
     let mut o = MipOptions::default();
+    // Pinned to the carry FT scheme: this gate is about the node stream's DSE-recompute
+    // ROUTING, and the batched recompute walks the carry's U frames, which the packed sequence
+    // leaves after the first update — under the shipped packed default the interval-1 probe's
+    // recomputes would read per-row for a reason that is not the routing rule under test.
+    o.lp.ft_scheme_packed = false;
     o.lp.dual.dse.recompute_interval = Some(1);
     o.lp.dse_reopt_per_row_below = bar;
     o
