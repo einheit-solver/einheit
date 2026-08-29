@@ -14,6 +14,24 @@ rust-version = "1.96"
 repository = "https://github.com/einheit-solver/einheit"
 license = "MIT"
 
+# --- The workspace's OWN crates ---------------------------------------------------------
+# `cargo publish` refuses a dependency that carries only a `path`: the registry index has no
+# path, so a published crate must state a version requirement its consumers can resolve. These
+# entries carry both — `path` is what a workspace build uses, `version` is what publishing and
+# every crates.io consumer use.
+#
+# ONLY our own crates belong in this table, and that is load-bearing rather than tidy: the
+# release-please updater bumps them with the wildcard jsonpath
+# `$.workspace.dependencies.*.version`, so an external dependency parked here would have its
+# version rewritten to Einheit's on the next release. External deps stay in the crate that uses
+# them. scripts/check-release-please-config.py fails if any of these drifts from the manifest
+# version, because a jsonpath that matches nothing is otherwise invisible — the exact failure
+# that left every crate pinned at 0.0.0 through a shipped v0.1.0.
+[workspace.dependencies]
+einheit = { path = "crates/einheit", version = "0.3.0" }
+einheit-lp = { path = "crates/einheit-lp", version = "0.3.0" }
+einheit-mip = { path = "crates/einheit-mip", version = "0.3.0" }
+
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
 [workspace.lints.rust]

@@ -5,8 +5,23 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-publish = false
 description = "einheit-lp — Einheit's sparse LP solver (the LP relaxation engine)."
+keywords = ["linear-programming", "simplex", "solver", "optimization", "lp"]
+categories = ["mathematics", "science", "algorithms"]
+
+# CRATES.IO HAS A 10 MB PACKAGE LIMIT AND THIS CRATE IS 11 MB WITHOUT THIS LINE. `tests/fixtures/`
+# alone is 7 MB of MPS models -- they exist so the repo's own suite runs against real instances,
+# they are not part of the library, and a consumer resolving `einheit-lp` has no use for them.
+# Excluding them puts the package at roughly 3.7 MB.
+#
+# This changes only what is UPLOADED. The fixtures stay tracked here and the test suite still runs
+# against them exactly as before; what it costs is `cargo test` on the unpacked .crate, which
+# cannot see them. That is the ordinary trade for a crate with a heavy corpus.
+#
+# `tests/cache/` is the EINHEIT_TEST_CACHE default -- gitignored, populated by the public fetcher
+# at test time, and never something to ship. Named anyway so a future change to .gitignore cannot
+# quietly start uploading a corpus.
+exclude = ["tests/fixtures/**", "tests/cache/**"]
 
 [lib]
 name = "einheit_lp"
