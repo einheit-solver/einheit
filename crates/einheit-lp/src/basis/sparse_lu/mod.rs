@@ -1291,6 +1291,28 @@ pub struct SparseLu {
     #[cfg(feature = "ftran-profile")]
     sp_cancel_l: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
+    st_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    sp_u_sort_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_adj_live: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_u_nnz: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_seeds: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_after_l: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_after_eta: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_after_u: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_numeric: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_eta_count: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_eta_nnz: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
     sp_u_entries: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     sp_u_zero_entries: std::cell::Cell<u64>,
@@ -1739,6 +1761,23 @@ impl Drop for SparseLu {
                 self.sp_u_entries.get(),
                 self.sp_u_zero_entries.get(),
                 self.sp_u_zero_nodes.get()
+            );
+            eprintln!(
+                "ftran-profile: u_sort={} adj_live_sum={} u_nnz_sum={}",
+                self.sp_u_sort_nanos.get(),
+                self.st_adj_live.get(),
+                self.st_u_nnz.get()
+            );
+            eprintln!(
+                "ftran-profile: stages calls={} seeds={} after_l={} after_eta={} after_u={} numeric={} eta_count={} eta_nnz={}",
+                self.st_calls.get(),
+                self.st_seeds.get(),
+                self.st_after_l.get(),
+                self.st_after_eta.get(),
+                self.st_after_u.get(),
+                self.st_numeric.get(),
+                self.st_eta_count.get(),
+                self.st_eta_nnz.get()
             );
             eprintln!(
                 "ftran-profile: sp_cancel_l={} sp_cancel_u={} sp_cancel_steps={} sp_struct_sum={} \
@@ -2439,6 +2478,28 @@ impl SparseLu {
             sp_u_num_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_cancel_l: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_calls: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            sp_u_sort_nanos: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_adj_live: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_u_nnz: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_seeds: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_after_l: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_after_eta: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_after_u: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_numeric: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_eta_count: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_eta_nnz: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_u_entries: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]

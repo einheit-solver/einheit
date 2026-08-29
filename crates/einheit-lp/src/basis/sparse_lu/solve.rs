@@ -909,6 +909,18 @@ impl SparseLu {
         l_support.extend_from_slice(&reach.topo);
         #[cfg(feature = "ftran-profile")]
         {
+            self.st_calls.set(self.st_calls.get() + 1);
+            self.st_seeds
+                .set(self.st_seeds.get() + rhs_steps.len() as u64);
+            self.st_after_l
+                .set(self.st_after_l.get() + l_support.len() as u64);
+            self.st_eta_count
+                .set(self.st_eta_count.get() + self.ft_etas.len() as u64);
+            self.st_eta_nnz
+                .set(self.st_eta_nnz.get() + self.ft_etas.nnz() as u64);
+        }
+        #[cfg(feature = "ftran-profile")]
+        {
             sp_t = Self::sp_bump(&self.sp_l_num_nanos, sp_t);
         }
 
@@ -972,6 +984,9 @@ impl SparseLu {
             self.spike_stash_valid.set(true);
         }
 
+        #[cfg(feature = "ftran-profile")]
+        self.st_after_eta
+            .set(self.st_after_eta.get() + l_support.len() as u64);
         // --- U back solve: out[k] = (out[k] - Σ_{step≠k} val·out[step]) / diag[k] for
         // (step,val) in u_rows[k]. In the back solve out[k] depends on out[step] (step>k), so fill
         // propagates step→k — the *transpose* of the row view. Reachability over u_col_adj (column
@@ -1100,6 +1115,15 @@ impl SparseLu {
             sp_t = Self::sp_bump(&self.sp_u_reach_nanos, sp_t);
         }
         reach.topo.sort_unstable();
+        #[cfg(feature = "ftran-profile")]
+        {
+            sp_t = Self::sp_bump(&self.sp_u_sort_nanos, sp_t);
+            let adj = self.u_col_adj.borrow();
+            self.st_adj_live
+                .set(self.st_adj_live.get() + adj.live as u64);
+            self.st_u_nnz
+                .set(self.st_u_nnz.get() + self.u_rows.total_nnz() as u64);
+        }
         let recip = self.recip_pivots.get();
         let inv_diag = self.inv_diag.borrow();
         // Descending U-position is the valid topological order for the back solve.
@@ -1133,6 +1157,14 @@ impl SparseLu {
         support.clear();
         // Return the support in the base frame (the caller scatters via base-indexed `piv_col`).
         support.extend(reach.topo.iter().map(|&i| self.u_perm[i]));
+        #[cfg(feature = "ftran-profile")]
+        {
+            self.st_after_u
+                .set(self.st_after_u.get() + support.len() as u64);
+            self.st_numeric.set(
+                self.st_numeric.get() + support.iter().filter(|&&b| out[b] != 0.0).count() as u64,
+            );
+        }
         #[cfg(feature = "ftran-profile")]
         {
             let _ = Self::sp_bump(&self.sp_u_num_nanos, sp_t);
