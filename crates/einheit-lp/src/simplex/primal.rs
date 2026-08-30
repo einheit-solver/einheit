@@ -336,6 +336,23 @@ impl<
             }
             self.core.recycle_col(col); // hand the entering column back to the pool
             self.core.iters += 1;
+            // path trace: one line per primal cleanup pivot (objective at the true costs, the
+            // entering's reduced cost as priced, the step). Compiled out without `iter-profile`.
+            #[cfg(feature = "iter-profile")]
+            {
+                use std::sync::OnceLock;
+                static ON: OnceLock<bool> = OnceLock::new();
+                if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                    let obj: f64 = self
+                        .core
+                        .cost
+                        .iter()
+                        .zip(&self.core.x)
+                        .map(|(c, x)| c * x)
+                        .sum();
+                    eprintln!("primal.trace iter={} obj={obj:.10e} q={q}", self.core.iters);
+                }
+            }
         }
     }
 
@@ -350,6 +367,9 @@ impl<
     pub(super) fn price(&mut self, cost: &[f64], y: &[f64]) -> Option<(usize, f64)> {
         let tol = self.core.opts.optimality_tol;
         let use_bland = self.core.iters > (self.core.ntot as u64) * 8 + 200;
+        // the movability screen: a fixed nonbasic cannot move and carries no sign
+        // condition, so it is never a candidate (`Options::primal_fixed_screen`).
+        let screen_fixed = self.core.opts.primal_fixed_screen;
 
         if use_bland {
             // Bland: first eligible nonbasic by index. Overrides the pricing rule for termination.
@@ -357,6 +377,9 @@ impl<
                 let VarStatus::Nonbasic(at) = self.core.status[k] else {
                     continue;
                 };
+                if screen_fixed && self.core.lo[k] == self.core.hi[k] {
+                    continue;
+                }
                 // judged at the per-variable tolerance (`dual_tol`), expressed by scaling
                 // the reduced cost up by `tol / dual_tol[k]` — the same read the final check takes.
                 let d = self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
@@ -379,6 +402,10 @@ impl<
         // pricing in the column-scaled space the tolerance is defined in.
         for k in 0..self.core.ntot {
             match self.core.status[k] {
+                // A screened fixed nonbasic is shown to the pricer as if basic: no candidate.
+                VarStatus::Nonbasic(_) if screen_fixed && self.core.lo[k] == self.core.hi[k] => {
+                    self.primal.status_view[k] = None;
+                }
                 VarStatus::Nonbasic(at) => {
                     self.primal.reduced_buf[k] =
                         self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);

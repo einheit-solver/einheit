@@ -223,9 +223,26 @@ impl<
             // per-variable tolerance — a wide-reach column's tolerance-level reduced cost is an
             // objective error the cleanup removes.
             if had_shift || perturbed || shifted || self.final_dual_infeasibility_count() > 0 {
+                // path trace: what the primal cleanup is handed — the wrong signs at the
+                // absolute tolerance and at the per-variable one, and the objective it starts from.
+                #[cfg(feature = "iter-profile")]
+                if std::env::var_os("EINHEIT_ITER_TRACE").is_some() {
+                    self.trace_cleanup_entry();
+                }
                 let snap = self.phase_snap();
                 let status = self.phase2();
                 self.core.phases.primal2 = self.phase_delta(snap);
+                #[cfg(feature = "iter-profile")]
+                if std::env::var_os("EINHEIT_ITER_TRACE").is_some() {
+                    let obj: f64 = self
+                        .core
+                        .cost
+                        .iter()
+                        .zip(&self.core.x)
+                        .map(|(c, x)| c * x)
+                        .sum();
+                    eprintln!("cleanup.exit iters={} obj={obj:.10e}", self.core.iters);
+                }
                 return self.finish(status);
             }
             return self.finish(status);
@@ -1168,6 +1185,47 @@ impl<
     /// box and every row activity `(Ax)_i` inside its row box, each at the engine's relative
     /// feasibility bar — the same bar the loops certify basics with, applied to the whole point
     /// instead of the loops' partial view. Read after the final resync. `O(nnz)`, once per solve.
+    /// path trace (feature `iter-profile`): the primal cleanup's entry census.
+    #[cfg(feature = "iter-profile")]
+    fn trace_cleanup_entry(&self) {
+        let y = self.core.btran(&self.core.cost.clone());
+        let opt = self.core.opts.optimality_tol;
+        let (mut n_abs, mut n_var, mut sum, mut max) = (0usize, 0usize, 0.0f64, 0.0f64);
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            if self.core.lo[k] == self.core.hi[k] {
+                continue;
+            }
+            let d = self.reduced_cost(k, &self.core.cost, &y);
+            let viol = match at {
+                NonbasicAt::Lower => -d,
+                NonbasicAt::Upper => d,
+                NonbasicAt::Zero => d.abs(),
+            };
+            if viol > opt {
+                n_abs += 1;
+            }
+            if viol > self.core.dual_tol[k] {
+                n_var += 1;
+                sum += viol;
+                max = max.max(viol);
+            }
+        }
+        let obj: f64 = self
+            .core
+            .cost
+            .iter()
+            .zip(&self.core.x)
+            .map(|(c, x)| c * x)
+            .sum();
+        eprintln!(
+            "cleanup.entry iters={} obj={obj:.10e} dinf_abs={n_abs} dinf_var={n_var} sum={sum:.4e} max={max:.4e}",
+            self.core.iters
+        );
+    }
+
     fn returned_point_is_feasible(&self) -> bool {
         let n = self.core.n;
         #[cfg(feature = "iter-profile")]

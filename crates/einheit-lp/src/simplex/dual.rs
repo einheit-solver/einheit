@@ -292,6 +292,21 @@ impl<
                     continue;
                 }
                 let boxed = lo.is_finite() && hi.is_finite();
+                // strip census: which nonbasics the strip exposes, and what covered them —
+                // the perturbation / in-loop shift record, seat, box, and structural-or-logical.
+                #[cfg(feature = "iter-profile")]
+                {
+                    use std::sync::OnceLock;
+                    static ON: OnceLock<bool> = OnceLock::new();
+                    if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some()) {
+                        let rec = self.dual.perturb.get(k).copied().unwrap_or(0.0);
+                        eprintln!(
+                            "strip.bad k={k} logical={} at={at:?} boxed={boxed} d={d:.4e} record={rec:.4e} cost={:.4e}",
+                            k >= self.core.n,
+                            self.core.cost[k]
+                        );
+                    }
+                }
                 let flip_to = match at {
                     NonbasicAt::Lower if boxed => Some(NonbasicAt::Upper),
                     NonbasicAt::Upper if boxed => Some(NonbasicAt::Lower),
@@ -1398,6 +1413,9 @@ impl<
             };
             self.core.alpha_buf = alpha;
 
+            // path trace: the flip set's size, read before the flips are applied.
+            #[cfg(feature = "iter-profile")]
+            let trace_flips = entering.as_ref().map_or(0, |(_, f)| f.len());
             let (q, dir, t) = if let Some((q, flips)) = entering {
                 // Apply the boxed flips first (a guard-fallback to a single pivot if a flip target is
                 // non-finite — should never fire). Then the residual the pivot must still drive out is
@@ -1515,6 +1533,12 @@ impl<
             if self.devex_pricing_active() {
                 self.devex_capture_pivotal_weight();
             }
+            // path trace: the entering's reduced cost as the ratio test read it (before the
+            // wrong-sign shift below zeroes it), and its seat.
+            #[cfg(feature = "iter-profile")]
+            let trace_dq = self.dual.dual_d[q];
+            #[cfg(feature = "iter-profile")]
+            let trace_at = self.core.status[q];
             // a wrong-signed entering reduced cost is a zero dual step plus a cost shift —
             // never a backwards fold through `delta = d̄_q / α_pq` (see the method).
             if self.dual.dual_d_valid {
@@ -1893,7 +1917,7 @@ impl<
                         }
                     }
                     eprintln!(
-                        "iter.trace iter={} obj={obj:.10e} pinf_n={pinf_n} pinf_sum={pinf_sum:.10e}",
+                        "iter.trace iter={} obj={obj:.10e} pinf_n={pinf_n} pinf_sum={pinf_sum:.10e} p={p} q={q} dq={trace_dq:.3e} at={trace_at:?} t={t:.3e} flips={trace_flips}",
                         self.core.iters
                     );
                 }

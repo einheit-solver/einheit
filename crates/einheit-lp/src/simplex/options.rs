@@ -928,6 +928,26 @@ pub struct Options {
     /// path is byte-identical either way. `--no-costshift-dual-strip` is the pre-one-shot
     /// strip, the A arm of any re-race. Firing observable [`Solution::dual_strip_rounds`].
     pub costshift_dual_strip: bool,
+    /// **the primal pricing's movability screen.** When `true`, a FIXED nonbasic (`lo == hi`)
+    /// is never priced as an entering candidate: it cannot move, so it imposes no dual sign
+    /// condition — its reduced cost may take either sign at optimality — and "entering" it is a
+    /// zero-width bound flip that changes nothing but its seat. The dual side already screens
+    /// fixed columns out of its ratio test; the primal pricer did not, so the perturbation
+    /// cleanup after a dual solve priced every equality row's slack whose reduced cost happened
+    /// to be wrong-signed for its arbitrary seat and "flipped" each of them at zero step — dfl001
+    /// (3 235 equality rows) spent 781 such pivots, each a full pricing pass, on a basis that
+    /// was already optimal (the cleanup census: 0 wrong signs at entry, 781 logical enterings,
+    /// objective unchanged). The same exclusion HiGHS's
+    /// primal makes (a fixed variable has no move direction). Same-optimum path change: the
+    /// returned vertex is identical, only fixed nonbasics' seats can differ. Firing observable:
+    /// `phases.primal2.iters` drops on a cell whose cleanup priced fixed slacks.
+    ///
+    /// **Default `true` since ADR 0076 (the primal pricing screens fixed nonbasics)**: Tempo B/A
+    /// 0.9905 at 16 cycles within-run against the ADR 0075 carry (sparse 0.9819, degenerate
+    /// 0.9696, dense 1.0005, node 0.9995), Sprint 0.9884, every cell the same optimum; dfl001
+    /// 19 791 → 19 010 pivots, greenbea 2 399 → 2 234, degen3 769 → 695.
+    /// `--no-primal-fixed-screen` is the pre-flip carry, the A arm of any re-race.
+    pub primal_fixed_screen: bool,
     /// **class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
     /// seeded sparse straight from `a_q`'s `(row, val)` pairs and routed hyper-sparse/dense on the
@@ -1363,6 +1383,9 @@ impl Default for Options {
             // bound-flip carry never shifts phase-1 costs. `--no-costshift-dual-strip` is the
             // pre-one-shot strip.
             costshift_dual_strip: true,
+            // ADR 0076 (the primal pricing screens fixed nonbasics): Tempo 0.9905 at 16 cycles,
+            // Sprint 0.9884, same optimum everywhere. Old carry: `--no-primal-fixed-screen`.
+            primal_fixed_screen: true,
             // / ADR 0019 (the class-routed entering-column FTRAN is the default): the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
@@ -1521,6 +1544,7 @@ mod tests {
             phase1_pace_peak_arming,
             phase1_route_shift_share,
             costshift_dual_strip,
+            primal_fixed_screen,
             ftran_col_routing,
             drift_check_alpha,
             pivot_threshold_escalation,
@@ -1650,6 +1674,10 @@ mod tests {
         // — the cost-shift path's dual-side strip is on (cost-shift-path-only; the bound-flip
         // carry never shifts phase-1 costs). `--no-costshift-dual-strip` is the pre-arm.
         assert!(costshift_dual_strip);
+        // ADR 0076 (the primal pricing screens fixed nonbasics) — the movability screen is the
+        // default (Tempo 0.9905 at 16 cycles, Sprint 0.9884). `--no-primal-fixed-screen` is the
+        // pre-flip carry, the A arm of any re-race.
+        assert!(primal_fixed_screen);
         assert!(slipstream_route);
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).

@@ -101,6 +101,11 @@ struct Golden {
     bv_len: usize,
 }
 
+/// **ADR 0076 (the primal pricing screens fixed nonbasics)** re-captured three rows: the
+/// perturbation cleanup no longer prices fixed equality-row slacks, so `iters` drops where it
+/// did (degen3 769 → 695, 25fv47 1645 → 1635, greenbea 2399 → 2234) while `obj_bits`, `x_hash`
+/// and `bv_hash` are unchanged on every row — the screened pivots were zero-width seat flips
+/// of fixed nonbasics, which the vertex and the basis hash never saw.
 /// The golden table — carry-config fingerprints, captured by [`capture_fingerprints`] at the
 /// deliberate lever promotions that changed the carry's behavior. **Re-captured wholesale when the
 /// library `solve` started honouring `Options::scale`**: the promoted residual-gated
@@ -380,7 +385,7 @@ const GOLDENS: &[Golden] = &[
         name: "degen3.mps",
         status: Status::Optimal,
         obj_bits: 13875267582538025011,
-        iters: 769,
+        iters: 695,
         refactorizes: 12,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 10,
@@ -403,7 +408,7 @@ const GOLDENS: &[Golden] = &[
         name: "25fv47.mps",
         status: Status::Optimal,
         obj_bits: 4662771358229495722,
-        iters: 1645,
+        iters: 1635,
         refactorizes: 19,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 17,
@@ -449,7 +454,7 @@ const GOLDENS: &[Golden] = &[
         name: "greenbea.mps",
         status: Status::Optimal,
         obj_bits: 13948013546618287706,
-        iters: 2399,
+        iters: 2234,
         refactorizes: 16,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 14,
