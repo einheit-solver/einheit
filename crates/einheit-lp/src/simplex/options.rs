@@ -126,6 +126,37 @@ pub enum DualPhase1Mode {
     BoundFlip,
 }
 
+/// **Which costs the dual's anti-degeneracy perturbation touches** — a static variant selected
+/// on [`DualConfig::perturb_scope`], pluggable per ADR 0002 (Pluggable strategies). Both scopes share the
+/// magnitude (`(1 + rand) · (|c| + 1) · base`, the near-optimal gate, the fixed-seed RNG) and
+/// the strip; they differ in *which* variables are perturbed and *which way*:
+///
+/// | | [`Nonbasic`](PerturbScope::Nonbasic) (the carry) | [`All`](PerturbScope::All) (the published form) |
+/// |---|---|---|
+/// | basic variables | untouched (`d̄ = 0` by definition) | perturbed like any other |
+/// | direction | toward the **seat** (Lower `+`, Upper `−`, free `Zero` none) | by **bound type**: lower-only `+`, upper-only `−`, boxed toward `sign(c)`, free and fixed none |
+/// | logicals | as any nonbasic, at the full base | `(0.5 − rand) · 1e-12` — a tie-breaker, never a sign |
+///
+/// The carry's seat-directed rule keeps the perturbed basis dual-feasible by construction, but
+/// a column basic at perturbation time carries no record: when it leaves the basis its tie is
+/// intact, and stripping the perturbation moves its reduced cost by a random-signed
+/// `(B⁻ᵀ p_B)ᵀ a_k` — half of those ties land wrong-signed (dfl001: 70 exposures at the
+/// bound-flip fallback's 1 812-pivot basis, a 280-pivot re-solve at the true costs). The
+/// published form — the cost perturbation of the dual simplex as described by Koberstein
+/// (2005) and Huangfu & Hall (2018) — perturbs the cost vector regardless of the basis and lets
+/// the rebuild's dual-infeasibility correction (flip a boxed nonbasic, shift the rest) restore
+/// dual feasibility at the perturbed costs, so every tie the solve will meet is broken. `Default`
+/// is the carry (see the type docs on [`DualPhase1Mode`]); what ships is [`Options::default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PerturbScope {
+    /// Nonbasic variables only, directed by their seat — the carry.
+    #[default]
+    Nonbasic,
+    /// Every structural by bound type (basic included, boxed toward `sign(c)`), logicals at a
+    /// `1e-12` base — the published form.
+    All,
+}
+
 /// How aggressively [`DualPhase1Mode::BoundFlip`] abandons its post-handoff true-bounds dual loop to the
 /// cost-shifting fallback — an ADR 0002 (Pluggable strategies) pluggable policy selected on [`Options`], the dual
 /// analogue of [`EdgeWeightMode`] / [`DualPhase1Mode`]. It governs **only** the early-abandon window (the
@@ -521,6 +552,14 @@ pub struct DualConfig {
     /// at the same optimum; traininstance6 1582 → 117 pivots, neos-662469 0.96 → 0.64 s. Firing
     /// observable: `Solution::perturb_bound_flip_applied`.
     pub perturb_bound_flip: bool,
+    /// **Which costs the perturbation touches** — see [`PerturbScope`]. `Nonbasic` is the carry
+    /// (seat-directed, basic columns untouched); `All` is the published form (every structural
+    /// by bound type, basic included, logicals at a `1e-12` base). Applies wherever
+    /// `dual_apply_perturbation` runs — the cost-shift path, the bound-flip handoff and a warm
+    /// re-solve alike.
+    /// Firing observable of the `All` scope: `Solution::perturb_basic_applied` (`0` under
+    /// `Nonbasic` by construction).
+    pub perturb_scope: PerturbScope,
 }
 
 impl Default for DualConfig {
@@ -532,6 +571,7 @@ impl Default for DualConfig {
             perturb: false,
             // ADR 0053: the bound-flip handoff is perturbed like every HiGHS dual solve is.
             perturb_bound_flip: true,
+            perturb_scope: PerturbScope::Nonbasic,
         }
     }
 }
@@ -1524,6 +1564,7 @@ mod tests {
                         },
                     perturb,
                     perturb_bound_flip,
+                    perturb_scope,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1617,6 +1658,9 @@ mod tests {
         // vs the ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) carry, Sprint 0.9978, same optimum on every cell; the pilot87 `Infeasible`
         // that shadowed it was presolve's, not this lever's.
         assert!(perturb_bound_flip);
+        // the perturbation's scope — the carry is the seat-directed nonbasic-only form; the
+        // published every-structural form (`--dual-perturb-scope all`) races behind the seam.
+        assert_eq!(perturb_scope, PerturbScope::Nonbasic);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

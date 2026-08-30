@@ -464,6 +464,61 @@ impl<
         self.dual_strip_perturbation();
         self.dual.perturb.resize(self.core.ntot, 0.0);
         let mut applied = false;
+        if self.core.opts.dual.perturb_scope == PerturbScope::All {
+            // The published scope (Koberstein 2005; Huangfu & Hall 2018): every structural's
+            // cost is perturbed by its BOUND TYPE regardless of the basis — lower-only `+`,
+            // upper-only `−`, boxed toward `sign(c)`, free and fixed untouched — and every
+            // logical by a `(0.5 − rand) · 1e-12` tie-breaker. A basic column's `d̄` stays 0
+            // by definition, but its perturbed cost enters `y = B⁻ᵀ c_B`, so every nonbasic's
+            // reduced cost moves by a tiny random amount: the ties a seat-directed, nonbasic-only
+            // perturbation leaves intact on the columns that were basic when it was applied are
+            // broken too. A nonbasic pushed the wrong way by the bound-type direction (a boxed at
+            // Upper with `c ≥ 0`) is a dual infeasibility at the perturbed costs, and the loop
+            // top's from-scratch recompute repairs it exactly as HiGHS's rebuild does — flip a
+            // boxed, shift the rest (`dual_correct_infeasibilities_at_recompute`) — so the loop
+            // starts dual-feasible at the perturbed costs. The RNG draws once per structural and
+            // once per logical, in index order, as the published form does.
+            let n = self.core.n;
+            let mut basic_touched = 0u64;
+            #[allow(clippy::needless_range_loop)]
+            // indexes cost/lo/hi/status/perturb together, by variable
+            for k in 0..self.core.ntot {
+                let p = if k < n {
+                    let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+                    let c = self.core.cost[k];
+                    let xpert = (1.0 + next_rand()) * (c.abs() + 1.0) * base;
+                    if lo == f64::NEG_INFINITY && hi == f64::INFINITY {
+                        0.0 // free: no perturbation
+                    } else if hi == f64::INFINITY {
+                        xpert // lower-bounded only
+                    } else if lo == f64::NEG_INFINITY {
+                        -xpert // upper-bounded only
+                    } else if lo != hi {
+                        if c >= 0.0 { xpert } else { -xpert } // boxed: toward sign(c)
+                    } else {
+                        0.0 // fixed: no perturbation
+                    }
+                } else {
+                    (0.5 - next_rand()) * PERTURB_MULTIPLIER * PERTURB_LOGICAL_BASE
+                };
+                if p == 0.0 {
+                    continue;
+                }
+                if matches!(self.core.status[k], VarStatus::Basic) {
+                    basic_touched += 1;
+                }
+                self.dual.perturb[k] = p;
+                self.core.cost[k] += p;
+                applied = true;
+            }
+            // firing observable: `0` under the carry scope by construction (it never touches a
+            // basic variable), `> 0` here on every solve that perturbs at all.
+            self.dual.perturb_basic_applied += basic_touched;
+            if !applied {
+                self.dual.perturb.clear();
+            }
+            return applied;
+        }
         #[allow(clippy::needless_range_loop)]
         // indexes cost/lo/hi/status/perturb together, by variable
         for k in 0..self.core.ntot {

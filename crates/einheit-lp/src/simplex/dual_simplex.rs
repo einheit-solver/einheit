@@ -543,6 +543,11 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// gate skipped it; the count of nonbasic costs the perturbation touched otherwise. The
     /// lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
     pub(super) perturb_bound_flip_applied: u64,
+    /// **Published perturbation scope — basic variables whose cost the perturbation touched**
+    /// (`DualConfig::perturb_scope == All`). `0` under the carry scope by construction (it skips
+    /// every basic variable); the scope's guard-only firing observable. Surfaced on
+    /// [`Solution::perturb_basic_applied`].
+    pub(super) perturb_basic_applied: u64,
     /// **non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
     /// `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
     /// would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure

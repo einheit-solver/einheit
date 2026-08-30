@@ -239,6 +239,9 @@ const PERTURB_NEAR_OPTIMAL_MAX: f64 = 1e-3;
 const PERTURB_MULTIPLIER: f64 = 1.0;
 const PERTURB_SCALE: f64 = 5e-7;
 const PERTURB_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+/// The logicals' perturbation base under [`PerturbScope::All`]: `(0.5 − rand) · multiplier ·
+/// 1e-12` — a tie-breaker far inside every tolerance, never a sign.
+const PERTURB_LOGICAL_BASE: f64 = 1e-12;
 
 /// **positive-edge — fixed RNG seed** for the random aggregate `wDual = Σ_{j∈D} ρ_j·A_j`
 /// (reproducibility, ADR 0003 (Benchmark harness orchestration) — no wall-clock-dependent randomness). Each dual-degenerate nonbasic
@@ -338,8 +341,8 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 mod options;
 pub use options::{
     ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
-    DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy,
-    PositiveEdgeConfig, PresolveMode,
+    DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope,
+    Phase1Strategy, PositiveEdgeConfig, PresolveMode,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -1698,6 +1701,7 @@ impl<
                 dse_refactor_sweeps: 0,
                 dse_exact_writes: 0,
                 perturb_bound_flip_applied: 0,
+                perturb_basic_applied: 0,
                 #[cfg(feature = "iter-profile")]
                 dse_sweep_sparse_hits: 0,
                 #[cfg(feature = "iter-profile")]
