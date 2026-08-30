@@ -1701,6 +1701,7 @@ impl<
                 dse_refactor_sweeps: 0,
                 dse_exact_writes: 0,
                 perturb_bound_flip_applied: 0,
+                perturb_before_phase1_applied: 0,
                 perturb_basic_applied: 0,
                 #[cfg(feature = "iter-profile")]
                 dse_sweep_sparse_hits: 0,

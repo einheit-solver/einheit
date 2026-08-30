@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-scope nonbasic|all] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-small-pivot-rel F|off] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -161,6 +161,9 @@
 //!   simplex walks) as free-format MPS to PATH before solving, so another solver can be handed it.
 //! - `--dual-perturb-bound-flip`: probe — apply the perturbation on the bound-flip phase-1
 //!   path too (the default path never perturbs; only the cost-shift fallback does). Off by default.
+//! - `--dual-perturb-before-phase1`: race arm — apply the cost perturbation before the synthetic
+//!   phase-1 subproblem (the published timing) and carry it through the handoff; the carry
+//!   perturbs at the handoff. Off by default; `--no-dual-perturb-before-phase1` is the carry.
 //! - `--dual-perturb`: enable the anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--dual-perturb-scope nonbasic|all`: which costs the perturbation touches. `nonbasic` (the
@@ -546,6 +549,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // CLI reads the carry value from `defaults.dual.<strategy>.<field>`, then a flag may override it).
     let mut dual_perturb = defaults.dual.perturb;
     let mut dual_perturb_bound_flip = defaults.dual.perturb_bound_flip;
+    let mut dual_perturb_before_phase1 = defaults.dual.perturb_before_phase1;
     let mut dual_perturb_scope = defaults.dual.perturb_scope; // which costs the perturbation touches
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     // movability screen: refuse ratio-test candidacy to fixed nonbasics. Default-off.
@@ -831,6 +835,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // apply the perturbation on the bound-flip phase-1 path too (probe flag).
             "--dual-perturb-bound-flip" => dual_perturb_bound_flip = true,
             "--no-dual-perturb-bound-flip" => dual_perturb_bound_flip = false, // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) pre-flip carry
+            // perturb the costs BEFORE the synthetic phase 1 (the published timing) and carry the
+            // perturbation through the handoff; default-off race arm, the carry perturbs at the handoff.
+            "--dual-perturb-before-phase1" => dual_perturb_before_phase1 = true,
+            "--no-dual-perturb-before-phase1" => dual_perturb_before_phase1 = false,
             // which costs the perturbation touches: the carry's seat-directed nonbasic-only form,
             // or the published every-structural form (basic included, boxed toward sign(c)).
             "--dual-perturb-scope" => {
@@ -1867,7 +1875,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-scope nonbasic|all] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-small-pivot-rel F|off] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -1994,6 +2002,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             },
             perturb: dual_perturb,
             perturb_bound_flip: dual_perturb_bound_flip,
+            perturb_before_phase1: dual_perturb_before_phase1,
             perturb_scope: dual_perturb_scope,
         },
         u_back_colscatter,
@@ -2473,6 +2482,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.perturb_bound_flip_applied={}",
             sol.perturb_bound_flip_applied
         ); // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve): costs perturbed at the bound-flip handoff
+        println!(
+            "stats.perturb_before_phase1_applied={}",
+            sol.perturb_before_phase1_applied
+        ); // costs perturbed at the bound-flip phase-1 entry (the published timing; default-off)
         println!("stats.perturb_basic_applied={}", sol.perturb_basic_applied); // --dual-perturb-scope all: basic costs perturbed
         // dual-infeasibility repairs inside the dual loop — the wrong-signed entering
         // shifts and the recompute-time flips / shifts. Zero when the maintained duals never drifted.

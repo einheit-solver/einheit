@@ -704,6 +704,28 @@ impl<
         // attribution: term A, the entry setup (two O(ntot) clones + the synthetic seat loop).
         #[cfg(feature = "iter-profile")]
         let p1bf_t_setup = std::time::Instant::now();
+        // `DualConfig::perturb_before_phase1` — the published timing: the cost perturbation is
+        // applied at the START of the dual solve (Koberstein 2005; Huangfu & Hall 2018), so the
+        // phase-1 subproblem itself runs on perturbed costs and the perturbation rides through the
+        // handoff into the true-bounds phase 2, where that path's own exits strip it. The carry
+        // (off) runs the subproblem at the exact costs and perturbs only at the handoff. Applied on
+        // the TRUE bounds before the synthetic seating, so the near-optimal gate reads the true
+        // problem's state (as the published form does); the sign is keyed on the cold seats
+        // (`init_nonbasic_at_bounds`: lower-finite → Lower `+`, else Upper `−`, free Zero none),
+        // which coincide with the synthetic seats below. For a nonbasic that is dual-INFEASIBLE at
+        // its seat — the normal case at a cold start — the perturbation still points toward the
+        // seat's feasible sign: it shrinks the wrong-signed `d̄` by `O(base)` and never crosses
+        // zero, and the subproblem drives out what remains; nothing is ever perturbed across the
+        // sign it must reach. `p1_perturb_live` tracks whether that perturbation is still on the
+        // costs; the carry never sets it.
+        let mut p1_perturb_live =
+            self.core.opts.dual.perturb_before_phase1 && self.dual_apply_perturbation();
+        if p1_perturb_live {
+            self.dual.dual_d_valid = false;
+            // firing observable: the costs the entry perturbation touched.
+            self.dual.perturb_before_phase1_applied +=
+                self.dual.perturb.iter().filter(|p| **p != 0.0).count() as u64;
+        }
         // Save the true boxes for every variable (structurals + logicals) for the phase-1→2 restore.
         let true_lo = self.core.lo.clone();
         let true_hi = self.core.hi.clone();
@@ -900,6 +922,20 @@ impl<
                     self.dual.bound_flip_steps - bfsteps_before,
                 );
             }
+            if p1_perturb_live && !self.core.singular_basis && synth_status == Status::Infeasible {
+                // a nonzero phase-1 optimum on PERTURBED costs may be perturbation noise rather
+                // than a true dual infeasibility: strip, re-judge at the exact costs, and continue
+                // the rounds unperturbed — the published form's assessment of phase-1 optimality.
+                // Only an exact-cost round may declare the primal unbounded.
+                self.dual_strip_perturbation();
+                p1_perturb_live = false;
+                self.dual.dual_d_valid = false;
+                synth_status = Status::Optimal;
+                if self.bound_flip_count_dual_infeasibilities() == 0 {
+                    break; // dual-feasible at the exact costs: the handoff, unperturbed
+                }
+                continue; // residual at the exact costs: flip and re-solve, as the carry does
+            }
             if self.core.singular_basis || synth_status != Status::Optimal {
                 break; // singular / iteration-limit: terminal, handled below
             }
@@ -913,7 +949,12 @@ impl<
             // the synthetic rounds may have shifted costs (wrong-signed entering / recompute
             // repairs); the residual is judged at the TRUE costs, so take them off first — any
             // infeasibility a shift was covering is exactly what the next round's flip must see.
-            self.dual_strip_perturbation();
+            // with the entry perturbation live the residual is judged at the WORKING costs and
+            // the perturbation rides through the handoff (the published form enters phase 2 still
+            // perturbed when the phase-1 objective is zero); the carry strips here.
+            if !p1_perturb_live {
+                self.dual_strip_perturbation();
+            }
             let residual = self.bound_flip_count_dual_infeasibilities();
             #[cfg(feature = "iter-profile")]
             self.dual
@@ -931,7 +972,12 @@ impl<
         // a round that broke out early (singular / iteration limit / unbounded) did not
         // reach the per-round strip above — take any cost shifts off before anything downstream
         // (the cost-shift fallback, the Unbounded read) sees the costs.
-        self.dual_strip_perturbation();
+        // (with the entry perturbation live on a clean synthetic optimum it stays on: the handoff
+        // below is dual-feasible at the perturbed costs, and the true-bounds phase 2's exits strip.)
+        if !(p1_perturb_live && !self.core.singular_basis && synth_status == Status::Optimal) {
+            self.dual_strip_perturbation();
+            p1_perturb_live = false;
+        }
         // Restore the true bounds before interpreting the synthetic outcome.
         self.core.lo = true_lo;
         self.core.hi = true_hi;
@@ -1125,12 +1171,20 @@ impl<
         // dual-feasible, so the placement-keyed sign pushes every reduced cost further into its
         // feasible sign; the strip happens on every exit below, before any status is declared and
         // before the primal cleanup (mirroring the cost-shift path in `driver.rs`).
-        let perturbed = self.core.opts.dual.perturb_bound_flip && self.dual_apply_perturbation();
+        // With the perturbation live since the phase-1 entry it is NOT re-applied here — a
+        // re-application would strip and re-draw it against the new seats, a second perturbation
+        // rather than the published one carried through; the exits below strip it exactly as they
+        // strip the handoff-applied one.
+        let perturbed = p1_perturb_live
+            || (self.core.opts.dual.perturb_bound_flip && self.dual_apply_perturbation());
         if perturbed {
             self.dual.dual_d_valid = false;
-            // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) firing observable: how many nonbasic costs the perturbation touched.
-            self.dual.perturb_bound_flip_applied +=
-                self.dual.perturb.iter().filter(|p| **p != 0.0).count() as u64;
+            // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) firing observable: how many nonbasic costs the perturbation touched
+            // AT the handoff (`0` when the entry perturbation is the one carried through).
+            if !p1_perturb_live {
+                self.dual.perturb_bound_flip_applied +=
+                    self.dual.perturb.iter().filter(|p| **p != 0.0).count() as u64;
+            }
         }
         let snap = self.phase_snap();
         let status = self.dual_phase2();

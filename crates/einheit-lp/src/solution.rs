@@ -372,6 +372,12 @@ pub struct Solution {
     /// (fewer than 1000 primal infeasibilities, all below 1e-3) skipped it. The lever's firing
     /// observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
     pub perturb_bound_flip_applied: u64,
+    /// **Perturb-before-phase-1 — how many costs the perturbation touched at the bound-flip
+    /// phase-1 entry** (`DualConfig::perturb_before_phase1`, the published timing). `0` when the
+    /// lever is off, when the solve never ran the bound-flip phase 1, or when the near-optimal gate
+    /// skipped it. The lever's firing observable — the same-optimum gate's non-vacuity arm.
+    /// Diagnostics only.
+    pub perturb_before_phase1_applied: u64,
     /// **Published perturbation scope — basic variables whose cost the perturbation touched**
     /// (`DualConfig::perturb_scope == PerturbScope::All`). `0` under the carry scope by
     /// construction, and `> 0` on every solve the published scope perturbs at all. The scope's
@@ -844,6 +850,7 @@ impl Solution {
             dse_exact_writes: 0,
             price_accumulate_projections: 0,
             perturb_bound_flip_applied: 0,
+            perturb_before_phase1_applied: 0,
             perturb_basic_applied: 0,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,

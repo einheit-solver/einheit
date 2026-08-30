@@ -543,6 +543,11 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// gate skipped it; the count of nonbasic costs the perturbation touched otherwise. The
     /// lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
     pub(super) perturb_bound_flip_applied: u64,
+    /// **Perturb-before-phase-1 — costs perturbed at the bound-flip phase-1 entry**
+    /// (`DualConfig::perturb_before_phase1`). `0` when the lever is off or the near-optimal gate
+    /// skipped it; the count of costs the entry perturbation touched otherwise. The lever's
+    /// guard-only firing observable. Surfaced on [`Solution::perturb_before_phase1_applied`].
+    pub(super) perturb_before_phase1_applied: u64,
     /// **Published perturbation scope — basic variables whose cost the perturbation touched**
     /// (`DualConfig::perturb_scope == All`). `0` under the carry scope by construction (it skips
     /// every basic variable); the scope's guard-only firing observable. Surfaced on

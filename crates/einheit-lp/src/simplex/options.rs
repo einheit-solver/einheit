@@ -552,6 +552,18 @@ pub struct DualConfig {
     /// at the same optimum; traininstance6 1582 → 117 pivots, neos-662469 0.96 → 0.64 s. Firing
     /// observable: `Solution::perturb_bound_flip_applied`.
     pub perturb_bound_flip: bool,
+    /// **Perturb before the synthetic phase 1** — the published timing of the dual cost
+    /// perturbation (Koberstein 2005; Huangfu & Hall 2018): applied at the *start* of the dual
+    /// solve, so the bound-flip phase-1 subproblem runs on perturbed costs, and carried through the
+    /// handoff into the true-bounds phase 2 where it is stripped as the handoff-applied one is. The
+    /// carry (`false`) runs the subproblem at the exact costs and perturbs only at the handoff
+    /// ([`perturb_bound_flip`](Self::perturb_bound_flip)). Applied on the true bounds before the
+    /// synthetic seating (the near-optimal gate reads the true problem), sign keyed on the cold
+    /// seats — for a dual-infeasible nonbasic it shrinks the wrong-signed reduced cost by the
+    /// perturbation's magnitude and never crosses zero. A nonzero phase-1 optimum on the perturbed
+    /// costs is re-judged at the exact costs before anything is declared. Default-off race arm;
+    /// firing observable `Solution::perturb_before_phase1_applied`.
+    pub perturb_before_phase1: bool,
     /// **Which costs the perturbation touches** — see [`PerturbScope`]. `Nonbasic` is the carry
     /// (seat-directed, basic columns untouched); `All` is the published form (every structural
     /// by bound type, basic included, logicals at a `1e-12` base). Applies wherever
@@ -571,6 +583,7 @@ impl Default for DualConfig {
             perturb: false,
             // ADR 0053: the bound-flip handoff is perturbed like every HiGHS dual solve is.
             perturb_bound_flip: true,
+            perturb_before_phase1: false,
             perturb_scope: PerturbScope::Nonbasic,
         }
     }
@@ -1564,6 +1577,7 @@ mod tests {
                         },
                     perturb,
                     perturb_bound_flip,
+                    perturb_before_phase1,
                     perturb_scope,
                 },
             u_back_colscatter,
@@ -1658,6 +1672,9 @@ mod tests {
         // vs the ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) carry, Sprint 0.9978, same optimum on every cell; the pilot87 `Infeasible`
         // that shadowed it was presolve's, not this lever's.
         assert!(perturb_bound_flip);
+        // the perturbation's timing — the carry perturbs at the handoff; perturbing before the
+        // synthetic phase 1 (the published timing, `--dual-perturb-before-phase1`) races default-off.
+        assert!(!perturb_before_phase1);
         // the perturbation's scope — the carry is the seat-directed nonbasic-only form; the
         // published every-structural form (`--dual-perturb-scope all`) races behind the seam.
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
