@@ -1,4 +1,15 @@
 // @ts-check
+import starlightPydocs, {
+  createPydocsSidebarGroup,
+} from 'starlight-pydocs';
+import starlightRustdoc, {
+  rustdocSidebarGroup,
+} from './plugins/starlight-rustdoc/index.ts';
+
+// The Python reference sits under the Python bindings, not in a shared API
+// section — a reader arrives from one language or the other, and the two
+// references belong beside the guides for their own.
+const pythonApiGroup = createPydocsSidebarGroup();
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
@@ -29,6 +40,34 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     starlight({
+      plugins: [
+        // The Python half. Griffe reads the package's source — the .pyi stub for
+        // the compiled extension included — so nothing has to be built or
+        // importable for the reference to exist.
+        starlightPydocs({
+          packages: [
+            {
+              name: 'einheit',
+              base: 'api/python',
+              label: 'Python API',
+              search: ['../crates/einheit-py/python'],
+              sidebar: { group: pythonApiGroup },
+            },
+          ],
+        }),
+        starlightRustdoc({
+          root: 'einheit',
+          base: 'api/rust',
+          label: 'Rust API',
+          // The umbrella crate re-exports these, and rustdoc's JSON does not
+          // follow a re-export across crates — so each is read on its own and
+          // mounted where the umbrella publishes it.
+          crates: [
+            { name: 'lp', json: '../target/doc/einheit_lp.json' },
+            { name: 'mip', json: '../target/doc/einheit_mip.json' },
+          ],
+        }),
+      ],
       title: 'einheit',
       description:
         'einheit — a linear-programming solver written in Rust. Guides for the CLI, the einheit-lp library, the Python bindings, and the complete configuration reference.',
@@ -134,16 +173,11 @@ export default defineConfig({
             { label: 'Building a model', slug: 'library/model' },
             { label: 'Reading a Solution', slug: 'library/solution' },
             { label: 'good_lp backend', slug: 'library/good-lp' },
-            {
-              label: 'API reference (rustdoc)',
-              // The DIRECTORY, not `/index.html`. `trailingSlash: 'always'` rewrites a sidebar
-              // link ending in `.html` to `/api/einheit/index/`, which resolves to nothing —
-              // the file is `index.html`. Pointing at the directory leaves the path untouched
-              // and Cloudflare's `auto-trailing-slash` serves the index from it.
-              link: '/api/einheit/',
-              attrs: { target: '_blank', rel: 'noopener' },
-              badge: { text: 'rustdoc', variant: 'note' },
-            },
+            // Filled by starlight-rustdoc with the module tree. A placeholder
+            // rather than a hand-written list because the tree is derived from
+            // the crates on every build, and a list maintained here would be a
+            // second copy of it that nothing checks.
+            rustdocSidebarGroup,
           ],
         },
         {
@@ -154,6 +188,7 @@ export default defineConfig({
             { label: 'Native API', slug: 'python/native-api' },
             { label: 'PuLP backend', slug: 'python/pulp' },
             { label: 'Pyomo backend', slug: 'python/pyomo' },
+            pythonApiGroup,
           ],
         },
         {

@@ -22,28 +22,18 @@ import Spy from '../../components/Spy.astro';
       <span class="r-have">an .mps or .lp file</span>
       <span class="r-to">Run it from the command line</span>
       <span class="r-note">
-        <code>einheit model.mps</code> picks LP or MIP off the model's own integrality markers.
-        <code>einheit lp</code> forces the LP reading of any file — the relaxation.
-      </span>
-    </a>
-  </li>
-  <li>
-    <a href="/reference/cheatsheet/">
-      <span class="r-have">a flag you can't place</span>
-      <span class="r-to">Every option on one page</span>
-      <span class="r-note">
-        All ~90 knobs — tolerances, selectors, presolve, factorization, the measurement gates — each
-        with the value the shipped binary actually runs.
+        <code>einheit model.mps</code> picks LP or MIP from the model's integrality markers.
+        <code>einheit lp</code> reads any file as an LP and solves the relaxation.
       </span>
     </a>
   </li>
   <li>
     <a href="/library/embedding/">
-      <span class="r-have">a model in memory</span>
+      <span class="r-have">a Rust project</span>
       <span class="r-to">Call it from Rust</span>
       <span class="r-note">
-        Build an <code>Lp</code> directly, solve it, warm-start a child from the parent basis, and
-        read a structured <code>Solution</code> back.
+        Build an <code>Lp</code>, solve it, and read a structured <code>Solution</code>. A child
+        solve warm-starts from the parent basis.
       </span>
     </a>
   </li>
@@ -52,31 +42,19 @@ import Spy from '../../components/Spy.astro';
       <span class="r-have">PuLP, Pyomo, or plain Python</span>
       <span class="r-to">Drive it from Python</span>
       <span class="r-note">
-        A PyO3 extension with a native API plus drop-in solver backends. The simplex runs as compiled
-        Rust with the GIL released.
+        A PyO3 extension with a native API and drop-in backends for PuLP and Pyomo. The simplex
+        runs as compiled Rust with the GIL released.
       </span>
     </a>
   </li>
   <li>
-    <a href="/lp/">
-      <span class="r-have">a solve that's too slow</span>
-      <span class="r-to">See where the time goes</span>
+    <a href="/reference/cheatsheet/">
+      <span class="r-have">an option name</span>
+      <span class="r-to">Configuration reference</span>
       <span class="r-note">
-        The pipeline every option plugs into — presolve, scaling, factorization, the dual loop — and
-        the <code>stats.*</code> counter that measures each stage.
+        Every option, with the value the shipped binary uses: tolerances, selectors, presolve,
+        factorization, and the measurement gates.
       </span>
     </a>
   </li>
 </ul>
-
-<h2 class="lead-h2">How defaults are chosen</h2>
-
-An option becomes a default only after it wins a measured wall-clock comparison against the
-configuration that already ships. Options that have not won that comparison stay off by default,
-which is why much of the [configuration reference](/reference/cheatsheet/) lists `false`.
-
-<h2 class="lead-h2">What the result status means</h2>
-
-`optimal` means einheit proved the optimum. A solve that stops at a gap limit reports `gaplimit`
-and the remaining gap. A solve that stops at a time limit or a node limit reports that limit.
-einheit does not report a limited stop as `optimal`.

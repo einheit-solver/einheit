@@ -119,4 +119,4 @@ model that carries integrality markers; see [MILP support](/milp/).
   strategy or warm-start.
 - [Building a model](/library/model/) — construct an `Lp` directly, without a file.
 - [Reading a Solution](/library/solution/) — every field, including the diagnostics.
-- [rustdoc](/api/einheit/) — the full type-level reference.
+- [API reference](/api/) — the full type-level reference.

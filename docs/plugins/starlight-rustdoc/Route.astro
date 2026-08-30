@@ -1,0 +1,143 @@
+---
+/**
+ * One module of the reference, as a page of this site.
+ *
+ * It renders inside `StarlightPage`, which is what makes the header, the
+ * sidebar, the theme switch and the search index the site's own rather than a
+ * second set that happens to be painted the same colour.
+ */
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import { pages } from "virtual:starlight-rustdoc";
+import type { Page } from "./model.ts";
+
+export function getStaticPaths() {
+	const all = pages as Page[];
+	// The route owns the base, so a page's params are what follows it — empty for
+	// the reference's own index. The base is whatever the shortest slug is, which
+	// is that index.
+	const base = all.reduce((a, b) => (a.slug.length <= b.slug.length ? a : b)).slug;
+	return all.map((page) => ({
+		params: { slug: page.slug.slice(base.length).replace(/^\//, "") || undefined },
+		props: { page },
+	}));
+}
+
+const { page } = Astro.props as { page: Page };
+
+/**
+ * The right rail, handed over explicitly.
+ *
+ * `StarlightPage` collects headings while rendering markdown; a page whose body
+ * is components has none to collect, so the rail comes out empty unless the
+ * page states it. Items sit at depth 2 and their members at depth 3, which is
+ * the shape the Python reference's rail has — the point being that a reader
+ * moving between the two references does not meet two page layouts.
+ */
+const headings = [
+	{ depth: 2, slug: "_top", text: page.title },
+	...page.entries.flatMap((entry) => [
+		{ depth: 2, slug: entry.anchor, text: entry.name },
+		...entry.groups.flatMap((group) =>
+			group.members.map((member) => ({
+				depth: 3,
+				slug: `${entry.anchor}.${member.name}`,
+				text: member.name,
+			})),
+		),
+	]),
+];
+const KIND_LABEL: Record<string, string> = {
+	struct: "Struct",
+	enum: "Enum",
+	trait: "Trait",
+	function: "Function",
+	constant: "Constant",
+	type: "Type alias",
+	macro: "Macro",
+};
+---
+
+<!--
+	The table of contents is ON, and that is a consistency decision rather than a
+	preference: the Python reference beside this one lists a module's symbols in
+	its right rail, and a reader moving between the two should not have to learn
+	two page shapes. Every item heading carries its own id, so the rail is the
+	module's index.
+-->
+<StarlightPage frontmatter={{ title: page.title }} headings={headings}>
+	<div class="rustdoc" set:html={page.docs} />
+
+	{
+		page.children.length > 0 && (
+			<section class="rustdoc-index">
+				<h2>Modules</h2>
+				<ul>
+					{page.children.map((child) => (
+						<li>
+							<a href={`/${child.slug}/`}>
+								<code>{child.name}</code>
+							</a>
+							<span set:html={child.summary} />
+						</li>
+					))}
+				</ul>
+			</section>
+		)
+	}
+
+	{
+		page.reexports.length > 0 && (
+			<section class="rustdoc-index">
+				<h2>Re-exports</h2>
+				<ul class="rustdoc-reexports">
+					{page.reexports.map((item) => (
+						<li>
+							<a href={item.href}>
+								<code>{item.name}</code>
+							</a>
+						</li>
+					))}
+				</ul>
+			</section>
+		)
+	}
+
+	{
+		page.entries.map((entry) => (
+			<section class="rustdoc-item">
+				<h2 id={entry.anchor}>
+					<span class="rustdoc-kind">{KIND_LABEL[entry.kind] ?? entry.kind}</span>
+					<code>{entry.name}</code>
+				</h2>
+				{entry.deprecated && (
+					<p class="rustdoc-deprecated">Deprecated — {entry.deprecated}</p>
+				)}
+				<pre class="rustdoc-signature"><code>{entry.signature}</code></pre>
+				<div class="rustdoc" set:html={entry.docs} />
+				{entry.traits.length > 0 && (
+					<p class="rustdoc-traits">
+						<span>Implements</span>
+						{entry.traits.map((name) => (
+							<code>{name}</code>
+						))}
+					</p>
+				)}
+				{entry.groups.map((group) => (
+					<div class="rustdoc-group">
+						<h3>{group.title}</h3>
+						<dl>
+							{group.members.map((member) => (
+								<>
+									<dt id={`${entry.anchor}.${member.name}`}>
+										<code>{member.signature ?? member.name}</code>
+									</dt>
+									<dd set:html={member.docs} />
+								</>
+							))}
+						</dl>
+					</div>
+				))}
+			</section>
+		))
+	}
+</StarlightPage>
