@@ -337,7 +337,7 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
+    ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
     DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, Phase1Strategy,
     PositiveEdgeConfig, PresolveMode,
 };
@@ -1502,6 +1502,12 @@ impl<
         // positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
         // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
         let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual.positive_edge.enabled;
+        // The maintained CHUZR sweep and the candidate set share one violation cache; either
+        // arm turns the touch sites on. Resolved once so the hot sites test one bool.
+        let chuzr_sweep_maintained =
+            opts.driver == Driver::Dual && opts.chuzr_sweep == ChuzrSweep::Maintained;
+        let chuzr_viol_enabled =
+            (opts.driver == Driver::Dual && opts.chuzr_set) || chuzr_sweep_maintained;
 
         // Internal cost: minimize. Flip sign for a maximization model.
         let sign = match lp.sense {
@@ -1902,12 +1908,14 @@ impl<
                 dual_taboo_rows: vec![false; m],
                 // the CHUZR candidate set — allocated only when armed (dual + opt-in);
                 // `chuzr_set_epoch: MAX` forces the first CHUZR to rebuild (= one full sweep).
-                chuzr_bits: if opts.driver == Driver::Dual && opts.chuzr_set {
+                // The violation cache serves both the set arm and the maintained sweep; the
+                // bitset rides with it (the note sites keep both, `⌈m/64⌉` words).
+                chuzr_bits: if chuzr_viol_enabled {
                     vec![0u64; m.div_ceil(64)]
                 } else {
                     Vec::new()
                 },
-                chuzr_viol: if opts.driver == Driver::Dual && opts.chuzr_set {
+                chuzr_viol: if chuzr_viol_enabled {
                     vec![0.0; m]
                 } else {
                     Vec::new()
@@ -1915,6 +1923,12 @@ impl<
                 chuzr_set_epoch: u64::MAX,
                 chuzr_set_enabled: opts.driver == Driver::Dual && opts.chuzr_set,
                 chuzr_set_scans: 0,
+                chuzr_viol_enabled,
+                chuzr_sweep_maintained,
+                chuzr_gap_fused: chuzr_sweep_maintained
+                    && !(opts.driver == Driver::Dual && opts.chuzr_set),
+                chuzr_maintained_scans: 0,
+                chuzr_taboo_rescans: 0,
                 // visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
                 // starting basis at dual-loop entry (`rehash_basis`); the visited set and the cycle-taboo
                 // mask are allocated empty here and only the dual driver ever touches them.
@@ -2361,5 +2375,163 @@ mod dual_breakpoint_tests {
         // in both directions and its breakpoint is |d̄| / |s·α| as before.
         assert_eq!(dual_breakpoint_ratio(NonbasicAt::Zero, -3.0, 2.0, TOL), 1.5);
         assert_eq!(dual_breakpoint_ratio(NonbasicAt::Zero, 3.0, -2.0, TOL), 1.5);
+    }
+}
+
+#[cfg(test)]
+mod chuzr_sweep_taboo_tests {
+    //! **The maintained CHUZR sweep's hoisted taboo test, pinned at the mechanism.** The
+    //! maintained sweep tests the taboo masks on its winner only; when the winner is masked it
+    //! must fall back to the per-row-checked scan and pick what the gather carry picks. An
+    //! end-to-end gate cannot reach this deterministically (taboo rows come from a failed Farkas
+    //! proof or a live cycle), so this drives the masks by hand on a solver whose all-logical
+    //! basis leaves three rows infeasible, and asserts the pick, its bits, and the rescan counter
+    //! against the gather scan on the same state. `#[cfg(test)]` — zero production surface.
+
+    use super::*;
+
+    /// min x0+x1+x2 s.t. x0+x1 ≥ 1, x1+x2 ≥ 2, x0+x2 ≥ 3, x ≥ 0. At the all-logical basis every
+    /// row activity is 0, so all three rows are below their lower bounds by 1, 2 and 3 — three
+    /// candidates with distinct scores, so "the next best" is well defined.
+    fn three_infeasible_rows() -> Lp {
+        Lp {
+            name: "chuzr-sweep-taboo".into(),
+            sense: Sense::Minimize,
+            obj: vec![1.0, 1.0, 1.0],
+            obj_offset: 0.0,
+            col_ptr: vec![0, 2, 4, 6],
+            row_idx: vec![0, 2, 0, 1, 1, 2],
+            val: vec![1.0; 6],
+            col_lower: vec![0.0; 3],
+            col_upper: vec![f64::INFINITY; 3],
+            row_lower: vec![1.0, 2.0, 3.0],
+            row_upper: vec![f64::INFINITY; 3],
+            col_type: Vec::new(),
+            col_names: vec!["x0".into(), "x1".into(), "x2".into()],
+            row_names: vec!["c0".into(), "c1".into(), "c2".into()],
+        }
+    }
+
+    fn solver_at_the_all_logical_basis(
+        lp: &Lp,
+        sweep: ChuzrSweep,
+    ) -> Solver<
+        '_,
+        SparseLu,
+        Devex,
+        Standard,
+        Serial,
+        DualSteepestEdge,
+        DualBfrtRatio,
+        BoundFlipPhase1,
+    > {
+        let opts = Box::leak(Box::new(Options {
+            driver: Driver::Dual,
+            edge_weight: EdgeWeightMode::DualSteepestEdge,
+            presolve: PresolveMode::Off,
+            slipstream_route: false,
+            chuzr_sweep: sweep,
+            ..Options::default()
+        }));
+        let mut s = Solver::new(
+            lp,
+            opts,
+            SparseLu::new(lp.num_rows()),
+            Devex::new(),
+            Standard,
+            Serial,
+            DualSteepestEdge,
+            DualBfrtRatio,
+            BoundFlipPhase1,
+        );
+        s.core.init_nonbasic_at_bounds();
+        s.refactorize_basis();
+        assert!(
+            !s.core.singular_basis,
+            "the all-logical basis is nonsingular"
+        );
+        s.core.recompute_basic_values();
+        s
+    }
+
+    fn pick(
+        s: &mut Solver<
+            '_,
+            SparseLu,
+            Devex,
+            Standard,
+            Serial,
+            DualSteepestEdge,
+            DualBfrtRatio,
+            BoundFlipPhase1,
+        >,
+    ) -> (usize, NonbasicAt, u64, bool) {
+        let (i, at, delta, pe) = s.dual_choose_leaving().expect("three rows are infeasible");
+        (i, at, delta.to_bits(), pe)
+    }
+
+    #[test]
+    fn a_masked_winner_falls_back_to_the_checked_scan_and_matches_the_gather_pick() {
+        let lp = three_infeasible_rows();
+        let mut maintained = solver_at_the_all_logical_basis(&lp, ChuzrSweep::Maintained);
+        let mut gather = solver_at_the_all_logical_basis(&lp, ChuzrSweep::Gather);
+
+        // Unmasked: the hoisted test passes its winner straight through — no rescan.
+        let first_m = pick(&mut maintained);
+        let first_g = pick(&mut gather);
+        assert_eq!(
+            first_m, first_g,
+            "unmasked pick diverged from the gather scan"
+        );
+        assert_eq!(
+            first_m.0, 2,
+            "row 2 (violation 3) is the worst under unit weights"
+        );
+        assert_eq!(maintained.dual.chuzr_maintained_scans, 1);
+        assert_eq!(maintained.dual.chuzr_taboo_rescans, 0);
+        assert_eq!(gather.dual.chuzr_maintained_scans, 0);
+
+        // Taboo the winner (a failed Farkas proof would): the tight loop still ranks it first,
+        // the hoisted test must reject it and the fall-back must pick what the carry picks.
+        maintained.dual.dual_taboo_rows[first_m.0] = true;
+        gather.dual.dual_taboo_rows[first_g.0] = true;
+        let second_m = pick(&mut maintained);
+        let second_g = pick(&mut gather);
+        assert_eq!(
+            second_m, second_g,
+            "masked-winner pick diverged from the gather scan"
+        );
+        assert_ne!(second_m.0, first_m.0, "the tabooed row was re-picked");
+        assert_eq!(second_m.0, 1, "row 1 (violation 2) is the next best");
+        assert_eq!(
+            maintained.dual.chuzr_taboo_rescans, 1,
+            "the hoisted test did not fire"
+        );
+        assert_eq!(maintained.dual.chuzr_maintained_scans, 2);
+
+        // The cycle-taboo mask is the other masked source: mask the new winner too, and the
+        // rescan must land on the last unmasked row.
+        maintained.dual.dual_cycle_taboo = vec![false; lp.num_rows()];
+        maintained.dual.dual_cycle_taboo[second_m.0] = true;
+        gather.dual.dual_cycle_taboo = vec![false; lp.num_rows()];
+        gather.dual.dual_cycle_taboo[second_g.0] = true;
+        let third_m = pick(&mut maintained);
+        let third_g = pick(&mut gather);
+        assert_eq!(
+            third_m, third_g,
+            "cycle-masked pick diverged from the gather scan"
+        );
+        assert_eq!(
+            third_m.0, 0,
+            "row 0 (violation 1) is the last unmasked candidate"
+        );
+        assert_eq!(maintained.dual.chuzr_taboo_rescans, 2);
+
+        // Every candidate masked: both scans find nothing.
+        maintained.dual.dual_taboo_rows[0] = true;
+        gather.dual.dual_taboo_rows[0] = true;
+        assert!(maintained.dual_choose_leaving().is_none());
+        assert!(gather.dual_choose_leaving().is_none());
+        assert_eq!(maintained.dual.chuzr_taboo_rescans, 3);
     }
 }

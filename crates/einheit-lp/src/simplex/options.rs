@@ -221,6 +221,35 @@ pub enum PresolveMode {
     Auto,
 }
 
+/// The shape of the dual CHUZR **full-scan sweep** — how the leaving-row choice reads each row's
+/// primal infeasibility when it walks all `m` rows (the path a solve takes whenever the
+/// index-driven candidate set of [`Options::chuzr_set`] is not engaged).
+///
+/// Both arms pick the **same row with the same score** — the maintained arm derives the sweep's
+/// exact `(viol, at, delta)` triple from one cached signed gap (IEEE negation is exact), so the
+/// two are byte-identical; the only question is wall. Selected on [`Options::chuzr_sweep`].
+/// As with the other selectors here, the `Default` impl is the historical baseline
+/// ([`Gather`](ChuzrSweep::Gather)), not the carry: read [`Options::default`] to learn what the
+/// binary runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChuzrSweep {
+    /// Per row, gather `basis[i] → x[b], lo[b], hi[b]`, test the taboo masks, branch on the side
+    /// of the violation, then form `viol²/wᵢ` — four dependent loads and two mask reads per row.
+    /// The pre-flip carry (`--chuzr-sweep gather`), the A arm of any re-race.
+    #[default]
+    Gather,
+    /// Read a **maintained per-row violation array** beside the edge weight — the signed bound
+    /// gap derived inside the dense `x_B` folds from the value they just wrote (and kept by the
+    /// candidate-set arm's note sites elsewhere) — so the scan is one branchless pass over two
+    /// sequential arrays (`score = v²/wᵢ`, a feasible row's `0` never winning). The taboo masks
+    /// are **hoisted**: tested on the winning candidate only, with a fall-back to the
+    /// per-row-checked scan when the winner is masked (taboo rows are rare — a failed Farkas
+    /// proof or a live cycle — so the common pass tests nothing per row). Bland's rule keeps its
+    /// per-row scan. **The shipped carry** —
+    /// ADR 0075 (the maintained-violation CHUZR sweep is the shipped default).
+    Maintained,
+}
+
 /// Weight-maintenance tuning for the **dual steepest-edge** pricer (the DSE half of the dual carry) —
 /// the///knobs. Pluggability Phase 1: these were the flat `dual_dse_*` fields
 /// on the [`Options`] bag; they now live on the pricer's own config, reached via [`DualConfig::dse`].
@@ -781,6 +810,16 @@ pub struct Options {
     /// O(m − |set|) scan savings on wall. **Default `false`** (opt-in, measure-first) until the
     /// Sprint ABBA verifies. Dual-only; the primal driver never reads it.
     pub chuzr_set: bool,
+    /// **the full-scan CHUZR sweep's shape** — see [`ChuzrSweep`]. Read only when the dual
+    /// leaving-row choice walks all `m` rows (the candidate set of [`chuzr_set`](Self::chuzr_set)
+    /// is not engaged); the two arms are byte-identical, so the flip question was wall alone.
+    /// **Default [`ChuzrSweep::Maintained`]** —
+    /// ADR 0075 (the maintained-violation CHUZR sweep is the shipped default):
+    /// Tempo B/A 0.9722, every leg under 1.00, iteration counts identical on all 37 cells.
+    /// `--chuzr-sweep gather` reaches the pre-flip carry. Not a slipstream
+    /// member: naming it on the CLI does **not** pin the size route. Dual-only; the primal
+    /// driver never reads it.
+    pub chuzr_sweep: ChuzrSweep,
     /// **synthetic phase-1 stall budget.** When `true`, the SYNTHETIC bound-flip phase-1 loop
     /// abandons once it has made `PHASE1_STALL_CAP` consecutive pivot attempts that committed
     /// nothing, handing off to the cost-shift fallback instead of grinding.
@@ -1301,6 +1340,11 @@ impl Default for Options {
             ft_shift_rides_elim: true,
             // index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
+            // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
+            // — the full-scan sweep reads the maintained gap array beside the weight. Byte-identical
+            // to the gather sweep; Tempo B/A 0.9722 with every leg under 1.00.
+            // Old carry: `--chuzr-sweep gather`.
+            chuzr_sweep: ChuzrSweep::Maintained,
             // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause): the synthetic phase-1 stall budget is PROMOTED to the default.
             // Sprint 0.8208 and Cruise 0.8765 within-run against the shipped carry, no leg a formal
             // LOSS at either tier, every cell Optimal, and the non-grinding cells byte-identical.
@@ -1470,6 +1514,7 @@ mod tests {
             u_anchor,
             ft_shift_rides_elim,
             chuzr_set,
+            chuzr_sweep,
             phase1_stall_budget,
             phase1_seat_resync,
             phase1_pace_check,
@@ -1581,6 +1626,9 @@ mod tests {
         // routed-out solve is the pre-flip carry exactly while both stay off. Flipping either
         // member's default would silently turn the route's carry branch into a second lever.
         assert!(!chuzr_set); // index-driven CHUZR — engaged only by the route or an explicit pin
+        // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
+        // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
+        assert_eq!(chuzr_sweep, ChuzrSweep::Maintained);
         assert!(!xfold_sparse); // member 2 — the sparse x_B fold, same
         // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) — the synthetic phase-1 stall budget is the default. The same pin that
         // held it off through its ABBA now holds the promotion: `--no-phase1-stall-budget` is the A

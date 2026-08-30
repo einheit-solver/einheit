@@ -6,6 +6,23 @@
 //! See Dual simplex driver design — how lp einheit realizes the dual simplex driver., Dual phase 1 + Farkas ray — how lp einheit reaches dual feasibility from a cold root, and proves infeasibility when it can't., Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test..
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
+
+/// A maintained-sweep argmax: the winning `(row, score)`, or `None` when no row scored.
+type ScanBest = Option<(usize, f64)>;
+
+/// A basic row's **signed bound gap** in the CHUZR sweep's exact expressions: `lo − x` when the
+/// row is below its lower bound past `feas` (the sweep's priority), else `hi − x` when above its
+/// upper bound past `feas`, else `0.0`. The one expression every writer of the violation cache
+/// uses, so the cache and the gather sweep cannot drift: `x − hi > feas ⇔ hi − x < −feas`
+/// bitwise (IEEE negation is exact), which is what lets the second test read select-shaped.
+#[inline(always)]
+pub(super) fn chuzr_gap(x: f64, lo: f64, hi: f64, feas: f64) -> f64 {
+    let below = lo - x;
+    let above = hi - x;
+    let d = if above < -feas { above } else { 0.0 };
+    if below > feas { below } else { d }
+}
 
 /// LANE-1 probe: degenerate dual-step counter (zero cost when the feature is off — the
 /// counter, its increments, and the prints all compile out).
@@ -2092,7 +2109,167 @@ impl<
             }
             return picked;
         }
+        // the maintained full-scan sweep: the same `0..m` walk as the gather sweep below,
+        // reading the violation cache beside the edge weight instead of gathering
+        // `basis/x/lo/hi` per row, with the taboo masks hoisted onto the winner. Byte-identical
+        // by the set arm's argument (one cached signed gap reproduces the sweep's exact triple).
+        if self.dual.chuzr_sweep_maintained {
+            if self.dual.chuzr_set_epoch != self.core.xb_epoch {
+                self.chuzr_set_rebuild();
+            }
+            self.dual.chuzr_maintained_scans += 1;
+            // Differential net (debug builds, suite-wide): every row's cached gap must equal
+            // the fresh derivation to the bit — a missed `x_B`/frame touch site fails here, at
+            // the step it happens, not as a silent wrong pick. Stronger than the set arm's
+            // superset check: the sweep reads every row, so every row is checked.
+            #[cfg(debug_assertions)]
+            {
+                let feas = self.core.opts.feasibility_tol;
+                for i in 0..self.core.m {
+                    let b = self.core.basis[i];
+                    let x = self.core.x[b];
+                    let below = self.core.lo[b] - x;
+                    let above = x - self.core.hi[b];
+                    let fresh = if below > feas {
+                        self.core.lo[b] - x
+                    } else if above > feas {
+                        self.core.hi[b] - x
+                    } else {
+                        0.0
+                    };
+                    debug_assert!(
+                        fresh.to_bits() == self.dual.chuzr_viol[i].to_bits(),
+                        "maintained CHUZR sweep: cached gap for row {i} is stale ({} vs fresh {fresh}) \
+                         — a missed x_B / bound touch site",
+                        self.dual.chuzr_viol[i]
+                    );
+                }
+            }
+            return self.dual_choose_leaving_maintained();
+        }
         self.dual_choose_leaving_sweep()
+    }
+
+    /// **the maintained full-scan CHUZR** ([`ChuzrSweep::Maintained`](super::ChuzrSweep::Maintained)):
+    /// `max_i chuzr_viol[i]² / wᵢ` over `0..m` as one pass over two sequential arrays (three with
+    /// the positive-edge compatibility mask), no per-row gathers and no per-row mask reads.
+    ///
+    /// **Why the hoisted taboo test is exact.** The gather sweep is the strict-`>` argmax over the
+    /// *unmasked* rows. This scan takes the argmax over *all* rows; if that winner is unmasked,
+    /// its score is the maximum over the unmasked rows too, and no earlier index reaches that
+    /// score (strict `>` would have kept it), so it is the same first-index pick. The same holds
+    /// for the best *compatible* row the positive-edge preference tracks, and the preference then
+    /// compares the same two scores. Only when a winner IS masked can the two scans differ — that
+    /// case falls back to the per-row-checked scan, whose semantics are the carry's by definition.
+    /// Bland's rule (lowest-index, per-row masked) takes the carry's scan outright: it is rare and
+    /// its contract is order, not score.
+    fn dual_choose_leaving_maintained(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
+        if self.dual_bland_active() {
+            return self.dual_choose_leaving_sweep();
+        }
+        let pe_psi = if self.dual.positive_edge_compatible.is_empty() {
+            None
+        } else {
+            let psi = self
+                .core
+                .opts
+                .dual
+                .positive_edge
+                .psi
+                .unwrap_or(POSITIVE_EDGE_DEFAULT_PSI);
+            (psi < 1.0).then_some(psi)
+        };
+        let dse = !self.dual.dse_weight.is_empty();
+        let viol = &self.dual.chuzr_viol[..self.core.m];
+        // Four static shapes (DSE × positive-edge) so the hot loop carries no per-row branch on
+        // either mode; each is the sweep's arithmetic on the cached gap (`d·d ≡ |d|·|d|` bitwise,
+        // and Dantzig's raw violation is `|d|`).
+        let (best, comp) = match (dse, pe_psi.is_some()) {
+            (true, true) => Self::maintained_scan::<true, true>(
+                viol,
+                &self.dual.dse_weight[..self.core.m],
+                &self.dual.positive_edge_compatible[..self.core.m],
+            ),
+            (true, false) => Self::maintained_scan::<true, false>(
+                viol,
+                &self.dual.dse_weight[..self.core.m],
+                &[],
+            ),
+            (false, true) => Self::maintained_scan::<false, true>(
+                viol,
+                &[],
+                &self.dual.positive_edge_compatible[..self.core.m],
+            ),
+            (false, false) => Self::maintained_scan::<false, false>(viol, &[], &[]),
+        };
+        let masked = |i: usize| self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i);
+        if best.is_some_and(|(i, _)| masked(i)) || comp.is_some_and(|(i, _)| masked(i)) {
+            // A masked winner: the argmax over the unmasked rows is not this one — take the
+            // per-row-checked scan, which is the carry's semantics exactly.
+            self.dual.chuzr_taboo_rescans += 1;
+            return self.dual_choose_leaving_sweep();
+        }
+        // The sweep's triple from the cached gap: the sign is the side, `|d|` the violation,
+        // `d` the snap delta — bit-for-bit the gather sweep's `(viol, at, delta)`.
+        let triple = |i: usize| {
+            let d = viol[i];
+            if d > 0.0 {
+                (i, NonbasicAt::Lower, d)
+            } else {
+                (i, NonbasicAt::Upper, d)
+            }
+        };
+        if let (Some(psi), Some((ci, comp_score))) = (pe_psi, comp)
+            && comp_score >= psi * best.map_or(0.0, |(_, s)| s)
+        {
+            let pe_overrode = best.map(|(i, _)| i) != Some(ci);
+            let (i, at, delta) = triple(ci);
+            return Some((i, at, delta, pe_overrode));
+        }
+        best.map(|(i, _)| {
+            let (i, at, delta) = triple(i);
+            (i, at, delta, false)
+        })
+    }
+
+    /// The maintained sweep's inner pass: the strict-`>` argmax of the score over all rows, plus
+    /// (under positive-edge) the argmax over the compatible ones. Returns `(row, score)` pairs
+    /// ([`ScanBest`]); `None` when no row is infeasible. `w` is read only when `DSE`, `compat`
+    /// only when `PE` (the callers pass `&[]` otherwise).
+    ///
+    /// **Branchless on the row.** A feasible row's gap is `0.0`, so its score is `0/wᵢ = 0.0`
+    /// (Dantzig: `|0| = 0.0`), and the best score starts at `0.0` under strict `>` exactly as the
+    /// gather sweep's — a feasible row can never win, so it is scored rather than skipped: a
+    /// data-dependent `continue` on a mixed infeasibility pattern mispredicts on every other row
+    /// (measured 14 µs/call on fastxgemm against the candidate set's 5.8 µs over the same rows),
+    /// while the two running-max compares are taken rarely and predict. The compatibility gate
+    /// is a multiply by `0.0`/`1.0` for the same reason (`score × 1.0 ≡ score` bitwise, and the
+    /// scores are finite).
+    #[inline(always)]
+    fn maintained_scan<const DSE: bool, const PE: bool>(
+        viol: &[f64],
+        w: &[f64],
+        compat: &[bool],
+    ) -> (ScanBest, ScanBest) {
+        let mut best: ScanBest = None;
+        let mut best_score = 0.0_f64;
+        let mut comp: ScanBest = None;
+        let mut comp_score = 0.0_f64;
+        for (i, &d) in viol.iter().enumerate() {
+            let score = if DSE { d * d / w.iget(i) } else { d.abs() };
+            if score > best_score {
+                best_score = score;
+                best = Some((i, score));
+            }
+            if PE {
+                let gated = score * f64::from(u8::from(compat.iget(i)));
+                if gated > comp_score {
+                    comp_score = gated;
+                    comp = Some((i, gated));
+                }
+            }
+        }
+        (best, comp)
     }
 
     /// **** rebuild the CHUZR candidate bitset from a full sweep of the current basic
@@ -2121,22 +2298,17 @@ impl<
         }
         let feas = self.core.opts.feasibility_tol;
         let b = self.core.basis[i];
-        let x = self.core.x[b];
-        let below = self.core.lo[b] - x;
-        let above = x - self.core.hi[b];
         // The sweep's priority order: below first, then above; else feasible (gap 0.0).
-        let d = if below > feas {
-            self.core.lo[b] - x
-        } else if above > feas {
-            self.core.hi[b] - x
-        } else {
-            0.0
-        };
+        let d = chuzr_gap(self.core.x[b], self.core.lo[b], self.core.hi[b], feas);
         self.dual.chuzr_viol[i] = d;
-        if d == 0.0 {
-            self.dual.chuzr_bits[i >> 6] &= !(1u64 << (i & 63));
-        } else {
-            self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+        // The membership bit is the candidate set's alone; the maintained sweep reads the
+        // gap array directly and skips the read-modify-write chain on the shared word.
+        if self.dual.chuzr_set_enabled {
+            if d == 0.0 {
+                self.dual.chuzr_bits[i >> 6] &= !(1u64 << (i & 63));
+            } else {
+                self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
+            }
         }
     }
 
@@ -2249,7 +2421,9 @@ impl<
         best_row.map(|(i, at, delta)| (i, at, delta, false))
     }
 
-    /// The full-`0..m` sweep CHUZR (the shipped carry; the set arm above is the opt-in).
+    /// The full-`0..m` **gather** sweep CHUZR (the shipped carry; the set arm and the maintained
+    /// sweep above are the opt-ins, and the maintained sweep's Bland and masked-winner cases come
+    /// back here). Per row: the two taboo masks, then `basis[i] → x[b], lo[b], hi[b]`.
     fn dual_choose_leaving_sweep(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
         let feas = self.core.opts.feasibility_tol;
 

@@ -735,6 +735,30 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **** how many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
     /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
     pub(super) chuzr_set_scans: u64,
+    /// **the violation cache is live.** `chuzr_set_enabled || chuzr_sweep_maintained`, resolved
+    /// once at construction: gates every `x_B` touch site's [`chuzr_note_row`](Solver::chuzr_note_row)
+    /// call, so [`chuzr_viol`](Self::chuzr_viol) is current for whichever CHUZR arm reads it.
+    /// `false` is the byte-for-byte carry: no touch site does any work.
+    pub(super) chuzr_viol_enabled: bool,
+    /// **the maintained full-scan sweep** ([`ChuzrSweep::Maintained`](super::ChuzrSweep::Maintained)),
+    /// resolved once at construction with the dual driver. Read by
+    /// [`dual_choose_leaving`](Solver::dual_choose_leaving) only when the candidate-set arm is not
+    /// engaged: the sweep then reads `chuzr_viol` beside the edge weight instead of gathering
+    /// `basis/x/lo/hi` per row.
+    pub(super) chuzr_sweep_maintained: bool,
+    /// **the gap maintenance rides the dense `x_B` folds.** `chuzr_sweep_maintained &&
+    /// !chuzr_set_enabled`, resolved once: the apply-step and BFRT dense folds re-derive each
+    /// row's signed gap in the same pass that writes its value (no second walk of the column, no
+    /// re-gather of `basis/x/lo/hi`, no bitset), and the separate `chuzr_note_row` pass is skipped
+    /// for those folds. The candidate-set member keeps its own separate pass untouched.
+    pub(super) chuzr_gap_fused: bool,
+    /// **** how many CHUZR scans ran on the maintained sweep (the gate's guard-only non-vacuity
+    /// observable: `0` whenever the arm is off). Surfaced on [`Solution::chuzr_maintained_scans`].
+    pub(super) chuzr_maintained_scans: u64,
+    /// **** how many maintained-sweep scans found their winner **masked** (a taboo or
+    /// cycle-taboo row) and fell back to the per-row-checked scan — the hoisted taboo test's own
+    /// observable. Surfaced on [`Solution::chuzr_taboo_rescans`].
+    pub(super) chuzr_taboo_rescans: u64,
     /// **visited-basis taboo — the deterministic anti-cycling backstop.** Incremental,
     /// order-independent hash of the **basic column set** (`{ basis[i] }`), maintained in O(1) per
     /// pivot: XORing each column's [`column_hash`] in on entry and out on exit (XOR is self-inverse,

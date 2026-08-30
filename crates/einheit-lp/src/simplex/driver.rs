@@ -12,6 +12,7 @@
 //! Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice..
 
 use super::*;
+use crate::unchecked::IndexUnchecked;
 
 impl<
     'a,
@@ -306,6 +307,8 @@ impl<
             shift_elim_updates: self.core.basis_fact.shift_elim_update_count(),
             shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
             chuzr_set_scans: self.dual.chuzr_set_scans,
+            chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+            chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,
@@ -438,6 +441,8 @@ impl<
             shift_elim_updates: self.core.basis_fact.shift_elim_update_count(),
             shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
             chuzr_set_scans: self.dual.chuzr_set_scans,
+            chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+            chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: self.dual.dse_rechooses,
             dse_recomputes: self.dual.dse_recomputes,
             dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -872,6 +877,7 @@ impl<
         leave: Option<(usize, f64, NonbasicAt)>,
     ) -> bool {
         // Update primal values: entering moves by dir*t, each basic by −dir*col[i]*t.
+        let mut gaps_fused = false;
         if t != 0.0 {
             #[cfg(feature = "iter-profile")]
             let ip_t = std::time::Instant::now();
@@ -889,6 +895,26 @@ impl<
                 }
                 self.core.col_support = support;
                 self.core.xb_sparse_folds += 1;
+            } else if self.dual.chuzr_gap_fused {
+                // the maintained sweep's fused fold: the same update, and each row's signed
+                // gap re-derived in the same pass from the value just written (`basis[i]` and
+                // `x[b]` are in hand; only `lo[b]`/`hi[b]` are new loads). A row the column
+                // leaves untouched re-derives its unchanged gap — the same expression on the
+                // same floats — so the cache stays exact without a second walk of the column.
+                let feas = self.core.opts.feasibility_tol;
+                for (i, &ci) in col.iter().enumerate() {
+                    let b = self.core.basis.iget(i);
+                    let xv = self.core.x.iget(b) - dir * ci * t;
+                    self.core.x.iset(b, xv);
+                    let gap = super::dual::chuzr_gap(
+                        xv,
+                        self.core.lo.iget(b),
+                        self.core.hi.iget(b),
+                        feas,
+                    );
+                    self.dual.chuzr_viol.iset(i, gap);
+                }
+                gaps_fused = true;
             } else {
                 for (i, &ci) in col.iter().enumerate() {
                     self.core.x[self.core.basis[i]] -= dir * ci * t;
@@ -902,8 +928,9 @@ impl<
         // feed the CHUZR candidate set — the rows whose x_B just moved (the column's
         // support) plus the pivot row (its basic variable is about to change identity). Touches
         // are membership-only (superset semantics; no predicate evaluated here). A separate
-        // gated pass so the disabled carry pays zero cycles in the loop above.
-        if self.dual.chuzr_set_enabled && t != 0.0 {
+        // gated pass so the disabled carry pays zero cycles in the loop above (and the fused
+        // fold above has already written every gap).
+        if self.dual.chuzr_viol_enabled && t != 0.0 && !gaps_fused {
             for (i, &ci) in col.iter().enumerate() {
                 if ci != 0.0 {
                     self.chuzr_note_row(i);
@@ -933,7 +960,7 @@ impl<
                 self.core.status[q] = VarStatus::Basic;
                 // v3: re-derive the pivot row's cached gap AFTER the swap — its basic
                 // variable (and value) just changed identity.
-                if self.dual.chuzr_set_enabled {
+                if self.dual.chuzr_viol_enabled {
                     self.chuzr_note_row(row);
                 }
                 // Update the factorization with the product-form (eta) update around the pivot
@@ -1571,6 +1598,8 @@ impl<
                     shift_elim_updates: self.core.basis_fact.shift_elim_update_count(),
                     shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
                     chuzr_set_scans: self.dual.chuzr_set_scans,
+                    chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+                    chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,
@@ -1704,6 +1733,8 @@ impl<
                     shift_elim_updates: self.core.basis_fact.shift_elim_update_count(),
                     shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
                     chuzr_set_scans: self.dual.chuzr_set_scans,
+                    chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+                    chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
                     dse_batched_recomputes: self.dual.dse_batched_recomputes,

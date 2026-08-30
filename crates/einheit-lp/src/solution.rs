@@ -326,6 +326,16 @@ pub struct Solution {
     /// guard-only observable: `0` whenever the lever is off (the full-sweep carry), so the gate's
     /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub chuzr_set_scans: u64,
+    /// **maintained dual CHUZR sweep** — how many leaving-row choices ran on the maintained
+    /// full-scan sweep under [`ChuzrSweep::Maintained`](crate::simplex::ChuzrSweep::Maintained).
+    /// A guard-only observable: `0` whenever the arm is off (the gather carry, or a solve the
+    /// candidate set took), so the gate's non-vacuity arm can assert `on > 0 && off == 0`.
+    /// Diagnostics only.
+    pub chuzr_maintained_scans: u64,
+    /// **maintained dual CHUZR sweep — hoisted taboo rescans.** How many of those scans found
+    /// their winning row masked (taboo or cycle-taboo) and fell back to the per-row-checked scan.
+    /// `0` off the arm; the gate's taboo case asserts it moved. Diagnostics only.
+    pub chuzr_taboo_rescans: u64,
     /// **** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
@@ -820,6 +830,8 @@ impl Solution {
             shift_elim_updates: 0,
             shift_elim_entries: 0,
             chuzr_set_scans: 0,
+            chuzr_maintained_scans: 0,
+            chuzr_taboo_rescans: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,
             dse_batched_recomputes: 0,

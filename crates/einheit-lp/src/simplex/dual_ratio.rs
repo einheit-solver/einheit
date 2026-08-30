@@ -1171,7 +1171,7 @@ impl<
                 let c = out_sp.values.iget(i);
                 if c != 0.0 {
                     *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
-                    if self.dual.chuzr_set_enabled {
+                    if self.dual.chuzr_viol_enabled {
                         self.chuzr_note_row(i);
                     }
                 }
@@ -1182,15 +1182,33 @@ impl<
             self.core
                 .orchestrator
                 .ftran(&self.core.basis_fact, &rhs, &mut col_bfrt);
-            for (i, &c) in col_bfrt.iter().enumerate() {
-                *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
-            }
-            // the folded rows join the CHUZR candidate set (membership only — superset
-            // semantics; a separate gated pass so the disabled carry pays nothing above).
-            if self.dual.chuzr_set_enabled {
+            if self.dual.chuzr_gap_fused {
+                // the maintained sweep's fused fold — the same update with each row's
+                // signed gap re-derived in the same pass (see `apply_step`).
+                let feas = self.core.opts.feasibility_tol;
                 for (i, &c) in col_bfrt.iter().enumerate() {
-                    if c != 0.0 {
-                        self.chuzr_note_row(i);
+                    let b = self.core.basis.iget(i);
+                    let xv = self.core.x.iget(b) - c;
+                    self.core.x.iset(b, xv);
+                    let gap = super::dual::chuzr_gap(
+                        xv,
+                        self.core.lo.iget(b),
+                        self.core.hi.iget(b),
+                        feas,
+                    );
+                    self.dual.chuzr_viol.iset(i, gap);
+                }
+            } else {
+                for (i, &c) in col_bfrt.iter().enumerate() {
+                    *self.core.x.iget_mut(self.core.basis.iget(i)) -= c;
+                }
+                // the folded rows join the CHUZR candidate set (membership only — superset
+                // semantics; a separate gated pass so the disabled carry pays nothing above).
+                if self.dual.chuzr_viol_enabled {
+                    for (i, &c) in col_bfrt.iter().enumerate() {
+                        if c != 0.0 {
+                            self.chuzr_note_row(i);
+                        }
                     }
                 }
             }
