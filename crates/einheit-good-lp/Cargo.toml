@@ -31,16 +31,26 @@ good_lp = { version = "1", default-features = false, features = [
 # own lp_format reader.  Version pinned to the same transitive dep good_lp pulls.
 lp-solvers = { version = "1", optional = true }
 
-# docs.rs builds with default features only, and this crate's entire public surface is behind
-# the non-default `good_lp` feature (see below) -- without this the published documentation is an
-# empty page. Whether the feature should simply BE default is an open question for the crate
-# owner; this makes the docs correct either way.
+# Kept even though `good_lp` is now a default feature: it costs nothing, and it means a future
+# non-default feature does not silently go undocumented.
 [package.metadata.docs.rs]
 all-features = true
 
 [features]
-# Activate the good_lp integration.  Off by default so `cargo build` without
-# `--features good_lp` does not pull good_lp's or lp-solvers' transitive deps.
+# ON BY DEFAULT, and that changed when this crate became publishable.
+#
+# It was off while nothing shipped, for a good reason at the time: a plain `cargo build` over the
+# workspace then had no cause to pull good_lp, lp-solvers and microlp. But the audience for a
+# PUBLISHED adapter is people who already use good_lp and want to solve with einheit -- the
+# integration is not an optional extra here, it is the entire crate. Off by default,
+# `cargo add einheit-good-lp` yields something that compiles to nothing.
+#
+# The cost is the three extra dependencies in a workspace build, which is small and paid by us
+# rather than by every consumer. `--no-default-features` remains for anyone who wants the crate
+# without them.
+default = ["good_lp"]
+
+# The good_lp integration itself.
 good_lp = ["dep:good_lp", "dep:lp-solvers"]
 
 [lints]

@@ -4,6 +4,44 @@
 
 [advisories]
 version = 2
+
+# Two DoS-class advisories against quick-xml 0.38.4, reachable only through einheit-good-lp.
+# Ignored deliberately, with the reasoning stated so it can be re-judged rather than inherited.
+#
+# HOW IT GETS HERE. quick-xml has exactly one consumer in this workspace:
+#
+#   quick-xml -> lp-solvers -> einheit-good-lp        (the only path)
+#
+# einheit-good-lp is a LEAF: nothing depends on it, and `cargo tree -p <crate>` finds zero
+# quick-xml in einheit, einheit-lp or einheit-py. The crates a user installs -- the umbrella, the
+# LP engine, the PyPI wheel -- never carry it.
+#
+# WHY IT CANNOT BE REPAIRED HERE. Two upstream facts, both checked against the published sources
+# rather than assumed:
+#   * lp-solvers 1.2.0 declares quick-xml as a NON-optional dependency, so even a `cplex`-off
+#     build resolves it;
+#   * good_lp 1.15.2 depends on lp-solvers with `features = ["cplex"]` HARDCODED, so the module
+#     that uses quick-xml (lp-solvers/src/solvers/cplex.rs, its only user) is compiled too.
+# Both upstreams would have to change. Dropping lp-solvers is not an option either: good_lp keeps
+# UnsolvedProblem's fields and Expression's coefficients `pub(crate)`, so an external crate cannot
+# read a problem and implement good_lp's Solver directly -- the lp-solvers text bridge is the
+# supported route, which is why this adapter uses it.
+#
+# WHY IT IS ACCEPTABLE. The vulnerable code is compiled but never driven. quick-xml is used only
+# to read a CPLEX solution FILE, and this adapter never constructs a CPLEX solver -- it captures
+# good_lp's serialized LP text and solves it with einheit. Both advisories are denial-of-service
+# on hostile XML input (quadratic parse time; unbounded namespace allocation), not memory
+# corruption, and no XML is ever handed to the parser. This is a runtime argument, not a
+# compile-time one: the module IS built.
+#
+# REMOVE THESE WHEN either upstream moves -- good_lp stops forcing `cplex`, or lp-solvers makes
+# quick-xml optional and good_lp stops forcing it. Re-check with `cargo tree -i quick-xml`: if it
+# reports nothing, delete this block. A newer advisory against quick-xml is NOT covered by these
+# two ids and will fail the build, which is the intended behaviour.
+ignore = [
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml quadratic start-tag parse; reachable only via lp-solvers' CPLEX solution reader, which this workspace never invokes" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml NsReader unbounded namespace allocation; same unreachable path, and cplex.rs uses plain Reader rather than NsReader" },
+]
 # RustSec security advisories. With version = 2, vulnerabilities fail by default.
 
 [licenses]
