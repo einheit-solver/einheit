@@ -19,7 +19,7 @@
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
-//! Usage: `einheit mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
+//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
 //! [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
@@ -61,19 +61,74 @@
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
-//! markers are what [auto-detection](super::detect) routes on, so `einheit <an integer model>`
-//! lands here.
+//! markers are what select the MIP engine, so an integer model belongs here rather than with the
+//! `einheit` binary, which solves the continuous relaxation only.
 
-use einheit_mip::{
+use crate::{
     Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reporter, solve_mip_reported,
     solve_mip_with,
 };
 use std::process::ExitCode;
 
-use super::Preloaded;
+use einheit_lp::model::Lp;
+use einheit_lp::{lp_format, mps};
 
-/// The flags that consume the NEXT argument as their value — the MIP twin of [`super::lp::VALUE_FLAGS`],
-/// read by [`super`]'s auto-mode instance-path scanner. Kept beside the parser that consumes them.
+/// A model the caller already parsed, named by the path it came from.
+///
+/// The umbrella binary used to hand one over after auto-detecting the mode; nothing does now, so
+/// every caller passes `None`. The parameter stays because the solve path is otherwise identical
+/// and a second copy of it, differing only in this, would be the thing that drifts.
+pub type Preloaded<'a> = Option<(&'a str, Lp)>;
+
+/// Read a model, choosing the reader by extension: `.lp` is CPLEX LP format, anything else is MPS.
+///
+/// A local copy rather than a shared one. This crate deliberately does not depend on the umbrella
+/// — that dependency is what kept `einheit` unpublishable — and the alternative, a third crate
+/// holding six lines of file-reading, buys nothing.
+fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let is_lp_format = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
+    if is_lp_format {
+        lp_format::parse_lp(&text).map_err(|e| e.to_string())
+    } else {
+        mps::parse_mps_with(&text, format).map_err(|e| e.to_string())
+    }
+}
+
+/// The `--mps-format` value, scanned out of the raw arguments.
+fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a != "--mps-format" {
+            continue;
+        }
+        return match it.next().map(String::as_str) {
+            Some("free") => Ok(mps::MpsFormat::Free),
+            Some("fixed") => Ok(mps::MpsFormat::Fixed),
+            Some("auto") => Ok(mps::MpsFormat::Auto),
+            Some(other) => Err(format!(
+                "--mps-format expects free|fixed|auto, got `{other}`"
+            )),
+            None => Err("--mps-format expects free|fixed|auto".to_string()),
+        };
+    }
+    Ok(mps::MpsFormat::Auto)
+}
+
+/// The one usage line, printed for `-h` and cited when no instance path was given.
+///
+/// The MILP benchmark harness probes a candidate binary by running it with no arguments and
+/// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
+/// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
+pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
+[--time-limit SECS] [--node-limit N] [--mip-gap FRAC] [--heur-fp] [--dive] \
+[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--stats] [--solution] \
+[--presolve on|off|default] [--output silent|familiar|fancy]";
+
+/// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
+/// them, so a new option cannot be added in one place and forgotten in the other.
 pub const VALUE_FLAGS: &[&str] = &[
     "--mps-format",
     "--time-limit",
@@ -96,11 +151,11 @@ enum Output {
 /// Run `einheit mip` over `argv` (the arguments after the subcommand, or the whole command line
 /// when the mode came from auto-detection). `preloaded` is the auto path's already-parsed model —
 /// used only when it names the same path this parser resolved.
-pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
+pub fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     match solve(argv, preloaded) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("einheit mip: {msg}");
+            eprintln!("einheit-mip: {msg}");
             ExitCode::FAILURE
         }
     }
@@ -188,7 +243,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "--stats" => stats = true,
             "--solution" => solution = true,
             // Value-checked here for an immediate rejection; the format itself reaches the loader
-            // below via `super::mps_format_from_args`, shared with the auto front-end (which must
+            // below via `mps_format_from_args` (which must
             // read it before the subcommand is known).
             "--mps-format" => {
                 let v = it
@@ -216,31 +271,26 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
         }
     }
-    let path = path.ok_or(
-        "usage: einheit mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--time-limit SECS] [--node-limit N] \
-         [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost] \
-         [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default] \
-         [--output silent|familiar|fancy]",
-    )?;
+    let path = path.ok_or(USAGE)?;
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
     let lp = match preloaded {
         Some((detected, model)) if detected == path => model,
-        _ => super::load_with(path, super::mps_format_from_args(args)?)?,
+        _ => load_with(path, mps_format_from_args(args)?)?,
     };
 
     // Dispatch (×): brancher AND reporter are both monomorphized in — six paths
     // through one helper. `silent` stays the zero-reporting path (`solve_mip_with`); the other
     // two ride `solve_mip_reported` and get their `on_done` here (the driver never owns the
     // reporter's end-of-life).
-    fn dispatch<Br: einheit_mip::Brancher>(
+    fn dispatch<Br: crate::Brancher>(
         lp: &einheit_lp::Lp,
         opts: &MipOptions,
         brancher: Br,
         output: Output,
         path: &str,
-    ) -> einheit_mip::MipSolution {
+    ) -> crate::MipSolution {
         match output {
             Output::Silent => solve_mip_with(lp, opts, brancher),
             Output::Familiar => {

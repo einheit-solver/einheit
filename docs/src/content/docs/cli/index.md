@@ -1,6 +1,6 @@
 ---
 title: The einheit command
-description: One binary — invocation, auto-detection, exit codes.
+description: The einheit binary — invocation, model classification, exit codes.
 sidebar:
   order: 1
 ---
@@ -9,24 +9,41 @@ One binary drives the LP solver.
 
 ```console
 $ einheit --help
-usage: einheit [lp|mip] <instance.mps|instance.lp> [options]
+usage: einheit [lp] <instance.mps|instance.lp> [options]
 
-  einheit <instance>       solve, choosing LP or MIP from the model's integrality markers
+  einheit <instance>       solve the LP; an integer model is REFUSED, never silently relaxed
   einheit lp  <instance>   force the LP engine (on an integer model: solve the relaxation)
-  einheit mip <instance>   force the MILP engine (branch and bound)
 
-Flags are per-subcommand; run `einheit lp` or `einheit mip` with no instance for their options.
+Run `einheit lp` with no instance for its options.
+
+Integer models are solved by the `einheit-mip` binary, which is a development tool and is not
+part of a release.
 ```
 
-The documented surface today is `einheit lp` and bare `einheit` on continuous models. The MILP
-engine behind `einheit mip` is an experimental work in progress and is not documented yet — see
-[MILP support](/milp/).
+The MILP engine is an experimental work in progress. It is not part of a release and is not
+documented here — see [MILP support](/milp/).
 
 ## Auto-detection
 
-With no subcommand, the mode is decided **on the parsed model**, never by sniffing the file text:
-a model is routed to the MILP engine if any column is marked integer or binary, else solved as an
-LP.
+With no subcommand, the model is read and classified **on the parsed model**, never by sniffing
+the file text: if any column is marked integer or binary, the solve is **refused** — loudly, on
+stderr, with a non-zero exit — else the model is solved as an LP.
+
+The classification still happens because the alternative is worse. Solving an integer model's
+continuous relaxation without being asked returns a number that looks like an answer and is not
+one: the relaxation's optimum is a different number from the model's. So `einheit` declines and
+names the two things you might have meant.
+
+```console
+$ einheit air03.mps
+einheit: error: air03.mps is a mixed-integer model, and this binary solves linear programs.
+
+REFUSING to solve its continuous relaxation: the relaxation's optimum is a different number
+from this model's, and returning it here would look like an answer.
+
+  einheit-mip air03.mps   branch and bound to the integer optimum
+  einheit lp air03.mps    solve the relaxation, if that is what you want
+```
 
 ```console
 $ einheit afiro.mps     # no integer markers → LP
@@ -56,7 +73,7 @@ than guessing:
 ```console
 $ einheit --stats --driver dual
 einheit: could not tell which argument is the instance file — name it explicitly
-with `einheit lp <file>` or `einheit mip <file>`.
+with `einheit lp <file>`.
 ```
 
 ## Input format

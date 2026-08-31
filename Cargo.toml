@@ -30,7 +30,6 @@ license = "MIT"
 [workspace.dependencies]
 einheit = { path = "crates/einheit", version = "0.3.0" }
 einheit-lp = { path = "crates/einheit-lp", version = "0.3.0" }
-einheit-mip = { path = "crates/einheit-mip", version = "0.3.0" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.

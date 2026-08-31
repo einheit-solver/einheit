@@ -64,10 +64,13 @@ fn run(subcommand: &str, instance: &PathBuf, extra: &[&str]) -> std::process::Ou
         .expect("einheit runs")
 }
 
+/// The MIP half of this moved out with its engine — `einheit-mip`'s own `cli_contract` test
+/// carries the identical accept/reject pair against that binary, so the coverage moved rather
+/// than being dropped.
 #[test]
-fn both_subcommands_accept_all_three_values_and_reject_an_invalid_one() {
+fn the_lp_subcommand_accepts_all_three_values_and_rejects_an_invalid_one() {
     let afiro = fixture_path("afiro.mps");
-    for subcommand in ["lp", "mip"] {
+    for subcommand in ["lp"] {
         for value in ["free", "fixed", "auto"] {
             let out = run(subcommand, &afiro, &["--mps-format", value]);
             assert!(

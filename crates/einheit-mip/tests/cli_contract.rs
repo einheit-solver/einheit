@@ -1,10 +1,10 @@
-//! The pinned `einheit mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
+//! The pinned `einheit-mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
 //! same surface QA's independent gate (the benchmark harness's MIP gate) parses: `status=`/`objective=`
 //! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
 //! `sol.<var>=` lines in original-model space.
 //!
 //! The instance carries a MARKER INTORG block, so it is also what's auto-detection routes to
-//! the MIP engine — `tests/cli_auto_detect.rs` owns that half.
+//! the MIP engine — the `einheit` binary's own tests own that half.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -51,8 +51,7 @@ fn write_instance() -> std::path::PathBuf {
 fn run(args: &[&str]) -> HashMap<String, String> {
     let path = write_instance();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
-        .arg("mip")
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
         .arg(&path)
         .args(args)
         .output()
@@ -73,8 +72,7 @@ fn run(args: &[&str]) -> HashMap<String, String> {
 /// Raw stdout/stderr + success, for the cases that must assert on a REJECTION.
 fn raw(args: &[&str]) -> (bool, String) {
     let path = write_instance();
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
-        .arg("mip")
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
         .arg(&path)
         .args(args)
         .output()
@@ -100,7 +98,7 @@ fn raw(args: &[&str]) -> (bool, String) {
 ///    ABBA's A arm is the default, so a silent flip to `pseudocost` would compare pseudocost against
 ///    itself and report a beautiful 1.00×.
 #[test]
-fn brancher_flag_survives_intact_under_the_mip_subcommand() {
+fn brancher_flag_survives_intact() {
     // (1) both documented values accepted, both correct.
     let mf = run(&["--brancher", "most-fractional", "--stats"]);
     let pc = run(&["--brancher", "pseudocost", "--stats"]);
@@ -233,8 +231,7 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
         &["--dse-reopt-per-row-below", "0"][..],
         &["--dse-reopt-per-row-below", "abc"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
-            .arg("mip")
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
             .arg(&path)
             .args(bad)
             .output()
@@ -250,12 +247,69 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
 fn mip_gap_flag_rejects_out_of_range_values() {
     let path = write_instance();
     for bad in ["1.5", "-0.1", "1.0", "nan"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
-            .arg("mip")
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
             .arg(&path)
             .args(["--mip-gap", bad])
             .output()
             .expect("binary runs");
         assert!(!out.status.success(), "--mip-gap {bad} must be rejected");
     }
+}
+
+/// `--mps-format` reaches the parser rather than being accepted and ignored.
+///
+/// This pair used to live in the umbrella's `mps_format_cli.rs`, which looped over both
+/// subcommands. The MIP arm moved here with the engine — dropping it would have quietly retired
+/// the only check that this binary parses the flag at all.
+///
+/// The threading half is what makes this more than a smoke test, and it works because the shared
+/// fixture is FREE-format: `free` and `auto` read it, and `fixed` must fail *in the parser*. If
+/// all three succeeded, the value would be reaching nothing. (A first draft of this test asserted
+/// all three succeed and was wrong — the failure it produced is the signal, not a defect.)
+#[test]
+fn mps_format_is_parsed_not_swallowed() {
+    let path = write_instance();
+
+    let attempt = |value: &str| {
+        Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&path)
+            .args(["--mps-format", value])
+            .output()
+            .expect("binary runs")
+    };
+
+    for value in ["free", "auto"] {
+        let out = attempt(value);
+        assert!(
+            out.status.success(),
+            "--mps-format {value} should read the free-format fixture: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // `fixed` on a free-format model must fail, and fail as a PARSE — not as an unknown flag.
+    let fixed = attempt("fixed");
+    assert!(
+        !fixed.status.success(),
+        "--mps-format fixed must fail on a free-format instance — succeeding means the value \
+         never reached the parser"
+    );
+    let stderr = String::from_utf8_lossy(&fixed.stderr).into_owned();
+    assert!(
+        !stderr.contains("unknown flag"),
+        "the failure must be the parse, not the flag: {stderr}"
+    );
+
+    // An invalid value is rejected by name, proving the flag itself was recognized.
+    let bad = attempt("loose");
+    assert!(
+        !bad.status.success(),
+        "an invalid --mps-format must be rejected — accepting it means it was swallowed"
+    );
+    let stderr = String::from_utf8_lossy(&bad.stderr).into_owned();
+    assert!(
+        stderr.contains("free|fixed|auto"),
+        "the rejection names the valid values, proving the flag was recognized rather than \
+         treated as an unknown argument: {stderr}"
+    );
 }

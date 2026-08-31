@@ -9,6 +9,14 @@ description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bo
 keywords = ["milp", "mip", "branch-and-bound", "solver", "optimization"]
 categories = ["mathematics", "science", "algorithms"]
 
+# The development entry point. This crate stays `publish = false` while the MILP engine is early,
+# and it owns its own binary rather than living inside the `einheit` umbrella: a published crate
+# cannot depend on an unpublished one, and an optional dependency is no escape — crates.io rejects
+# those too. Unwiring the two is what lets the LP side ship on its own schedule.
+[[bin]]
+name = "einheit-mip"
+path = "src/main.rs"
+
 [lib]
 name = "einheit_mip"
 

@@ -84,6 +84,10 @@ fn stdout_of(args: &[&str]) -> String {
 #[derive(Debug, PartialEq, Eq)]
 enum Engine {
     Lp,
+    /// No test in this file expects it any more — `einheit` cannot produce MIP output. It stays
+    /// because [`engine_of`] must still be able to RECOGNIZE that contract: asserting output is
+    /// LP-shaped means nothing if the alternative is unrepresentable.
+    #[allow(dead_code)]
     Mip,
 }
 
@@ -109,6 +113,9 @@ fn lp_objective(stdout: &str) -> f64 {
         .expect("f64 objective")
 }
 
+/// Retained for the exclusivity check in [`engine_of`], which is the point of that helper: an
+/// LP-only assertion that cannot recognize MIP output proves nothing.
+#[allow(dead_code)]
 #[track_caller]
 fn mip_objective(stdout: &str) -> f64 {
     stdout
@@ -136,12 +143,44 @@ fn auto_routes_a_continuous_model_to_the_lp_engine() {
     assert!((lp_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
 }
 
+/// An integer model is CLASSIFIED and then reported — never silently relaxed.
+///
+/// The relaxation's optimum (-4.5) is not this model's optimum (-3), so a binary that quietly
+/// solved the relaxation here would print a number that looks like an answer and is not one.
+/// That is the failure this asserts against, which is why it checks stdout carries no objective
+/// at all rather than merely checking the exit code.
 #[test]
-fn auto_routes_an_integer_model_to_the_mip_engine() {
+fn auto_reports_an_integer_model_rather_than_relaxing_it() {
     let path = write_fixture("intg.mps", INTEGER_MPS);
-    let out = stdout_of(&[arg(&path)]);
-    assert_eq!(engine_of(&out), Engine::Mip);
-    assert!((mip_objective(&out) - (-3.0)).abs() < 1e-9, "{out}");
+    let out = einheit(&[arg(&path)]);
+    assert!(
+        !out.status.success(),
+        "an integer model must not be solved here"
+    );
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("Model status:") && !stdout.contains("status="),
+        "no objective may be printed for a model this binary cannot solve:\n{stdout}"
+    );
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("error:"),
+        "the refusal must read as an error, not a note — scripts grep for this: {err}"
+    );
+    assert!(
+        err.contains("REFUSING"),
+        "and must say plainly that it declined rather than failed to manage it: {err}"
+    );
+    assert!(
+        err.contains("einheit-mip"),
+        "it must name the binary that can solve it: {err}"
+    );
+    assert!(
+        err.contains("einheit lp"),
+        "and the way to ask for the relaxation on purpose: {err}"
+    );
 }
 
 /// Detection reads the *parsed* model, so it is not fooled by an integer marker that the reader
@@ -175,11 +214,17 @@ fn explicit_lp_on_an_integer_model_solves_the_relaxation() {
 /// The mirror: `einheit mip` on a continuous model is a legal MIP solve — branch and bound with no
 /// integer column to branch on, which is the root LP and its answer.
 #[test]
-fn explicit_mip_on_a_continuous_model_still_runs_the_mip_engine() {
+fn the_retired_mip_subcommand_says_where_the_engine_went() {
     let path = write_fixture("cont.mps", CONTINUOUS_MPS);
-    let out = stdout_of(&["mip", arg(&path)]);
-    assert_eq!(engine_of(&out), Engine::Mip);
-    assert!((mip_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
+    let out = einheit(&["mip", arg(&path)]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("error:"), "{err}");
+    assert!(
+        err.contains("einheit-mip"),
+        "anyone with the old invocation in a script must be told what replaced it, not handed \
+         an unknown-argument error: {err}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -204,22 +249,6 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
     assert!(out.contains("fp.obj_bits="), "no --fingerprint:\n{out}");
 }
 
-#[test]
-fn mip_flags_are_reachable_under_the_mip_subcommand() {
-    let path = write_fixture("intg.mps", INTEGER_MPS);
-    let out = stdout_of(&[
-        "mip",
-        arg(&path),
-        "--brancher",
-        "pseudocost",
-        "--stats",
-        "--solution",
-    ]);
-    assert_eq!(engine_of(&out), Engine::Mip);
-    assert!(out.contains("stats.nodes="), "no --stats block:\n{out}");
-    assert!(out.contains("sol.X="), "no --solution block:\n{out}");
-}
-
 /// In auto mode the flags belong to whichever namespace the detection picked — the instance is
 /// located past a value-flag's value, and the whole command line is then handed to that parser.
 #[test]
@@ -228,11 +257,6 @@ fn auto_mode_hands_the_flags_to_the_detected_namespace() {
     let out = stdout_of(&["--presolve", "off", arg(&lp), "--stats"]);
     assert_eq!(engine_of(&out), Engine::Lp);
     assert!(out.contains("stats.wall_secs="), "{out}");
-
-    let mip = write_fixture("intg.mps", INTEGER_MPS);
-    let out = stdout_of(&["--mip-gap", "0.0", arg(&mip), "--stats"]);
-    assert_eq!(engine_of(&out), Engine::Mip);
-    assert!(out.contains("stats.nodes="), "{out}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -244,14 +268,17 @@ fn no_arguments_prints_usage_and_fails() {
     let out = einheit(&[]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("einheit [lp|mip]"), "{err}");
+    assert!(err.contains("einheit [lp]"), "{err}");
 }
 
 #[test]
-fn help_lists_both_subcommands() {
+fn help_lists_the_lp_subcommand_and_points_at_the_mip_binary() {
     let out = stdout_of(&["--help"]);
     assert!(out.contains("einheit lp"), "{out}");
-    assert!(out.contains("einheit mip"), "{out}");
+    assert!(
+        out.contains("einheit-mip"),
+        "help must still say where integer models go: {out}"
+    );
 }
 
 #[test]
@@ -265,18 +292,17 @@ fn auto_mode_refuses_to_guess_when_no_argument_names_a_file() {
     );
 }
 
-/// Both parsers reject an unrecognized flag as a FLAG rather than swallowing it as the instance
+/// The parser rejects an unrecognized flag as a FLAG rather than swallowing it as the instance
 /// path. The message still names the flag, which is what the campaign gate's `--fingerprint`
-/// capability probe greps for on an older binary.
+/// capability probe greps for on an older binary. `einheit-mip`'s own contract test carries the
+/// same check for that binary.
 #[test]
-fn an_unknown_flag_is_rejected_by_both_subcommands() {
+fn an_unknown_flag_is_rejected_by_the_lp_subcommand() {
     let path = write_fixture("cont.mps", CONTINUOUS_MPS);
-    for lead in [&["lp"][..], &["mip"][..]] {
-        let out = einheit(&[lead[0], arg(&path), "--no-such-flag"]);
-        assert!(!out.status.success(), "{lead:?} accepted an unknown flag");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("--no-such-flag"), "{lead:?}: {err}");
-    }
+    let out = einheit(&["lp", arg(&path), "--no-such-flag"]);
+    assert!(!out.status.success(), "an unknown flag was accepted");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--no-such-flag"), "{err}");
 }
 
 #[test]

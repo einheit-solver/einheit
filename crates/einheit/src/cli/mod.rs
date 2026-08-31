@@ -4,7 +4,6 @@
 //! einheit afiro.mps          # auto: no integer markers → LP
 //! einheit air03.mps          # auto: MARKER INTORG      → MIP
 //! einheit lp  air03.mps      # force LP: solve the relaxation only
-//! einheit mip air03.mps      # force MIP
 //! einheit lp --driver dual --presolve on model.mps
 //! ```
 //!
@@ -12,8 +11,8 @@
 //!
 //! 1. **Flag namespaces stay per-subcommand.** The LP surface is ~25 flags and growing and the MIP
 //!    surface is its own; a merged namespace would collide (`--presolve` means different things)
-//!    and force every future LP lever to justify itself against the MIP CLI. So [`lp`] and [`mip`]
-//!    keep their own parsers, verbatim from the retired `einheit-lp` / `einheit-mip` binaries.
+//!    and force every future LP lever to justify itself. [`lp`] keeps its own parser, verbatim
+//!    from the retired `einheit-lp` binary; the MILP parser moved out with its engine.
 //! 2. **The output contracts are NOT unified.** LP keeps the HiGHS-style report (the benchmark
 //!    harness parses ours and HiGHS's with the *same* regexes) and MIP keeps the pinned `key=value`
 //!    contract from. See each module's docs — both are load-bearing.
@@ -34,7 +33,6 @@ use einheit_lp::model::Lp;
 use einheit_lp::{lp_format, mps};
 
 pub mod lp;
-pub mod mip;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,13 +108,15 @@ pub(crate) fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, St
 pub(crate) type Preloaded<'a> = Option<(&'a str, Lp)>;
 
 const USAGE: &str = "\
-usage: einheit [lp|mip] <instance.mps|instance.lp> [options]
+usage: einheit [lp] <instance.mps|instance.lp> [options]
 
-  einheit <instance>       solve, choosing LP or MIP from the model's integrality markers
+  einheit <instance>       solve the LP; an integer model is REFUSED, never silently relaxed
   einheit lp  <instance>   force the LP engine (on an integer model: solve the relaxation)
-  einheit mip <instance>   force the MILP engine (branch and bound)
 
-Flags are per-subcommand; run `einheit lp` or `einheit mip` with no instance for their options.";
+Run `einheit lp` with no instance for its options.
+
+Integer models are solved by the `einheit-mip` binary, which is a development tool and is not
+part of a release.";
 
 /// Run the CLI over `args` (the process arguments **without** `argv[0]`).
 pub fn run(args: &[String]) -> ExitCode {
@@ -134,7 +134,20 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("lp") => lp::run(&args[1..], None),
-        Some("mip") => mip::run(&args[1..], None),
+        // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
+        // It was a subcommand here until the MILP engine moved to its own binary, and a bare
+        // "unknown subcommand" would leave anyone with the old invocation in their fingers — or
+        // in a script — guessing at what replaced it.
+        Some("mip") => {
+            eprintln!(
+                "einheit: error: there is no `mip` subcommand — the MILP engine has its own \
+                 binary.\n\
+                 \n\
+                 \x20\x20einheit-mip {}",
+                args[1..].join(" ")
+            );
+            ExitCode::FAILURE
+        }
         // No subcommand: detect from the model. The instance is located first (see
         // `instance_path`), parsed once, and the parse is handed to whichever mode it selects.
         _ => auto(args),
@@ -165,7 +178,24 @@ fn auto(args: &[String]) -> ExitCode {
     };
     match detect(&model) {
         Mode::Lp => lp::run(args, Some((path, model))),
-        Mode::Mip => mip::run(args, Some((path, model))),
+        // Detection still runs, and still classifies — it just cannot dispatch any more. Solving
+        // an integer model's relaxation WITHOUT being asked would be the wrong answer quietly, so
+        // this reports instead. `einheit lp <file>` remains the way to ask for the relaxation on
+        // purpose.
+        Mode::Mip => {
+            eprintln!(
+                "einheit: error: {path} is a mixed-integer model, and this binary solves linear \
+                 programs.\n\
+                 \n\
+                 REFUSING to solve its continuous relaxation: the relaxation's optimum is a \
+                 different number from this model's, and returning it here would look like an \
+                 answer.\n\
+                 \n\
+                 \x20\x20einheit-mip {path}   branch and bound to the integer optimum\n\
+                 \x20\x20einheit lp {path}    solve the relaxation, if that is what you want"
+            );
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -175,7 +205,7 @@ fn auto(args: &[String]) -> ExitCode {
 /// wrong thing:
 ///
 /// 1. skip any flag, and skip the **value** of a flag listed in [`lp::VALUE_FLAGS`] /
-///    [`mip::VALUE_FLAGS`] (the two parsers' own lists, kept beside the parsers that consume them);
+///    (the parser's own list, kept beside the parser that consumes it);
 /// 2. accept a bare word only when it **names an existing file** — so even a value whose flag was
 ///    never registered (`--presolve on`) cannot be mistaken for the model.
 ///
@@ -186,7 +216,7 @@ fn instance_path(args: &[String]) -> Option<&str> {
     while i < args.len() {
         let arg = args[i].as_str();
         if arg.starts_with('-') {
-            let takes_value = lp::VALUE_FLAGS.contains(&arg) || mip::VALUE_FLAGS.contains(&arg);
+            let takes_value = lp::VALUE_FLAGS.contains(&arg);
             i += if takes_value { 2 } else { 1 };
             continue;
         }

@@ -17,6 +17,11 @@
 //! * No cuts, no heuristics, no conflict analysis, no racing — each is a later, measurement-pulled
 //!   ingredient (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
+/// The `einheit-mip` command line. A development entry point: this crate is `publish = false`
+/// while the MILP engine is early, and it owns its own binary rather than living in the `einheit`
+/// umbrella so that umbrella can be published without it.
+pub mod cli;
+
 pub mod brancher;
 pub mod cuts;
 mod dive;
