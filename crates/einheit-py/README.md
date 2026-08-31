@@ -1,6 +1,6 @@
 # einheit (Python)
 
-Python bindings for [Einheit](https://github.com/Dniskk/einheit), a racing LP/MIP
+Python bindings for [Einheit](https://github.com/einheit-solver/einheit), a racing LP/MIP
 solver. A thin [PyO3](https://pyo3.rs) wrapper over the Rust core — the solver runs
 native; Python just drives it.
 
@@ -64,14 +64,13 @@ lp = b.build()                                   # raises ValueError on bad boun
 ## Install from a GitHub Release
 
 Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) attach to every
-[GitHub Release](https://github.com/Dniskk/einheit/releases). No Rust toolchain required —
+[GitHub Release](https://github.com/einheit-solver/einheit/releases). No Rust toolchain required —
 the compiled core is bundled inside the wheel.
 
 ```sh
 # Replace <tag> with the release tag, e.g. v0.1.0.
-# A GitHub personal-access token (read:packages scope) is required for private repos.
 pip install einheit \
-  --find-links https://github.com/Dniskk/einheit/releases/expanded_assets/<tag>
+  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
 ```
 
 ## Build from source

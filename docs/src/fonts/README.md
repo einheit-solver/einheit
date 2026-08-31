@@ -2,13 +2,13 @@
 
 ## Satoshi — not vendored in this directory
 
-`Satoshi-Variable.woff2`, the brand face, is **not committed here** and is excluded from the public
-mirror (`public-mirror` epic). It is licensed under the **ITF Free Font License (FFL) 2.0** — a free
+`Satoshi-Variable.woff2`, the brand face, is **not committed here**. It is licensed under the
+**ITF Free Font License (FFL) 2.0** — a free
 license, but not a redistribution-permissive one. §01 explicitly permits self-hosting a copy you
 obtained yourself (standard webfont technologies such as CSS `@font-face`); §02 just as explicitly
 forbids "distributing the Font Software through another font website, font library, marketplace,
 **repository**, download service, application or platform, … or any other means." Committing the
-file into a public git repository is exactly that distribution channel, so it stays private.
+file into a public git repository is exactly that distribution channel, so it is not committed here.
 
 This is not a workaround — the license explicitly contemplates each user getting their own copy:
 
@@ -34,5 +34,5 @@ name in the stack. You lose the brand face, not the site.
 ## Everything else
 
 Everything else here — `FFL.txt` — is the full license text for reference; it travels with the font,
-so it stays private for the same reason and by the same mechanism. Body and UI type outside the
+so it is likewise not committed here, for the same reason and by the same mechanism. Body and UI type outside the
 brand face is IBM Plex, installed from `@fontsource`, no license constraint, always present.

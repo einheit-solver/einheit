@@ -1,19 +1,14 @@
 name: CI
 
-# Public-mirror CI. Hand-picked, NOT a filtered copy of the private development repo's own
-# hygiene workflow — do not resurrect that intent here.
+# CI for the einheit workspace.
 #
 # CRITICAL: every job runs on `ubuntu-latest`, a GitHub-HOSTED runner. NEVER change this to a
 # self-hosted runner — a fork PR on a public repo runs arbitrary workflow-defined code, and a
-# self-hosted runner would execute it on our own box.
+# self-hosted runner would execute it on our own machine.
 #
-# This workflow covers exactly what a filtered public checkout can build and test standalone:
-# rust-formatting, rust-linting, rust-testing (default nextest profile — the private repo's
-# extended nightly profile depends on a private instance cache that is not part of this mirror),
-# rust-gated-features, rust-dependencies, and the einheit-py lint/type jobs. It does not run the
-# private benchmark harness or any documentation-hygiene gate — those stay private. See
-# CONTRIBUTING.md: this is "clean enough to review," the private repo's fuller pipeline is the
-# real gate.
+# Jobs: rust-formatting, rust-linting, rust-testing (default nextest profile), rust-gated-features,
+# rust-dependencies, and the einheit-py lint/type checks. `just code-hygiene` runs the same set
+# locally, so a green run there is a green run here.
 
 on:
   push:
@@ -28,8 +23,7 @@ permissions:
   pull-requests: read # dorny/paths-filter reads the PR's changed-files list
 
 jobs:
-  # Detect which kinds of files changed, so each check only runs when relevant — same convention
-  # as the private repo's Code hygiene pipeline, scaled down to the public tree's smaller surface.
+  # Detect which kinds of files changed, so each check only runs when it is relevant to the diff.
   changes:
     name: detect changes
     runs-on: ubuntu-latest
@@ -124,8 +118,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      # Default nextest profile only — never the private repo's `nightly` profile, which depends
-      # on a private instance cache that is not part of this mirror.
       - run: cargo nextest run --workspace -F einheit-good-lp/good_lp
       - run: cargo test --doc --workspace -F einheit-good-lp/good_lp
 

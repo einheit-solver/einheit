@@ -384,11 +384,10 @@ pub fn assert_strictly_reduced(reduced: usize, original: usize, dimension: &str)
 // override env var, two did not; one skipped, one panicked). That divergence is why it is here:
 // the per-file version of this fix is exactly what failed to hold.
 //
-// **Public-mirror phase 4.** The cache is test-OWNED — this crate's own `tests/cache/`,
-// gitignored, populated by `examples/fetch_test_instances` from the public sources the instances
-// have always come from (Netlib, Mészáros, MIPLIB), never by reaching into private research
-// tooling. That fetcher is the only writer; that benchmarking is a separate, much larger corpus with its own
-// (private) suite membership and does not feed this directory.
+// The cache is test-OWNED — this crate's own `tests/cache/`, gitignored, populated by
+// `examples/fetch_test_instances` from the public sources the instances have always come from
+// (Netlib, Mészáros, MIPLIB). That fetcher is its only writer, which is what keeps the test
+// suite self-contained: a checkout of this crate can fetch and run everything it needs.
 //
 // NOTE: `CARGO_MANIFEST_DIR` is correct and expected for *committed, in-crate* paths such as
 // `tests/fixtures/` — those ship with every worktree. Only paths that escape the crate to reach

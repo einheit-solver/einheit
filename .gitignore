@@ -17,12 +17,11 @@ crates/einheit-py/python/einheit/_einheit.pyd
 
 # The Satoshi brand face — ITF Free Font License 2.0. §02 permits self-hosting but forbids
 # redistributing the font file "through ... a repository", so it (and its license text, which
-# travels with it) are EXCLUDED from this mirror and never committed here (see
-# docs/src/fonts/README.md). This line is the load-bearing half of that arrangement: without it,
-# the first contributor who downloads their own copy to build the docs site and runs
-# `git add -A` redistributes it from this repo and breaches the license for everyone. Do not
-# remove — the file's absence from the public repo is a license requirement, not an oversight to
-# "clean up".
+# travels with it) is never committed here (see docs/src/fonts/README.md). This line is the
+# load-bearing half of that arrangement: without it, the first contributor who downloads their own
+# copy to build the docs site and runs `git add -A` redistributes it from this repo and breaches
+# the license for everyone. Do not remove — the file's absence is a license requirement, not an
+# oversight to "clean up".
 docs/src/fonts/Satoshi-Variable.woff2
 docs/src/fonts/FFL.txt
 

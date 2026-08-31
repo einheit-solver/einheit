@@ -84,8 +84,7 @@ rust-linting:
 gated-features:
     scripts/gated-features.sh
 
-# CI job "rust-testing": tests and doctests, default nextest profile (never the dev repo's
-# `nightly` profile — that lane depends on a private instance cache that does not mirror).
+# CI job "rust-testing": tests and doctests, default nextest profile.
 # `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
 # sccache used when present, never required — see rust-build comment.
 rust-testing:
