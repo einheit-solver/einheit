@@ -1275,8 +1275,46 @@ const PRIMAL_FEAS_TOL: f64 = 1e-7;
 const EQ_TOL: f64 = 1e-10;
 /// Minimum |coeff| to use as a substitution pivot.
 const PIVOT_TOL: f64 = 1e-10;
-/// Coefficients smaller than this after fill-in are dropped as cancellation.
+/// Absolute floor below which a folded coefficient is dropped. On its own this is not a
+/// cancellation test at all — see [`ERR_ZERO_FACTOR`], the running error bound that is.
 const FILL_TOL: f64 = 1e-14;
+/// **Every quantity presolve computes carries a running error bound, and every zero-test is taken
+/// against it.**
+///
+/// A coefficient a substitution builds by summing `K` terms of magnitude up to `M` carries
+/// round-off of order `K·u·M`, so an exact cancellation does not surface as `0`: it surfaces as a
+/// residual that is tiny relative to `M` and arbitrarily large in absolute terms — and a
+/// substitution then *transports* that residual, multiplied by `c/a_p`, into rows whose own
+/// magnitudes say nothing about it. Mészáros `iprob` shows both (#1995): 3000 doubleton equations
+/// `aᵢ·x₁ + xᵢ = 1` over free columns fold into one dense row whose hub coefficient cancels
+/// **exactly** in the model's decimal data (`Σ wᵢaᵢ = 0`) and reads `~1e-10` in `f64` after terms
+/// of order `1e5` were summed — four orders above [`FILL_TOL`]; under the rescan drain the
+/// aggregator substitutes *through* that row once it has shrunk to 22 entries, and five pivots
+/// later the last row reads `2.5e-9·x = 3.2e7` with every one of its own coefficients of order
+/// `1`. Either way the singleton-row fold divided the right-hand side by round-off, fixed the hub at
+/// `1e13`–`1e16`, and an infeasible model came back `Optimal` in zero simplex iterations. A floor
+/// relative to the row's own scale catches the first and is structurally blind to the second.
+///
+/// So the working form keeps, beside every coefficient ([`Working::row_err`]) and every right-hand
+/// side ([`Working::rhs_err`]), a first-order **running bound on its absolute error**, in the
+/// classical form: an input datum starts at `u·|a|` (its decimal→binary conversion), a product or
+/// quotient adds `u·|result|` plus the operands' bounds scaled by the partner, a sum adds `u·|sum|`
+/// plus both operands' bounds. Every test presolve makes of the form "is this computed value zero?"
+/// — a folded coefficient, a fresh fill, a singleton row's coefficient, an empty row's right-hand
+/// side — reads `|value| ≤ ERR_ZERO_FACTOR × bound`: a value inside its own error bound is
+/// indistinguishable from zero and is treated as zero. The bound is `u = 2⁻⁵³` per operation, so on
+/// a healthy fold it sits at `~1e-15` relative and nothing the carry kept is touched; it grows only
+/// where cancellation or transport actually happened. HiGHS applies an absolute `1e-9` drop to a
+/// summed coefficient; that catches iprob's default-drain residual and not its rescan one.
+///
+/// `ERR_ZERO_FACTOR = 2` covers the first-order model's omissions (second-order terms, FMA
+/// contraction); measured (`EINHEIT_PRESOLVE_TRACE` under `presolve-profile`), the dropped
+/// residuals sit at `0.7%`–`4%` of their bounds — iprob `6.9e-3` under both drains, the gate's
+/// synthetic chain `4.3e-2` — and on every ladder-pool instance the bound drops nothing at all.
+/// [`FILL_TOL`] stays as the absolute floor beneath it.
+const ERR_ZERO_FACTOR: f64 = 2.0;
+/// Unit round-off of `f64`, `2⁻⁵³` — the per-operation increment of the running error bound.
+const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
 /// Dual-feasibility tolerance for the implied row-dual layer — the same value HiGHS holds its
 /// own dual-feasibility tolerance to. Every sign test in [`convert_dual_pin`] is taken against
 /// it, full-form the same way HiGHS applies its own; the layer decides whether a row is an **equation**,
@@ -1363,6 +1401,16 @@ struct Working {
     /// CSR-style row adjacency: `row_entries[i]` = live `(col, coeff)` for row i.
     /// Maintained in sync with `cols` to avoid O(n*m) column scans.
     row_entries: Vec<Vec<(usize, f64)>>,
+    /// **Running absolute-error bound of every coefficient**, position-aligned with
+    /// [`Working::row_entries`] (`row_err[i][p]` bounds `row_entries[i][p].1`). Every mutation of
+    /// a row's entry list mirrors into it — [`Working::remove_row_col`] is the one removal path —
+    /// and the fold propagates it through each product and sum ([`ERR_ZERO_FACTOR`]). Only rows
+    /// are annotated: the column store's values are the same numbers, and every zero-test reads
+    /// the row side.
+    row_err: Vec<Vec<f64>>,
+    /// Running absolute-error bound of row `i`'s right-hand side (one bound for both sides — they
+    /// shift by the same constants). Read by the empty-row test.
+    rhs_err: Vec<f64>,
     /// Substitution pivots the per-side implied-free test admitted that the two-sided carry
     /// would have refused ([`FillRules::implied_free_per_side`]) — the lever's non-vacuity
     /// observable, surfaced as [`PresolveStats::per_side_pivots`]. A `Cell` because the test
@@ -1574,6 +1622,23 @@ mod pprof {
             RUNS.with(|r| r.get())
         );
     }
+    /// one line per value the running error bound read as zero, on stderr when
+    /// `EINHEIT_PRESOLVE_TRACE` is set — `presolve.zero kind=<cancel|fill|singleton|rhs> row=<i>
+    /// col=<j> value=<v> bound=<e> ratio=<|v|/e>`. The ratio is the evidence behind
+    /// `ERR_ZERO_FACTOR`: how far inside its own bound each dropped residual sat.
+    pub(super) fn trace_zero(kind: &str, row: usize, col: usize, value: f64, bound: f64) {
+        use std::sync::OnceLock;
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("EINHEIT_PRESOLVE_TRACE").is_some()) {
+            return;
+        }
+        eprintln!(
+            "presolve.zero kind={kind} row={row} col={col} value={value:.6e} bound={bound:.6e} ratio={:.3e} pass={} run={}",
+            value.abs() / bound,
+            PASSES.with(|p| p.get()),
+            RUNS.with(|r| r.get())
+        );
+    }
     pub(super) fn reset() {
         ACC.with(|a| a.borrow_mut().clear());
         PASSES.with(|p| p.set(0));
@@ -1617,6 +1682,16 @@ mod pprof {
         /// Row-local rejections whose cause was a non-finite dep activity (an unbounded dep),
         /// decidable without summing anything.
         pub rowlocal_rej_inf: u64,
+        /// Folded coefficients the running error bound ([`super::ERR_ZERO_FACTOR`]) dropped that
+        /// the absolute [`super::FILL_TOL`] alone would have kept — the fold's differential
+        /// against the carry. Zero on an instance means its presolve is byte-identical to the
+        /// carry's.
+        pub err_cancel_drops: u64,
+        /// Fresh fill entries the bound declined to write (same differential, the insertion side).
+        pub err_fill_skips: u64,
+        /// Singleton-row coefficients inside their bound that were dropped instead of fixing a
+        /// column (the transported-noise case).
+        pub err_singleton_drops: u64,
     }
 
     thread_local! {
@@ -1624,7 +1699,7 @@ mod pprof {
             rows_scanned: 0, eq_rows: 0, cands: 0, cands_scanned: 0, fillscan_rows: 0,
             fillscan_nnz: 0, accepted: 0, refresh_calls: 0, refresh_rows: 0,
             rej_stability: 0, rej_implfree: 0, rowlocal_calls: 0, rowlocal_nnz: 0,
-            rowlocal_rej_inf: 0,
+            rowlocal_rej_inf: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
         }) };
     }
 
@@ -1706,7 +1781,8 @@ mod pprof {
                 "presolve-profile: subst rows_scanned={} eq_rows={} cands={} cands_scanned={} \
                  fillscan_rows={} fillscan_nnz={} accepted={} refresh_calls={} refresh_rows={} \
                  rej_stability={} rej_implfree={} rowlocal_calls={} rowlocal_nnz={} \
-                 rowlocal_rej_inf={}",
+                 rowlocal_rej_inf={} err_cancel_drops={} err_fill_skips={} \
+                 err_singleton_drops={}",
                 c.rows_scanned,
                 c.eq_rows,
                 c.cands,
@@ -1721,6 +1797,9 @@ mod pprof {
                 c.rowlocal_calls,
                 c.rowlocal_nnz,
                 c.rowlocal_rej_inf,
+                c.err_cancel_drops,
+                c.err_fill_skips,
+                c.err_singleton_drops,
             );
         });
     }
@@ -1840,6 +1919,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut cols: Vec<Option<Vec<(usize, f64)>>> = vec![Some(Vec::new()); n];
     let mut row_nnz = vec![0usize; m];
     let mut row_entries: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
+    let mut row_err: Vec<Vec<f64>> = vec![Vec::new(); m];
     for (j, col) in cols.iter_mut().enumerate() {
         let entries = col.as_mut().expect("column just initialized");
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -1851,8 +1931,16 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             entries.push((i, v));
             row_nnz[i] += 1;
             row_entries[i].push((j, v));
+            // an input datum's bound: its decimal→binary conversion.
+            row_err[i].push(UNIT_ROUNDOFF * v.abs());
         }
     }
+    let rhs_err: Vec<f64> = (0..m)
+        .map(|i| {
+            let side = |b: f64| if b.is_finite() { b.abs() } else { 0.0 };
+            UNIT_ROUNDOFF * side(lp.row_lower[i]).max(side(lp.row_upper[i]))
+        })
+        .collect();
 
     let mut w = Working {
         cols,
@@ -1866,6 +1954,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         row_singleton: vec![None; m],
         singleton_dirty: Vec::new(),
         row_entries,
+        row_err,
+        rhs_err,
         obj_offset: lp.obj_offset,
         per_side_pivots: Cell::new(0),
         impl_layer: implied_layer.is_on(),
@@ -1912,6 +2002,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     // reused live-entry scratch for the substitution scan — the per-candidate collect ran
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
+    let mut subst_errs: Vec<f64> = Vec::new();
     // dual-pin layer: scratch allocated once and reused across passes; untouched
     // (and, under `PIN == false`, unreachable) when the lever is off.
     let mut dual_scratch = DualPinScratch::default();
@@ -2011,6 +2102,25 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 continue;
             }
             let (j, a) = w.row_singleton[i].expect("singleton row has its entry");
+            // A lone coefficient inside its own running error bound is round-off left by an
+            // exact cancellation, not a coefficient: dividing the right-hand side by it fixes the
+            // column at whatever the noise says (#1995: `2.5e-9·x = 3.2e7`, `x = 1.3e16`). The
+            // entry leaves and the row becomes empty; (b) below judges its right-hand side.
+            if a.abs() <= ERR_ZERO_FACTOR * w.row_col_err(i, j) {
+                #[cfg(feature = "presolve-profile")]
+                {
+                    pprof::counts(|c| c.err_singleton_drops += 1);
+                    pprof::trace_zero("singleton", i, j, a, w.row_col_err(i, j));
+                }
+                w.remove_row_col(i, j);
+                w.row_nnz[i] -= 1;
+                if let Some(ce) = w.cols[j].as_mut() {
+                    ce.retain(|&(r, _)| r != i);
+                }
+                w.dirty_row(i);
+                changed = true;
+                continue;
+            }
             let (lo, hi) = bound_from_singleton(w.row_lower[i], w.row_upper[i], a);
             if tighten_col(&mut w, j, lo, hi) == BoundChange::Infeasible {
                 return infeasible_after(n, pinned_rows);
@@ -2031,9 +2141,18 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 continue;
             }
             // an empty row excludes 0 only if it does so by more than the primal-feasibility
-            // tolerance — below it, the simplex would call the (empty) activity feasible.
-            if w.row_lower[i] > PRIMAL_FEAS_TOL || w.row_upper[i] < -PRIMAL_FEAS_TOL {
+            // tolerance — below it, the simplex would call the (empty) activity feasible — and by
+            // more than its right-hand side's own running error bound (a constant that cancelled
+            // to round-off is not a proof either way).
+            let tol = PRIMAL_FEAS_TOL.max(ERR_ZERO_FACTOR * w.rhs_err[i]);
+            if w.row_lower[i] > tol || w.row_upper[i] < -tol {
                 return infeasible_after(n, pinned_rows);
+            }
+            #[cfg(feature = "presolve-profile")]
+            if w.row_lower[i] > PRIMAL_FEAS_TOL || w.row_upper[i] < -PRIMAL_FEAS_TOL {
+                // excluded 0 beyond the engine's tolerance but not beyond its own bound: the
+                // absolute rule would have called this a proof.
+                pprof::trace_zero("rhs", i, usize::MAX, w.row_lower[i], w.rhs_err[i]);
             }
             drop_row(&mut w, i);
             changed = true;
@@ -2206,7 +2325,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 // contribution, which is not what happens here, so do the bookkeeping directly).
                 w.cols[j] = None;
                 w.row_nnz[i] -= 1;
-                w.row_entries[i].retain(|&(col, _)| col != j);
+                w.remove_row_col(i, j);
                 w.row_lower[i] = new_lo;
                 w.row_upper[i] = new_hi;
                 // `j` is a singleton column, so row `i` is the only row its death touches.
@@ -2246,7 +2365,15 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // byte-identically.
         let mut cursor = 0usize;
         loop {
-            match reduce_one_substitution(&mut w, m, aggregator, fill, cursor, &mut subst_entries) {
+            match reduce_one_substitution(
+                &mut w,
+                m,
+                aggregator,
+                fill,
+                cursor,
+                &mut subst_entries,
+                &mut subst_errs,
+            ) {
                 Err(()) => return infeasible_after(n, pinned_rows),
                 Ok(Some((step, at))) => {
                     steps.push(step);
@@ -2879,6 +3006,7 @@ fn reduce_one_substitution(
     fill: FillRules,
     start: usize,
     entries_scratch: &mut Vec<(usize, f64)>,
+    errs_scratch: &mut Vec<f64>,
 ) -> Result<Option<(Reduction, usize)>, ()> {
     // Doubletons always; longer equality rows only when the aggregator is opted in.
     let max_len = if aggregator { usize::MAX } else { 2 };
@@ -2918,13 +3046,15 @@ fn reduce_one_substitution(
 
         // Read live entries from the CSR row index (into the reused scratch — no allocation).
         entries_scratch.clear();
-        entries_scratch.extend(
-            w.row_entries[i]
-                .iter()
-                .filter(|&&(j, _)| w.cols[j].is_some())
-                .copied(),
-        );
+        errs_scratch.clear();
+        for (&(j, a), &e) in w.row_entries[i].iter().zip(&w.row_err[i]) {
+            if w.cols[j].is_some() {
+                entries_scratch.push((j, a));
+                errs_scratch.push(e);
+            }
+        }
         let entries: &[(usize, f64)] = entries_scratch;
+        let errs: &[f64] = errs_scratch;
         if entries.len() < 2 || entries.len() != w.row_nnz[i] {
             continue; // stale nnz count; will be corrected by the next pass
         }
@@ -2953,11 +3083,27 @@ fn reduce_one_substitution(
         );
 
         let intercept = rhs / elim_a;
+        // Running error bounds of what this substitution computes (see `ERR_ZERO_FACTOR`): the
+        // pivot's own bound, the intercept's, and one per dep's `sub_coeff = b_k/a_p`.
+        let e_pivot = errs[entries
+            .iter()
+            .position(|&(j, _)| j == elim_j)
+            .expect("the pivot is one of the live entries")];
+        let quotient_err = |num_err: f64, q: f64| -> f64 {
+            (num_err + q.abs() * e_pivot) / elim_a.abs() + UNIT_ROUNDOFF * q.abs()
+        };
+        let e_intercept = quotient_err(w.rhs_err[i], intercept);
         // Deps: every other live entry of the equality row, with sub_coeff = b_k/a_p.
         let deps: Vec<(usize, f64)> = entries
             .iter()
             .filter(|&&(j, _)| j != elim_j)
             .map(|&(j, b)| (j, b / elim_a))
+            .collect();
+        let dep_errs: Vec<f64> = entries
+            .iter()
+            .zip(errs)
+            .filter(|&(&(j, _), _)| j != elim_j)
+            .map(|(&(_, b), &e_b)| quotient_err(e_b, b / elim_a))
             .collect();
         // substitution trace — the name-level diff against the field's substitution set
         // needs each accepted substitution by index. Compiled out without `presolve-profile`;
@@ -3007,6 +3153,14 @@ fn reduce_one_substitution(
                 continue;
             }
 
+            // Remove elim_j from row_i's CSR entry and decrement nnz. This is also where the
+            // pivot column's death (`cols[elim_j] = None`, below) is accounted for: the live rows
+            // holding it are exactly the ones this loop walks. Its error bound is read first — it
+            // is the `c` every product below carries.
+            let e_c = w.remove_row_col(row_i, elim_j);
+            w.row_nnz[row_i] -= 1;
+            w.dirty_row(row_i);
+
             // Shift row bounds by the constant c·intercept.
             let constant = c * intercept;
             if w.row_lower[row_i].is_finite() {
@@ -3015,21 +3169,20 @@ fn reduce_one_substitution(
             if w.row_upper[row_i].is_finite() {
                 w.row_upper[row_i] -= constant;
             }
-
-            // Remove elim_j from row_i's CSR entry and decrement nnz. This is also where the
-            // pivot column's death (`cols[elim_j] = None`, below) is accounted for: the live rows
-            // holding it are exactly the ones this loop walks.
-            w.row_entries[row_i].retain(|&(col, _)| col != elim_j);
-            w.row_nnz[row_i] -= 1;
-            w.dirty_row(row_i);
+            let side = |b: f64| if b.is_finite() { b.abs() } else { 0.0 };
+            w.rhs_err[row_i] += c.abs() * e_intercept
+                + intercept.abs() * e_c
+                + UNIT_ROUNDOFF
+                    * (constant.abs() + side(w.row_lower[row_i]).max(side(w.row_upper[row_i])));
 
             // Fold every dep into row_i with delta_k = −c·sub_coeff_k.
-            for &(dep_j, sub_coeff) in &deps {
+            for (&(dep_j, sub_coeff), &e_sub) in deps.iter().zip(&dep_errs) {
                 let delta = -(c * sub_coeff);
                 if delta.abs() < FILL_TOL {
                     continue;
                 }
-                fold_dep_into_row(w, row_i, dep_j, delta);
+                let e_delta = c.abs() * e_sub + sub_coeff.abs() * e_c + UNIT_ROUNDOFF * delta.abs();
+                fold_dep_into_row(w, row_i, dep_j, delta, e_delta);
             }
         }
 
@@ -3075,28 +3228,43 @@ fn reduce_one_substitution(
     Ok(None)
 }
 
-/// Add `delta` to dep column `dep_j`'s coefficient in row `row_i`, maintaining the
-/// CSR row index, the CSC column store, and `row_nnz`. A coefficient that cancels
-/// to `< FILL_TOL` is removed (the dep drops out of the row); a dep absent from
-/// the row is appended (the fill the guard accounts for).
-fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64) {
+/// Add `delta` (error bound `e_delta`) to dep column `dep_j`'s coefficient in row `row_i`,
+/// maintaining the CSR row index, the CSC column store, `row_nnz`, and the running error bound. A
+/// coefficient that cancels to within its own error bound (or below the absolute `FILL_TOL`) is
+/// removed — the dep drops out of the row; a dep absent from the row is appended (the fill the
+/// guard accounts for) unless the fill is itself inside its bound.
+///
+/// The bound is the whole test — see [`ERR_ZERO_FACTOR`]: a sum that lands inside it is round-off
+/// left by an exact cancellation, and keeping it as a coefficient is what turned Mészáros `iprob`
+/// from `Infeasible` into `Optimal` (#1995).
+fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64, e_delta: f64) {
     let pos = w.row_entries[row_i]
         .iter()
         .position(|&(col, _)| col == dep_j);
-    // Every branch below rewrites `row_entries[row_i]` — a removal, a coefficient (which the
-    // singleton cache stores), or an appended fill.
-    w.dirty_row(row_i);
     if let Some(p) = pos {
+        // Both branches below rewrite `row_entries[row_i]` — a removal, or a coefficient (which
+        // the singleton cache stores).
+        w.dirty_row(row_i);
         let new_coeff = w.row_entries[row_i][p].1 + delta;
-        if new_coeff.abs() < FILL_TOL {
+        let e_new = w.row_err[row_i][p] + e_delta + UNIT_ROUNDOFF * new_coeff.abs();
+        if new_coeff.abs() < FILL_TOL || new_coeff.abs() <= ERR_ZERO_FACTOR * e_new {
+            // sizing: a drop the absolute floor alone would NOT have made — the differential
+            // against the carry, and what the ladder identity sweep reads.
+            #[cfg(feature = "presolve-profile")]
+            if new_coeff.abs() >= FILL_TOL {
+                pprof::counts(|c| c.err_cancel_drops += 1);
+                pprof::trace_zero("cancel", row_i, dep_j, new_coeff, e_new);
+            }
             // Cancellation: dep_j drops out of this row.
             w.row_entries[row_i].remove(p);
+            w.row_err[row_i].remove(p);
             w.row_nnz[row_i] -= 1;
             if let Some(ce) = w.cols[dep_j].as_mut() {
                 ce.retain(|&(r, _)| r != row_i);
             }
         } else {
             w.row_entries[row_i][p].1 = new_coeff;
+            w.row_err[row_i][p] = e_new;
             if let Some(ce) = w.cols[dep_j].as_mut() {
                 for (r, v) in ce.iter_mut() {
                     if *r == row_i {
@@ -3106,12 +3274,22 @@ fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64) {
                 }
             }
         }
-    } else {
+    } else if delta.abs() > ERR_ZERO_FACTOR * e_delta {
         // dep_j is new in row_i -- add it (fill).
+        w.dirty_row(row_i);
         w.row_entries[row_i].push((dep_j, delta));
+        w.row_err[row_i].push(e_delta);
         w.row_nnz[row_i] += 1;
         if let Some(ce) = w.cols[dep_j].as_mut() {
             ce.push((row_i, delta));
+        }
+    } else {
+        // A fresh entry inside its own error bound is not written. The caller already screened
+        // `delta` against the absolute floor; the row is untouched, so nothing is dirtied.
+        #[cfg(feature = "presolve-profile")]
+        {
+            pprof::counts(|c| c.err_fill_skips += 1);
+            pprof::trace_zero("fill", row_i, dep_j, delta, e_delta);
         }
     }
 }
@@ -4464,7 +4642,7 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                     if !w.row_alive[r] {
                         continue;
                     }
-                    w.row_entries[r].retain(|&(c, _)| c != k);
+                    w.remove_row_col(r, k);
                     w.row_nnz[r] -= 1;
                     // The twin's death touches exactly the rows this loop walks.
                     w.dirty_row(r);
@@ -4704,7 +4882,9 @@ fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
             w.row_upper[i] -= a * value;
         }
         w.row_nnz[i] -= 1;
-        w.row_entries[i].retain(|&(col, _)| col != j);
+        let e_a = w.remove_row_col(i, j);
+        // the shift `a·value` carries the coefficient's bound (the value is taken as exact).
+        w.rhs_err[i] += value.abs() * e_a + UNIT_ROUNDOFF * (a * value).abs();
         // `j` dies here, and these are exactly the live rows that held it.
         w.dirty_row(i);
     }
@@ -4790,6 +4970,33 @@ impl Working {
         self.impl_src_upper[j] = usize::MAX;
     }
 
+    /// Remove column `col`'s entry from row `i`'s CSR list and its aligned error bound, returning
+    /// that bound (`0.0` when the column was not present). The one removal path for
+    /// [`Working::row_entries`] — every caller that used to `retain` goes through here so
+    /// [`Working::row_err`] cannot drift out of alignment.
+    fn remove_row_col(&mut self, i: usize, col: usize) -> f64 {
+        match self.row_entries[i].iter().position(|&(c, _)| c == col) {
+            Some(p) => {
+                self.row_entries[i].remove(p);
+                let e = self.row_err[i].remove(p);
+                debug_assert!(
+                    !self.row_entries[i].iter().any(|&(c, _)| c == col),
+                    "row {i} held column {col} more than once"
+                );
+                e
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The running error bound of column `col`'s coefficient in row `i` (`0.0` if absent).
+    fn row_col_err(&self, i: usize, col: usize) -> f64 {
+        self.row_entries[i]
+            .iter()
+            .position(|&(c, _)| c == col)
+            .map_or(0.0, |p| self.row_err[i][p])
+    }
+
     /// Recompute one row's cached singleton entry from the live state.
     ///
     /// A singleton row (`row_nnz == 1`) has exactly one live entry. Read it straight from the
@@ -4800,6 +5007,11 @@ impl Working {
     /// old full column scan. battle-map.
     #[inline]
     fn recompute_singleton(&mut self, i: usize) {
+        debug_assert_eq!(
+            self.row_entries[i].len(),
+            self.row_err[i].len(),
+            "row {i}: the error bounds drifted out of alignment with the entries"
+        );
         self.row_singleton[i] = if self.row_alive[i] && self.row_nnz[i] == 1 {
             self.row_entries[i]
                 .iter()

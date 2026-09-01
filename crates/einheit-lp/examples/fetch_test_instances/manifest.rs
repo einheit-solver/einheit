@@ -114,7 +114,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Emps,
         used_by: "dual_small_pivot_gate.rs (vol1_declares_infeasible_without_the_repair_loop)",
     },
-    // --- Meszaros: the ONLY instance still packed after gunzip, hence emps.rs -------------------
+    // --- Meszaros: still emps-packed after gunzip, hence emps.rs ------------------------------
     InstanceSpec {
         name: "dano3mip",
         dest: "meszaros/misc/dano3mip.mps",
@@ -122,6 +122,16 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         sha256: "5ab64f6ab3e7edf49ed8a84641b8fc577687c06ee4522a66930712afb1a0bf93",
         transform: Transform::GunzipEmps,
         used_by: "dual_infeasibility_repair_gate.rs, optimal_point_audit_gate.rs",
+    },
+    // The infeasible 3000-doubleton chain whose exact decimal cancellation presolve once read
+    // as a coefficient (a false Optimal). Small and deterministic: a sub-second solve.
+    InstanceSpec {
+        name: "iprob",
+        dest: "meszaros/problematic/iprob.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/problematic/iprob.gz",
+        sha256: "0ca9bf89f9cb1018a21d9f537757998baf1d26690d98c53d2a71235ecba56e97",
+        transform: Transform::GunzipEmps,
+        used_by: "presolve_cancellation_scale_gate.rs (iprob_is_proved_infeasible_with_presolve_on)",
     },
     // --- MIPLIB: root relaxations. einheit-lp's simplex never reads col_type, so the raw MIP
     // MPS *is* the root LP relaxation the crash-safety gate needs — no dive/stripping step. -----
