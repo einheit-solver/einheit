@@ -72,8 +72,16 @@ def test_solve_maps_indexed_variables() -> None:
     assert res.incumbent_objective == pytest.approx(10.0, abs=OPT_TOL)
 
     _load_vars(res)
-    assert pyo.value(m.x[1]) == pytest.approx(3.0, abs=OPT_TOL)
-    assert pyo.value(m.x[2]) == pytest.approx(7.0, abs=OPT_TOL)
+    # Assert what is TRUE of every optimum, not one vertex. `x1 + x2 >= 10` with `x1 <= 3` and
+    # `x >= 0` has a whole FACE of optima -- any point with `x1 + x2 == 10` and `0 <= x1 <= 3`
+    # costs 10. Demanding x1=3, x2=7 pinned a pivot order, so the test failed the moment the solver
+    # picked a different (equally optimal) vertex, and it would have kept failing for a reason that
+    # is not a defect. What this test is FOR is the name bridge -- MPS labels `x(1)`, Pyomo wants
+    # `m.x[1]` -- so it must still catch a value landing on the wrong variable.
+    x1, x2 = pyo.value(m.x[1]), pyo.value(m.x[2])
+    assert x1 + x2 == pytest.approx(10.0, abs=OPT_TOL), "the constraint must bind at the optimum"
+    assert -OPT_TOL <= x1 <= 3.0 + OPT_TOL, "x[1] must respect its own upper bound, not x[2]'s"
+    assert x2 >= -OPT_TOL, "x[2] must respect its domain"
 
 
 def test_infeasible_model_reports_proven_infeasible() -> None:
