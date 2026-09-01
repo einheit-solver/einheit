@@ -82,6 +82,20 @@ class Solution:
         """Solve-only wall seconds (the model is already parsed, so parse is excluded)."""
 
     @property
+    def stop_reason(self) -> str:
+        """Why the solve stopped.
+
+        One of ``"concluded"``, ``"iteration_cap"``, ``"time_limit"``, ``"singular_basis"``,
+        ``"early_abandon"``, ``"infeasible_point"``, ``"unattributed"``.
+
+        :attr:`status` alone cannot say: a solve that exhausts ``time_limit`` and one that
+        exhausts ``max_iters`` both report ``"iteration_limit"``, and a caller measuring node
+        throughput needs to tell a deadline it set from a solve that genuinely would not
+        converge. A numerical exit (``"singular_basis"``, ``"infeasible_point"``) is a third
+        thing again.
+        """
+
+    @property
     def is_optimal(self) -> bool:
         """``True`` iff the solve reached a proven optimum."""
 
@@ -206,6 +220,7 @@ def solve(
     lp: Lp,
     *,
     max_iters: int | None = None,
+    time_limit: float | None = None,
     driver: str | None = None,
     presolve: bool | None = None,
     edge_weight: str | None = None,
@@ -218,6 +233,9 @@ def solve(
 
     Parameters:
         max_iters: Cap simplex iterations; ``"iteration_limit"`` status when hit.
+        time_limit: Wall deadline in seconds. Also reports ``"iteration_limit"`` when hit, so
+            read :attr:`Solution.stop_reason` to tell the two apart. Must be finite and
+            greater than zero; ``None`` (the default) means no deadline.
         driver: ``"primal"`` or ``"dual"``. ``None`` uses the Rust default.
         presolve: ``True`` / ``False``. ``None`` uses the Rust default.
         edge_weight: ``"dantzig"`` or ``"steepest"`` (dual steepest-edge pricing).
@@ -233,6 +251,7 @@ def reoptimize(
     bound_changes: list[tuple[int, float, float]],
     *,
     max_iters: int | None = None,
+    time_limit: float | None = None,
 ) -> Solution:
     """Re-solve ``lp`` under a child node's bounds by **dual warm start** from a parent basis.
 
@@ -246,6 +265,9 @@ def reoptimize(
         bound_changes: the node's **absolute** bounds as ``(col, lo, hi)``, overriding ``lp``'s.
             Use ``float("inf")`` / ``float("-inf")`` for infinite sides.
         max_iters: cap simplex iterations; ``None`` uses the Rust default.
+        time_limit: wall deadline in seconds, the guard rail for a re-solve that will not
+            converge. Reports ``"iteration_limit"`` when hit, so read
+            :attr:`Solution.stop_reason` to tell a deadline from a genuine iteration cap.
 
     The driver is pinned to dual (warm start's entry requirement) and presolve is **not**
     applied — the caller owns the model space, exactly as ``einheit-mip``'s own driver does.

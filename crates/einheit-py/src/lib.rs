@@ -129,6 +129,32 @@ struct PySolution {
     /// is the apples-to-apples counterpart of the field's in-process timers.
     #[pyo3(get)]
     wall_secs: f64,
+    /// **Why the solve stopped**, as the lower-case wire string (`"concluded"`,
+    /// `"iteration_cap"`, `"time_limit"`, `"singular_basis"`, `"early_abandon"`,
+    /// `"infeasible_point"`, `"unattributed"`).
+    ///
+    /// `status` alone cannot say: a solve that exhausts `time_limit` and one that exhausts
+    /// `max_iters` both report `status == "iteration_limit"`, and a caller measuring node
+    /// throughput needs to tell a deadline it set from a solve that genuinely would not converge.
+    /// A numerical exit (`"singular_basis"`, `"infeasible_point"`) is a third thing again, and
+    /// reading it as a budget is exactly the mistake this field exists to prevent.
+    #[pyo3(get)]
+    stop_reason: String,
+}
+
+/// Validate a caller-supplied wall deadline in seconds.
+///
+/// A non-positive or non-finite limit is rejected rather than clamped: a caller passing `0.0` or
+/// `NaN` means something went wrong upstream, and silently treating it as "no limit" would hand
+/// back an unbounded solve to code that asked for a bounded one — the opposite of what it wanted.
+fn check_time_limit(seconds: Option<f64>) -> PyResult<Option<f64>> {
+    match seconds {
+        None => Ok(None),
+        Some(t) if t.is_finite() && t > 0.0 => Ok(Some(t)),
+        Some(t) => Err(PyValueError::new_err(format!(
+            "time_limit must be a finite number of seconds greater than zero, got {t}"
+        ))),
+    }
 }
 
 /// Map a Rust [`BasisStatus`] to the string the Python surface uses (and back, below).
@@ -380,11 +406,12 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
 /// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None, driver=None, presolve=None, edge_weight=None))]
+#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None))]
 fn solve(
     py: Python<'_>,
     lp: &PyLp,
     max_iters: Option<u64>,
+    time_limit: Option<f64>,
     driver: Option<&str>,
     presolve: Option<bool>,
     edge_weight: Option<&str>,
@@ -393,6 +420,7 @@ fn solve(
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
+    opts.time_limit = check_time_limit(time_limit)?;
     if let Some(d) = driver {
         opts.driver = match d {
             "primal" => Driver::Primal,
@@ -443,6 +471,7 @@ fn solve(
             .collect(),
         refactorizations: sol.refactorizes,
         wall_secs: wall,
+        stop_reason: sol.stop_reason.as_str().to_owned(),
     })
 }
 
@@ -456,19 +485,23 @@ fn solve(
 ///
 /// - `basis` — the parent's [`Solution.basis`], length `n + m`.
 /// - `bound_changes` — the node's **absolute** bounds as `(col, lo, hi)` triples, overriding `lp`'s.
+/// - `time_limit` — wall deadline in seconds, the guard rail for a re-solve that will not converge.
+///   A deadline and an iteration cap both report `status == "iteration_limit"`, so read
+///   `stop_reason` to tell them apart.
 ///
 /// The driver is pinned to dual (warm start's entry requirement) and presolve is **not** applied:
 /// the caller owns the model space, exactly as `einheit-mip`'s own driver does. Use `float("inf")`
 /// / `float("-inf")` for infinite bounds. Raises `ValueError` on a malformed basis string, a wrong
 /// basis length, or an out-of-range column index.
 #[pyfunction]
-#[pyo3(signature = (lp, basis, bound_changes, *, max_iters=None))]
+#[pyo3(signature = (lp, basis, bound_changes, *, max_iters=None, time_limit=None))]
 fn reoptimize(
     py: Python<'_>,
     lp: &PyLp,
     basis: Vec<String>,
     bound_changes: Vec<(usize, f64, f64)>,
     max_iters: Option<u64>,
+    time_limit: Option<f64>,
 ) -> PyResult<PySolution> {
     let ntot = lp.inner.num_cols() + lp.inner.num_rows();
     if basis.len() != ntot {
@@ -495,6 +528,7 @@ fn reoptimize(
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
+    opts.time_limit = check_time_limit(time_limit)?;
 
     let (sol, wall) = py.detach(|| {
         let warm = RustWarmStart {
@@ -518,6 +552,7 @@ fn reoptimize(
             .collect(),
         refactorizations: sol.refactorizes,
         wall_secs: wall,
+        stop_reason: sol.stop_reason.as_str().to_owned(),
     })
 }
 
