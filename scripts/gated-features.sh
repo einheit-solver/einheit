@@ -140,13 +140,13 @@ if ! cargo build -p einheit --features "$ALL" > /tmp/gated-build-all.log 2>&1; t
   tail -30 /tmp/gated-build-all.log
   FAIL=1
 else
-  cp target/debug/einheit /tmp/einheit-gated-all || exit 66
+  cp "${CARGO_TARGET_DIR:-target}/debug/einheit" /tmp/einheit-gated-all || exit 66
   if ! cargo build -p einheit > /tmp/gated-build-default.log 2>&1; then
     note "RED: the default build failed"
     tail -30 /tmp/gated-build-default.log
     FAIL=1
   else
-    cp target/debug/einheit /tmp/einheit-gated-default || exit 67
+    cp "${CARGO_TARGET_DIR:-target}/debug/einheit" /tmp/einheit-gated-default || exit 67
     strings /tmp/einheit-gated-all > /tmp/gated-strings-all.txt
     strings /tmp/einheit-gated-default > /tmp/gated-strings-default.txt
     for entry in "${MARKERS[@]}"; do
