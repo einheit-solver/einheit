@@ -418,6 +418,16 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) entering_cost_shifts: u64,
     pub(super) recompute_dual_flips: u64,
     pub(super) recompute_dual_shifts: u64,
+    /// The near-optimal gate declined the cost perturbation at phase-2 entry and no perturbation
+    /// has been applied since. While set, the first from-scratch recompute that exposes a
+    /// wrong-signed nonbasic applies the perturbation instead of flipping — the entry census
+    /// (few, small primal infeasibilities) predicted a short re-solve, and a recompute that finds
+    /// dual infeasibilities is the evidence it was wrong: the solve is a degenerate grind whose
+    /// tie-group overshoots are accumulating on every dual-degenerate column, and flipping them
+    /// all at once destroys the primal point. Cleared by every applied perturbation.
+    pub(super) perturb_declined: bool,
+    /// How many times the recompute-time correction applied the declined perturbation (above).
+    pub(super) recompute_perturbations: u64,
     /// dual-side strip observables — strip → repair → re-solve rounds taken after the
     /// cost-shift phase 1's shifted optimum, and the boxed flips / one-sided re-shifts the rounds
     /// applied. All zero on the bound-flip carry (which never shifts costs in phase 1) and on a

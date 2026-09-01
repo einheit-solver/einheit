@@ -391,6 +391,13 @@ pub struct Solution {
     pub dual_entering_cost_shifts: u64,
     pub dual_recompute_flips: u64,
     pub dual_recompute_shifts: u64,
+    /// **Perturbation applied by the recompute-time correction.** The near-optimal gate declined
+    /// the cost perturbation at phase-2 entry, and a later from-scratch recompute found
+    /// wrong-signed nonbasics — the mark of a dual-degenerate grind the entry census could not
+    /// see — so the correction applied the perturbation then, instead of flipping the wrong-signed
+    /// boxed nonbasics en masse. Zero on every solve that was perturbed at entry or never drifted;
+    /// the mechanism's firing observable.
+    pub dual_recompute_perturbations: u64,
     /// **Relative small-pivot rejections in the dual ratio test**
     /// ([`DualRatioConfig::small_pivot_rel`](crate::simplex::DualRatioConfig::small_pivot_rel)):
     /// ratio tests whose chosen pivot sat below `rel · max|α_p·|` of its own row and were
@@ -855,6 +862,7 @@ impl Solution {
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
+            dual_recompute_perturbations: 0,
             dual_small_pivot_rejects: 0,
             hyper_cancels: 0,
             hyper_triangle_dense_legs: 0,

@@ -1854,6 +1854,8 @@ impl<
                 entering_cost_shifts: 0,
                 recompute_dual_flips: 0,
                 recompute_dual_shifts: 0,
+                perturb_declined: false,
+                recompute_perturbations: 0,
                 strip_rounds: 0,
                 strip_flips: 0,
                 strip_reshifts: 0,
@@ -2538,5 +2540,184 @@ mod chuzr_sweep_taboo_tests {
         assert!(maintained.dual_choose_leaving().is_none());
         assert!(gather.dual_choose_leaving().is_none());
         assert_eq!(maintained.dual.chuzr_taboo_rescans, 3);
+    }
+}
+
+#[cfg(test)]
+mod recompute_perturbation_tests {
+    //! **The recompute-time correction's declined-perturbation repair, pinned at the
+    //! mechanism.** When the near-optimal gate declined the cost perturbation at phase-2 entry
+    //! and a from-scratch recompute then finds wrong-signed nonbasics, the correction must apply
+    //! the perturbation — not flip the boxed ones. The end-to-end shape (a dual-degenerate warm
+    //! re-solve whose tie groups leave thousands of columns a hair past their sign by the next
+    //! refactorize, and whose mass flip then blows the primal point up) needs a 16k-row big-M
+    //! node LP to reproduce, so this drives the state by hand: a solver at its all-logical
+    //! basis with maintained duals injected a hair wrong-signed on boxed nonbasics, the decline
+    //! flag set, and the correction asked to repair. `#[cfg(test)]` — zero production surface.
+
+    use super::*;
+
+    /// min x2 s.t. x0 + x1 ≤ 4, x1 + x2 ≤ 4, 0 ≤ x ≤ 1. Two zero-cost boxed columns (the
+    /// dual-degenerate population), one costed column so the perturbation has a base to scale
+    /// from (a zero-cost model has nothing to perturb). At the all-logical basis every column
+    /// is nonbasic at its lower bound with `d̄ = c`.
+    fn boxed_degenerate() -> Lp {
+        Lp {
+            name: "recompute-perturbation".into(),
+            sense: Sense::Minimize,
+            obj: vec![0.0, 0.0, 1.0],
+            obj_offset: 0.0,
+            col_ptr: vec![0, 1, 3, 4],
+            row_idx: vec![0, 0, 1, 1],
+            val: vec![1.0; 4],
+            col_lower: vec![0.0; 3],
+            col_upper: vec![1.0; 3],
+            row_lower: vec![f64::NEG_INFINITY; 2],
+            row_upper: vec![4.0, 4.0],
+            col_type: Vec::new(),
+            col_names: vec!["x0".into(), "x1".into(), "x2".into()],
+            row_names: vec!["c0".into(), "c1".into()],
+        }
+    }
+
+    fn solver_at_the_all_logical_basis(
+        lp: &Lp,
+    ) -> Solver<
+        '_,
+        SparseLu,
+        Devex,
+        Standard,
+        Serial,
+        DualSteepestEdge,
+        DualBfrtRatio,
+        BoundFlipPhase1,
+    > {
+        let opts = Box::leak(Box::new(Options {
+            driver: Driver::Dual,
+            edge_weight: EdgeWeightMode::DualSteepestEdge,
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        }));
+        let mut s = Solver::new(
+            lp,
+            opts,
+            SparseLu::new(lp.num_rows()),
+            Devex::new(),
+            Standard,
+            Serial,
+            DualSteepestEdge,
+            DualBfrtRatio,
+            BoundFlipPhase1,
+        );
+        s.core.init_nonbasic_at_bounds();
+        s.refactorize_basis();
+        assert!(!s.core.singular_basis);
+        s.core.recompute_basic_values();
+        s.recompute_dual_reduced_costs();
+        s
+    }
+
+    /// A hair past the sign on both zero-cost boxed columns — the overshoot the ratio test's tie
+    /// groups leave, twice the optimality tolerance so the correction must act.
+    fn inject_wrong_signs(
+        s: &mut Solver<
+            '_,
+            SparseLu,
+            Devex,
+            Standard,
+            Serial,
+            DualSteepestEdge,
+            DualBfrtRatio,
+            BoundFlipPhase1,
+        >,
+    ) {
+        let opt = s.core.opts.optimality_tol;
+        for k in [0, 1] {
+            assert!(matches!(
+                s.core.status[k],
+                VarStatus::Nonbasic(NonbasicAt::Lower)
+            ));
+            s.dual.dual_d[k] = -2.0 * opt;
+        }
+    }
+
+    #[test]
+    fn a_declined_perturbation_is_applied_instead_of_flipping_the_wrong_signed_boxed_columns() {
+        let lp = boxed_degenerate();
+        let mut s = solver_at_the_all_logical_basis(&lp);
+        inject_wrong_signs(&mut s);
+        s.dual.perturb_declined = true;
+
+        let moved = s.dual_correct_infeasibilities_at_recompute();
+
+        assert!(!moved, "no nonbasic value moved — nothing was flipped");
+        assert_eq!(
+            s.dual.recompute_perturbations, 1,
+            "the perturbation fired once"
+        );
+        assert_eq!(
+            s.dual.recompute_dual_flips, 0,
+            "no boxed column was flipped"
+        );
+        assert!(!s.dual.perturb_declined, "the decline is spent");
+        assert!(
+            !s.dual.perturb.is_empty(),
+            "the perturbation record is live"
+        );
+        for k in [0, 1] {
+            assert!(
+                matches!(s.core.status[k], VarStatus::Nonbasic(NonbasicAt::Lower)),
+                "x{k} keeps its seat"
+            );
+            assert!(
+                s.dual.dual_d[k] > 0.0,
+                "x{k}'s reduced cost is repriced feasible at the perturbed cost: {}",
+                s.dual.dual_d[k]
+            );
+        }
+        assert!(
+            s.dual.dual_d_valid,
+            "the reprice left the maintained duals valid"
+        );
+    }
+
+    #[test]
+    fn without_a_decline_the_correction_flips_as_before() {
+        let lp = boxed_degenerate();
+        let mut s = solver_at_the_all_logical_basis(&lp);
+        inject_wrong_signs(&mut s);
+        assert!(!s.dual.perturb_declined);
+
+        let moved = s.dual_correct_infeasibilities_at_recompute();
+
+        assert!(moved, "the flips moved nonbasic values");
+        assert_eq!(s.dual.recompute_dual_flips, 2);
+        assert_eq!(s.dual.recompute_perturbations, 0);
+        for k in [0, 1] {
+            assert!(matches!(
+                s.core.status[k],
+                VarStatus::Nonbasic(NonbasicAt::Upper)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_declined_perturbation_stays_declined_while_the_duals_are_clean() {
+        let lp = boxed_degenerate();
+        let mut s = solver_at_the_all_logical_basis(&lp);
+        s.dual.perturb_declined = true;
+
+        let moved = s.dual_correct_infeasibilities_at_recompute();
+
+        assert!(!moved);
+        assert_eq!(
+            s.dual.recompute_perturbations, 0,
+            "nothing to repair, nothing applied"
+        );
+        assert!(
+            s.dual.perturb_declined,
+            "the decline stands until the duals say otherwise"
+        );
+        assert!(s.dual.perturb.is_empty());
     }
 }

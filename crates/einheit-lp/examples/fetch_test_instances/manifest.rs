@@ -147,6 +147,16 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
     // root capture of each (the same relaxation written back out by the generator that produced
     // it); the raw MIPLIB file is the same model — identical rows, columns, nonzeros and bounds,
     // integrality markers aside — and the CLI's `lp` mode solves it as that relaxation.
+    // The warm re-solve degenerate-node gate: a MIPLIB root whose branch-and-bound children are
+    // massively dual degenerate; the gate warm-starts one from a stored parent basis.
+    InstanceSpec {
+        name: "satellites2-60-fs",
+        dest: "node-lp-work/satellites2-60-fs_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/satellites2-60-fs.mps.gz",
+        sha256: "d1d65fa77f37edcd567546c9472c7e528cf19eb85290bc90e115b0d54cd616ba",
+        transform: Transform::Gunzip,
+        used_by: "warm_resolve_degenerate_node_gate.rs (a_degenerate_warm_resolve_reaches_the_parent_optimum)",
+    },
     InstanceSpec {
         name: "fastxgemm-n2r6s0t2",
         dest: "node-lp-work/fastxgemm-n2r6s0t2_root.mps",

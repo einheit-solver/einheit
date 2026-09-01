@@ -955,6 +955,27 @@ impl<
         if let Some(q) = entering {
             flips.retain(|&(j, _)| j != q);
         }
+        #[cfg(feature = "iter-profile")]
+        {
+            use std::sync::OnceLock;
+            static ON: OnceLock<bool> = OnceLock::new();
+            if *ON.get_or_init(|| std::env::var_os("EINHEIT_ITER_TRACE").is_some())
+                && let Some(q) = entering
+                && let Some((gs, ge)) = stop_group
+            {
+                let (qr, qa) = ordered
+                    .iter()
+                    .find(|bp| bp.0 == q)
+                    .map_or((f64::NAN, f64::NAN), |bp| (bp.1, bp.2));
+                let passed = ordered[..ge].iter().filter(|bp| bp.1 < qr).count();
+                eprintln!(
+                    "bfrt.walk iter={} q={q} q_ratio={qr:.3e} q_alpha={qa:.3e} t_min={t_min:.3e} bp_total={bp_total} consumed={consumed} group=[{gs},{ge}) flips={} passed={passed} groups_backed={}",
+                    self.core.iters,
+                    flips.len(),
+                    groups.len(),
+                );
+            }
+        }
 
         // HiGHS-band counterfactual, recorded now that our own flip set is final. `flip_hb_stop` —
         // our walk flipped where HiGHS's wider group 0 would not have — is the removable share.

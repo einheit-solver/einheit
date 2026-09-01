@@ -405,31 +405,45 @@ impl<
     /// `xpert = (1 + rand) · (|c| + 1) · base` with a fixed-seed RNG (ADR 0003 (Benchmark harness orchestration)). Returns `true` if any
     /// perturbation was applied.
     pub(super) fn dual_apply_perturbation(&mut self) -> bool {
+        self.dual_apply_perturbation_gated(true)
+    }
+
+    /// [`dual_apply_perturbation`](Self::dual_apply_perturbation) with the near-optimal gate
+    /// optional. `gated == false` applies the perturbation unconditionally — the recompute-time
+    /// correction's use, once a declined gate has been proved wrong by the solve itself.
+    pub(super) fn dual_apply_perturbation_gated(&mut self, gated: bool) -> bool {
         if !self.effective_dual_perturb() {
             return false;
         }
-        // The near-optimal gate: count primal infeasibilities and the worst violation.
-        let mut num_inf = 0usize;
-        let mut max_inf = 0.0f64;
-        for i in 0..self.core.m {
-            let b = self.core.basis[i];
-            let v = self.core.x[b];
-            let tol = self.bound_violation_tol(v, self.core.lo[b], self.core.hi[b]);
-            let viol = if v > self.core.hi[b] + tol {
-                v - self.core.hi[b]
-            } else if v < self.core.lo[b] - tol {
-                self.core.lo[b] - v
-            } else {
-                0.0
-            };
-            if viol > 0.0 {
-                num_inf += 1;
-                max_inf = max_inf.max(viol);
+        if gated {
+            // The near-optimal gate: count primal infeasibilities and the worst violation.
+            let mut num_inf = 0usize;
+            let mut max_inf = 0.0f64;
+            for i in 0..self.core.m {
+                let b = self.core.basis[i];
+                let v = self.core.x[b];
+                let tol = self.bound_violation_tol(v, self.core.lo[b], self.core.hi[b]);
+                let viol = if v > self.core.hi[b] + tol {
+                    v - self.core.hi[b]
+                } else if v < self.core.lo[b] - tol {
+                    self.core.lo[b] - v
+                } else {
+                    0.0
+                };
+                if viol > 0.0 {
+                    num_inf += 1;
+                    max_inf = max_inf.max(viol);
+                }
+            }
+            if num_inf < PERTURB_NEAR_OPTIMAL_COUNT && max_inf < PERTURB_NEAR_OPTIMAL_MAX {
+                // Near-optimal: nothing to break, don't pay the removal cost. Remembered, so a
+                // recompute that later exposes the degeneracy this would have prevented can
+                // revisit the decision (`dual_correct_infeasibilities_at_recompute`).
+                self.dual.perturb_declined = true;
+                return false;
             }
         }
-        if num_inf < PERTURB_NEAR_OPTIMAL_COUNT && max_inf < PERTURB_NEAR_OPTIMAL_MAX {
-            return false; // near-optimal: nothing to break, don't pay the removal cost
-        }
+        self.dual.perturb_declined = false;
 
         // Magnitude base, as in HiGHS. `boxed_rate` = fraction of variables with a finite box.
         let max_abs_cost = self.core.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
@@ -605,8 +619,28 @@ impl<
     /// (`c_k −= d̄_k`, recorded for the strip). Judged at the optimality tolerance — a `d̄` inside it
     /// is not an infeasibility. Returns whether any flip moved a nonbasic value (the caller owes
     /// one `recompute_basic_values`).
-    fn dual_correct_infeasibilities_at_recompute(&mut self) -> bool {
+    pub(super) fn dual_correct_infeasibilities_at_recompute(&mut self) -> bool {
         let opt = self.core.opts.optimality_tol;
+        // A declined perturbation, and the recompute exposes what it would have prevented: on a
+        // dual-degenerate node every pivot's tie group passes hundreds of zero-reduced-cost
+        // columns, each overshooting its sign by up to the tolerance, and by the next recompute
+        // thousands sit a hair past it. Flipping them all moves the primal point by
+        // `Σ width·B⁻¹a_j` — on a big-M model that is a primal infeasibility of 1e9 or more,
+        // from which the loop never recovers, and the same storm recurs at every refactorize.
+        // The perturbation pushes every one of them back into the feasible sign at once (its
+        // magnitude is orders above the overshoot) and keeps the tie groups small from here on:
+        // exactly the anti-degeneracy it was declined for at entry, applied now that the solve
+        // has shown it is not the short re-solve the entry census predicted. Applied at most once
+        // per decline (the perturbation clears the flag); the recompute below reprices at the
+        // perturbed costs so the flip/shift pass then sees only what the perturbation could not
+        // reach.
+        if self.dual.perturb_declined
+            && self.maintained_dual_infeasibility_exists(opt)
+            && self.dual_apply_perturbation_gated(false)
+        {
+            self.dual.recompute_perturbations += 1;
+            self.recompute_dual_reduced_costs();
+        }
         let mut moved = false;
         for k in 0..self.core.ntot {
             let VarStatus::Nonbasic(at) = self.core.status[k] else {
@@ -647,6 +681,26 @@ impl<
             }
         }
         moved
+    }
+
+    /// Whether any non-fixed nonbasic's **maintained** reduced cost is wrong-signed past `opt` —
+    /// the predicate [`dual_correct_infeasibilities_at_recompute`](Self::dual_correct_infeasibilities_at_recompute)
+    /// repairs, asked once before it decides how.
+    fn maintained_dual_infeasibility_exists(&self, opt: f64) -> bool {
+        (0..self.core.ntot).any(|k| {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                return false;
+            };
+            if self.core.lo[k] == self.core.hi[k] {
+                return false;
+            }
+            let dk = self.dual.dual_d[k];
+            match at {
+                NonbasicAt::Lower => dk < -opt,
+                NonbasicAt::Upper => dk > opt,
+                NonbasicAt::Zero => dk.abs() > opt,
+            }
+        })
     }
 
     pub(super) fn dual_strip_perturbation(&mut self) {
@@ -2025,9 +2079,32 @@ impl<
                             pinf_sum += viol;
                         }
                     }
+                    // the maintained-dual infeasibility census (nonbasic, non-fixed, wrong-signed
+                    // past the optimality tolerance) — which pivot manufactures the infeasibilities
+                    // the next recompute will flip.
+                    let opt = self.core.opts.optimality_tol;
+                    let (mut dinf_m, mut dinf_m_max) = (0u64, 0.0f64);
+                    for k in 0..self.core.ntot {
+                        let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                            continue;
+                        };
+                        if self.core.lo[k] == self.core.hi[k] {
+                            continue;
+                        }
+                        let dk = self.dual.dual_d[k];
+                        let inf = match at {
+                            NonbasicAt::Lower => -dk,
+                            NonbasicAt::Upper => dk,
+                            NonbasicAt::Zero => dk.abs(),
+                        };
+                        if inf > opt {
+                            dinf_m += 1;
+                            dinf_m_max = dinf_m_max.max(inf);
+                        }
+                    }
                     eprintln!(
-                        "iter.trace iter={} obj={obj:.10e} pinf_n={pinf_n} pinf_sum={pinf_sum:.10e} p={p} q={q} dq={trace_dq:.3e} at={trace_at:?} t={t:.3e} flips={trace_flips}",
-                        self.core.iters
+                        "iter.trace iter={} obj={obj:.10e} pinf_n={pinf_n} pinf_sum={pinf_sum:.10e} p={p} q={q} dq={trace_dq:.3e} at={trace_at:?} t={t:.3e} flips={trace_flips} dinf_m={dinf_m} dinf_m_max={dinf_m_max:.3e} alpha={:.3e}",
+                        self.core.iters, self.core.alpha_buf[q]
                     );
                 }
             }
@@ -2873,7 +2950,7 @@ impl<
     /// iteration, now paid only on a stale vector (startup and after each from-scratch
     /// refactorize). Basic columns are pinned to an exact `0.0` (their `d̄` is zero by definition;
     /// the recompute would only produce round-off noise the ratio test never reads).
-    fn recompute_dual_reduced_costs(&mut self) {
+    pub(super) fn recompute_dual_reduced_costs(&mut self) {
         // `self.core.cost` is immutable for this computation; take it out so the `&self` calls don't
         // alias the `&mut self.dual.dual_d` writes, then restore (a Vec move each way, zero-copy).
         let cost = std::mem::take(&mut self.core.cost);
