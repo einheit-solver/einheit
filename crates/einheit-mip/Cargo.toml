@@ -9,6 +9,16 @@ description = "einheit-mip — Einheit's MILP solver (single-racer branch-and-bo
 keywords = ["milp", "mip", "branch-and-bound", "solver", "optimization"]
 categories = ["mathematics", "science", "algorithms"]
 
+# NOT PUBLISHED while the MILP engine is early. This line is the whole reason `einheit` was
+# unwired from this crate: crates.io refuses a package whose dependency is not on the registry,
+# and an optional dependency is no escape because it still appears in the published manifest.
+#
+# It was briefly missing -- removed when the plan was to publish all four crates, and not restored
+# when that plan changed -- which left this crate silently publishable while its own comment said
+# otherwise. scripts/check-release-please-config.py now cross-checks the publishable set against
+# the workflow's publish list so the two cannot drift apart again.
+publish = false
+
 # The development entry point. This crate stays `publish = false` while the MILP engine is early,
 # and it owns its own binary rather than living inside the `einheit` umbrella: a published crate
 # cannot depend on an unpublished one, and an optional dependency is no escape — crates.io rejects
