@@ -1,0 +1,199 @@
+//! **`--dive` — the warm-start dive replay.** The workload a branch-and-bound search poses to its LP
+//! engine is not a root relaxation but a chain of child nodes, each re-solved from its parent's
+//! basis. This is the CLI surface that replays such a chain, so a benchmark can time the warm
+//! re-solves of two binaries the same way it times their cold solves.
+//!
+//! What the test pins, and why each arm is there:
+//!
+//!   * the replay **re-solves every node under its cumulative bounds** — node 2 keeps node 1's
+//!     bound, so its optimum is the one the full bound set implies, not the one a fresh node with
+//!     only its own increment would reach;
+//!   * an **Infeasible child ends the chain** (`dive.stopped_at`) and later nodes are not run;
+//!   * the root's own cold report is unchanged and its numbers are **not pooled** into the totals;
+//!   * the two preconditions are **refused, not ignored** — presolve on, or a primal driver —
+//!     because a swallowed precondition would replay a dive that measures something else;
+//!   * a malformed or missing dive file exits non-zero.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+/// min −x − y  s.t.  x + y ≤ 1.5,  x + y ≥ 0.2,  x, y ∈ [0, 1].  Root optimum −1.5.
+const LP: &str = "\
+NAME DIVE
+ROWS
+ N COST
+ L CAP
+ G MIN
+COLUMNS
+ X COST -1.0 CAP 1.0
+ X MIN 1.0
+ Y COST -1.0 CAP 1.0
+ Y MIN 1.0
+RHS
+ RHS CAP 1.5
+ RHS MIN 0.2
+BOUNDS
+ UP BND X 1.0
+ UP BND Y 1.0
+ENDATA
+";
+
+/// Node 1: x fixed at 0 → −1.  Node 2: + y ≤ 0.5 → −0.5.  Node 3: + y ≤ 0.1 → x + y ≤ 0.1 < 0.2,
+/// Infeasible.  Node 4 is never reached.
+const DIVE: &str = "\
+# a plunge chain, cumulative absolute bounds per line
+0 0 0
+0 0 0   1 0 0.5
+0 0 0   1 0 0.1     # infeasible against the MIN row
+0 0 0   1 0 0.05
+";
+
+fn write(tag: &str, ext: &str, body: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!(
+        "einheit-dive-cli-{}-{tag}.{ext}",
+        std::process::id()
+    ));
+    std::fs::write(&p, body).expect("fixture written");
+    p
+}
+
+fn run(extra: &[&str]) -> (bool, String, String) {
+    let lp = write("lp", "mps", LP);
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .arg("lp")
+        .arg(&lp)
+        .args(extra)
+        .output()
+        .expect("einheit runs");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn value(stdout: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(&prefix).map(str::to_owned))
+}
+
+#[test]
+fn replays_the_chain_under_cumulative_bounds_and_stops_at_the_infeasible_child() {
+    let dive = write("chain", "dive", DIVE);
+    let (ok, out, err) = run(&["--presolve", "off", "--dive", dive.to_str().unwrap()]);
+    assert!(ok, "dive replay failed:\n{out}\n{err}");
+
+    // the root's cold report is untouched
+    assert!(out.contains("Model status: Optimal"), "{out}");
+    assert!(out.contains("Objective value: -1.5"), "{out}");
+
+    assert_eq!(value(&out, "dive.nodes").as_deref(), Some("4"));
+    assert_eq!(
+        value(&out, "dive.node.1.status").as_deref(),
+        Some("Optimal")
+    );
+    assert_eq!(
+        value(&out, "dive.node.1.objective").as_deref(),
+        Some("-1.000000000000")
+    );
+    // node 2 still carries node 1's x = 0: −0.5, not the −1.5 a fresh "y ≤ 0.5" alone would give
+    assert_eq!(
+        value(&out, "dive.node.2.status").as_deref(),
+        Some("Optimal")
+    );
+    assert_eq!(
+        value(&out, "dive.node.2.objective").as_deref(),
+        Some("-0.500000000000")
+    );
+    assert_eq!(
+        value(&out, "dive.node.3.status").as_deref(),
+        Some("Infeasible")
+    );
+    assert!(
+        value(&out, "dive.node.3.objective").is_none(),
+        "no objective on Infeasible"
+    );
+    assert!(
+        value(&out, "dive.node.4.status").is_none(),
+        "node 4 is past the dead end"
+    );
+
+    assert_eq!(value(&out, "dive.resolves").as_deref(), Some("3"));
+    assert_eq!(value(&out, "dive.stopped_at").as_deref(), Some("3"));
+    for key in [
+        "dive.resolve_iters",
+        "dive.resolve_refactorizes",
+        "dive.resolve_wall_secs",
+        "dive.node.1.iters",
+        "dive.node.1.refactorizes",
+        "dive.node.1.wall_secs",
+    ] {
+        assert!(value(&out, key).is_some(), "missing {key}:\n{out}");
+    }
+    // the totals sum the re-solves only — the root's wall is reported separately, never pooled
+    let per_node: f64 = (1..=3)
+        .map(|k| {
+            value(&out, &format!("dive.node.{k}.wall_secs"))
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        })
+        .sum();
+    let total: f64 = value(&out, "dive.resolve_wall_secs")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((per_node - total).abs() < 1e-5, "{per_node} vs {total}");
+}
+
+#[test]
+fn a_full_chain_reports_no_stop() {
+    let dive = write("full", "dive", "0 0 0\n0 0 0 1 0 0.5\n");
+    let (ok, out, err) = run(&["--presolve", "off", "--dive", dive.to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(value(&out, "dive.resolves").as_deref(), Some("2"));
+    assert!(value(&out, "dive.stopped_at").is_none(), "{out}");
+}
+
+#[test]
+fn presolve_on_is_refused() {
+    let dive = write("pre", "dive", DIVE);
+    let (ok, _out, err) = run(&["--presolve", "on", "--dive", dive.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("--dive requires --presolve off"), "{err}");
+}
+
+#[test]
+fn a_primal_driver_is_refused() {
+    let dive = write("primal", "dive", DIVE);
+    let (ok, _out, err) = run(&[
+        "--presolve",
+        "off",
+        "--driver",
+        "primal",
+        "--dive",
+        dive.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(err.contains("--dive requires --driver dual"), "{err}");
+}
+
+#[test]
+fn a_malformed_or_missing_dive_file_exits_non_zero() {
+    let bad = write("bad", "dive", "0 0\n");
+    let (ok, _out, err) = run(&["--presolve", "off", "--dive", bad.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("expected `col lo hi` triples"), "{err}");
+
+    let oob = write("oob", "dive", "7 0 0\n");
+    let (ok, _out, err) = run(&["--presolve", "off", "--dive", oob.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("out of range"), "{err}");
+
+    let (ok, _out, err) = run(&["--presolve", "off", "--dive", "/nonexistent/x.dive"]);
+    assert!(!ok);
+    assert!(err.contains("--dive /nonexistent/x.dive"), "{err}");
+}
