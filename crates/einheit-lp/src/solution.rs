@@ -383,6 +383,11 @@ pub struct Solution {
     /// construction, and `> 0` on every solve the published scope perturbs at all. The scope's
     /// firing observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
     pub perturb_basic_applied: u64,
+    /// **Nonbasic costs the carry-scope perturbation moved** (`DualConfig::perturb_scope ==
+    /// PerturbScope::Nonbasic`), summed over every application in the solve. `0` means the
+    /// near-optimal gate declined every application — the observable that tells a solve that ran
+    /// unperturbed from one whose perturbation simply did not help. Diagnostics only.
+    pub perturb_nonbasic_applied: u64,
     /// **dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
     /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
     /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
@@ -859,6 +864,7 @@ impl Solution {
             perturb_bound_flip_applied: 0,
             perturb_before_phase1_applied: 0,
             perturb_basic_applied: 0,
+            perturb_nonbasic_applied: 0,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,

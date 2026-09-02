@@ -563,6 +563,10 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// every basic variable); the scope's guard-only firing observable. Surfaced on
     /// [`Solution::perturb_basic_applied`].
     pub(super) perturb_basic_applied: u64,
+    /// **Nonbasic costs the carry-scope perturbation moved**, summed over every application in
+    /// this solve — `0` when the near-optimal gate declined every time. Measurement only; see
+    /// [`Solution::perturb_nonbasic_applied`].
+    pub(super) perturb_nonbasic_applied: u64,
     /// **non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
     /// `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
     /// would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure

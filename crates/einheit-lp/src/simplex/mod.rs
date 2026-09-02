@@ -231,12 +231,11 @@ const XB_RESYNC_PERIOD: u64 = 64;
 /// **cost-perturbation** constants (HiGHS its cost-perturbation step / the `near_optimal` gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
 /// [`PERTURB_NEAR_OPTIMAL_COUNT`] primal infeasibilities **and** the worst below
-/// [`PERTURB_NEAR_OPTIMAL_MAX`], as in HiGHS. Magnitude `base = PERTURB_MULTIPLIER · PERTURB_SCALE ·
+/// [`PERTURB_NEAR_OPTIMAL_MAX`], as in HiGHS. Magnitude `base = perturb_multiplier · PERTURB_SCALE ·
 /// max|c|`; per-column `xpert = (1 + rand)·(|c|+1)·base`, signed toward the variable's dual-feasible
 /// bound. The RNG is seeded by [`PERTURB_SEED`] for reproducibility (ADR 0003 (Benchmark harness orchestration)).
 const PERTURB_NEAR_OPTIMAL_COUNT: usize = 1000;
 const PERTURB_NEAR_OPTIMAL_MAX: f64 = 1e-3;
-const PERTURB_MULTIPLIER: f64 = 1.0;
 const PERTURB_SCALE: f64 = 5e-7;
 const PERTURB_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 /// The logicals' perturbation base under [`PerturbScope::All`]: `(0.5 − rand) · multiplier ·
@@ -1703,6 +1702,7 @@ impl<
                 perturb_bound_flip_applied: 0,
                 perturb_before_phase1_applied: 0,
                 perturb_basic_applied: 0,
+                perturb_nonbasic_applied: 0,
                 #[cfg(feature = "iter-profile")]
                 dse_sweep_sparse_hits: 0,
                 #[cfg(feature = "iter-profile")]

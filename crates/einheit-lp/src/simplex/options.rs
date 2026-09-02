@@ -572,6 +572,11 @@ pub struct DualConfig {
     /// Firing observable of the `All` scope: `Solution::perturb_basic_applied` (`0` under
     /// `Nonbasic` by construction).
     pub perturb_scope: PerturbScope,
+    /// **Probe: the cost perturbation's magnitude multiplier** on HiGHS's `5e-7` base — `1.0` is
+    /// the carry. A measurement knob for the massively dual-degenerate all-boxed nodes where the
+    /// carry's magnitude leaves 72 % of pivots at a zero dual step (`neos-957323`, the rebuilt
+    /// Tempo's worst cell); never a default until the ship-gate says so.
+    pub perturb_multiplier: f64,
 }
 
 impl Default for DualConfig {
@@ -585,6 +590,7 @@ impl Default for DualConfig {
             perturb_bound_flip: true,
             perturb_before_phase1: false,
             perturb_scope: PerturbScope::Nonbasic,
+            perturb_multiplier: 1.0,
         }
     }
 }
@@ -1579,6 +1585,7 @@ mod tests {
                     perturb_bound_flip,
                     perturb_before_phase1,
                     perturb_scope,
+                    perturb_multiplier,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1678,6 +1685,8 @@ mod tests {
         // the perturbation's scope — the carry is the seat-directed nonbasic-only form; the
         // published every-structural form (`--dual-perturb-scope all`) races behind the seam.
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
+        // the perturbation magnitude probe — the carry is HiGHS's base, multiplier 1.
+        assert_eq!(perturb_multiplier, 1.0);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

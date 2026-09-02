@@ -458,7 +458,8 @@ impl<
         if boxed_rate < 0.01 {
             base_cost = base_cost.min(1.0); // few boxed → cap at 1
         }
-        let base = PERTURB_MULTIPLIER * PERTURB_SCALE * base_cost;
+        let multiplier = self.core.opts.dual.perturb_multiplier;
+        let base = multiplier * PERTURB_SCALE * base_cost;
         if base == 0.0 {
             return false; // zero-cost problem: nothing to perturb
         }
@@ -513,7 +514,7 @@ impl<
                         0.0 // fixed: no perturbation
                     }
                 } else {
-                    (0.5 - next_rand()) * PERTURB_MULTIPLIER * PERTURB_LOGICAL_BASE
+                    (0.5 - next_rand()) * multiplier * PERTURB_LOGICAL_BASE
                 };
                 if p == 0.0 {
                     continue;
@@ -533,6 +534,7 @@ impl<
             }
             return applied;
         }
+        let mut nonbasic_touched = 0u64;
         #[allow(clippy::needless_range_loop)]
         // indexes cost/lo/hi/status/perturb together, by variable
         for k in 0..self.core.ntot {
@@ -556,7 +558,11 @@ impl<
             self.dual.perturb[k] = p;
             self.core.cost[k] += p;
             applied = true;
+            nonbasic_touched += 1;
         }
+        // firing observable of the carry scope: how many nonbasic costs this application moved
+        // (`0` when the near-optimal gate declined).
+        self.dual.perturb_nonbasic_applied += nonbasic_touched;
         if !applied {
             self.dual.perturb.clear(); // nothing applied (all basic / free-Zero): free the buffer
         }
