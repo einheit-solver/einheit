@@ -6,6 +6,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "good_lp solver backend for Einheit — solve good_lp models with lp einheit."
+readme = "README.md"
 keywords = ["good-lp", "linear-programming", "solver", "optimization", "lp"]
 categories = ["mathematics", "algorithms"]
 

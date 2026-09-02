@@ -6,6 +6,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Einheit — a racing MIP solver (umbrella crate + the `einheit` CLI)."
+readme = "README.md"
 keywords = ["milp", "linear-programming", "solver", "optimization", "simplex"]
 categories = ["mathematics", "science", "command-line-utilities"]
 

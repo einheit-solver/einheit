@@ -2,11 +2,10 @@
 //!
 //! Einheit's own sparse LP solver — the workhorse that solves the
 //! [LP relaxation](https://en.wikipedia.org/wiki/Linear_programming_relaxation) at every node of
-//! the racing search. See the design in `lp einheit — lp einheit is Einheit's own sparse LP solver — the workhorse called at every node of the...` and its sub-pages.
+//! the racing search. The guides and the option reference are at <https://docs.einheit.tech>.
 //!
-//! This crate is **correctness first** (milestones 1–2): a problem model, an MPS
-//! parser, and a working primal [`simplex`] driver validated against known optima. Sparse LU
-//! with updates, the dual driver, and warm-start are later milestones.
+//! A primal and dual simplex over a sparse LU factorization, with presolve, warm start, and
+//! steepest-edge pricing.
 //!
 //! ## Shape of the API
 //!
@@ -104,3 +103,13 @@ pub use unchecked::IndexUnchecked;
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The README's examples, compiled and run as doctests.
+///
+/// A README is the first code a crates.io visitor sees and the last thing anything checks — it is
+/// not compiled, so it can drift from the API for an entire release with nothing noticing. This
+/// makes `cargo test` compile and run every ```rust block in it. `cfg(doctest)` keeps the file
+/// out of the rendered documentation, where the crate's own docs already say all this.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

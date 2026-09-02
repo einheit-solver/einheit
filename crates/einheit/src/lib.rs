@@ -11,7 +11,7 @@
 //!
 //! It also owns the project's one command-line entrypoint, the `einheit` binary — see [`cli`].
 //!
-//! See the project wiki (`Einheit Wiki — The project knowledge base for Einheit, a racing MIP solver. Start with the soul — everything else is downstream of it.`) for the design; start at `Soul — Einheit is a racing MIP solver. It does not wait. Where other solvers walk the...`.
+//! The guides, the option reference and the API docs are at <https://docs.einheit.tech>.
 //!
 //! ## Building a model
 //!
@@ -130,3 +130,13 @@ mod tests {
         assert!(!super::lp::VERSION.is_empty());
     }
 }
+
+/// The README's examples, compiled and run as doctests.
+///
+/// A README is the first code a crates.io visitor sees and the last thing anything checks — it is
+/// not compiled, so it can drift from the API for an entire release with nothing noticing. This
+/// makes `cargo test` compile and run every ```rust block in it. `cfg(doctest)` keeps the file
+/// out of the rendered documentation, where the crate's own docs already say all this.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

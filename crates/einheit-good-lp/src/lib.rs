@@ -41,11 +41,12 @@
 //! # }
 //! ```
 //!
-//! Enable the feature in `Cargo.toml`:
+//! The integration is on by default; there is no feature to enable.
 //!
 //! ```toml
 //! [dependencies]
-//! einheit-good-lp = { version = "*", features = ["good_lp"] }
+//! einheit-good-lp = "0.3"
+//! good_lp = "1"
 //! ```
 
 #![cfg(feature = "good_lp")]
@@ -269,3 +270,13 @@ mod tests {
         assert!(result.is_err(), "expected Err for unbounded model, got Ok");
     }
 }
+
+/// The README's examples, compiled and run as doctests.
+///
+/// A README is the first code a crates.io visitor sees and the last thing anything checks — it is
+/// not compiled, so it can drift from the API for an entire release with nothing noticing. This
+/// makes `cargo test` compile and run every ```rust block in it. `cfg(doctest)` keeps the file
+/// out of the rendered documentation, where the crate's own docs already say all this.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

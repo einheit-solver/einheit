@@ -6,6 +6,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "einheit-lp — Einheit's sparse LP solver (the LP relaxation engine)."
+readme = "README.md"
 keywords = ["linear-programming", "simplex", "solver", "optimization", "lp"]
 categories = ["mathematics", "science", "algorithms"]
 
