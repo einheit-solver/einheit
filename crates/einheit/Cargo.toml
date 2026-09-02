@@ -31,6 +31,7 @@ einheit-lp.workspace = true
 [features]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
+dual-residual-probe = ["einheit-lp/dual-residual-probe"]
 ftran-profile = ["einheit-lp/ftran-profile"]
 iter-profile = ["einheit-lp/iter-profile"]
 lane2-profile = ["einheit-lp/lane2-profile"]

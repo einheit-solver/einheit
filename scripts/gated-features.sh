@@ -53,6 +53,7 @@ cd "$(dirname "$0")/.." || exit 64
 FEATURES=(
   btran-profile
   dse-trip-probe
+  dual-residual-probe
   ftran-profile
   iter-profile
   lane2-profile
@@ -70,6 +71,7 @@ FEATURES=(
 MARKERS=(
   "btran-profile=K_HYPER_BTRAN"
   "dse-trip-probe=dse-trip-probe trip"
+  "dual-residual-probe=dual.residual iter="
   "ftran-profile=ftran-profile: dse_recompute_nanos="
   "iter-profile=iter-profile: "
   "phase1-probe=phase1-probe entry: fixed "

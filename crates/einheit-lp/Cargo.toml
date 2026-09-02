@@ -68,6 +68,17 @@ stats = []
 # dual-feasibility-crash lever (why 2720 greenbea OFF phase-1 pivots vs HiGHS's ~6-infeasibility
 # entry). Behind `#[cfg(feature = "phase1-probe")]`, zero cost when off.
 phase1-probe = []
+# Measurement-only: GLOP's `dual_residual_error` at every from-scratch reduced-cost recompute —
+# `max |c_k - a_k^T y|` over the BASIC variables, which is exactly `0` in exact arithmetic, so the
+# deviation IS the basis's reduced-cost noise floor. It is the trigger GLOP reads to decide whether
+# to raise its working dual-feasibility tolerance, and our `recompute_dual_reduced_costs` ASSIGNS
+# basics `0.0` rather than computing them, so the quantity does not exist in the carry at all. The
+# scan is O(nnz(A_B)) per recompute — the same order as the recompute itself, and there are tens of
+# them per solve — but it is pure measurement and is gated so a default release build is
+# byte-for-byte unaffected. Prints one line per recompute to stderr rather than threading three
+# counters through five `Solution` construction sites; the CHUZR-density probe records what that
+# costs when the `cfg` attributes land on the wrong line.
+dual-residual-probe = []
 # Measurement-only: DSE divergence-trip anatomy. Per trip-level CHUZR observation
 # (ratio > the divergence bar): side/cheap/exact/at-floor + whether the candidate was already
 # repaired (rejected + written back) this CHUZR; and inside each full recompute (which computes

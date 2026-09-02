@@ -2990,6 +2990,30 @@ impl<
             };
         }
         self.dual.dual_d = d;
+        // probe: GLOP's `dual_residual_error` — `max |c_k - a_k^T y|` over the BASIC variables at
+        // this from-scratch recompute. A basic variable's reduced cost is exactly `0` in exact
+        // arithmetic, so its deviation IS this basis's reduced-cost noise floor, and GLOP raises
+        // its working dual-feasibility tolerance to it when it exceeds the nominal one "otherwise
+        // we may never terminate". The loop above ASSIGNS basics `0.0` rather than computing them,
+        // so nothing in the carry forms this quantity; the probe re-derives it from the same `y`.
+        //
+        // Runs before `cost` is moved back, while `y` is still alive. O(nnz(A_B)) per recompute —
+        // pure measurement, and the whole block compiles out of a default build.
+        #[cfg(feature = "dual-residual-probe")]
+        {
+            let mut worst = 0.0_f64;
+            for k in 0..self.core.ntot {
+                if matches!(self.core.status[k], VarStatus::Basic) {
+                    worst = worst.max(self.reduced_cost(k, &cost, &y).abs());
+                }
+            }
+            let tol = self.core.opts.feasibility_tol;
+            eprintln!(
+                "dual.residual iter={} basic_residual_max={worst:e} feasibility_tol={tol:e} fired={}",
+                self.core.iters,
+                u8::from(worst > tol),
+            );
+        }
         self.core.cost = cost;
         self.dual.dual_d_valid = true;
         // trace: the dual-infeasibility census over the nonbasics at every from-scratch
