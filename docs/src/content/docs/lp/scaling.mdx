@@ -44,7 +44,7 @@ ill-conditioned *after* scaling — the ones where scaling measured as a wall lo
 run byte-for-byte as if `--no-scale` had been passed. Instances where it works keep the win.
 
 ```rust
-use einheit_lp::{GeometricMean, Scaler};
+use einheit::lp::{GeometricMean, Scaler};
 
 GeometricMean::default()   // the armed, gated scaler (residual_bar = 64)
 GeometricMean::new()       // the same
@@ -70,9 +70,9 @@ postsolve`.
 In the library, scaling is a choke point rather than a flag:
 
 ```rust
-use einheit_lp::{GeometricMean, SparseLu};
-use einheit_lp::simplex::{Options, solve_scaled, solve_with_pricing};
-use einheit_lp::Devex;
+use einheit::lp::{GeometricMean, SparseLu};
+use einheit::lp::simplex::{Options, solve_scaled, solve_with_pricing};
+use einheit::lp::Devex;
 
 let sol = solve_scaled(&lp, &GeometricMean::default(), |m| {
     solve_with_pricing(m, &opts, SparseLu::new(m.num_rows()), Devex::new())

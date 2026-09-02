@@ -108,4 +108,7 @@ See [Limits & tolerances](/lp/limits/) for the caps and tolerances.
 | Geometric-mean scaling and its conditioning gate | [Scaling](/lp/scaling/) |
 | Crash basis, structural method selection | [Start bases & method routing](/lp/routing/) |
 | Per-instance decisions from model shape | [Adaptive routes](/lp/adaptive/) |
-| Instrumentation that compiles out | [Cargo features](/reference/features/) |
+| Instrumentation that compiles out | [Cargo features](/install/features/) |
+
+Every one of those options, with its library field, CLI flag and shipped value, is listed together
+on [Every option at a glance](/lp/options/).

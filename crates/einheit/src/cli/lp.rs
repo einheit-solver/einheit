@@ -6,7 +6,7 @@
 //! same regexes:
 //!
 //! ```text
-//! Running einheit-lp 0.0.0
+//! Running einheit-lp 0.3.0
 //! Model status: Optimal
 //! Objective value: -464.7531428571
 //! Simplex iterations: 42

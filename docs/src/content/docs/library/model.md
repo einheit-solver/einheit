@@ -61,9 +61,9 @@ this is the layout the hot loops want.
 ## By hand
 
 ```rust
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::simplex::{Options, solve};
-use einheit_lp::solution::Status;
+use einheit::lp::model::{Lp, Sense, VarType};
+use einheit::lp::simplex::{Options, solve};
+use einheit::lp::solution::Status;
 
 // maximize 3x + 2y  s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0   →  12 at (4, 0)
 let lp = Lp {
@@ -102,9 +102,9 @@ The builder handles the CSC packing and validates on `build()`. Add variables (e
 opaque `VarRef`), reference them in constraints, then build.
 
 ```rust
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::Sense;
-use einheit_lp::simplex::{Options, solve};
+use einheit::lp::builder::LpBuilder;
+use einheit::lp::model::Sense;
+use einheit::lp::simplex::{Options, solve};
 
 let mut b = LpBuilder::new().named("demo");
 b.sense(Sense::Maximize);
@@ -148,7 +148,7 @@ declaration, the bounds are still where the box lives.
 ## Reading a model instead
 
 ```rust
-use einheit_lp::{lp_format::parse_lp, mps::parse_mps};
+use einheit::lp::{lp_format::parse_lp, mps::parse_mps};
 
 let lp = parse_mps(&std::fs::read_to_string("model.mps")?)?;
 let lp = parse_lp(&std::fs::read_to_string("model.lp")?)?;

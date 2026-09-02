@@ -12,10 +12,10 @@ log-parsing tooling reads both:
 
 ```console
 $ einheit lp afiro.mps
-Running einheit-lp 0.0.0
+Running einheit-lp 0.3.0
 Model status: Optimal
 Objective value: -464.753142857143
-Simplex iterations: 13
+Simplex iterations: 3
 ```
 
 | Line | Notes |
@@ -163,7 +163,7 @@ stats.presolve.fixed_columns=0     stats.presolve.passes=2
 
 A build with the `stats` Cargo feature adds more: validation-BTRAN density, the bound-flipping ratio
 test's breakpoint accounting, and CHUZR sweep timing. See
-[Cargo features](/reference/features/#stats).
+[Cargo features](/install/features/#stats).
 
 ## `--fingerprint`
 

@@ -39,7 +39,7 @@ A gate sets it low to force the lowest-index Bland path on a real instance witho
 large-instance floating-point stream to cycle by luck.
 
 ```rust
-use einheit_lp::simplex::{DebugSeams, Options};
+use einheit::lp::simplex::{DebugSeams, Options};
 
 let opts = Options {
     debug: DebugSeams { dual_bland_iters: Some(5), ..Default::default() },

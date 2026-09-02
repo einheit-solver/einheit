@@ -54,7 +54,7 @@ a maximization is converted back from the internal minimization.
 You can check a certificate yourself:
 
 ```rust
-use einheit_lp::simplex::farkas_ray_is_valid;
+use einheit::lp::simplex::farkas_ray_is_valid;
 
 if let Some(y) = &sol.farkas_ray {
     assert!(farkas_ray_is_valid(&lp, y, opts.feasibility_tol));
@@ -85,7 +85,7 @@ pub enum BasisStatus {
 bits per variable if packed.
 
 ```rust
-use einheit_lp::simplex::{WarmStart, reoptimize};
+use einheit::lp::simplex::{WarmStart, reoptimize};
 
 let child = reoptimize(
     &lp,
@@ -184,4 +184,4 @@ on [Output & statistics](/cli/output/#per-phase-breakdown).
 A build with the `stats` Cargo feature adds validation-BTRAN density fields, the bound-flipping
 ratio test's breakpoint accounting, and CHUZR sweep timing. They do not exist in a default build —
 the field, the increment, and the scan that feeds it all compile out. See
-[Cargo features](/reference/features/#stats).
+[Cargo features](/install/features/#stats).

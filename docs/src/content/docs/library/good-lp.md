@@ -11,13 +11,13 @@ Rust modelling library. You build the model with `good_lp`'s API and pass
 
 ## Install
 
-The backend is behind a Cargo feature so a plain build does not pull `good_lp`'s and `lp-solvers`'
-transitive dependencies:
-
-```toml
-[dependencies]
-einheit-good-lp = { version = "*", features = ["good_lp"] }
+```sh
+cargo add einheit-good-lp
 ```
+
+The `good_lp` integration is this crate's whole purpose and is on by default. If you want the crate
+in a dependency tree without pulling `good_lp`'s and `lp-solvers`' transitive dependencies, turn it
+off with `default-features = false` — which leaves the crate empty.
 
 ## Usage
 

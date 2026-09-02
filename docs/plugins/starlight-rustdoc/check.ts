@@ -15,7 +15,7 @@ import { build } from "./model.ts";
 
 /** Relative to this file, so the check runs from anywhere. */
 const json = (name: string) =>
-	fileURLToPath(new URL(`../../../target/doc/${name}.json`, import.meta.url));
+	fileURLToPath(new URL(`../../../target/rustdoc-json/${name}.json`, import.meta.url));
 
 const MOUNTS = [
 	{ name: "lp", json: json("einheit_lp") },

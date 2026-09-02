@@ -11,11 +11,25 @@ proves it infeasible or unbounded. Mixed-integer support is
 
 ## The engine
 
-`einheit-lp` is a sparse **dual simplex** with steepest-edge pricing, bound-flipping phase 1, a
-bound-flipping ratio test, a Markowitz threshold-pivoting sparse LU with Forrest–Tomlin-style
-updates and hyper-sparse triangular solves, an aggressive presolve, and residual-gated
-geometric-mean scaling. A [primal simplex](/lp/primal-simplex/) is available as a second
-driver. See [The LP solver](/lp/) for the full pipeline.
+Einheit solves linear programs with the **simplex method**. A linear program's best answer always
+sits at a corner of the region of allowed answers, so the solver moves from corner to corner,
+improving as it goes, until no move improves the objective. Arriving there is the proof: if nothing
+adjacent is better, nothing anywhere is.
+
+Most of the work is not choosing the next corner but the linear algebra behind each step, so that is
+where the engine spends its effort:
+
+- Real models are mostly zeros — a constraint typically involves a handful of the variables, not all
+  of them. Einheit stores and works on only the entries that are there.
+- Every step re-solves a system that barely changed since the last one, so the solver keeps that
+  work factored and updates it, instead of redoing it from scratch.
+- Before any of it, **presolve** removes what does not need solving — variables their bounds already
+  pin down, constraints another constraint already implies — and **scaling** rebalances models whose
+  numbers span many orders of magnitude, which is where accuracy is otherwise lost.
+
+The default is the [dual simplex](/lp/dual-simplex/), which is usually the faster of the two on
+models people actually have; the [primal simplex](/lp/primal-simplex/) is available as a second
+driver. [The LP solver](/lp/) walks the full pipeline and names every technique.
 
 ## Three interfaces
 
@@ -54,7 +68,8 @@ The solver is deliberately conservative about its own status tokens:
 
 ## Where to go next
 
-- [Install](/start/install/) — build the binary or the Python wheel.
+- [Install for Rust](/install/rust/) — the command line and the crates.
+- [Install for Python](/install/python/) — the wheel and the modelling-library extras.
 - [Quick start](/start/quickstart/) — solve something in under a minute.
 - [The LP solver](/lp/) — the pipeline every option plugs into.
 - [How configuration works](/start/configuration/) — read this before touching any flag.

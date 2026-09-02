@@ -177,10 +177,18 @@ docs-api-json:
     #!/bin/sh
     set -e
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
+    out={{justfile_directory()}}/target/rustdoc-json
+    mkdir -p "$out"
     for crate in einheit-lp einheit-mip; do
         cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
             -Z unstable-options --output-format json
     done
+    # OUT OF `target/doc/`, deliberately. rustdoc writes the JSON there, and `cargo doc` -- which
+    # `rust-linting` runs -- owns that directory and clears it. Leaving the JSON where it lands
+    # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
+    # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
+    mv {{justfile_directory()}}/target/doc/einheit_lp.json \
+       {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
 
 # Build the full published site into docs/dist/.
 docs: docs-api-json

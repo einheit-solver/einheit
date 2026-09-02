@@ -76,8 +76,8 @@ adapter — `WithBasis`, `WithPricing`, `WithRatioTest`, `WithOrchestrator`, `Wi
 own seat and forwards the other eight. Adapters nest, so a composition is a type alias:
 
 ```rust
-use einheit_lp::simplex::{Carry, Options, WithDualPricer, WithRatioTest, solve_as};
-use einheit_lp::{DualDantzig, Harris};
+use einheit::lp::simplex::{Carry, Options, WithDualPricer, WithRatioTest, solve_as};
+use einheit::lp::{DualDantzig, Harris};
 
 // The carry with Dantzig dual pricing and the Harris ratio test.
 type Run = WithRatioTest<WithDualPricer<Carry, DualDantzig>, Harris>;
@@ -89,7 +89,7 @@ let sol = solve_as::<Run>(&lp, &Options::default());
 case:
 
 ```rust
-use einheit_lp::simplex::{Carry, compose};
+use einheit::lp::simplex::{Carry, compose};
 
 type Run = compose!(Carry, dual_pricer = DualDantzig, ratio_test = Harris);
 ```
@@ -100,8 +100,8 @@ A type takes a seat by implementing the seat's trait and `Strategy`, the constru
 calls to build it:
 
 ```rust
-use einheit_lp::simplex::{Carry, Options, Strategy, WithDualPricer, solve_as};
-use einheit_lp::{DualPricer, Lp};
+use einheit::lp::simplex::{Carry, Options, Strategy, WithDualPricer, solve_as};
+use einheit::lp::{DualPricer, Lp};
 
 struct MyPricer;
 
@@ -171,8 +171,8 @@ a constructed strategy — a reference factorization built in a test, for exampl
 as a type, or to reach the orchestrator and dual seats, use `solve_as`.
 
 ```rust
-use einheit_lp::{Dantzig, Devex, Harris, SparseLu, DenseInverse};
-use einheit_lp::simplex::{Options, solve_with, solve_with_pricing, solve_with_ratio_test};
+use einheit::lp::{Dantzig, Devex, Harris, SparseLu, DenseInverse};
+use einheit::lp::simplex::{Options, solve_with, solve_with_pricing, solve_with_ratio_test};
 
 let opts = Options::default();
 let m = lp.num_rows();
@@ -205,8 +205,8 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
 solve, which is what the CLI's `--scale` path does.
 
 ```rust
-use einheit_lp::{Devex, GeometricMean, SparseLu};
-use einheit_lp::simplex::{solve_scaled, solve_with_pricing};
+use einheit::lp::{Devex, GeometricMean, SparseLu};
+use einheit::lp::simplex::{solve_scaled, solve_with_pricing};
 
 let sol = solve_scaled(&lp, &GeometricMean::default(), |m| {
     solve_with_pricing(m, &opts, SparseLu::new(m.num_rows()), Devex::new())
@@ -264,8 +264,8 @@ model; this call restores the basis, applies the new bounds, and skips phase 1. 
 branch-and-bound engine calls at every node, and what you call when your own loop changes bounds.
 
 ```rust
-use einheit_lp::simplex::{Options, WarmStart, reoptimize, solve};
-use einheit_lp::Driver;
+use einheit::lp::simplex::{Options, WarmStart, reoptimize, solve};
+use einheit::lp::Driver;
 
 let opts = Options { driver: Driver::Dual, ..Options::default() };
 let parent = solve(&lp, &opts);

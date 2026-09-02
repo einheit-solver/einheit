@@ -77,7 +77,7 @@ cost-shift arm remains available as a comparison and as the automatic fallback.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit_lp::{simplex::Options, DualPhase1Mode};
+    use einheit::lp::simplex::{DualPhase1Mode, Options};
 
     let opts = Options {
         dual_phase1: DualPhase1Mode::CostShift,   // the fallback arm

@@ -2,7 +2,7 @@
 title: Cargo features
 description: Compile-time measurement gates — every one off by default, and every one compiles out completely.
 sidebar:
-  order: 11
+  order: 3
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -11,27 +11,32 @@ Every Cargo feature in the solver is **measurement-only**. None changes what the
 each adds instrumentation that would otherwise cost cycles on the hot path.
 
 <Aside type="tip" title="The rule they all follow">
-Pure measurement instrumentation MUST compile out of a default release build — not "a cheap
-branch", **zero cycles when off**.
+A feature that is off costs nothing at run time. The instrumentation is not reduced to a cheap
+branch; it is not compiled into the binary at all.
 
-That means the *scan* is gated, not just the increment: a gated `+=` sitting over an ungated `O(n)`
-scan still pays the scan. The counter, the struct field, every initialisation site, the recording
-site, and the printing site all go behind the same `#[cfg(feature = …)]`.
+The gate covers the work that produces a number, not only the counter that stores it. An increment
+behind a feature gate is free, but the loop that computes what it counts is not — leave that loop
+ungated and a default build still runs it. So the counter, its field in the stats struct, the code
+that computes the value, and the code that prints it all sit behind the same `#[cfg(feature = …)]`.
 </Aside>
 
 ## Enabling one
 
-Features are declared on `einheit-lp` and re-exported by the `einheit` binary crate, so you can turn
-them on from either:
+Features are declared on the engine crate and re-exported by `einheit`, so a dependency turns them
+on through the umbrella:
+
+```sh
+cargo add einheit --features stats
+```
+
+Building the repository, pass them to the binary:
 
 ```sh
 cargo build --release -p einheit --features stats
 cargo build --release -p einheit --features "stats,iter-profile"
-cargo build --release -p einheit-lp --features btran-profile
 ```
 
-Most write to **stderr** at solve (or drop) time, so they do not disturb the stdout contract the
-benchmark harness parses.
+Most write to **stderr** at solve (or drop) time, so they leave the stdout contract untouched.
 
 ## The features
 

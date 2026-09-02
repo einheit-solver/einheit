@@ -16,10 +16,10 @@ The same solver, three ways in. Pick one.
 
     ```console
     $ einheit afiro.mps
-    Running einheit-lp 0.0.0
+    Running einheit-lp 0.3.0
     Model status: Optimal
     Objective value: -464.753142857143
-    Simplex iterations: 13
+    Simplex iterations: 3
     ```
 
     Force the engine when you want the other reading — `einheit lp` on an integer model solves its
@@ -27,7 +27,7 @@ The same solver, three ways in. Pick one.
 
     ```console
     $ einheit lp knap8.mps
-    Running einheit-lp 0.0.0
+    Running einheit-lp 0.3.0
     Model status: Optimal
     Objective value: 20.000000000000
     Simplex iterations: 1
@@ -40,29 +40,33 @@ The same solver, three ways in. Pick one.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit_lp::mps::parse_mps;
-    use einheit_lp::simplex::{Options, solve};
-    use einheit_lp::solution::Status;
+    use einheit::lp::mps::parse_mps;
+    use einheit::lp::simplex::{Options, solve};
+    use einheit::lp::solution::Status;
 
-    let text = std::fs::read_to_string("afiro.mps")?;
-    let lp = parse_mps(&text).expect("valid MPS");
+    fn run(path: &str) -> std::io::Result<()> {
+        let text = std::fs::read_to_string(path)?;
+        let lp = parse_mps(&text).expect("valid MPS");
 
-    let sol = solve(&lp, &Options::default());
+        let sol = solve(&lp, &Options::default());
 
-    match sol.status {
-        Status::Optimal => println!("optimum = {:.6} in {} iterations", sol.objective, sol.iters),
-        Status::Infeasible => println!("infeasible"),
-        Status::Unbounded => println!("unbounded"),
-        Status::IterationLimit => println!("no answer within the resource caps"),
+        match sol.status {
+            Status::Optimal => {
+                println!("optimum = {:.6} in {} iterations", sol.objective, sol.iters)
+            }
+            Status::Infeasible => println!("infeasible"),
+            Status::Unbounded => println!("unbounded"),
+            Status::IterationLimit => println!("no answer within the resource caps"),
+        }
+        Ok(())
     }
-    # Ok::<(), std::io::Error>(())
     ```
 
     `solve` returns no error type and does not panic on a well-formed model: every outcome is a
     `Status`. `Options::default()` **is** the shipped configuration — see
     [How configuration works](/start/configuration/).
 
-    Next: [Embedding einheit-lp](/library/embedding/).
+    Next: [Overview](/library/embedding/).
   </TabItem>
   <TabItem label="Python">
     ```python

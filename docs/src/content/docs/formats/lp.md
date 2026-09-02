@@ -124,7 +124,7 @@ einheit lp: LP parse error (line 7): expected a relational operator
 ```
 
 ```rust
-use einheit_lp::lp_format::{LpError, parse_lp};
+use einheit::lp::lp_format::{LpError, parse_lp};
 
 match parse_lp(text) {
     Ok(lp) => { /* … */ }

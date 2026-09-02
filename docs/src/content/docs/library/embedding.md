@@ -1,25 +1,32 @@
 ---
-title: Embedding einheit-lp
+title: Overview
 description: Add the crate, parse a model, solve it, and read the result.
 sidebar:
   order: 1
 ---
 
-The LP engine is a plain Rust library with no required dependencies. Add it by path — nothing is
-published to crates.io yet.
+The LP engine is a plain Rust library with no required dependencies.
 
-```toml
-[dependencies]
-# The umbrella crate: re-exports the LP engine as `einheit::lp`, plus the MIP engine.
-einheit = { path = "../einheit/crates/einheit" }
-
-# Or the engine alone, if you do not want the CLI or the MIP layer:
-einheit-lp = { path = "../einheit/crates/einheit-lp" }
+```sh
+cargo add einheit
 ```
 
-Both paths reach the same code. The examples here use `einheit_lp::…`; through the umbrella crate
-the same items are at `einheit::lp::…`. The umbrella crate also vendors the MILP engine, which is
-experimental and undocumented — see [MILP support](/milp/).
+The solver is `einheit::lp`, which is what every example on this site uses.
+
+:::note[If you see `einheit_lp::` instead]
+`einheit::lp` is a re-export of the `einheit-lp` crate, so the two are the same code under two
+paths: `einheit::lp::simplex::Options` and `einheit_lp::simplex::Options` are one type, and a
+crate that depends on both does not get two of anything.
+
+Depend on `einheit-lp` directly only to avoid pulling the command line with it. You will not
+usually want to — the umbrella is the supported entry point, and it is where the documentation and
+the [API reference](/api/rust/lp/) are written.
+
+The solver's own output keeps the direct path: `stats.composition` prints Rust type names, so it
+reads `einheit_lp::pricing::Devex` however you imported it.
+:::
+
+[Installation → Rust](/install/rust/) covers the rest, including building from a local checkout.
 
 ## The shape of the API
 
@@ -35,9 +42,9 @@ Four pieces cover the whole flow:
 ## Parse and solve
 
 ```rust
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, solve};
-use einheit_lp::solution::Status;
+use einheit::lp::mps::parse_mps;
+use einheit::lp::simplex::{Options, solve};
+use einheit::lp::solution::Status;
 
 fn run(path: &str) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
@@ -74,7 +81,7 @@ Two properties to rely on:
 flags. Override from it rather than constructing an `Options` field by field:
 
 ```rust
-use einheit_lp::simplex::{Options, PresolveMode};
+use einheit::lp::simplex::{Options, PresolveMode};
 
 let opts = Options {
     presolve: PresolveMode::Off,
@@ -99,7 +106,7 @@ Both readers return a `Result`, and the error carries a human-readable message p
 1-based source line:
 
 ```rust
-use einheit_lp::mps::parse_mps;
+use einheit::lp::mps::parse_mps;
 
 let bad = "NAME demo\nROWS\n X bad\nENDATA\n";
 match parse_mps(bad) {
@@ -110,8 +117,8 @@ match parse_mps(bad) {
 
 ## Integer models
 
-Mixed-integer support is experimental and coming soon. `solve` always solves the relaxation of a
-model that carries integrality markers; see [MILP support](/milp/).
+`solve` reads integrality markers but does not enforce them: on a model carrying them it solves the
+**relaxation**, and the objective it returns is the relaxation's, not the integer optimum.
 
 ## Where to go next
 
@@ -120,3 +127,13 @@ model that carries integrality markers; see [MILP support](/milp/).
 - [Building a model](/library/model/) — construct an `Lp` directly, without a file.
 - [Reading a Solution](/library/solution/) — every field, including the diagnostics.
 - [API reference](/api/) — the full type-level reference.
+
+## Interface stability
+
+The public surface — `einheit::lp::{model, mps, lp_format, simplex, solution}` — is stable as new
+strategies land. They arrive as new selector variants and new `Options` fields, not as signature
+changes, and `Options::default()` composes them, so an existing caller keeps tracking the shipped
+configuration without changing any code.
+
+The LP output contract — [the report](/cli/output/) and the `stats.*` and `fp.*` blocks — is pinned,
+because external tooling parses it.

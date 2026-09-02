@@ -58,7 +58,7 @@ if you need one of them.
 
 ## Next
 
-- [Install](/python/install/)
+- [Install](/install/python/)
 - [Native API](/python/native-api/)
 - [PuLP backend](/python/pulp/)
 - [Pyomo backend](/python/pyomo/)

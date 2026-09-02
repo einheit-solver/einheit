@@ -44,8 +44,8 @@ gates; the CLI's primal path runs the carry composition.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit_lp::{Devex, Harris, SparseLu};
-    use einheit_lp::simplex::{Options, solve_with_ratio_test};
+    use einheit::lp::{Devex, Harris, SparseLu};
+    use einheit::lp::simplex::{Options, solve_with_ratio_test};
 
     let basis = SparseLu::new(lp.num_rows());
     let sol = solve_with_ratio_test(&lp, &Options::default(), basis, Devex::new(), Harris::default());

@@ -1,31 +1,40 @@
 ---
-title: Install the Python bindings
-description: Wheels from GitHub Releases, the modelling-library extras, and building from source with maturin.
+title: Python
+description: Install the einheit Python bindings from PyPI with the PuLP and Pyomo extras, or build the wheel with maturin.
 sidebar:
   order: 2
 ---
 
-## Pre-built wheels
-
-Wheels for Linux x86-64, macOS arm64, and Windows x86-64 attach to every
-[GitHub Release](https://github.com/einheit-solver/einheit/releases). No Rust toolchain required — the
-compiled solver core is bundled inside the wheel.
+## Install from PyPI
 
 ```sh
-# Replace <tag> with the release tag, e.g. v0.1.0.
-pip install einheit \
-  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
+pip install einheit
 ```
+
+No Rust toolchain is required — the compiled solver is bundled in the wheel. Wheels are published
+for Linux x86-64, macOS arm64, and Windows x86-64.
 
 ### Modelling-library extras
 
 The PuLP and Pyomo backends ship *inside* the wheel, but need their respective libraries at runtime.
-Install them via extras:
+Install them as extras:
 
 ```sh
 pip install "einheit[pulp]"
 pip install "einheit[pyomo]"
 pip install "einheit[pulp,pyomo]"
+```
+
+## Install from a release
+
+Wheels also attach to every
+[GitHub Release](https://github.com/einheit-solver/einheit/releases), which is how you pin to a
+build without waiting for the index:
+
+```sh
+# Replace <tag> with a release tag, e.g. v0.3.0.
+pip install einheit \
+  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
 ```
 
 ## Build from source

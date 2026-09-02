@@ -1,6 +1,6 @@
 ---
 title: How configuration works
-description: The three layers of einheit's configuration, the one rule that makes them readable, and what the reference badges mean.
+description: The three layers of einheit's configuration, what ships by default, and what the reference badges mean.
 sidebar:
   order: 4
 ---
@@ -12,40 +12,17 @@ einheit's option surface is large — around ninety knobs across five config str
 flags, a dozen compile-time features, and a handful of environment variables. Read this page once
 and the rest of the reference becomes a lookup table.
 
-## The one rule
+## What ships
 
-<Aside type="danger" title="`Options::default()` is the configuration. An enum's own `Default` is not.">
-Every strategy selector in the LP engine derives `Default` to **the variant it was introduced
-against** — the historical baseline, so that a lever's own tests can name the pre-lever behaviour.
-`Options::default()` then overrides all of them with the values that actually ship.
+`Options::default()` is the configuration the binary runs. Throughout this reference the shipped
+value of each option is marked <B k="carry">like this</B>.
 
-```rust
-// The historical baselines — what these knobs looked like BEFORE their levers landed.
-assert_eq!(Driver::default(),         Driver::Primal);
-assert_eq!(EdgeWeightMode::default(), EdgeWeightMode::DualDantzig);
-assert_eq!(DualPhase1Mode::default(), DualPhase1Mode::CostShift);
-assert_eq!(PresolveMode::default(),   PresolveMode::Auto);
+An option's shipped value changes only after the new setting wins a measured wall-clock comparison
+against the current one. Until then the alternative stays behind its selector, off by default. Some
+options are not fixed at all — they are decided from the model at solve time, which
+[Adaptive routes](/lp/adaptive/) covers.
 
-// What the binary actually runs.
-let o = Options::default();
-assert_eq!(o.driver,       Driver::Dual);
-assert_eq!(o.edge_weight,  EdgeWeightMode::DualSteepestEdge);
-assert_eq!(o.dual_phase1,  DualPhase1Mode::BoundFlip);
-assert_eq!(o.presolve,     PresolveMode::On);
-```
-
-**Read `Options::default()`, never `Enum::default()`, to learn what runs.** Throughout this
-reference the shipped value is marked <B k="carry">like this</B>.
-</Aside>
-
-The two are pinned separately and on purpose, by two tests that fail loudly if either drifts:
-`carry_identity_is_pinned` holds the `Options` **values**, and `carry_composition_pin` holds the
-strategy **identity** those values erase to. Neither can move silently.
-
-A mechanism becomes part of `Options::default()` only after it wins a measured wall-clock comparison
-against the configuration that ships. Until then it stays behind its selector, default off. Some
-knobs are instead decided from the model at solve time — see
-[Adaptive routes](/lp/adaptive/).
+Those values are pinned by a test, `carry_identity_is_pinned`, that fails if any of them drifts.
 
 ## The three layers
 
@@ -54,13 +31,13 @@ knobs are instead decided from the model at solve time — see
     Cargo features gate pure **measurement** instrumentation. Every one is off in a default release
     build and compiles out entirely — not "a cheap branch", zero cycles.
 
-    [Cargo features →](/reference/features/)
+    [Cargo features →](/install/features/)
   </Card>
   <Card title="2. Library" icon="document">
     The `Options` struct tree is the whole runtime surface: tolerances, resource caps, strategy
     selectors, and the nested per-strategy configs.
 
-    [Every option at a glance →](/reference/cheatsheet/)
+    [Every option at a glance →](/lp/options/)
   </Card>
   <Card title="3. Command line" icon="laptop">
     Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
@@ -201,7 +178,7 @@ you having to name a single field.
 ## Composing options in code
 
 ```rust
-use einheit_lp::simplex::{DseConfig, DualConfig, Options, PresolveMode, solve};
+use einheit::lp::simplex::{DseConfig, DualConfig, Options, PresolveMode, solve};
 
 // Start from the carry and override only what you mean to change.
 let opts = Options {
@@ -220,6 +197,6 @@ other lever to a historical baseline.
 
 ## Start reading
 
-- [Every option at a glance](/reference/cheatsheet/) — the whole surface in one table.
+- [Every option at a glance](/lp/options/) — the whole surface in one table.
 - [Limits & tolerances](/lp/limits/) — the knobs most users actually need.
 - [Presolve](/lp/presolve/) — the biggest single lever on wall time.

@@ -162,7 +162,20 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 	}[] = [];
 
 	for (const mount of mounts) {
-		const crate = JSON.parse(readFileSync(mount.json, "utf8")) as Crate;
+		let raw: string;
+		try {
+			raw = readFileSync(mount.json, "utf8");
+		} catch (cause) {
+			// Names the recipe rather than surfacing a bare ENOENT. The file is emitted by
+			// `just docs-api-json` and is absent for two ordinary reasons: a fresh clone that has
+			// never run it, and a `cargo clean`.
+			throw new Error(
+				`rustdoc JSON not found at ${mount.json}. Run \`just docs-api-json\` to emit it ` +
+					`(\`just docs\`, \`docs-dev\` and \`docs-check\` all do this for you).`,
+				{ cause },
+			);
+		}
+		const crate = JSON.parse(raw) as Crate;
 		if (crate.format_version !== FORMAT_VERSION) {
 			// Loud on purpose. The format is unstable and versioned; a bump changes
 			// field names, and a generator that carries on regardless produces pages

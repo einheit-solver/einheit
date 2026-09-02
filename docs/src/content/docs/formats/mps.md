@@ -124,7 +124,7 @@ einheit lp: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
 From the library, the error type carries a message and, when known, the 1-based source line:
 
 ```rust
-use einheit_lp::mps::{MpsError, parse_mps};
+use einheit::lp::mps::{MpsError, parse_mps};
 
 match parse_mps(text) {
     Ok(lp) => { /* … */ }

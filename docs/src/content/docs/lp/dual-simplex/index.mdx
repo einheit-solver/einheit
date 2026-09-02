@@ -57,24 +57,24 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --driver dual --stats
-    Running einheit-lp 0.0.0
+    $ einheit lp afiro.mps --driver dual
+    Running einheit-lp 0.3.0
     Model status: Optimal
     Objective value: -464.753142857143
-    Simplex iterations: 13
+    Simplex iterations: 3
     ```
 
     `dual` is the default; passing it explicitly pins the arm you are measuring.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit_lp::{mps::parse_mps, Driver};
-    use einheit_lp::simplex::{Options, solve};
+    use einheit::lp::{mps::parse_mps, Driver};
+    use einheit::lp::simplex::{Options, solve};
 
     let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
     let opts = Options { driver: Driver::Dual, ..Options::default() };
     let sol = solve(&lp, &opts);
-    assert_eq!(sol.status, einheit_lp::solution::Status::Optimal);
+    assert_eq!(sol.status, einheit::lp::solution::Status::Optimal);
     ```
   </TabItem>
   <TabItem label="Python">

@@ -63,8 +63,8 @@ export default defineConfig({
           // follow a re-export across crates — so each is read on its own and
           // mounted where the umbrella publishes it.
           crates: [
-            { name: 'lp', json: '../target/doc/einheit_lp.json' },
-            { name: 'mip', json: '../target/doc/einheit_mip.json' },
+            { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
+            { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
           ],
         }),
       ],
@@ -115,9 +115,16 @@ export default defineConfig({
           label: 'Start here',
           items: [
             { label: 'What Einheit is', slug: 'start/overview' },
-            { label: 'Install', slug: 'start/install' },
             { label: 'Quick start', slug: 'start/quickstart' },
             { label: 'How configuration works', slug: 'start/configuration' },
+          ],
+        },
+        {
+          label: 'Installation',
+          items: [
+            { label: 'Rust', slug: 'install/rust' },
+            { label: 'Cargo features', slug: 'install/features' },
+            { label: 'Python', slug: 'install/python' },
           ],
         },
         {
@@ -137,6 +144,7 @@ export default defineConfig({
           label: 'einheit-lp',
           items: [
             { label: 'The LP solver', slug: 'lp' },
+            { label: 'Every option at a glance', slug: 'lp/options' },
             {
               label: 'Dual simplex',
               items: [
@@ -168,7 +176,7 @@ export default defineConfig({
         {
           label: 'Rust library',
           items: [
-            { label: 'Embedding einheit-lp', slug: 'library/embedding' },
+            { label: 'Overview', slug: 'library/embedding' },
             { label: 'Entry points', slug: 'library/entry-points' },
             { label: 'Building a model', slug: 'library/model' },
             { label: 'Reading a Solution', slug: 'library/solution' },
@@ -184,7 +192,6 @@ export default defineConfig({
           label: 'Python bindings',
           items: [
             { label: 'Overview', slug: 'python' },
-            { label: 'Install', slug: 'python/install' },
             { label: 'Native API', slug: 'python/native-api' },
             { label: 'PuLP backend', slug: 'python/pulp' },
             { label: 'Pyomo backend', slug: 'python/pyomo' },
@@ -199,14 +206,10 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Reference',
-          badge: { text: 'reference', variant: 'success' },
+          label: 'Misc',
           items: [
-            { label: 'Every option at a glance', slug: 'reference/cheatsheet' },
-            { label: 'Cargo features', slug: 'reference/features' },
             { label: 'Environment variables', slug: 'reference/env' },
             { label: 'Glossary', slug: 'reference/glossary' },
-            { label: 'Limitations & roadmap', slug: 'reference/limitations' },
           ],
         },
       ],

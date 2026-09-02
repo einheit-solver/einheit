@@ -52,17 +52,17 @@ Select it with `--driver primal` or `Options.driver = Driver::Primal`.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --driver primal --stats
-    Running einheit-lp 0.0.0
+    $ einheit lp afiro.mps --driver primal
+    Running einheit-lp 0.3.0
     Model status: Optimal
     Objective value: -464.753142857143
-    Simplex iterations: 13
+    Simplex iterations: 6
     ```
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit_lp::{mps::parse_mps, Driver};
-    use einheit_lp::simplex::{Options, solve};
+    use einheit::lp::{mps::parse_mps, Driver};
+    use einheit::lp::simplex::{Options, solve};
 
     let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
     let opts = Options { driver: Driver::Primal, ..Options::default() };
