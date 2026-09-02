@@ -60,29 +60,60 @@ fn objective(stdout: &str) -> f64 {
         .expect("objective parses")
 }
 
+/// greenbea's dual carries sixteen-way-or-wider ties in the BFRT collect (130 of its collects
+/// under the cap), so the budgeted pass runs there and nowhere under the carry.
 #[test]
-fn the_cap_fires_on_a_degenerate_fixture_and_the_carry_never_budgets() {
+fn the_cap_runs_its_budgeted_pass_on_wide_ties_and_never_on_the_carry() {
+    let (carry, err, ok) = run_lp("greenbea.mps", &[]);
+    assert!(ok, "the carry must solve; stderr:\n{err}");
+    assert!(carry.contains("Model status: Optimal"), "stdout:\n{carry}");
+    assert_eq!(
+        stat(&carry, "crossing_cap_wide_ties"),
+        0,
+        "off: no budgeted pass"
+    );
+    assert_eq!(
+        stat(&carry, "crossing_cap_clamps"),
+        0,
+        "off: nobody is budgeted"
+    );
+
+    let (cap, err, ok) = run_lp("greenbea.mps", &["--dual-crossing-cap"]);
+    assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
+    assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
+    assert!(
+        stat(&cap, "crossing_cap_wide_ties") > 0,
+        "greenbea's wide ties must run the budgeted pass — a zero means the gate never saw the \
+         tie or the flag never reached the collect; stdout:\n{cap}"
+    );
+    assert!(
+        (objective(&cap) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
+        "same optimum: {} vs {}",
+        objective(&cap),
+        objective(&carry)
+    );
+}
+
+#[test]
+fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
     let (carry, err, ok) = run_lp("25fv47.mps", &[]);
     assert!(ok, "the carry must solve; stderr:\n{err}");
     assert!(carry.contains("Model status: Optimal"), "stdout:\n{carry}");
     assert_eq!(
         stat(&carry, "crossing_cap_clamps"),
         0,
-        "with the cap off no candidate is ever budgeted"
+        "off: nobody is budgeted"
     );
+    assert_eq!(stat(&carry, "crossing_cap_wide_ties"), 0);
 
     let (cap, err, ok) = run_lp("25fv47.mps", &["--dual-crossing-cap"]);
     assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
-        stat(&cap, "crossing_cap_clamps") > 0,
-        "25fv47's dual passes crossed candidates; the cap must have budgeted at least one — a \
-         zero here means the flag never reached the ratio test; stdout:\n{cap}"
-    );
-    let (oc, ob) = (objective(&carry), objective(&cap));
-    assert!(
-        (oc - ob).abs() <= 1e-6 * oc.abs().max(1.0),
-        "the cap never changes the answer: {oc} vs {ob}"
+        (objective(&cap) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
+        "same optimum: {} vs {}",
+        objective(&cap),
+        objective(&carry)
     );
 }
 

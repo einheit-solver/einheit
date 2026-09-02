@@ -23,6 +23,12 @@ const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
 
+/// The tie width from which the crossing cap applies (`--dual-crossing-cap`): the number of
+/// breakpoints inside the carry's tie band at the smallest ratio. Sixteen is a mechanism
+/// constant — the tied-candidate storm is ~100-way, a generic degenerate vertex two- or
+/// four-way — chosen before any suite cell was read and not tuned on one.
+pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
+
 /// Below this absolute pivot magnitude the relative small-pivot floor scans the row for its
 /// largest entry; at or above it the chosen pivot is accepted without a scan — see
 /// `small_pivot_bar`.
@@ -236,7 +242,9 @@ impl<
         }
 
         let mut best: Option<(usize, f64, f64, f64)> = None; // (j, ratio, |α_pj|, margin)
-        let crossing_cap = self.core.opts.dual.ratio.crossing_cap;
+        // The crossing cap is a BFRT-collect form (it needs the breakpoint list to read the tie's
+        // width); the standard test runs the carry's full-tolerance windows whatever the flag.
+        let crossing_cap = false;
         let mut clamps = 0u64;
         // when the sparse scatter filled `alpha`, its live support is exactly
         // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the
@@ -513,12 +521,9 @@ impl<
             }
             let ratio = dual_breakpoint_ratio(at, d.iget(j), sa, dual_tol);
             let pivot = a.abs();
-            let margin = dual_crossing_margin(
-                dual_sign_distance(at, d.iget(j)),
-                feas,
-                crossing_cap,
-                &mut clamps,
-            );
+            // the carry's full-tolerance crossing allowance; the cap re-budgets it in a second
+            // pass over the collected list when the tie turns out to be wide (below).
+            let margin = feas;
             let take = match std_best {
                 None => true,
                 Some((_, best_ratio, best_pivot, best_margin)) => {
@@ -579,9 +584,6 @@ impl<
                 collect(j, a);
             }
         }
-        self.dual
-            .crossing_cap_clamps
-            .set(self.dual.crossing_cap_clamps.get() + clamps);
         #[cfg(feature = "iter-profile")]
         self.dual
             .ip_collect_nanos
@@ -608,6 +610,64 @@ impl<
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal
         }
+        // The crossing cap, on WIDE ties only (#2058): count the breakpoints inside the carry's
+        // tie band at the smallest ratio; a tie of `CROSSING_CAP_TIE_WIDTH` or more is the
+        // tied-candidate storm's kind (neos-957323's child: ~100-way), where a passed candidate's
+        // crossing accumulates across the tie past the perturbation. There the standard incumbent
+        // is recomputed over the collected list — `j` ascending, so the carry's tie-breaks hold —
+        // with each candidate budgeted by what remains of its tolerance after the distance it has
+        // already crossed. A narrower tie keeps the carry's incumbent: the unconditional cap cost
+        // the all-degenerate Mészáros `gen` problems pivots and a looser final dual, because it
+        // traded the larger-pivot incumbent for a smaller-pivot candidate on two- and four-way ties
+        // where nothing accumulates.
+        if crossing_cap {
+            let band = t_min + feas * (1.0 + t_min);
+            let width = breakpoints.iter().filter(|&&(_, r, _)| r <= band).count();
+            if width >= CROSSING_CAP_TIE_WIDTH {
+                self.dual
+                    .crossing_cap_wide_ties
+                    .set(self.dual.crossing_cap_wide_ties.get() + 1);
+                let mut capped: Option<(usize, f64, f64, f64)> = None;
+                for &(j, ratio, pivot) in &breakpoints {
+                    let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
+                        continue;
+                    };
+                    let margin = dual_crossing_margin(
+                        dual_sign_distance(at, d.iget(j)),
+                        feas,
+                        true,
+                        &mut clamps,
+                    );
+                    let take = match capped {
+                        None => true,
+                        Some((_, best_ratio, best_pivot, best_margin)) => {
+                            // The budget DOES override the carry's largest-pivot preference,
+                            // on purpose: measured 2026-09-02, a form that respected it
+                            // (reduced margins only against a no-larger pivot) left gen4
+                            // bit-identical to the carry AND left the storm standing (149k →
+                            // 132k pivots) — the prize and the harm are one mechanism.
+                            let (below, above) = dual_tie_windows(
+                                best_ratio,
+                                best_pivot,
+                                pivot,
+                                feas,
+                                margin,
+                                best_margin,
+                            );
+                            ratio < best_ratio - below
+                                || (ratio <= best_ratio + above && pivot > best_pivot)
+                        }
+                    };
+                    if take {
+                        capped = Some((j, ratio, pivot, margin));
+                    }
+                }
+                std_best = capped;
+            }
+        }
+        self.dual
+            .crossing_cap_clamps
+            .set(self.dual.crossing_cap_clamps.get() + clamps);
         // probe (feature `stats`): total vs consumed sizes the lazy order's removed tail
         // (the probe that motivated the heap form below). Compiles out of release.
         #[cfg(feature = "stats")]

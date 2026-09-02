@@ -2081,6 +2081,7 @@ impl<
                 small_pivot_rejects: std::cell::Cell::new(0),
                 pivot_floor: std::cell::Cell::new(0.0),
                 crossing_cap_clamps: std::cell::Cell::new(0),
+                crossing_cap_wide_ties: std::cell::Cell::new(0),
             },
         }
     }

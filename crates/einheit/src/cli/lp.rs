@@ -172,13 +172,14 @@
 //!   boxed toward `sign(c)`, logicals at a `1e-12` base — so the ties on columns basic at the
 //!   perturbation instant are broken too. Same-optimum path change, math-gated; firing
 //!   observable `stats.perturb_basic_applied`.
-//! - `--dual-crossing-cap`: RACE ARM (default off) — a candidate the dual ratio test passes may
-//!   cross its sign by at most what remains of the feasibility tolerance after what it has already
-//!   crossed, instead of a full tolerance per pivot. Same optimum; the path changes only where a
-//!   tied candidate is passed more than once between refactorizations — the storm on all-boxed,
-//!   near-uniform-cost nodes (`neos-957323`'s child, 149,350 → ? pivots), where the accumulated
-//!   crossings outrun the cost perturbation and the recompute-time repair flips hundreds of
-//!   boxed columns per refactorize. Observable: `stats.dual_recompute_flips` falls.
+//! - `--dual-crossing-cap`: RACE ARM (default off) — on a WIDE tie in the BFRT collect (sixteen
+//!   or more breakpoints inside the tie band at the smallest ratio, the tied-candidate storm's
+//!   kind), a candidate the ratio test passes may cross its sign by at most what remains of the
+//!   feasibility tolerance after what it has already crossed, instead of a full tolerance per
+//!   pivot; a narrower tie keeps the carry's rule. The unconditional form won Tempo 0.83 and was
+//!   refused on gen4's optimum (2026-09-02); this is its second form. Observables:
+//!   `stats.crossing_cap_wide_ties` (collects that ran the budgeted pass) and
+//!   `stats.crossing_cap_clamps` (candidates budgeted below a full tolerance).
 //! - `--dual-perturb-multiplier F`: PROBE — scale the dual cost perturbation's magnitude (HiGHS's
 //!   `5e-7` base times `F`; `1.0` is the carry). Firing observable `stats.perturb_nonbasic_applied`
 //!   (nonbasic costs moved; `0` = the near-optimal gate declined every application).
@@ -2602,7 +2603,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             sol.perturb_nonbasic_applied
         );
         // the crossing cap's firing observable (`--dual-crossing-cap`): `0` by construction off.
-        println!("stats.crossing_cap_clamps={}", sol.crossing_cap_clamps); // --dual-perturb-scope all: basic costs perturbed
+        println!("stats.crossing_cap_clamps={}", sol.crossing_cap_clamps);
+        println!(
+            "stats.crossing_cap_wide_ties={}",
+            sol.crossing_cap_wide_ties
+        ); // --dual-perturb-scope all: basic costs perturbed
         // dual-infeasibility repairs inside the dual loop — the wrong-signed entering
         // shifts and the recompute-time flips / shifts. Zero when the maintained duals never drifted.
         println!(

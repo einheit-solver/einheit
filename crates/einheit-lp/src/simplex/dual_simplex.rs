@@ -871,4 +871,5 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// tolerance because they had already crossed their sign (`DualRatioConfig::crossing_cap`).
     /// `0` by construction with the cap off. A `Cell` because the ratio test runs on `&self`.
     pub(super) crossing_cap_clamps: std::cell::Cell<u64>,
+    pub(super) crossing_cap_wide_ties: std::cell::Cell<u64>,
 }
