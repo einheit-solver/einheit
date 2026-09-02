@@ -313,8 +313,9 @@ pub struct DseConfig {
     /// set (changes the pivot path).
     pub accept_ratio: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the divergence recompute trigger
-    /// `DSE_DIVERGENCE_RATIO_MAX` (`9.0`): the [`smart_refresh`](Self::smart_refresh) guard fires an
-    /// exact whole-vector weight recompute when the worst per-CHUZR cheap/exact ratio exceeds this.
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`30.0` since ADR 0029; `9.0` reaches the pre-flip carry): the
+    /// [`smart_refresh`](Self::smart_refresh) guard fires an exact whole-vector weight recompute
+    /// when the worst per-CHUZR cheap/exact ratio exceeds this.
     /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
     pub divergence_max: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the CHUZR re-choice safety-cap multiple
@@ -1136,13 +1137,18 @@ pub struct Options {
     /// often the long-chain guard calls `recompute_basic_values` (an `O(nnz(A))` nonbasic sweep plus
     /// a dense FTRAN, so each call is priced like a small refactorize).
     ///
-    /// [`xb_resync_margin`](Self::xb_resync_margin) overrides `XB_RESYNC_MARGIN` (`50`): the guard
-    /// resyncs on every pivot whose eta count is within this many of the eta budget. Because the
-    /// budget is also a constant (`DEFAULT_ETA_BUDGET = 200`), the pair fixes the guard's firing
-    /// rate at `margin / budget` = **25% of all pivots** — which is what the 2026-08-02 cost anatomy
-    /// measured on every Cruise heavy that runs its chains to the budget (degen3 550/2293, greenbea
-    /// 900/3879, 80bau3b 950/3919, 25fv47 700/3015 = 23–24%), at 6–14% of those instances' wall.
-    /// The two constants were picked independently and never measured as the ratio they form.
+    /// [`xb_resync_margin`](Self::xb_resync_margin) overrides `XB_RESYNC_MARGIN` (`10` since
+    /// ADR 0028; `50` reaches the pre-flip carry): the guard resyncs on every pivot whose eta count
+    /// is within this many of the eta budget. Because the budget is also a constant
+    /// (`DEFAULT_ETA_BUDGET = 200`), the pair fixes the guard's firing rate at `margin / budget` —
+    /// **5% of all pivots** at the shipped `10`.
+    ///
+    /// That ratio is the whole reason the constant moved, and the history is worth keeping because
+    /// it is the argument for reading the pair rather than either value: at the previous `50` the
+    /// implied rate was **25%**, which the 2026-08-02 cost anatomy measured on every Cruise heavy
+    /// that runs its chains to the budget (degen3 550/2293, greenbea 900/3879, 80bau3b 950/3919,
+    /// 25fv47 700/3015 = 23–24%), at 6–14% of those instances' wall. The two constants had been
+    /// picked independently and never measured as the ratio they form.
     ///
     /// **Defaults `None`** ⇒ the compiled const, so the shipped build is byte-identical and the
     /// production value stays compile-time. Lowering the margin is **not** bit-identical and is not
