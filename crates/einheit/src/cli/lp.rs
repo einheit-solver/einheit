@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -262,6 +262,13 @@
 //!   dive.resolve_wall_secs=0.004910
 //!   dive.stopped_at=4                  only when the dive ended before the last node
 //!   ```
+//! - `--no-reopt-handle`: with `--dive`, replay through the stateless `reoptimize` entry instead
+//!   of the **persistent warm-start handle** (`LpReopt`, the default since 2026-09-02 — Tempo
+//!   0.906, node leg 0.792 at the same optimum on every cell). The handle keeps one solver alive
+//!   across the chain: every child is re-solved on its parent's LU and edge weights with no
+//!   `[A|−I]` rebuild and no cold factorize. `dive.reopt_handle=1|0` says which ran, and a child
+//!   on the handle reports `refactorizes=0` unless the solve's own refactorize triggers fire.
+//!   The stateless replay is the A/A control, kept for exactly that.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines. Every key is
@@ -698,6 +705,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut presolve_dump: Option<String> = None;
     // `--dive PATH`: a warm-start dive replayed after the root solve (see the module doc).
     let mut dive_path: Option<String> = None;
+    let mut reopt_handle = true;
     // doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
     // (HiGHS rule-9 parity). Applies on every path incl. the-gate REVERT (degen3's path).
     // Default off = the byte-identical carry.
@@ -1374,6 +1382,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
                 presolve_dump = Some(value.to_string());
             }
+            // the dive replay's warm entry: the persistent handle (the carry since 2026-09-02,
+            // Tempo 0.906) or the stateless `reoptimize` — the A/A control, never the default.
+            "--reopt-handle" => reopt_handle = true,
+            "--no-reopt-handle" => reopt_handle = false,
             "--dive" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dive needs a path");
@@ -1935,7 +1947,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -2829,7 +2841,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
 
     if let Some(nodes) = dive_nodes.as_deref() {
-        run_dive(&lp, &sol, nodes, &opts);
+        run_dive(&lp, &sol, nodes, &opts, reopt_handle);
     }
 
     ExitCode::SUCCESS
@@ -2887,8 +2899,16 @@ fn parse_dive(text: &str, n: usize) -> Result<Vec<DiveNode>, String> {
 /// Replay a dive from the root solution: node `k` is re-solved by dual warm start from node
 /// `k-1`'s basis under node `k`'s bounds, and every re-solve is reported on its own line. The root
 /// is never pooled into the totals — it is the cold quantity, already reported above.
-fn run_dive(lp: &Lp, root: &Solution, nodes: &[DiveNode], opts: &simplex::Options) {
+fn run_dive(
+    lp: &Lp,
+    root: &Solution,
+    nodes: &[DiveNode],
+    opts: &simplex::Options,
+    reopt_handle: bool,
+) {
     println!("dive.nodes={}", nodes.len());
+    println!("dive.reopt_handle={}", u8::from(reopt_handle));
+    let mut handle = simplex::LpReopt::new();
     let mut resolves = 0usize;
     let (mut iters, mut refactorizes, mut wall) = (0u64, 0u64, 0.0f64);
     let mut stopped_at: Option<usize> = None;
@@ -2902,7 +2922,11 @@ fn run_dive(lp: &Lp, root: &Solution, nodes: &[DiveNode], opts: &simplex::Option
                 bound_changes: bounds,
             };
             let t = Instant::now();
-            let sol = simplex::reoptimize(lp, &warm, opts);
+            let sol = if reopt_handle {
+                handle.reoptimize(lp, &warm, opts)
+            } else {
+                simplex::reoptimize(lp, &warm, opts)
+            };
             let secs = t.elapsed().as_secs_f64();
             let status = match sol.status {
                 Status::Optimal => "Optimal",

@@ -92,10 +92,10 @@ pub use pricing::{Dantzig, Devex, Pricing};
 pub use ratio_test::{Expand, Harris, RatioTest, Standard};
 pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
-    Approach, Carry, Composition, Driver, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
-    PresolveMode, Strategy, WarmStart, WithBasis, WithDualPhase1, WithDualPricer,
-    WithDualRatioTest, WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler,
-    carry_composition, farkas_ray_is_valid, reoptimize, solve, solve_as, solve_with,
+    Approach, Carry, Composition, Driver, EdgeWeightMode, LpReopt, Options,
+    PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, Strategy, WarmStart, WithBasis, WithDualPhase1,
+    WithDualPricer, WithDualRatioTest, WithOrchestrator, WithPresolver, WithPricing, WithRatioTest,
+    WithScaler, carry_composition, farkas_ray_is_valid, reoptimize, solve, solve_as, solve_with,
     solve_with_approach, solve_with_presolve, solve_with_pricing, solve_with_ratio_test,
     solve_with_scaler,
 };

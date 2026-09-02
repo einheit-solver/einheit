@@ -17,8 +17,8 @@ use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
 use einheit::lp::simplex::{
-    Driver, EdgeWeightMode, Options, PresolveMode, WarmStart as RustWarmStart,
-    reoptimize as rust_reoptimize, solve as rust_solve,
+    Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode,
+    WarmStart as RustWarmStart, reoptimize as rust_reoptimize, solve as rust_solve,
 };
 use einheit::lp::solution::{BasisStatus, Status};
 use pyo3::exceptions::PyValueError;
@@ -493,24 +493,23 @@ fn solve(
 /// the caller owns the model space, exactly as `einheit-mip`'s own driver does. Use `float("inf")`
 /// / `float("-inf")` for infinite bounds. Raises `ValueError` on a malformed basis string, a wrong
 /// basis length, or an out-of-range column index.
-#[pyfunction]
-#[pyo3(signature = (lp, basis, bound_changes, *, max_iters=None, time_limit=None))]
-fn reoptimize(
-    py: Python<'_>,
-    lp: &PyLp,
-    basis: Vec<String>,
-    bound_changes: Vec<(usize, f64, f64)>,
+/// The warm-start arguments every warm entry validates the same way: one statement per
+/// structural and logical variable, and bound changes on structural columns only.
+fn warm_args(
+    lp: &RustLp,
+    basis: &[String],
+    bound_changes: &[(usize, f64, f64)],
     max_iters: Option<u64>,
     time_limit: Option<f64>,
-) -> PyResult<PySolution> {
-    let ntot = lp.inner.num_cols() + lp.inner.num_rows();
+) -> PyResult<(Vec<BasisStatus>, Options)> {
+    let ntot = lp.num_cols() + lp.num_rows();
     if basis.len() != ntot {
         return Err(PyValueError::new_err(format!(
             "basis must have one entry per structural + logical variable (n + m = {ntot}), got {}",
             basis.len()
         )));
     }
-    let n = lp.inner.num_cols();
+    let n = lp.num_cols();
     if let Some(&(col, _, _)) = bound_changes.iter().find(|&&(c, _, _)| c >= n) {
         return Err(PyValueError::new_err(format!(
             "bound_changes column {col} is out of range (the model has {n} columns)"
@@ -520,7 +519,6 @@ fn reoptimize(
         .iter()
         .map(|s| basis_from_str(s))
         .collect::<PyResult<_>>()?;
-
     let mut opts = Options {
         driver: Driver::Dual,
         ..Options::default()
@@ -529,17 +527,11 @@ fn reoptimize(
         opts.max_iters = cap;
     }
     opts.time_limit = check_time_limit(time_limit)?;
+    Ok((statuses, opts))
+}
 
-    let (sol, wall) = py.detach(|| {
-        let warm = RustWarmStart {
-            basis: &statuses,
-            bound_changes: &bound_changes,
-        };
-        let t0 = std::time::Instant::now();
-        let sol = rust_reoptimize(&lp.inner, &warm, &opts);
-        (sol, t0.elapsed().as_secs_f64())
-    });
-    Ok(PySolution {
+fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution {
+    PySolution {
         status: sol.status.as_str().to_owned(),
         objective: sol.objective,
         x: sol.x,
@@ -553,7 +545,87 @@ fn reoptimize(
         refactorizations: sol.refactorizes,
         wall_secs: wall,
         stop_reason: sol.stop_reason.as_str().to_owned(),
-    })
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (lp, basis, bound_changes, *, max_iters=None, time_limit=None))]
+fn reoptimize(
+    py: Python<'_>,
+    lp: &PyLp,
+    basis: Vec<String>,
+    bound_changes: Vec<(usize, f64, f64)>,
+    max_iters: Option<u64>,
+    time_limit: Option<f64>,
+) -> PyResult<PySolution> {
+    let (statuses, opts) = warm_args(&lp.inner, &basis, &bound_changes, max_iters, time_limit)?;
+    let (sol, wall) = py.detach(|| {
+        let warm = RustWarmStart {
+            basis: &statuses,
+            bound_changes: &bound_changes,
+        };
+        let t0 = std::time::Instant::now();
+        let sol = rust_reoptimize(&lp.inner, &warm, &opts);
+        (sol, t0.elapsed().as_secs_f64())
+    });
+    Ok(warm_solution(sol, wall))
+}
+
+/// The persistent warm-start handle: `reoptimize` with one solver kept alive across calls. A
+/// child warm-started from the basis the handle already holds — a plunge from the node it just
+/// solved — skips the internal-form rebuild and the cold factorize and continues on the parent's
+/// LU and steepest-edge weights, as a branch-and-bound's LP engine does. Same arguments and the
+/// same `Solution` as `reoptimize`; `refactorizations == 0` on such a child is the observable.
+#[pyclass(name = "LpReopt", module = "einheit", unsendable)]
+struct PyLpReopt {
+    lp: Py<PyLp>,
+    inner: RustLpReopt,
+}
+
+#[pymethods]
+impl PyLpReopt {
+    #[new]
+    fn new(lp: Py<PyLp>) -> Self {
+        Self {
+            lp,
+            inner: RustLpReopt::new(),
+        }
+    }
+
+    /// Whether a previous call's solver is held (the next call on its basis is the fast path).
+    #[getter]
+    fn is_warm(&self) -> bool {
+        self.inner.is_warm()
+    }
+
+    /// Drop the held solver; the next call rebuilds from scratch.
+    fn clear(&mut self) {
+        self.inner.clear();
+    }
+
+    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None))]
+    fn reoptimize(
+        &mut self,
+        py: Python<'_>,
+        basis: Vec<String>,
+        bound_changes: Vec<(usize, f64, f64)>,
+        max_iters: Option<u64>,
+        time_limit: Option<f64>,
+    ) -> PyResult<PySolution> {
+        let lp = self.lp.get();
+        let (statuses, opts) = warm_args(&lp.inner, &basis, &bound_changes, max_iters, time_limit)?;
+        let handle = &mut self.inner;
+        let (sol, wall) = py.detach(|| {
+            let warm = RustWarmStart {
+                basis: &statuses,
+                bound_changes: &bound_changes,
+            };
+            let t0 = std::time::Instant::now();
+            let sol = handle.reoptimize(&lp.inner, &warm, &opts);
+            (sol, t0.elapsed().as_secs_f64())
+        });
+        Ok(warm_solution(sol, wall))
+    }
 }
 
 /// The compiled extension module `einheit._einheit`. The hand-written package
@@ -565,6 +637,7 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySolution>()?;
     m.add_class::<PyVarRef>()?;
     m.add_class::<PyLpBuilder>()?;
+    m.add_class::<PyLpReopt>()?;
     m.add_function(wrap_pyfunction!(parse_mps, m)?)?;
     m.add_function(wrap_pyfunction!(parse_lp, m)?)?;
     m.add_function(wrap_pyfunction!(solve, m)?)?;

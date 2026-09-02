@@ -5,8 +5,9 @@
 //! the root `Lp` stays immutable and shared; each call carries the node's warm state — the parent's
 //! per-variable [`BasisStatus`] statement plus the node's **absolute** bound overrides. v1
 //! semantics, deliberately bounded: the internal `[A|−I]` form is rebuilt and the restored basis is
-//! cold-refactorized every call (a persistent handle is the measured follow-on), DSE weights reset
-//! to unit, presolve/scaling are **not** applied here (the caller owns the model space — LP presolve
+//! cold-refactorized every call, DSE weights reset to unit — and [`LpReopt`], the persistent
+//! handle, is the same path minus exactly those three costs when the child's basis is the one the
+//! handle holds; presolve/scaling are **not** applied here (the caller owns the model space — LP presolve
 //! is not MIP-sound, see the contract page).
 //!
 //! Mechanics per the Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. recipe: restore the basis *selection* → fresh LU (a
@@ -48,47 +49,116 @@ pub struct WarmStart<'a> {
 /// children (surface 3).
 #[must_use]
 pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
-    assert_eq!(
-        opts.driver,
-        Driver::Dual,
-        "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
-         dual-feasible parent basis (opts.driver must be Driver::Dual)"
-    );
-    // narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the
-    // per-row hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup
-    // never amortizes (2026-07-11-batched-recompute-node-leg-regression (Batched DSE-recompute regresses the node leg — the fixed setup doesn't amortize on tiny warm solves)). One compare per re-solve,
-    // before the solve begins; `None` (the default) leaves the basis untouched — byte-identical
-    // carry. NOT per-instance prediction (the entry stays prediction-free — is rung 2):
-    // the bar is a hand-picked constant, so this belongs to plain einheit.
+    warm_dispatch(lp, opts, SolverSeed::Fresh(fresh_lu(lp, opts)), warm).0
+}
+
+/// The factorization a stateless call starts from, with the narrow-reopt DSE routing applied.
+fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
     let basis = SparseLu::new(lp.num_rows());
+    narrow_reopt_hint(&basis, lp, opts);
+    basis
+}
+
+/// narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the per-row
+/// hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup never amortizes
+/// (2026-07-11-batched-recompute-node-leg-regression (Batched DSE-recompute regresses the node
+/// leg — the fixed setup doesn't amortize on tiny warm solves)). One compare per re-solve, before
+/// the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
+/// per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
+/// constant, so this belongs to plain einheit.
+fn narrow_reopt_hint(basis: &SparseLu, lp: &Lp, opts: &Options) {
     if opts
         .dse_reopt_per_row_below
         .is_some_and(|bar| lp.num_rows() < bar)
     {
         basis.set_dse_recompute_batched_hint(false);
     }
-    // Phase 2/3: erase the three runtime dual selectors (edge_weight × ratio × dual_phase1) to
-    // their compile-time types, mirroring `run_dual_erased` — the warm path runs `.warm_run`
-    // rather than `.run`, so the erase is spelled out here. The ratio seat comes from the SAME
-    // resolution the cold path uses (`DualRatioConfig::pick`): the two tables once diverged on it
-    // — the warm one matched `bound_flip` alone and named the unscreened BFRT on every arm, so each
-    // branch-and-bound child solve ran a different ratio test than the root — and the shared
-    // three-valued pick is what keeps them from diverging again. Only the matched arm executes, so
-    // the single move of `basis` is well-formed in every arm.
+}
+
+/// The persistent warm-start handle: one solver's internal form, factorization and edge weights,
+/// kept alive across the nodes of a dive and handed from one [`reoptimize`](Self::reoptimize) to
+/// the next. A child warm-started from the basis the handle already holds — the common case, a
+/// plunge from the node it just solved — skips the `[A|−I]` rebuild **and** the cold factorize:
+/// the node's bounds are applied, the nonbasics re-parked, and the dual loop continues on the
+/// parent's LU with the parent's steepest-edge weights, exactly as a branch-and-bound's LP engine
+/// does. Any other basis statement restores and refactorizes as the stateless entry does.
+///
+/// Same call shape and same semantics as [`reoptimize`] otherwise — the root `Lp` stays
+/// immutable and is passed per call, the node's bounds are absolute overrides on top of it and
+/// never leak into the next call, `opts` may differ per call (a per-node time limit), and the
+/// returned [`Solution`] is the ordinary one. Observable: a re-solve on the handle's own basis
+/// reports `refactorizes == 0` where the stateless entry reports at least one.
+#[derive(Default)]
+pub struct LpReopt {
+    persist: Option<Persist<SparseLu>>,
+}
+
+impl LpReopt {
+    /// An empty handle; the first [`reoptimize`](Self::reoptimize) builds and keeps the solver.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a previous solve's parts are held — the next call on the same basis is the fast path.
+    #[must_use]
+    pub fn is_warm(&self) -> bool {
+        self.persist.is_some()
+    }
+
+    /// Drop the held parts; the next call rebuilds from scratch (a different model, or a reset).
+    pub fn clear(&mut self) {
+        self.persist = None;
+    }
+
+    /// Solve `lp` under `warm`'s node bounds from `warm.basis`, reusing what the previous call
+    /// on this handle left. See [`reoptimize`] for the contract; `lp` must be the model every
+    /// previous call used (a different variable count is a panic, not a silent restart).
+    #[must_use]
+    pub fn reoptimize(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+        let ntot = lp.num_cols() + lp.num_rows();
+        let seed = match self.persist.take() {
+            Some(p) if p.parts.status.len() == ntot => {
+                narrow_reopt_hint(&p.basis_fact, lp, opts);
+                SolverSeed::Persisted(Box::new(p))
+            }
+            Some(p) => panic!(
+                "LpReopt holds a solver for {} variables; this model has {ntot} — use one handle \
+                 per model (or `clear()` it)",
+                p.parts.status.len()
+            ),
+            None => SolverSeed::Fresh(fresh_lu(lp, opts)),
+        };
+        let (sol, persist) = warm_dispatch(lp, opts, seed, warm);
+        self.persist = Some(persist);
+        sol
+    }
+}
+
+/// The one warm dispatch both entries share: erase the three runtime dual selectors
+/// (edge_weight × ratio × dual_phase1) to their compile-time types, mirroring `run_dual_erased`,
+/// and run the warm path on `seed`. The ratio seat comes from the SAME resolution the cold path
+/// uses (`DualRatioConfig::pick`): the two tables once diverged on it — the warm one matched
+/// `bound_flip` alone and named the unscreened BFRT on every arm, so each branch-and-bound child
+/// solve ran a different ratio test than the root — and the shared three-valued pick is what keeps
+/// them from diverging again. Only the matched arm executes, so the single move of `seed` is
+/// well-formed in every arm.
+fn warm_dispatch(
+    lp: &Lp,
+    opts: &Options,
+    seed: SolverSeed<SparseLu>,
+    warm: &WarmStart,
+) -> (Solution, Persist<SparseLu>) {
+    assert_eq!(
+        opts.driver,
+        Driver::Dual,
+        "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
+         dual-feasible parent basis (opts.driver must be Driver::Dual)"
+    );
     macro_rules! warm {
         ($dp:expr, $dr:expr, $h:expr) => {
-            Solver::new(
-                lp,
-                opts,
-                basis,
-                Devex::new(),
-                Standard,
-                Serial,
-                $dp,
-                $dr,
-                $h,
-            )
-            .warm_run(warm)
+            Solver::build(lp, opts, seed, Devex::new(), Standard, Serial, $dp, $dr, $h)
+                .warm_run_persist(warm)
         };
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
@@ -154,7 +224,7 @@ impl<
     /// Drive a warm-started dual solve: restore `warm`'s statuses and node bounds over the cold
     /// constructor state, factorize the restored basis, and run the cost-shift dual path (phase 1
     /// a no-op when the parent basis is dual-feasible). See the module docs for the recipe.
-    pub(super) fn warm_run(mut self, warm: &WarmStart) -> Solution {
+    pub(super) fn warm_run_persist(mut self, warm: &WarmStart) -> (Solution, Persist<B>) {
         assert_eq!(
             warm.basis.len(),
             self.core.ntot,
@@ -176,39 +246,72 @@ impl<
 
         // Trivial model (no rows): nothing to warm-start — same shortcut as the cold `run`.
         if self.core.m == 0 {
-            return self.solve_no_rows();
+            let sol = self.solve_no_rows();
+            return (sol, self.into_persist());
         }
 
-        // 2. Restore the basis *selection* — surface 2, recipe step 1. Row assignment is free (any
-        //    order of the same basic set spans the same B; Markowitz reorders inside the LU anyway),
-        //    so basics take rows in ascending variable order.
-        self.core.basis.clear();
-        for (k, &st) in warm.basis.iter().enumerate() {
-            self.core.status[k] = match st {
-                BasisStatus::Basic => {
-                    self.core.basis.push(k);
-                    VarStatus::Basic
-                }
-                BasisStatus::NonbasicLower => VarStatus::Nonbasic(NonbasicAt::Lower),
-                BasisStatus::NonbasicUpper => VarStatus::Nonbasic(NonbasicAt::Upper),
-                BasisStatus::NonbasicFree => VarStatus::Nonbasic(NonbasicAt::Zero),
-            };
+        // 2. Restore the basis *selection* — surface 2, recipe step 1 — unless the solver was
+        //    persisted on exactly this statement (a persistent handle plunging from the node it
+        //    just solved): then the basis, its row assignment, its factorization and its edge
+        //    weights are all current, and steps 2 and 3 are skipped whole. That skip IS the
+        //    handle's prize; a fresh solver, or a statement that differs anywhere, restores.
+        //    Row assignment is free on a restore (any order of the same basic set spans the same
+        //    B; Markowitz reorders inside the LU anyway), so basics take rows in ascending
+        //    variable order.
+        let same_basis = self.core.lu_valid
+            && !self.core.singular_basis
+            && warm.basis.iter().zip(&self.core.status).all(|(w, s)| {
+                matches!(
+                    (w, s),
+                    (BasisStatus::Basic, VarStatus::Basic)
+                        | (
+                            BasisStatus::NonbasicLower,
+                            VarStatus::Nonbasic(NonbasicAt::Lower)
+                        )
+                        | (
+                            BasisStatus::NonbasicUpper,
+                            VarStatus::Nonbasic(NonbasicAt::Upper)
+                        )
+                        | (
+                            BasisStatus::NonbasicFree,
+                            VarStatus::Nonbasic(NonbasicAt::Zero)
+                        )
+                )
+            });
+        if !same_basis {
+            self.core.basis.clear();
+            for (k, &st) in warm.basis.iter().enumerate() {
+                self.core.status[k] = match st {
+                    BasisStatus::Basic => {
+                        self.core.basis.push(k);
+                        VarStatus::Basic
+                    }
+                    BasisStatus::NonbasicLower => VarStatus::Nonbasic(NonbasicAt::Lower),
+                    BasisStatus::NonbasicUpper => VarStatus::Nonbasic(NonbasicAt::Upper),
+                    BasisStatus::NonbasicFree => VarStatus::Nonbasic(NonbasicAt::Zero),
+                };
+            }
+            assert_eq!(
+                self.core.basis.len(),
+                self.core.m,
+                "a warm basis must have exactly m = {} basic variables",
+                self.core.m
+            );
+            // Persisted weights belong to the basis the handle left on; on a restore they are
+            // reset to unit, which is what the stateless entry starts from.
+            self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
         }
-        assert_eq!(
-            self.core.basis.len(),
-            self.core.m,
-            "a warm basis must have exactly m = {} basic variables",
-            self.core.m
-        );
 
         // 3. Fresh LU over the restored basis — recipe step 1's second half. A rank-deficient
         //    restore is logical-patched by the repair *inside* `refactorize_basis`
         //    (`singular_repairs` counts it — the warm-start-quality observable); only an
         //    unrepairable basis leaves `singular_basis` set, and the dual loop surfaces that as
         //    IterationLimit rather than solving on garbage.
-        self.refactorize_basis();
-        if self.core.singular_basis {
-            return self.finish(Status::IterationLimit);
+        if !same_basis {
+            self.refactorize_basis();
+            if self.core.singular_basis {
+                return self.finish_persist(Status::IterationLimit);
+            }
         }
 
         // 4. Park every nonbasic on its *restored* side against the *node* bounds (never the
@@ -248,7 +351,7 @@ impl<
         self.core.phases.dual_loop = self.phase_delta(snap);
         if status != Status::Optimal {
             self.dual_strip_perturbation();
-            return self.finish(status);
+            return self.finish_persist(status);
         }
         let had_shift = shift.iter().any(|&s| s != 0.0);
         if had_shift {
@@ -266,8 +369,8 @@ impl<
             let snap = self.phase_snap();
             let status = self.phase2();
             self.core.phases.primal2 = self.phase_delta(snap);
-            return self.finish(status);
+            return self.finish_persist(status);
         }
-        self.finish(status)
+        self.finish_persist(status)
     }
 }

@@ -26,6 +26,7 @@ names so ``import einheit`` works and the bundled type stubs apply.
 from einheit._einheit import (
     Lp,
     LpBuilder,
+    LpReopt,
     Solution,
     VarRef,
     __version__,
@@ -38,6 +39,7 @@ from einheit._einheit import (
 __all__ = [
     "Lp",
     "LpBuilder",
+    "LpReopt",
     "Solution",
     "VarRef",
     "__version__",

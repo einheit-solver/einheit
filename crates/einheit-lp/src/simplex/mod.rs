@@ -395,7 +395,7 @@ mod driver;
 /// The LP<->B&B reoptimization entry (surfaces 1+2): dual warm-start a node relaxation
 /// from a parent's basis statement + node bound overrides.
 mod reopt;
-pub use reopt::{WarmStart, reoptimize};
+pub use reopt::{LpReopt, WarmStart, reoptimize};
 
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.
@@ -1378,6 +1378,61 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 ///
 /// Variables are indexed `0..n` for structural columns and `n..n+m` for the `m` logical
 /// (slack) columns. The logical column for row `i` is `−eᵢ` (so `A x − I s = 0`).
+/// What one warm solve hands the next when a [`reopt::LpReopt`] handle keeps the solver alive
+/// across a dive: the internal `[A|−I]` form, the factorization of the basis it left on, that
+/// basis statement, the point it reached, and its steepest-edge weights. Everything else —
+/// counters, phase records, perturbation and cost-shift state, the node's bounds — is rebuilt
+/// fresh by [`Solver::build`], so a persisted solve is a stateless [`reopt::reoptimize`] minus
+/// exactly the rebuild and the cold factorize (the `#997` follow-on of the reopt contract).
+struct Persist<B> {
+    parts: Parts,
+    basis_fact: B,
+}
+
+/// The owned, factorization-independent half of [`Persist`].
+struct Parts {
+    cols: Vec<Vec<(usize, f64)>>,
+    dual_tol: Vec<f64>,
+    /// The `optimality_tol` `dual_tol` was derived from; a different one rebuilds it.
+    optimality_tol: f64,
+    row_view: Option<RowView>,
+    status: Vec<VarStatus>,
+    basis: Vec<usize>,
+    x: Vec<f64>,
+    dse_weight: Vec<f64>,
+    /// `basis_fact` factors `basis` exactly as it stands: the previous solve left on it and its
+    /// updates were applied in step. False after an unrepairable singular basis.
+    lu_valid: bool,
+}
+
+/// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
+/// previous solve persisted.
+enum SolverSeed<B> {
+    Fresh(B),
+    /// Boxed: the parts are a page of pointers against a fresh seed's one factorization, and a
+    /// seed is built once per warm solve, never per pivot.
+    Persisted(Box<Persist<B>>),
+}
+
+/// Per-column dual feasibility tolerances: `optimality_tol` scaled down on a column whose entries
+/// spread far from 1, so a badly scaled column is not certified on a slack it cannot express.
+fn dual_tolerances(cols: &[Vec<(usize, f64)>], n: usize, ntot: usize, opt: f64) -> Vec<f64> {
+    (0..ntot)
+        .map(|k| {
+            if k >= n || cols[k].is_empty() {
+                return opt;
+            }
+            let (amax, amin) = cols[k]
+                .iter()
+                .fold((0.0f64, f64::INFINITY), |(mx, mn), &(_, v)| {
+                    (mx.max(v.abs()), mn.min(v.abs()))
+                });
+            let factor = (amax * amin).sqrt().recip().max(1.0);
+            opt / factor
+        })
+        .collect()
+}
+
 struct Solver<
     'a,
     B: Basis,
@@ -1437,7 +1492,36 @@ impl<
     fn new(
         lp: &'a Lp,
         opts: &'a Options,
-        mut basis_fact: B,
+        basis_fact: B,
+        pricer: P,
+        ratio: R,
+        orchestrator: O,
+        dual_pricer: DP,
+        dual_ratio: DR,
+        dual_phase1: H,
+    ) -> Self {
+        Self::build(
+            lp,
+            opts,
+            SolverSeed::Fresh(basis_fact),
+            pricer,
+            ratio,
+            orchestrator,
+            dual_pricer,
+            dual_ratio,
+            dual_phase1,
+        )
+    }
+
+    /// Construct a solver from `seed`: everything a solve needs, with the internal form, the
+    /// factorization, the basis and the edge weights either built fresh or taken over from a
+    /// previous solve's [`Persist`]. The node bounds, costs, counters and phase records are always
+    /// fresh — a persisted solve differs from a fresh one only in what it did not have to rebuild.
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        lp: &'a Lp,
+        opts: &'a Options,
+        seed: SolverSeed<B>,
         mut pricer: P,
         ratio: R,
         orchestrator: O,
@@ -1448,6 +1532,21 @@ impl<
         let n = lp.num_cols();
         let m = lp.num_rows();
         let ntot = n + m;
+        let (mut basis_fact, kept): (B, Option<Parts>) = match seed {
+            SolverSeed::Fresh(b) => (b, None),
+            SolverSeed::Persisted(p) => {
+                let p = *p;
+                (p.basis_fact, Some(p.parts))
+            }
+        };
+        if let Some(k) = &kept {
+            assert_eq!(
+                k.status.len(),
+                ntot,
+                "persisted parts are for a model of {} variables, this one has {ntot}",
+                k.status.len()
+            );
+        }
         pricer.reset(ntot);
         // thread the opt-in column-scatter U-back-solve into the factorization (no-op for any
         // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
@@ -1530,47 +1629,67 @@ impl<
         hi[n..].copy_from_slice(&lp.row_upper);
 
         // Column store for `[A | −I]`.
-        let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
-        for (j, col) in cols[..n].iter_mut().enumerate() {
-            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                col.push((lp.row_idx[k], lp.val[k]));
+        let (cols, dual_tol, row_view, status, basis, x, dse_weight, lu_valid) = match kept {
+            Some(k) => {
+                let dual_tol = if k.optimality_tol == opts.optimality_tol {
+                    k.dual_tol
+                } else {
+                    dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
+                };
+                let row_view = match (pricer.needs_pivot_row(), k.row_view) {
+                    (true, None) => Some(build_row_view(&k.cols, m)),
+                    (true, rv) => rv,
+                    (false, _) => None,
+                };
+                // Edge weights are dual-only and row-indexed; a persisted set is the previous
+                // solve's exact weights for the basis it left on, kept when the pricer wants them.
+                let dse_weight = if weights_enabled && k.dse_weight.len() == m {
+                    k.dse_weight
+                } else if weights_enabled {
+                    vec![1.0; m]
+                } else {
+                    Vec::new()
+                };
+                (
+                    k.cols, dual_tol, row_view, k.status, k.basis, k.x, dse_weight, k.lu_valid,
+                )
             }
-        }
-        for i in 0..m {
-            cols[n + i].push((i, -1.0));
-        }
-        // the per-variable dual tolerance of the final read (see `SimplexCore::dual_tol`) —
-        // one pass over the nonzeros, the geometric-mean column magnitude tightening the absolute
-        // tolerance where the column's reach would otherwise buy objective error.
-        let dual_tol: Vec<f64> = (0..ntot)
-            .map(|k| {
-                let opt = opts.optimality_tol;
-                if k >= n || cols[k].is_empty() {
-                    return opt;
+            None => {
+                let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
+                for (j, col) in cols[..n].iter_mut().enumerate() {
+                    for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                        col.push((lp.row_idx[k], lp.val[k]));
+                    }
                 }
-                let (amax, amin) = cols[k]
-                    .iter()
-                    .fold((0.0f64, f64::INFINITY), |(mx, mn), &(_, v)| {
-                        (mx.max(v.abs()), mn.min(v.abs()))
-                    });
-                let factor = (amax * amin).sqrt().recip().max(1.0);
-                opt / factor
-            })
-            .collect();
-
-        // Start with the all-logical basis: structural columns nonbasic at a bound, the `m`
-        // logical columns basic (one per row). The basic logicals MUST be marked `Basic` so the
-        // nonbasic-only passes (`init_nonbasic_at_bounds`, `recompute_basic_values`) skip them —
-        // otherwise a basic logical is double-counted as a nonbasic at its bound and the basic
-        // values come out wrong (the augmented RHS picks up a phantom `−1·lo` term).
-        let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
-        for i in 0..m {
-            status[n + i] = VarStatus::Basic;
-        }
-
-        // The CSR row-view costs O(nnz) once and only pays off in the pivot-row projection, so
-        // build it only for pivot-row pricers (Devex); Dantzig solves carry no row-view at all.
-        let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+                for i in 0..m {
+                    cols[n + i].push((i, -1.0));
+                }
+                let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
+                // start from the all-logical basis: every structural nonbasic at its lower bound
+                let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
+                for i in 0..m {
+                    status[n + i] = VarStatus::Basic;
+                }
+                let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+                // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
+                // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
+                let dse_weight = if weights_enabled {
+                    vec![1.0; m]
+                } else {
+                    Vec::new()
+                };
+                (
+                    cols,
+                    dual_tol,
+                    row_view,
+                    status,
+                    (n..ntot).collect(),
+                    vec![0.0; ntot],
+                    dse_weight,
+                    false,
+                )
+            }
+        };
 
         Self {
             // The shared per-pivot machinery (Phase 4). Same initial values, same order —
@@ -1587,8 +1706,9 @@ impl<
                 dual_tol,
                 cols,
                 status,
-                basis: (n..ntot).collect(), // start with the all-logical basis
-                x: vec![0.0; ntot],
+                basis,
+                x,
+                lu_valid,
                 basis_fact,
                 orchestrator,
                 rhs_buf: vec![0.0; m],
@@ -1859,13 +1979,7 @@ impl<
                 strip_rounds: 0,
                 strip_flips: 0,
                 strip_reshifts: 0,
-                // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
-                // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
-                dse_weight: if weights_enabled {
-                    vec![1.0; m]
-                } else {
-                    Vec::new()
-                },
+                dse_weight,
                 // The `τ` scratch is steepest-edge's alone: Devex has no second solve to hold.
                 dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),
                 // The reference set is built lazily at the first Devex pivot — empty is the "no

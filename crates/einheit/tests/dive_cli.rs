@@ -197,3 +197,51 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
     assert!(!ok);
     assert!(err.contains("--dive /nonexistent/x.dive"), "{err}");
 }
+
+#[test]
+fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factorize_per_node() {
+    // The dive replays through the persistent handle by default (the carry since 2026-09-02):
+    // every child is warm-started from the basis the handle already holds, so no re-solve
+    // factorizes at entry. `--no-reopt-handle` is the stateless control. Same statuses and
+    // objectives on both, and the observable that separates them — the second node's
+    // `refactorizes` — reads 0 on the handle against the stateless entry's one.
+    let dive = write("chain-handle", "dive", DIVE);
+    let path = dive.to_str().unwrap();
+    let (ok, plain, err) = run(&["--presolve", "off", "--dive", path, "--no-reopt-handle"]);
+    assert!(ok, "stateless replay failed:\n{plain}\n{err}");
+    let (ok, warm, err) = run(&["--presolve", "off", "--dive", path]);
+    assert!(ok, "handle replay failed:\n{warm}\n{err}");
+
+    assert_eq!(value(&plain, "dive.reopt_handle").as_deref(), Some("0"));
+    assert_eq!(value(&warm, "dive.reopt_handle").as_deref(), Some("1"));
+    for key in [
+        "dive.node.1.status",
+        "dive.node.1.objective",
+        "dive.node.2.status",
+        "dive.node.2.objective",
+        "dive.node.3.status",
+        "dive.resolves",
+        "dive.stopped_at",
+    ] {
+        assert_eq!(value(&plain, key), value(&warm, key), "{key} differs");
+    }
+    let count = |out: &str, key: &str| -> u64 { value(out, key).unwrap().parse().unwrap() };
+    // Node 1 builds the handle (one factorize, like the stateless entry); node 2 continues on the
+    // LU node 1 left — the fast path, and the observable. Node 3 is the infeasible child, whose
+    // proof refactorizes inside the solve on either arm; the handle's total still reads below
+    // the stateless one factorize-per-re-solve.
+    assert_eq!(
+        count(&plain, "dive.node.2.refactorizes"),
+        1,
+        "stateless: every re-solve factorizes"
+    );
+    assert_eq!(
+        count(&warm, "dive.node.2.refactorizes"),
+        0,
+        "the handle re-solves on its own LU:\n{warm}"
+    );
+    assert!(
+        count(&warm, "dive.resolve_refactorizes") < count(&plain, "dive.resolve_refactorizes"),
+        "handle:\n{warm}\nstateless:\n{plain}"
+    );
+}

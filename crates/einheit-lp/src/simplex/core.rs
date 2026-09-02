@@ -83,6 +83,9 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
     /// (ADR 0002 (Pluggable strategies), basis-factorization).
     pub(super) basis_fact: B,
+    /// `basis_fact` factors `basis` as it stands (a persisted handle's factorization, or a solve
+    /// that has refactorized at least once). False on a fresh solver until the first factorize.
+    pub(super) lu_valid: bool,
     /// The pluggable **per-pivot solve orchestrator** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the FTRAN/BTRAN
     /// solves are dispatched against [`Basis`]. The carry [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.

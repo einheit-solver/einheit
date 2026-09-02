@@ -620,6 +620,7 @@ impl<
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         let fac_t0 = std::time::Instant::now();
         let ok = self.core.basis_fact.refactorize(&view);
+        self.core.lu_valid = ok;
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         {
             // LANE-2: direct per-rebuild wall of the from-scratch LU factorize. samply
@@ -1320,6 +1321,37 @@ impl<
 
     /// Package the structural solution and objective in the model's original sense.
     pub(super) fn finish(mut self, status: Status) -> Solution {
+        self.finish_solution(status)
+    }
+
+    /// [`finish`](Self::finish), and hand back the parts the next warm solve of a persistent
+    /// handle takes over (`Persist`): the internal form, the factorization, the basis it left on,
+    /// the point, the edge weights. The solver is consumed either way.
+    pub(super) fn finish_persist(mut self, status: Status) -> (Solution, Persist<B>) {
+        let sol = self.finish_solution(status);
+        (sol, self.into_persist())
+    }
+
+    /// Move the persistable parts out of a finished solver.
+    pub(super) fn into_persist(self) -> Persist<B> {
+        let lu_valid = self.core.lu_valid && !self.core.singular_basis;
+        Persist {
+            parts: Parts {
+                cols: self.core.cols,
+                dual_tol: self.core.dual_tol,
+                optimality_tol: self.core.opts.optimality_tol,
+                row_view: self.core.row_view,
+                status: self.core.status,
+                basis: self.core.basis,
+                x: self.core.x,
+                dse_weight: self.dual.dse_weight,
+                lu_valid,
+            },
+            basis_fact: self.core.basis_fact,
+        }
+    }
+
+    fn finish_solution(&mut self, status: Status) -> Solution {
         // τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
         // `stats.wall_secs` for the τ-FTRAN's fraction of wall (the prize-size the density profile can't
         // give). Printed alongside the `ftran-profile` histogram; compiles out of a default build.

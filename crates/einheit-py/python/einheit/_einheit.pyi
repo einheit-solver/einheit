@@ -275,3 +275,36 @@ def reoptimize(
     Raises ``ValueError`` on a malformed basis string, a wrong basis length, or an
     out-of-range column index. Releases the GIL while the CPU-bound simplex runs.
     """
+
+class LpReopt:
+    """The persistent warm-start handle: :func:`reoptimize` with one solver kept alive.
+
+    A child warm-started from the basis the handle already holds — a plunge from the node it
+    just solved — skips the solver's internal-form rebuild and the cold factorize and continues
+    on the parent's LU and steepest-edge weights, as a branch-and-bound's LP engine does. Any
+    other basis restores and factorizes exactly as :func:`reoptimize` does. Same arguments,
+    same :class:`Solution`; ``refactorizations == 0`` on such a child is the observable.
+    One handle per model: it is bound to ``lp`` at construction.
+    """
+
+    def __init__(self, lp: Lp) -> None: ...
+    @property
+    def is_warm(self) -> bool:
+        """Whether a previous call's solver is held: the next call on its basis is fast."""
+
+    def clear(self) -> None:
+        """Drop the held solver; the next call rebuilds from scratch."""
+
+    def reoptimize(
+        self,
+        basis: list[str],
+        bound_changes: list[tuple[int, float, float]],
+        *,
+        max_iters: int | None = None,
+        time_limit: float | None = None,
+    ) -> Solution:
+        """Re-solve the handle's model under a child node's bounds from ``basis``.
+
+        See :func:`reoptimize` for the parameters and the errors; the handle adds only the
+        reuse. Releases the GIL while the CPU-bound simplex runs.
+        """
