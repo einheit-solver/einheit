@@ -461,6 +461,14 @@ pub struct DualRatioConfig {
     /// be refused only by a row whose largest entry exceeds `1e7`), so a healthy ratio test pays
     /// one compare.
     pub small_pivot_rel: Option<f64>,
+    /// **Crossing cap** (default-off race arm): a candidate the ratio test passes may cross its
+    /// sign by at most what remains of the feasibility tolerance *after what it has already
+    /// crossed*, instead of by a full tolerance on every pivot. On a massively tied dual (a
+    /// hundred-way group 0 on an all-boxed model) the per-pivot allowance accumulates across the
+    /// pivots that pass the same candidates, outruns the ~1e-6 cost perturbation and hands the
+    /// recompute-time repair hundreds of boxed columns to flip per refactorize — the storm that
+    /// makes `neos-957323`'s child 225× the field's path. Same-optimum path change, math-gated.
+    pub crossing_cap: bool,
 }
 
 /// The default [`DualRatioConfig::small_pivot_rel`]: the dual ratio test's relative pivot-growth floor.
@@ -475,6 +483,7 @@ impl Default for DualRatioConfig {
             pivot_growth: None,
             movability_screen: true,
             small_pivot_rel: Some(DUAL_SMALL_PIVOT_REL),
+            crossing_cap: false,
         }
     }
 }
@@ -1575,6 +1584,7 @@ mod tests {
                             pivot_growth,
                             movability_screen,
                             small_pivot_rel,
+                            crossing_cap,
                         },
                     positive_edge:
                         PositiveEdgeConfig {
@@ -1664,6 +1674,9 @@ mod tests {
         // row's largest entry is refused (the relative pivot-growth floor). `--dual-small-pivot-rel
         // off` is the pre-fix carry (vol1's 16-repair loop).
         assert_eq!(small_pivot_rel, Some(DUAL_SMALL_PIVOT_REL));
+        // the crossing cap — a default-off race arm (`--dual-crossing-cap`); the carry lets a
+        // passed candidate cross by a full tolerance per pivot.
+        assert!(!crossing_cap);
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers
         // (Sprint 0.9099, Cruise 0.9452, every cell obj_ok); the first lever in the factor-1.3
         // campaign to move the COUNT lane (greenbea 3326 → 2611 iterations). Ships with a known,

@@ -668,6 +668,27 @@ impl<
             if !infeasible {
                 continue;
             }
+            // Census (feature `stats`): how far past the tolerance the wrong-signed reduced cost
+            // sits, bucketed by decade — the number that says whether a recompute-time repair is
+            // undoing a ~1e-6 cost perturbation (the tied-node storm of #2052) or catching a
+            // genuine drift. Measurement only; compiles out.
+            #[cfg(feature = "stats")]
+            {
+                let mag = dk.abs();
+                let b = if mag <= 1e-6 {
+                    0
+                } else if mag <= 1e-5 {
+                    1
+                } else if mag <= 1e-4 {
+                    2
+                } else {
+                    3
+                };
+                self.dual.recompute_wrongsign_buckets[b] += 1;
+                if mag > self.dual.recompute_wrongsign_max {
+                    self.dual.recompute_wrongsign_max = mag;
+                }
+            }
             let boxed = lo.is_finite() && hi.is_finite();
             let flip_to = match at {
                 NonbasicAt::Lower if boxed => Some(NonbasicAt::Upper),

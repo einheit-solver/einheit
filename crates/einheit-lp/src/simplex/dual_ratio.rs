@@ -235,7 +235,9 @@ impl<
             return Some((q, dir, signed.abs()));
         }
 
-        let mut best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
+        let mut best: Option<(usize, f64, f64, f64)> = None; // (j, ratio, |α_pj|, margin)
+        let crossing_cap = self.core.opts.dual.ratio.crossing_cap;
+        let mut clamps = 0u64;
         // when the sparse scatter filled `alpha`, its live support is exactly
         // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the
         // reduced-cost update relies on) and the `|a| ≤ feas` guard would skip them anyway, so
@@ -268,6 +270,8 @@ impl<
                     j,
                     alpha.iget(j),
                     DR::SCREENS_FIXED,
+                    crossing_cap,
+                    &mut clamps,
                     &mut best,
                 );
             }
@@ -287,12 +291,17 @@ impl<
                     j,
                     a,
                     DR::SCREENS_FIXED,
+                    crossing_cap,
+                    &mut clamps,
                     &mut best,
                 );
             }
         }
 
-        let (q, _ratio, _pivot) = best?;
+        self.dual
+            .crossing_cap_clamps
+            .set(self.dual.crossing_cap_clamps.get() + clamps);
+        let (q, _ratio, _pivot, _margin) = best?;
         // Primal step: x_p must move by delta_p, and x_B[p] changes by −dir·α_pq·t under a step of
         // length t in direction dir of the entering variable. So dir·t = delta_p / (−α_pq); split
         // into a non-negative length and a sign.
@@ -453,7 +462,9 @@ impl<
         // (`csched-periter-1176`). The take-rule is `dual_consider_entering`'s with `bland`
         // hard-false: BFRT already early-returned to the standard test under Bland above, so
         // this closure never runs there.
-        let mut std_best: Option<(usize, f64, f64)> = None; // (j, ratio, |α_pj|)
+        let mut std_best: Option<(usize, f64, f64, f64)> = None; // (j, ratio, |α_pj|, margin)
+        let crossing_cap = self.core.opts.dual.ratio.crossing_cap;
+        let mut clamps = 0u64;
         // walk-skip: the smallest collected ratio — the walk's first-group anchor,
         // tracked here so the pre-walk band check below needs no sort. Same bits as the sorted
         // head (ratios are `.abs()`-nonnegative, so `<` and `total_cmp` agree).
@@ -502,16 +513,23 @@ impl<
             }
             let ratio = dual_breakpoint_ratio(at, d.iget(j), sa, dual_tol);
             let pivot = a.abs();
+            let margin = dual_crossing_margin(
+                dual_sign_distance(at, d.iget(j)),
+                feas,
+                crossing_cap,
+                &mut clamps,
+            );
             let take = match std_best {
                 None => true,
-                Some((_, best_ratio, best_pivot)) => {
-                    let (below, above) = dual_tie_windows(best_ratio, best_pivot, pivot, feas);
+                Some((_, best_ratio, best_pivot, best_margin)) => {
+                    let (below, above) =
+                        dual_tie_windows(best_ratio, best_pivot, pivot, feas, margin, best_margin);
                     ratio < best_ratio - below
                         || (ratio <= best_ratio + above && pivot > best_pivot)
                 }
             };
             if take {
-                std_best = Some((j, ratio, pivot));
+                std_best = Some((j, ratio, pivot, margin));
             }
             if ratio < t_min {
                 t_min = ratio;
@@ -561,6 +579,9 @@ impl<
                 collect(j, a);
             }
         }
+        self.dual
+            .crossing_cap_clamps
+            .set(self.dual.crossing_cap_clamps.get() + clamps);
         #[cfg(feature = "iter-profile")]
         self.dual
             .ip_collect_nanos
@@ -572,7 +593,7 @@ impl<
         // this is exactly the case where the spurious wall bound the dual step and changed the
         // entering choice. Share measures wasted list length; this measures behaviour.
         #[cfg(feature = "stats")]
-        if let Some((jb, _, _)) = std_best
+        if let Some((jb, _, _, _)) = std_best
             && self.core.lo.iget(jb) == self.core.hi.iget(jb)
         {
             self.dual

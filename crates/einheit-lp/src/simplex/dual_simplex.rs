@@ -835,6 +835,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// [`degenerate_dual_pivots`](Self::degenerate_dual_pivots). Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) zero_primal_step_pivots: u64,
+    /// **Census of the recompute-time repairs' magnitudes** (feature `stats`): wrong-signed
+    /// reduced costs at a recompute, bucketed by |d̄| — `(tol, 1e-6]`, `(1e-6, 1e-5]`,
+    /// `(1e-5, 1e-4]`, `> 1e-4` — and the largest seen. Says whether the repairs undo a cost
+    /// perturbation of ~1e-6 or catch a real drift. Measurement only; compiles out.
+    #[cfg(feature = "stats")]
+    pub(super) recompute_wrongsign_buckets: [u64; 4],
+    #[cfg(feature = "stats")]
+    pub(super) recompute_wrongsign_max: f64,
     /// **: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
     /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
     /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),
@@ -859,4 +867,8 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// Per-call scratch for the relative floor: the raised admission floor a retry pass reads
     /// (`0.0` outside a retry). Not solve state — rewritten by every refusal.
     pub(super) pivot_floor: std::cell::Cell<f64>,
+    /// **Crossing-cap firing observable** — candidates the dual ratio test budgeted below a full
+    /// tolerance because they had already crossed their sign (`DualRatioConfig::crossing_cap`).
+    /// `0` by construction with the cap off. A `Cell` because the ratio test runs on `&self`.
+    pub(super) crossing_cap_clamps: std::cell::Cell<u64>,
 }

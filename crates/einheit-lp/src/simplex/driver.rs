@@ -336,6 +336,7 @@ impl<
             perturb_before_phase1_applied: 0,
             perturb_basic_applied: 0,
             perturb_nonbasic_applied: 0,
+            crossing_cap_clamps: 0,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
@@ -404,6 +405,10 @@ impl<
             degenerate_dual_pivots: 0,
             #[cfg(feature = "stats")]
             zero_primal_step_pivots: 0,
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_buckets: [0; 4],
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_max: 0.0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
@@ -474,6 +479,7 @@ impl<
             perturb_before_phase1_applied: self.dual.perturb_before_phase1_applied,
             perturb_basic_applied: self.dual.perturb_basic_applied,
             perturb_nonbasic_applied: self.dual.perturb_nonbasic_applied,
+            crossing_cap_clamps: self.dual.crossing_cap_clamps.get(),
             dual_entering_cost_shifts: self.dual.entering_cost_shifts,
             dual_recompute_flips: self.dual.recompute_dual_flips,
             dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -542,6 +548,10 @@ impl<
             degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
             #[cfg(feature = "stats")]
             zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
             bound_flips: self.dual.bound_flips,
             bound_flip_steps: self.dual.bound_flip_steps,
             bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1676,6 +1686,7 @@ impl<
                     perturb_before_phase1_applied: self.dual.perturb_before_phase1_applied,
                     perturb_basic_applied: self.dual.perturb_basic_applied,
                     perturb_nonbasic_applied: self.dual.perturb_nonbasic_applied,
+                    crossing_cap_clamps: self.dual.crossing_cap_clamps.get(),
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -1744,6 +1755,10 @@ impl<
                     degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
                     #[cfg(feature = "stats")]
                     zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
+                    #[cfg(feature = "stats")]
+                    recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
+                    #[cfg(feature = "stats")]
+                    recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1815,6 +1830,7 @@ impl<
                     perturb_before_phase1_applied: self.dual.perturb_before_phase1_applied,
                     perturb_basic_applied: self.dual.perturb_basic_applied,
                     perturb_nonbasic_applied: self.dual.perturb_nonbasic_applied,
+                    crossing_cap_clamps: self.dual.crossing_cap_clamps.get(),
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -1883,6 +1899,10 @@ impl<
                     degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
                     #[cfg(feature = "stats")]
                     zero_primal_step_pivots: self.dual.zero_primal_step_pivots,
+                    #[cfg(feature = "stats")]
+                    recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
+                    #[cfg(feature = "stats")]
+                    recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,

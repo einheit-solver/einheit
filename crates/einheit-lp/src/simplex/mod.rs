@@ -1952,6 +1952,10 @@ impl<
                 degenerate_dual_pivots: 0,
                 #[cfg(feature = "stats")]
                 zero_primal_step_pivots: 0,
+                #[cfg(feature = "stats")]
+                recompute_wrongsign_buckets: [0; 4],
+                #[cfg(feature = "stats")]
+                recompute_wrongsign_max: 0.0,
                 // the maintained reduced costs exist only for the dual loop; the primal pays
                 // neither the memory nor the per-refactorize recompute.
                 dual_d: if opts.driver == Driver::Dual {
@@ -1962,6 +1966,7 @@ impl<
                 dual_d_valid: false,
                 small_pivot_rejects: std::cell::Cell::new(0),
                 pivot_floor: std::cell::Cell::new(0.0),
+                crossing_cap_clamps: std::cell::Cell::new(0),
             },
         }
     }
@@ -2031,15 +2036,36 @@ impl<
 /// `d̄_j = 0`, which either direction can hit.
 #[inline(always)]
 fn dual_breakpoint_ratio(at: NonbasicAt, dj: f64, sa: f64, tol: f64) -> f64 {
-    let dist = match at {
-        NonbasicAt::Lower => dj,
-        NonbasicAt::Upper => -dj,
-        NonbasicAt::Zero => dj.abs(),
-    };
+    let dist = dual_sign_distance(at, dj);
     if dist < -tol {
         return 0.0;
     }
     (dist / sa).abs()
+}
+
+/// A nonbasic's signed distance to its dual-feasibility boundary on the reduced-cost axis —
+/// positive on the feasible side, negative once it has crossed. The quantity the breakpoint ratio
+/// reflects and the crossing cap budgets.
+#[inline(always)]
+fn dual_sign_distance(at: NonbasicAt, dj: f64) -> f64 {
+    match at {
+        NonbasicAt::Lower => dj,
+        NonbasicAt::Upper => -dj,
+        NonbasicAt::Zero => dj.abs(),
+    }
+}
+
+/// The crossing allowance a candidate carries into the tie windows: a full tolerance under the
+/// carry, and under the cap what remains of it after the distance it has already crossed
+/// (never below zero — a candidate past the tolerance is forced first anyway).
+#[inline(always)]
+fn dual_crossing_margin(dist: f64, feas: f64, cap: bool, clamps: &mut u64) -> f64 {
+    if cap && dist < 0.0 {
+        *clamps += 1; // the cap's firing observable: a candidate budgeted below a full tolerance
+        (feas + dist).max(0.0)
+    } else {
+        feas
+    }
 }
 
 /// The dual ratio test's **tie windows** around an incumbent `(best_ratio, best_pivot)` for a
@@ -2055,9 +2081,16 @@ fn dual_breakpoint_ratio(at: NonbasicAt, dj: f64, sa: f64, tol: f64) -> f64 {
 /// `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
 /// at most `feas` (the same `Td`-bounded tie-group idea from HiGHS's own long-step ratio test, in our tie form).
 #[inline(always)]
-fn dual_tie_windows(best_ratio: f64, best_pivot: f64, pivot: f64, feas: f64) -> (f64, f64) {
+fn dual_tie_windows(
+    best_ratio: f64,
+    best_pivot: f64,
+    pivot: f64,
+    feas: f64,
+    margin: f64,
+    best_margin: f64,
+) -> (f64, f64) {
     let band = feas * (1.0 + best_ratio);
-    (band.min(feas / pivot), band.min(feas / best_pivot))
+    (band.min(margin / pivot), band.min(best_margin / best_pivot))
 }
 
 /// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the
@@ -2084,7 +2117,9 @@ fn dual_consider_entering(
     // `DR`, so this argument IS a compile-time constant there and the branch folds away — the carry
     // pays nothing.
     screen_fixed: bool,
-    best: &mut Option<(usize, f64, f64)>,
+    crossing_cap: bool,
+    clamps: &mut u64,
+    best: &mut Option<(usize, f64, f64, f64)>,
 ) {
     let VarStatus::Nonbasic(at) = status[j] else {
         return; // only nonbasic columns can enter
@@ -2112,21 +2147,23 @@ fn dual_consider_entering(
     }
     let ratio = dual_breakpoint_ratio(at, d[j], sa, dual_tol);
     let pivot = a.abs();
+    let margin = dual_crossing_margin(dual_sign_distance(at, d[j]), feas, crossing_cap, clamps);
     let take = match *best {
         None => true,
-        Some((_, best_ratio, best_pivot)) => {
+        Some((_, best_ratio, best_pivot, best_margin)) => {
             // Strictly smaller ratio always wins. On a tie: Bland keeps the lower-index
             // candidate (the incumbent, since `j` ascends) for termination; otherwise prefer the
             // larger pivot for numerical stability. The tie window is the relative band capped so
             // that whichever candidate does NOT enter crosses its sign by at most `feas` on the
             // reduced-cost axis (`dual_tie_windows`).
-            let (below, above) = dual_tie_windows(best_ratio, best_pivot, pivot, feas);
+            let (below, above) =
+                dual_tie_windows(best_ratio, best_pivot, pivot, feas, margin, best_margin);
             ratio < best_ratio - below
                 || (!bland && ratio <= best_ratio + above && pivot > best_pivot)
         }
     };
     if take {
-        *best = Some((j, ratio, pivot));
+        *best = Some((j, ratio, pivot, margin));
     }
 }
 

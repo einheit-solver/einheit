@@ -388,6 +388,10 @@ pub struct Solution {
     /// near-optimal gate declined every application — the observable that tells a solve that ran
     /// unperturbed from one whose perturbation simply did not help. Diagnostics only.
     pub perturb_nonbasic_applied: u64,
+    /// **Crossing-cap firing observable** (`DualRatioConfig::crossing_cap`): candidates the dual
+    /// ratio test budgeted below a full tolerance because they had already crossed their sign.
+    /// `0` by construction with the cap off; the same-optimum gate's non-vacuity arm.
+    pub crossing_cap_clamps: u64,
     /// **dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
     /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
     /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
@@ -598,6 +602,13 @@ pub struct Solution {
     /// Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub zero_primal_step_pivots: u64,
+    /// **Recompute-time repairs by magnitude** (feature `stats`): wrong-signed reduced costs found
+    /// at a recompute, bucketed by |d̄| — `(tol, 1e-6]`, `(1e-6, 1e-5]`, `(1e-5, 1e-4]`,
+    /// `> 1e-4` — and the largest. Diagnostics only; compiles out of a default release build.
+    #[cfg(feature = "stats")]
+    pub recompute_wrongsign_buckets: [u64; 4],
+    #[cfg(feature = "stats")]
+    pub recompute_wrongsign_max: f64,
     /// **BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
     /// bound during the long-step ratio test). `0` when [`crate::simplex::DualRatioConfig::bound_flip`] is
     /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)
@@ -865,6 +876,7 @@ impl Solution {
             perturb_before_phase1_applied: 0,
             perturb_basic_applied: 0,
             perturb_nonbasic_applied: 0,
+            crossing_cap_clamps: 0,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
@@ -933,6 +945,10 @@ impl Solution {
             degenerate_dual_pivots: 0,
             #[cfg(feature = "stats")]
             zero_primal_step_pivots: 0,
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_buckets: [0; 4],
+            #[cfg(feature = "stats")]
+            recompute_wrongsign_max: 0.0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,

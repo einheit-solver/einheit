@@ -153,6 +153,7 @@ fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
                     pivot_growth: Some(tau),
                     movability_screen: false,
                     small_pivot_rel: DualRatioConfig::default().small_pivot_rel,
+                    crossing_cap: false,
                 },
                 ..DualConfig::default()
             },
