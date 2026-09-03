@@ -397,6 +397,12 @@ pub struct Solution {
     pub crossing_cap_wide_ties: u64,
     /// `--dual-absorb-crossings`: sign crossings shifted back to zero at the pass. `0` off.
     pub absorbed_crossings: u64,
+    /// The pivot at which a from-scratch recompute read the flip storm (it flipped more boxed
+    /// columns than the pivots since the previous recompute); `None` when no recompute did.
+    /// Read on every dual solve — under `--dual-absorb-gate storm` it is the pivot the
+    /// absorption armed at, under `always` and the off switch a diagnostic of whether the storm
+    /// signature fired.
+    pub absorb_armed_at: Option<u64>,
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
     /// `None` on every other solve. What every dive says it chose.
     pub reopt_pricer: Option<crate::simplex::EdgeWeightMode>,
@@ -887,6 +893,7 @@ impl Solution {
             crossing_cap_clamps: 0,
             crossing_cap_wide_ties: 0,
             absorbed_crossings: 0,
+            absorb_armed_at: None,
             reopt_pricer: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,

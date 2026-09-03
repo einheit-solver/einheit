@@ -873,4 +873,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) crossing_cap_clamps: std::cell::Cell<u64>,
     pub(super) crossing_cap_wide_ties: std::cell::Cell<u64>,
     pub(super) absorbed_crossings: u64,
+    /// The absorption's storm gate (`AbsorbGate::AfterStorm`): latched once a recompute has
+    /// flipped more boxed columns than the pivots since the previous recompute, and the pivot
+    /// it latched at. Algorithm state — the pass reads it — so never gated out.
+    pub(super) absorb_armed: bool,
+    pub(super) absorb_armed_at: Option<u64>,
+    /// The pivot count at the last from-scratch recompute's repair, so the next repair can size
+    /// its flips against the pivots that produced them.
+    pub(super) recompute_at_iters: u64,
 }

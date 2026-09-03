@@ -542,6 +542,24 @@ impl Default for PositiveEdgeConfig {
 /// `DualSimplex<P, H, R, …>` backend; for now it is the runtime facade's data home. [`Default`] is the
 /// shipped carry arm (each sub-config already defaults to its carry value, `perturb` is `false`, and
 /// `perturb_bound_flip` is `true` — ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)).
+/// **When per-pass absorption of boxed crossings is live** (`DualConfig::absorb_gate`).
+///
+/// Absorbing a boxed crossing at the pass (ADR 0080) wins where the recompute would otherwise
+/// flip a storm of them (neos-957323's tied nodes: 212k flips) and loses where the recompute
+/// would have flipped a handful cheaply: support10 absorbs the same columns 700k times over
+/// 54k pivots, the accumulated cost shifts distort the costs, and the dual walks 57% more
+/// pivots. The two cells re-cross alike; what separates them is the recompute — a storm flips
+/// more columns than the pivots that produced them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsorbGate {
+    /// The carry (ADR 0080): absorb from the first pass.
+    Always,
+    /// Absorb only after a recompute has flipped more boxed columns than the pivots since the
+    /// previous recompute — the storm signature, read live and latched for the solve. Before
+    /// that the crossings are the recompute's, as under `--no-dual-absorb-crossings`.
+    AfterStorm,
+}
+
 #[derive(Debug, Clone)]
 pub struct DualConfig {
     /// The dual steepest-edge pricer's weight-maintenance tuning.
@@ -607,6 +625,9 @@ pub struct DualConfig {
     /// untouched. Tempo ABBA 0.8571 at the same optimum on every cell. `--no-dual-absorb-crossings`
     /// is the pre-promotion carry; observable `Solution::absorbed_crossings`.
     pub absorb_crossings: bool,
+    /// When the absorption is live ([`AbsorbGate`]): from the first pass (the carry), or only
+    /// after a recompute has read a flip storm. A race arm (`--dual-absorb-gate storm`).
+    pub absorb_gate: AbsorbGate,
 }
 
 impl Default for DualConfig {
@@ -622,6 +643,7 @@ impl Default for DualConfig {
             perturb_scope: PerturbScope::Nonbasic,
             perturb_multiplier: 1.0,
             absorb_crossings: true,
+            absorb_gate: AbsorbGate::Always,
         }
     }
 }
@@ -1633,6 +1655,7 @@ mod tests {
                     perturb_scope,
                     perturb_multiplier,
                     absorb_crossings,
+                    absorb_gate,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1744,6 +1767,8 @@ mod tests {
         // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080, Tempo 0.8571,
         // every cell the same optimum). `--no-dual-absorb-crossings` is the pre-promotion arm.
         assert!(absorb_crossings);
+        // the storm gate on the absorption — a default-off race arm (`--dual-absorb-gate storm`)
+        assert_eq!(absorb_gate, AbsorbGate::Always);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

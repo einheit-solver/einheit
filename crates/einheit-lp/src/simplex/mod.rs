@@ -339,9 +339,9 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use options::{
-    ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
-    DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope,
-    Phase1Strategy, PositiveEdgeConfig, PresolveMode, ReoptEdgeWeight,
+    AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
+    DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
+    PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -1987,6 +1987,9 @@ impl<
                 entering_cost_shifts: 0,
                 recompute_dual_flips: 0,
                 recompute_dual_shifts: 0,
+                absorb_armed: false,
+                absorb_armed_at: None,
+                recompute_at_iters: 0,
                 perturb_declined: false,
                 recompute_perturbations: 0,
                 strip_rounds: 0,
@@ -2825,6 +2828,11 @@ mod recompute_perturbation_tests {
             s.dual.recompute_dual_flips, 0,
             "no boxed column was flipped"
         );
+        assert!(
+            !s.dual.absorb_armed,
+            "no flip, no storm: the absorption's gate stays down"
+        );
+        assert_eq!(s.dual.absorb_armed_at, None);
         assert!(!s.dual.perturb_declined, "the decline is spent");
         assert!(
             !s.dual.perturb.is_empty(),
@@ -2859,6 +2867,13 @@ mod recompute_perturbation_tests {
         assert!(moved, "the flips moved nonbasic values");
         assert_eq!(s.dual.recompute_dual_flips, 2);
         assert_eq!(s.dual.recompute_perturbations, 0);
+        // Two flips against zero pivots since the last recompute is the storm signature: the
+        // absorption's gate latches here, at this pivot.
+        assert!(
+            s.dual.absorb_armed,
+            "flips > pivots since the last recompute arms the gate"
+        );
+        assert_eq!(s.dual.absorb_armed_at, Some(s.core.iters));
         for k in [0, 1] {
             assert!(matches!(
                 s.core.status[k],

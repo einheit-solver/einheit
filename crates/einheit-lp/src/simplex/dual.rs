@@ -648,6 +648,7 @@ impl<
             self.recompute_dual_reduced_costs();
         }
         let mut moved = false;
+        let mut flips_here = 0u64;
         for k in 0..self.core.ntot {
             let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
@@ -701,11 +702,21 @@ impl<
                 self.core.x[k] = self.core.nonbasic_value(k, new_at);
                 moved = true;
                 self.dual.recompute_dual_flips += 1;
+                flips_here += 1;
             } else {
                 self.record_cost_shift(k, -dk);
                 self.dual.dual_d[k] = 0.0;
                 self.dual.recompute_dual_shifts += 1;
             }
+        }
+        // The storm signature for the absorption's gate (`AbsorbGate::AfterStorm`): this
+        // recompute flipped more boxed columns than the pivots that produced them. Latched —
+        // the storm is a property of the model's tied structure, not of one recompute.
+        let since = self.core.iters.saturating_sub(self.dual.recompute_at_iters);
+        self.dual.recompute_at_iters = self.core.iters;
+        if !self.dual.absorb_armed && flips_here > since {
+            self.dual.absorb_armed = true;
+            self.dual.absorb_armed_at = Some(self.core.iters);
         }
         moved
     }
@@ -1841,7 +1852,10 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 self.dual_update_reduced_costs(q, leaving_var);
-                if self.core.opts.dual.absorb_crossings {
+                if self.core.opts.dual.absorb_crossings
+                    && (self.core.opts.dual.absorb_gate == AbsorbGate::Always
+                        || self.dual.absorb_armed)
+                {
                     self.dual_absorb_crossings(q, leaving_var);
                 }
                 #[cfg(feature = "iter-profile")]

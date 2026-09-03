@@ -92,3 +92,50 @@ fn an_unknown_spelling_is_rejected() {
         "stderr:\n{err}"
     );
 }
+
+fn armed_at(stdout: &str) -> Option<u64> {
+    let v = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("stats.absorb_armed_at="))
+        .unwrap_or_else(|| panic!("stats.absorb_armed_at missing from stdout:\n{stdout}"));
+    (v != "never").then(|| v.parse().expect("a pivot count"))
+}
+
+#[test]
+fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it_armed() {
+    // The carry absorbs from the first pass whatever the storm signature reads.
+    let (carry, err, ok) = run_lp("greenbea.mps", &[]);
+    assert!(ok, "the carry must solve; stderr:\n{err}");
+    assert!(stat(&carry, "absorbed_crossings") > 0, "stdout:\n{carry}");
+
+    // Under `storm`, absorption happens if and only if the gate armed — and whichever way
+    // greenbea's recomputes read, the optimum is the carry's.
+    let (storm, err, ok) = run_lp("greenbea.mps", &["--dual-absorb-gate", "storm"]);
+    assert!(ok, "the storm arm must solve; stderr:\n{err}");
+    assert!(storm.contains("Model status: Optimal"), "stdout:\n{storm}");
+    let absorbed = stat(&storm, "absorbed_crossings");
+    match armed_at(&storm) {
+        None => assert_eq!(absorbed, 0, "never armed, nothing absorbed:\n{storm}"),
+        Some(at) => assert!(
+            absorbed > 0 && at <= stat(&storm, "iters"),
+            "armed at pivot {at}, so the passes after it absorb:\n{storm}"
+        ),
+    }
+    assert!(
+        (objective(&storm) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
+        "same optimum: {} vs {}",
+        objective(&storm),
+        objective(&carry)
+    );
+
+    // `--no-dual-absorb-crossings` wins over the gate: nothing is absorbed, armed or not.
+    let (off, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--dual-absorb-gate", "storm", "--no-dual-absorb-crossings"],
+    );
+    assert!(ok, "stderr:\n{err}");
+    assert_eq!(stat(&off, "absorbed_crossings"), 0);
+
+    let (_out, err, ok) = run_lp("greenbea.mps", &["--dual-absorb-gate", "bogus"]);
+    assert!(!ok, "an unknown gate must be refused; stderr:\n{err}");
+}
