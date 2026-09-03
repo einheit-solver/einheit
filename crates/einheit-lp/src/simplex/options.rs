@@ -578,6 +578,16 @@ pub struct DualConfig {
     /// carry's magnitude leaves 72 % of pivots at a zero dual step (`neos-957323`, the rebuilt
     /// Tempo's worst cell); never a default until the ship-gate says so.
     pub perturb_multiplier: f64,
+    /// **The carry (since 2026-09-03, ADR 0080): a boxed candidate's sign crossing is absorbed at
+    /// the pass.** After the dual update, a boxed nonbasic in the pivot row's support whose reduced
+    /// cost has crossed its sign by at most the tolerance is cost-shifted back to exactly zero —
+    /// the same recorded shift the recompute-time repair applies to a non-boxed candidate, taken
+    /// at the pass instead of left to become a primal flip at the recompute. On the all-boxed
+    /// tied node relaxations the flips were the storm (neos-957323's child: 212k flips, 149k
+    /// pivots → 5k and 18k). Non-boxed crossings stay the recompute's. The entering choice is
+    /// untouched. Tempo ABBA 0.8571 at the same optimum on every cell. `--no-dual-absorb-crossings`
+    /// is the pre-promotion carry; observable `Solution::absorbed_crossings`.
+    pub absorb_crossings: bool,
 }
 
 impl Default for DualConfig {
@@ -592,6 +602,7 @@ impl Default for DualConfig {
             perturb_before_phase1: false,
             perturb_scope: PerturbScope::Nonbasic,
             perturb_multiplier: 1.0,
+            absorb_crossings: true,
         }
     }
 }
@@ -1593,6 +1604,7 @@ mod tests {
                     perturb_before_phase1,
                     perturb_scope,
                     perturb_multiplier,
+                    absorb_crossings,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1697,6 +1709,9 @@ mod tests {
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
         // the perturbation magnitude probe — the carry is HiGHS's base, multiplier 1.
         assert_eq!(perturb_multiplier, 1.0);
+        // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080, Tempo 0.8571,
+        // every cell the same optimum). `--no-dual-absorb-crossings` is the pre-promotion arm.
+        assert!(absorb_crossings);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

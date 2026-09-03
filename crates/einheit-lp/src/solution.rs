@@ -395,6 +395,8 @@ pub struct Solution {
     /// `--dual-crossing-cap`: the BFRT collects whose tie was wide enough for the cap to run its
     /// budgeted pass (`CROSSING_CAP_TIE_WIDTH` or more breakpoints in the tie band). `0` off.
     pub crossing_cap_wide_ties: u64,
+    /// `--dual-absorb-crossings`: sign crossings shifted back to zero at the pass. `0` off.
+    pub absorbed_crossings: u64,
     /// **dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
     /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
     /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
@@ -881,6 +883,7 @@ impl Solution {
             perturb_nonbasic_applied: 0,
             crossing_cap_clamps: 0,
             crossing_cap_wide_ties: 0,
+            absorbed_crossings: 0,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,

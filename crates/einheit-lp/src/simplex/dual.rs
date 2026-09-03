@@ -1841,6 +1841,9 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 self.dual_update_reduced_costs(q, leaving_var);
+                if self.core.opts.dual.absorb_crossings {
+                    self.dual_absorb_crossings(q, leaving_var);
+                }
                 #[cfg(feature = "iter-profile")]
                 self.dual
                     .ip_upd_duals_nanos
@@ -3073,6 +3076,67 @@ impl<
     ///
     /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
     /// after a dense sweep — either way no BTRAN and no per-column dots.
+    /// `--dual-absorb-crossings`: walk the pivot row's support the update just touched and shift
+    /// every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
+    /// tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
+    /// the end with the perturbation. A crossing is what the ratio test's tie window allows a
+    /// passed candidate per pivot; left standing it accumulates across a tie until the recompute
+    /// flips or shifts it, and on the all-boxed tied nodes the flips are the storm. Beyond the
+    /// tolerance nothing is touched here (that stays the recompute's repair). The entering `q`
+    /// (now basic) and the leaving variable (its reduced cost is `-delta`, right-signed by the
+    /// ratio test) are skipped; fixed columns carry no sign condition.
+    fn dual_absorb_crossings(&mut self, q: usize, leaving_var: usize) {
+        let opt = self.core.opts.optimality_tol;
+        let alpha = std::mem::take(&mut self.core.alpha_buf);
+        let mut absorbed = 0u64;
+        let mut absorb = |this: &mut Self, j: usize| {
+            if j == q || j == leaving_var {
+                return;
+            }
+            let VarStatus::Nonbasic(at) = this.core.status[j] else {
+                return;
+            };
+            if this.core.lo[j] == this.core.hi[j] {
+                return;
+            }
+            // Only what the recompute would FLIP is absorbed: a boxed candidate. A non-boxed
+            // crossing is shifted at the recompute anyway, and shifting it earlier only moves
+            // the path (measured 2026-09-02, unconditional form: sparse leg +8%, dense +3%,
+            // gen4 to the same 1.7e-6 the cap left); a boxed crossing left standing becomes a
+            // primal flip at the recompute, and on the all-boxed tied nodes the flips are the
+            // storm.
+            if !(this.core.lo[j].is_finite() && this.core.hi[j].is_finite()) {
+                return;
+            }
+            let dj = this.dual.dual_d[j];
+            let crossed = match at {
+                NonbasicAt::Lower => dj < 0.0 && dj >= -opt,
+                NonbasicAt::Upper => dj > 0.0 && dj <= opt,
+                NonbasicAt::Zero => dj != 0.0 && dj.abs() <= opt,
+            };
+            if crossed {
+                this.record_cost_shift(j, -dj);
+                this.dual.dual_d[j] = 0.0;
+                absorbed += 1;
+            }
+        };
+        if self.core.alpha_dense {
+            for (j, &aj) in alpha.iter().enumerate() {
+                if aj != 0.0 {
+                    absorb(self, j);
+                }
+            }
+        } else {
+            let touched = std::mem::take(&mut self.core.alpha_touched);
+            for &j in &touched {
+                absorb(self, j as usize);
+            }
+            self.core.alpha_touched = touched;
+        }
+        self.dual.absorbed_crossings += absorbed;
+        self.core.alpha_buf = alpha;
+    }
+
     fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize) {
         let alpha = std::mem::take(&mut self.core.alpha_buf);
         let delta = self.dual.dual_d[q] / alpha[q];

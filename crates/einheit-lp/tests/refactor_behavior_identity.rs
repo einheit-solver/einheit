@@ -178,7 +178,16 @@ struct Golden {
 /// `--refactor-clock off` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
 /// presolve-regime flip, sustain, batched-DSE-recompute.)))))
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
-/// **Re-captured at the packed FT-update scheme, 2026-08-30** (ADR 0074 (the packed FT-update scheme is the shipped default):
+/// **Re-captured at the boxed-crossing absorption, 2026-09-03** (ADR 0080 (a boxed candidate's
+/// sign crossing is absorbed at the pass, not flipped at the recompute): after each dual update a
+/// boxed nonbasic in the pivot row's support that crossed by at most the tolerance is cost-shifted
+/// back to zero, so the recompute has nothing to flip; Tempo 0.8571 same-binary ABBA, same optimum
+/// on every cell). Exactly the two entries with boxed crossings move, both by the mechanism:
+/// 25fv47 1645 → 1635 pivots with `bound_flips` 3561 → 3559 (two crossings absorbed instead of
+/// flipped), greenbea 2399 → 2405 with `obj_bits` 4 ULPs (the ABBA read 2234 → 2405 with presolve
+/// on); `goldens_match_published_optima` anchors both. The other nine are byte-identical: no boxed
+/// column of theirs crosses. `--no-dual-absorb-crossings` keeps the pre-flip path reachable.
+/// (Prior: **re-captured at the packed FT-update scheme, 2026-08-30** (ADR 0074 (the packed FT-update scheme is the shipped default):
 /// the per-pivot update runs on a column-wise U packed once per refactorize, and its dense FTRAN
 /// U leg is a column scatter with a zero test — a different association of the back-solve sums,
 /// so the pivot path moves on every cell with an update chain of any length; Tempo 0.9340 /
@@ -188,7 +197,7 @@ struct Golden {
 /// — the same B-arm counts the promotion ABBA read; afiro (3 pivots) and ganges keep theirs.
 /// `obj_bits` within 4 ULPs everywhere (80bau3b 1, degen3 2, 25fv47 1, greenbea 4);
 /// `goldens_match_published_optima` anchors them. `--ft-scheme carry` keeps the pre-flip path
-/// reachable.
+/// reachable.)
 /// (Prior: **re-captured at the dominated-column rule, 2026-08-29** (ADR 0071 (the dominated-column rule is the shipped presolve default): a column whose reduced
 /// cost cannot change sign over the implied row-dual box is fixed at the bound that sign
 /// favours; Tempo 0.9792 same-binary ABBA). Every entry moves in its hashes, because the rule
@@ -420,8 +429,8 @@ const GOLDENS: &[Golden] = &[
         dse_recomputes: 0,
         positive_edge_overrides: 731,
         dual_cycle_breaks: 0,
-        bound_flips: 3561,
-        bound_flip_steps: 1364,
+        bound_flips: 3559,
+        bound_flip_steps: 1363,
         x_hash: 7958339092991579548,
         bv_hash: 2021580442154135011,
         x_len: 1571,
@@ -453,23 +462,23 @@ const GOLDENS: &[Golden] = &[
     Golden {
         name: "greenbea.mps",
         status: Status::Optimal,
-        obj_bits: 13948013546618287706,
-        iters: 2234,
+        obj_bits: 13948013546618287710,
+        iters: 2405,
         refactorizes: 16,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 14,
         xb_resyncs: 100,
         singular_repairs: 0,
-        lu_fill_peak: 6457,
-        lu_fill_sum: 52969,
+        lu_fill_peak: 6317,
+        lu_fill_sum: 52119,
         dse_rechooses: 0,
         dse_recomputes: 0,
-        positive_edge_overrides: 739,
+        positive_edge_overrides: 810,
         dual_cycle_breaks: 0,
-        bound_flips: 3813,
-        bound_flip_steps: 1017,
-        x_hash: 1586975000159983107,
-        bv_hash: 5552031718262749361,
+        bound_flips: 3981,
+        bound_flip_steps: 1068,
+        x_hash: 17067958339140780534,
+        bv_hash: 15059699891232987789,
         x_len: 5405,
         bv_len: 1310,
     },
