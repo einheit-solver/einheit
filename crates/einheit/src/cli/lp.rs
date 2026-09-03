@@ -2798,6 +2798,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 sol.recompute_wrongsign_max
             );
             println!(
+                "stats.first_recompute_flips={}\nstats.first_recompute_iters={}",
+                sol.first_recompute_flips, sol.first_recompute_iters
+            );
+            println!(
                 "stats.zero_primal_step_pivots={}",
                 sol.zero_primal_step_pivots
             );

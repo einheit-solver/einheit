@@ -881,4 +881,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// The pivot count at the last from-scratch recompute's repair, so the next repair can size
     /// its flips against the pivots that produced them.
     pub(super) recompute_at_iters: u64,
+    /// Measurement (feature `stats`): the first from-scratch recompute's flips and the pivots
+    /// that produced them — what an earlier storm signature would have to read.
+    #[cfg(feature = "stats")]
+    pub(super) first_recompute_flips: u64,
+    #[cfg(feature = "stats")]
+    pub(super) first_recompute_iters: u64,
+    #[cfg(feature = "stats")]
+    pub(super) first_recompute_seen: bool,
 }

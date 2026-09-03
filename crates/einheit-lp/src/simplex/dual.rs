@@ -714,6 +714,14 @@ impl<
         // the storm is a property of the model's tied structure, not of one recompute.
         let since = self.core.iters.saturating_sub(self.dual.recompute_at_iters);
         self.dual.recompute_at_iters = self.core.iters;
+        // The solve-start recompute (no pivots yet) reads nothing; the first one after pivots is
+        // the signature's first read.
+        #[cfg(feature = "stats")]
+        if !self.dual.first_recompute_seen && since > 0 {
+            self.dual.first_recompute_seen = true;
+            self.dual.first_recompute_flips = flips_here;
+            self.dual.first_recompute_iters = since;
+        }
         if !self.dual.absorb_armed && flips_here > since {
             self.dual.absorb_armed = true;
             self.dual.absorb_armed_at = Some(self.core.iters);

@@ -413,6 +413,10 @@ impl<
             recompute_wrongsign_buckets: [0; 4],
             #[cfg(feature = "stats")]
             recompute_wrongsign_max: 0.0,
+            #[cfg(feature = "stats")]
+            first_recompute_flips: 0,
+            #[cfg(feature = "stats")]
+            first_recompute_iters: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,
@@ -560,6 +564,10 @@ impl<
             recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
             #[cfg(feature = "stats")]
             recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
+            #[cfg(feature = "stats")]
+            first_recompute_flips: self.dual.first_recompute_flips,
+            #[cfg(feature = "stats")]
+            first_recompute_iters: self.dual.first_recompute_iters,
             bound_flips: self.dual.bound_flips,
             bound_flip_steps: self.dual.bound_flip_steps,
             bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1355,6 +1363,7 @@ impl<
                 dse_weight: self.dual.dse_weight,
                 lu_valid,
                 tau_density: self.dual.dse_cost_tau_density,
+                absorb_armed_at: self.dual.absorb_armed_at,
             },
             basis_fact: self.core.basis_fact,
         }
@@ -1804,6 +1813,10 @@ impl<
                     recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
                     #[cfg(feature = "stats")]
                     recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
+                    #[cfg(feature = "stats")]
+                    first_recompute_flips: self.dual.first_recompute_flips,
+                    #[cfg(feature = "stats")]
+                    first_recompute_iters: self.dual.first_recompute_iters,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,
@@ -1952,6 +1965,10 @@ impl<
                     recompute_wrongsign_buckets: self.dual.recompute_wrongsign_buckets,
                     #[cfg(feature = "stats")]
                     recompute_wrongsign_max: self.dual.recompute_wrongsign_max,
+                    #[cfg(feature = "stats")]
+                    first_recompute_flips: self.dual.first_recompute_flips,
+                    #[cfg(feature = "stats")]
+                    first_recompute_iters: self.dual.first_recompute_iters,
                     bound_flips: self.dual.bound_flips,
                     bound_flip_steps: self.dual.bound_flip_steps,
                     bound_flip_phase1_fell_back: self.dual.bound_flip_phase1_fell_back,

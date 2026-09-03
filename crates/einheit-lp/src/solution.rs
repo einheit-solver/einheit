@@ -623,6 +623,12 @@ pub struct Solution {
     pub recompute_wrongsign_buckets: [u64; 4],
     #[cfg(feature = "stats")]
     pub recompute_wrongsign_max: f64,
+    /// Measurement (feature `stats`): the first from-scratch recompute's boxed flips and the
+    /// pivots since the solve began — the storm signature's first read.
+    #[cfg(feature = "stats")]
+    pub first_recompute_flips: u64,
+    #[cfg(feature = "stats")]
+    pub first_recompute_iters: u64,
     /// **BFRT** — total bound flips taken across the solve (boxed nonbasics moved to their opposite
     /// bound during the long-step ratio test). `0` when [`crate::simplex::DualRatioConfig::bound_flip`] is
     /// off or on a 0 %-boxed instance (`degen3`/`25fv47`). With [`bound_flip_steps`](Self::bound_flip_steps)
@@ -967,6 +973,10 @@ impl Solution {
             recompute_wrongsign_buckets: [0; 4],
             #[cfg(feature = "stats")]
             recompute_wrongsign_max: 0.0,
+            #[cfg(feature = "stats")]
+            first_recompute_flips: 0,
+            #[cfg(feature = "stats")]
+            first_recompute_iters: 0,
             bound_flips: 0,
             bound_flip_steps: 0,
             bound_flip_phase1_fell_back: false,

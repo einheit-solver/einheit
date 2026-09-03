@@ -1406,6 +1406,11 @@ struct Parts {
     /// The parent solve's final τ-density EWMA (`dse_cost_tau_density`): the regime the handle's
     /// `ReoptEdgeWeight::Auto` reads to pick the child's pricer. `0.0` when no τ was ever solved.
     tau_density: f64,
+    /// The parent solve's storm read (`AbsorbGate::AfterStorm`): the pivot at which one of its
+    /// recomputes flipped more boxed columns than the pivots since the previous recompute, if
+    /// any. The storm is a property of the model's tied structure, so a child inherits it
+    /// instead of re-reading it on a solve too short to see a recompute.
+    absorb_armed_at: Option<u64>,
 }
 
 /// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
@@ -1632,77 +1637,89 @@ impl<
         hi[n..].copy_from_slice(&lp.row_upper);
 
         // Column store for `[A | −I]`.
-        let (cols, dual_tol, row_view, status, basis, x, dse_weight, lu_valid, tau_density) =
-            match kept {
-                Some(k) => {
-                    let dual_tol = if k.optimality_tol == opts.optimality_tol {
-                        k.dual_tol
-                    } else {
-                        dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
-                    };
-                    let row_view = match (pricer.needs_pivot_row(), k.row_view) {
-                        (true, None) => Some(build_row_view(&k.cols, m)),
-                        (true, rv) => rv,
-                        (false, _) => None,
-                    };
-                    // Edge weights are dual-only and row-indexed; a persisted set is the previous
-                    // solve's exact weights for the basis it left on, kept when the pricer wants them.
-                    let dse_weight = if weights_enabled && k.dse_weight.len() == m {
-                        k.dse_weight
-                    } else if weights_enabled {
-                        vec![1.0; m]
-                    } else {
-                        Vec::new()
-                    };
-                    (
-                        k.cols,
-                        dual_tol,
-                        row_view,
-                        k.status,
-                        k.basis,
-                        k.x,
-                        dse_weight,
-                        k.lu_valid,
-                        k.tau_density,
-                    )
+        let (
+            cols,
+            dual_tol,
+            row_view,
+            status,
+            basis,
+            x,
+            dse_weight,
+            lu_valid,
+            tau_density,
+            absorb_armed_at,
+        ) = match kept {
+            Some(k) => {
+                let dual_tol = if k.optimality_tol == opts.optimality_tol {
+                    k.dual_tol
+                } else {
+                    dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
+                };
+                let row_view = match (pricer.needs_pivot_row(), k.row_view) {
+                    (true, None) => Some(build_row_view(&k.cols, m)),
+                    (true, rv) => rv,
+                    (false, _) => None,
+                };
+                // Edge weights are dual-only and row-indexed; a persisted set is the previous
+                // solve's exact weights for the basis it left on, kept when the pricer wants them.
+                let dse_weight = if weights_enabled && k.dse_weight.len() == m {
+                    k.dse_weight
+                } else if weights_enabled {
+                    vec![1.0; m]
+                } else {
+                    Vec::new()
+                };
+                (
+                    k.cols,
+                    dual_tol,
+                    row_view,
+                    k.status,
+                    k.basis,
+                    k.x,
+                    dse_weight,
+                    k.lu_valid,
+                    k.tau_density,
+                    k.absorb_armed_at,
+                )
+            }
+            None => {
+                let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
+                for (j, col) in cols[..n].iter_mut().enumerate() {
+                    for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                        col.push((lp.row_idx[k], lp.val[k]));
+                    }
                 }
-                None => {
-                    let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
-                    for (j, col) in cols[..n].iter_mut().enumerate() {
-                        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                            col.push((lp.row_idx[k], lp.val[k]));
-                        }
-                    }
-                    for i in 0..m {
-                        cols[n + i].push((i, -1.0));
-                    }
-                    let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
-                    // start from the all-logical basis: every structural nonbasic at its lower bound
-                    let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
-                    for i in 0..m {
-                        status[n + i] = VarStatus::Basic;
-                    }
-                    let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
-                    // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
-                    // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
-                    let dse_weight = if weights_enabled {
-                        vec![1.0; m]
-                    } else {
-                        Vec::new()
-                    };
-                    (
-                        cols,
-                        dual_tol,
-                        row_view,
-                        status,
-                        (n..ntot).collect(),
-                        vec![0.0; ntot],
-                        dse_weight,
-                        false,
-                        0.0,
-                    )
+                for i in 0..m {
+                    cols[n + i].push((i, -1.0));
                 }
-            };
+                let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
+                // start from the all-logical basis: every structural nonbasic at its lower bound
+                let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
+                for i in 0..m {
+                    status[n + i] = VarStatus::Basic;
+                }
+                let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+                // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
+                // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
+                let dse_weight = if weights_enabled {
+                    vec![1.0; m]
+                } else {
+                    Vec::new()
+                };
+                (
+                    cols,
+                    dual_tol,
+                    row_view,
+                    status,
+                    (n..ntot).collect(),
+                    vec![0.0; ntot],
+                    dse_weight,
+                    false,
+                    0.0,
+                    None,
+                )
+            }
+        };
 
         Self {
             // The shared per-pivot machinery (Phase 4). Same initial values, same order —
@@ -1987,9 +2004,15 @@ impl<
                 entering_cost_shifts: 0,
                 recompute_dual_flips: 0,
                 recompute_dual_shifts: 0,
-                absorb_armed: false,
-                absorb_armed_at: None,
+                absorb_armed: absorb_armed_at.is_some(),
+                absorb_armed_at,
                 recompute_at_iters: 0,
+                #[cfg(feature = "stats")]
+                first_recompute_flips: 0,
+                #[cfg(feature = "stats")]
+                first_recompute_iters: 0,
+                #[cfg(feature = "stats")]
+                first_recompute_seen: false,
                 perturb_declined: false,
                 recompute_perturbations: 0,
                 strip_rounds: 0,
