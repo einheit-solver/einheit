@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -157,6 +157,16 @@
 //!   step (dfl001: 781 such pivots on an already-optimal basis). **The carry default since ADR
 //!   0076 (the primal pricing screens fixed nonbasics)** (Tempo ship-gate 0.9905 at 16 cycles,
 //!   Sprint 0.9884); `--no-…` reaches the pre-flip A arm. Same-optimum path change, math-gated.
+//! - `--presolve-implied-lone-infinite on|off`: with the implied column-bound layer on, record a
+//!   member's implied bound even when that member is its row's one unbounded contributor on
+//!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
+//!   materialized. `on` since ADR 0082 (gen1's aggregator stack: Tempo 0.9151); `off` is the
+//!   pre-flip carry. Why: a `[0, ∞)` column whose lower bound is implied by its own row was never
+//!   admitted as implied free, because the carry's residual reads `−∞` the moment any member —
+//!   itself included — is unbounded; on gen1 that is every row's sole negative doubleton, the 251
+//!   substitutions that take it from 2.4 s to 0.14 s. The same ADR set the aggregator's fill
+//!   discipline to the field's: net cap 10, no per-row cap (`--presolve-fill-cap 5
+//!   --presolve-row-fill 20` is the pre-flip pair).
 //! - `--presolve-dump PATH`: diagnostic — write the PRESOLVED model (the exact reduced LP the
 //!   simplex walks) as free-format MPS to PATH before solving, so another solver can be handed it.
 //! - `--dual-perturb-bound-flip`: probe — apply the perturbation on the bound-flip phase-1
@@ -443,6 +453,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--hyper-cancel",
     "--hyper-triangle",
     "--presolve-implied-layer",
+    "--presolve-implied-lone-infinite",
     "--dual-movability-screen",
     "--presolve-dual-pin",
     "--presolve-dual-pin-all-passes",
@@ -481,6 +492,8 @@ struct PresolveFlags {
     /// passed.
     free_singleton: Option<bool>,
     implied_layer: Option<ImpliedLayer>,
+    /// Lone-infinite implied bounds in the layer (`--presolve-implied-lone-infinite`).
+    implied_lone_infinite: Option<bool>,
     dual_pin: Option<bool>,
     dual_pin_all_passes: Option<bool>,
 }
@@ -590,6 +603,10 @@ impl PresolveFlags {
         // implied column-bound layer: same chain-on-Some contract.
         let presolver = match self.implied_layer {
             Some(mode) => presolver.implied_layer(mode),
+            None => presolver,
+        };
+        let presolver = match self.implied_lone_infinite {
+            Some(on) => presolver.implied_lone_infinite(on),
             None => presolver,
         };
         // the dual pin: same chain-on-Some contract.
@@ -773,6 +790,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut presolve_dominated_cols: Option<bool> = None;
     let mut presolve_free_singleton: Option<bool> = None;
     let mut presolve_implied_layer: Option<ImpliedLayer> = None;
+    let mut presolve_implied_lone_infinite: Option<bool> = None; // race arm
     let mut presolve_dual_pin: Option<bool> = None;
     let mut presolve_dual_pin_all_passes: Option<bool> = None;
     // implied-bound width bar: Some(W) suppresses materializing propagation-derived bounds
@@ -1554,6 +1572,24 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // layered structure HiGHS keeps) instead of materializing them into the model's own bounds;
             // `admit` is the shipped default since ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day), `off` the pre-flip arm. Subsumes
             // --presolve-implied-width-bar when on.
+            "--presolve-implied-lone-infinite" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --presolve-implied-lone-infinite needs a value (on|off)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                presolve_implied_lone_infinite = match value {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    other => {
+                        eprintln!(
+                            "einheit lp: --presolve-implied-lone-infinite '{other}' is not on|off"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--presolve-implied-layer" => {
                 let Some(value) = args.next() else {
                     eprintln!(
@@ -2029,7 +2065,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -2382,6 +2418,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         dominated_cols: presolve_dominated_cols,
         free_singleton: presolve_free_singleton,
         implied_layer: presolve_implied_layer,
+        implied_lone_infinite: presolve_implied_lone_infinite,
         dual_pin: presolve_dual_pin,
         dual_pin_all_passes: presolve_dual_pin_all_passes,
     }

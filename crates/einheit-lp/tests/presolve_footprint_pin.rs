@@ -77,19 +77,19 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=684 cols=1449 nnz=9488 fixed=29 subst=89 merged=0 absorbed=4 passes=5",
+        "rows=679 cols=1445 nnz=9542 fixed=28 subst=94 merged=0 absorbed=4 passes=3",
     ),
     (
         "80bau3b.mps",
-        "rows=1727 cols=8758 nnz=19080 fixed=708 subst=260 merged=49 absorbed=24 passes=4",
+        "rows=1683 cols=8696 nnz=18882 fixed=729 subst=301 merged=49 absorbed=24 passes=4",
     ),
     (
         "greenbea.mps",
-        "rows=1310 cols=3345 nnz=20949 fixed=1218 subst=686 merged=133 absorbed=23 passes=6",
+        "rows=1126 cols=3159 nnz=21514 fixed=1182 subst=908 merged=133 absorbed=23 passes=5",
     ),
     (
         "degen3.mps",
-        "rows=1408 cols=1723 nnz=24430 fixed=0 subst=95 merged=0 absorbed=0 passes=2",
+        "rows=1407 cols=1722 nnz=24444 fixed=0 subst=96 merged=0 absorbed=0 passes=2",
     ),
     (
         "ran14x18-disj-8.mps",
@@ -105,11 +105,11 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "node-lp-root-sct2.mps",
-        "rows=1604 cols=3598 nnz=19940 fixed=2276 subst=11 merged=0 absorbed=0 passes=3",
+        "rows=1599 cols=3580 nnz=20033 fixed=2276 subst=29 merged=0 absorbed=0 passes=3",
     ),
     (
         "node-lp-root-neos-5107597-kakapo.mps",
-        "rows=3249 cols=3057 nnz=9702 fixed=0 subst=57 merged=0 absorbed=0 passes=2",
+        "rows=3249 cols=3057 nnz=9714 fixed=0 subst=57 merged=0 absorbed=0 passes=2",
     ),
 ];
 

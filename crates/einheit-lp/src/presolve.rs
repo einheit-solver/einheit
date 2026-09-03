@@ -682,6 +682,14 @@ pub struct DefaultPresolve {
     /// exactly as the carry does (so there is no suppression decision to make) and `Full` shields
     /// every infinite side unconditionally (so a width test would only weaken it).
     implied_layer: ImpliedLayer,
+    /// **Lone-infinite implied bounds** (`--presolve-implied-lone-infinite`): with the layer on,
+    /// record a member's implied bound even when that member is the row's ONE unbounded
+    /// contributor on that side — HiGHS's single-infinite-contributor rule, kept in the layer and
+    /// never materialized. The carry's residual reads `±∞` as soon as any member, itself
+    /// included, is unbounded, so a `[0, ∞)` column whose lower bound is implied by its own row
+    /// (gen1: 251 such columns, every row's sole negative member) is never admitted as implied
+    /// free. `true` in [`Self::shipped`] since ADR 0082; `false` is the pre-flip carry.
+    implied_lone_infinite: bool,
     /// Size floor for the duplicate-column merge: the rule engages only when the INPUT model has
     /// at least this many rows (`None` ⇒ the compiled [`DUP_COLS_MIN_ROWS`], 1200). The floor is
     /// a measured knee, not a tuning dodge — three 20-cycle ABBAs put the rule's prize at
@@ -832,6 +840,7 @@ impl DefaultPresolve {
             aggregator_row_gate: None,
             implied_width_bar: None,
             implied_layer: ImpliedLayer::Off,
+            implied_lone_infinite: false,
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
@@ -867,6 +876,7 @@ impl DefaultPresolve {
             aggregator_row_gate: None,
             implied_width_bar: None,
             implied_layer: ImpliedLayer::Off,
+            implied_lone_infinite: false,
             revert_multi_sub: false,
             parallel_rows: false,
             dup_cols: false,
@@ -1007,6 +1017,14 @@ impl DefaultPresolve {
         self
     }
 
+    /// **lone-infinite implied bounds** (builder). See the field. Shipped `true` (ADR 0082);
+    /// `false` is the pre-flip carry. Needs the layer on to have any effect.
+    #[must_use]
+    pub fn implied_lone_infinite(mut self, on: bool) -> Self {
+        self.implied_lone_infinite = on;
+        self
+    }
+
     /// **the dual pin** (builder). See [`Self::dual_pin`] and
     /// `convert_dual_pin` (private). `false` (default) is the byte-identical carry.
     #[must_use]
@@ -1064,7 +1082,16 @@ impl DefaultPresolve {
     /// reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`--presolve-agg-gate`).
     #[must_use]
     pub fn shipped() -> Self {
-        Self::with_aggregator_fill(5, 20)
+        // ADR 0082 (gen1's aggregator stack, 2026-09-03): the aggregator's fill discipline is the
+        // field's — a net cap of 10 (HiGHS's `presolve_substitution_maxfillin`) and NO per-row
+        // cap (HiGHS keeps none) — with lone-infinite implied bounds in the layer. gen1's 251
+        // zero-rhs rows each fold ~39 members into its 1,536-member row: net fill ≤ 0, row fill
+        // 39, refused by the previous (5, 20). Tempo ABBA 0.9151: gen1 2.4 s → 0.14 s, gen4
+        // 6.3 s → 2.6 s, greenbea 0.90; pilot87 1.23, cycle 1.26, csched007 1.12 are the filed
+        // debt. `--presolve-fill-cap 5 --presolve-row-fill 20 --presolve-implied-lone-infinite
+        // off` is the pre-flip carry.
+        Self::with_aggregator_fill(10, usize::MAX)
+            .implied_lone_infinite(true)
             .multi_substitution(true)
             // no `.aggregator_row_gate(...)` — the aggressive pass is KEPT on every
             // instance. The gate's protective premise (csched007/degen3 pay for small
@@ -1167,6 +1194,7 @@ impl DefaultPresolve {
                 self.dominated_cols,
                 self.free_singleton,
                 self.implied_layer,
+                self.implied_lone_infinite,
                 self.dual_pin,
                 self.dual_pin_all_passes,
             );
@@ -1198,6 +1226,7 @@ impl DefaultPresolve {
             self.dominated_cols,
             self.free_singleton,
             self.implied_layer,
+            self.implied_lone_infinite,
             self.dual_pin,
             self.dual_pin_all_passes,
         );
@@ -1239,6 +1268,7 @@ impl DefaultPresolve {
             self.dominated_cols,
             self.free_singleton,
             self.implied_layer,
+            self.implied_lone_infinite,
             // The lever is one global axis: the REVERT arm inherits it too, so an ABBA
             // measures a single configuration rather than a per-arm mixture.
             self.dual_pin,
@@ -1427,6 +1457,8 @@ struct Working {
     /// finite. `Admit` leaves this false and seats exactly as the carry does, so the emitted box
     /// geometry is unchanged and only the predicate's reach moves.
     impl_shield: bool,
+    /// Lone-infinite implied bounds recorded in the layer (`DefaultPresolve::implied_lone_infinite`).
+    impl_lone_inf: bool,
     /// Propagation-derived lower/upper bound per column (`±inf` = none derived). Only the
     /// **layer** carries a bound whose model side was infinite; a bound tightening an
     /// already-finite side is still materialized (it cannot change a column's boxed-ness) and
@@ -1821,6 +1853,7 @@ fn run_default(
     dominated_cols: bool,
     free_singleton: bool,
     implied_layer: ImpliedLayer,
+    implied_lone_infinite: bool,
     dual_pin: bool,
     all_passes: bool,
 ) -> PresolveResult {
@@ -1843,6 +1876,7 @@ fn run_default(
                 dominated_cols,
                 free_singleton,
                 implied_layer,
+                implied_lone_infinite,
                 all_passes,
             )
         };
@@ -1902,6 +1936,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     dominated_cols: bool,
     free_singleton: bool,
     implied_layer: ImpliedLayer,
+    implied_lone_infinite: bool,
     all_passes: bool,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
@@ -1960,6 +1995,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         per_side_pivots: Cell::new(0),
         impl_layer: implied_layer.is_on(),
         impl_shield: implied_layer.shields_geometry(),
+        impl_lone_inf: implied_lone_infinite,
         // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
         // the model's own bounds — the carry stays byte-identical.
         act_gen: Cell::new(1),
@@ -2892,7 +2928,33 @@ fn propagate_bounds<const LAYER: bool>(
             // 2026-08-04-presolve-box-geometry-is-load-bearing (Presolve box geometry is load-bearing — and neither sign of it cashes) measured. The width bar is SUBSUMED:
             // no infinite side is ever seated at derivation time, so the bar has nothing to bar.
             if LAYER {
-                w.note_implied(j, imp_lo, imp_hi, i);
+                // Lone-infinite: the layer may record a bound for the member that is the row's
+                // one unbounded contributor on a side (`residual_deps` retires it), where the
+                // carry's residual above reads `±∞`. Layer only — the seat below stays the
+                // carry's, so the model geometry is unchanged.
+                let (note_lo, note_hi) = if w.impl_lone_inf {
+                    let (d_min, d_max) = act.residual_deps(a, cl, cu);
+                    let (mut lo_n, mut hi_n) = (f64::NEG_INFINITY, f64::INFINITY);
+                    if a > 0.0 {
+                        if w.row_lower[i].is_finite() && d_max.is_finite() {
+                            lo_n = (w.row_lower[i] - d_max) / a;
+                        }
+                        if w.row_upper[i].is_finite() && d_min.is_finite() {
+                            hi_n = (w.row_upper[i] - d_min) / a;
+                        }
+                    } else {
+                        if w.row_upper[i].is_finite() && d_min.is_finite() {
+                            lo_n = (w.row_upper[i] - d_min) / a;
+                        }
+                        if w.row_lower[i].is_finite() && d_max.is_finite() {
+                            hi_n = (w.row_lower[i] - d_max) / a;
+                        }
+                    }
+                    (lo_n.max(imp_lo), hi_n.min(imp_hi))
+                } else {
+                    (imp_lo, imp_hi)
+                };
+                w.note_implied(j, note_lo, note_hi, i);
                 let lo_seat = if !w.impl_shield || w.col_lower[j].is_finite() {
                     imp_lo
                 } else {
@@ -3507,6 +3569,19 @@ fn pivot_is_implied_free(
             || (w.impl_col_upper[cand_j] <= hi_p + FIX_TOL
                 && layer_side_certified(w, cand_j, w.impl_src_upper[cand_j], hi_p, false));
         let layer_ok = lower_implied && upper_implied;
+        #[cfg(feature = "presolve-profile")]
+        if !layer_ok && std::env::var_os("EINHEIT_IMPLFREE_TRACE").is_some() && cand_a < 0.0 {
+            eprintln!(
+                "layer-trace: row {i} cand {cand_j} box=[{lo_p},{hi_p}] impl=[{},{}] src=[{},{}] lower_implied={lower_implied} upper_implied={upper_implied} cert_lo={} cert_hi={} shield={}",
+                w.impl_col_lower[cand_j],
+                w.impl_col_upper[cand_j],
+                w.impl_src_lower[cand_j] as i64,
+                w.impl_src_upper[cand_j] as i64,
+                layer_side_certified(w, cand_j, w.impl_src_lower[cand_j], lo_p, true),
+                layer_side_certified(w, cand_j, w.impl_src_upper[cand_j], hi_p, false),
+                w.impl_shield
+            );
+        }
         // The UNION of the two tests, not a replacement. Both are independently sound, and
         // neither dominates: the layer sees every row but is only as fresh as the last
         // propagation pass, while the row-local derivation is computed against the state at
@@ -3663,6 +3738,13 @@ fn pivot_is_implied_free_rowlocal(
     };
     // Implied box must be no looser than the explicit box (allow a tolerance).
     let admitted = imp_lo >= lo_p - FIX_TOL && imp_hi <= hi_p + FIX_TOL;
+    #[cfg(feature = "presolve-profile")]
+    if !admitted && std::env::var_os("EINHEIT_IMPLFREE_TRACE").is_some() && cand_a < 0.0 {
+        eprintln!(
+            "implfree-trace: row {i} cand {cand_j} a={cand_a} box=[{lo_p},{hi_p}] rhs={rhs} act=[{act_min},{act_max}] imp=[{imp_lo},{imp_hi}] per_side={per_side} layer={}",
+            w.impl_layer
+        );
+    }
     if admitted && !both_finite {
         // the per-side form admitted a pivot the two-sided carry refused — the lever's
         // firing observable (`PresolveStats::per_side_pivots`). Counted per admitted candidate,
@@ -5257,8 +5339,9 @@ mod tests {
     /// **/ ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)) + ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) faithfulness pin.** The shipped compiled default presolver
     /// ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `--presolve on`)
     /// MUST equal the exact shipped config —
-    /// `--presolve on --presolve-fill-cap 5 --presolve-multi-sub --presolve-agg-gate 0.0
-    /// --presolve-implied-layer off`, i.e. aggregator on, net-fill cap 5, per-row fill 5·4 = 20,
+    /// `--presolve on --presolve-fill-cap 10 --presolve-row-fill <none> --presolve-multi-sub
+    /// --presolve-implied-lone-infinite on`, i.e. aggregator on at the field's fill discipline
+    /// (ADR 0082: net-fill cap 10, no per-row cap, lone-infinite implied bounds),
     /// multi-substitution on, **no keep-gate** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the 0.20 bar), implied layer
     /// **Off** (: the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
     /// field drifts, the compiled default no longer matches the number we ship and report — the
@@ -5267,10 +5350,21 @@ mod tests {
     fn shipped_default_matches_measured_b_arm() {
         let s = DefaultPresolve::shipped();
         assert!(s.aggregator, "shipped default must enable the aggregator");
-        assert_eq!(s.fill.cap, 5, "net-fill cap = --presolve-fill-cap 5");
+        // ADR 0082: the aggregator's fill discipline is the field's — a net cap of 10 (HiGHS's
+        // `presolve_substitution_maxfillin`) and no per-row cap (HiGHS keeps none); the lone
+        // unbounded member's implied bound is recorded in the layer.
         assert_eq!(
-            s.fill.max_row_fill, 20,
-            "per-row fill = --presolve-fill-cap 5 → 5*4 (main.rs default when --presolve-row-fill unset)"
+            s.fill.cap, 10,
+            "net-fill cap = --presolve-fill-cap 10 (ADR 0082)"
+        );
+        assert_eq!(
+            s.fill.max_row_fill,
+            usize::MAX,
+            "no per-row fill cap (ADR 0082; --presolve-row-fill 20 is the pre-flip carry)"
+        );
+        assert!(
+            s.implied_lone_infinite,
+            "lone-infinite implied bounds on (ADR 0082; --presolve-implied-lone-infinite off is the pre-flip carry)"
         );
         assert!(
             s.multi_substitution,
