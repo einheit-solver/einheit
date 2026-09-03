@@ -7,7 +7,7 @@
 //! not hold restores and refactorizes like the stateless entry; (5) a different model is a panic,
 //! never a silent restart.
 
-use einheit_lp::simplex::PresolveMode;
+use einheit_lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
 use einheit_lp::{
     BasisStatus, Driver, Lp, LpBuilder, LpReopt, Options, Sense, Solution, Status, WarmStart,
     reoptimize, solve,
@@ -213,4 +213,54 @@ fn a_different_model_is_refused_not_silently_restarted() {
         },
         &opts,
     );
+}
+
+#[test]
+fn a_warm_child_runs_the_pricer_the_option_names_and_says_so() {
+    let lp = branching_lp();
+    let root = solve(&lp, &dual_opts());
+    let b1 = [(1usize, 0.0, 1.0)];
+    let warm = WarmStart {
+        basis: &root.var_status,
+        bound_changes: &b1,
+    };
+    let reference = cold_with_bounds(&lp, &b1, &dual_opts());
+    // The default is the field's rule (ADR 0081): a fresh Devex framework on every child.
+    let mut handle = LpReopt::new();
+    let default = handle.reoptimize(&lp, &warm, &dual_opts());
+    same_point(&default, &reference);
+    assert_eq!(default.reopt_pricer, Some(EdgeWeightMode::DualDevex));
+    // Inherit (the off-switch): the parent's steepest-edge on the persisted weights, and it
+    // says so.
+    let opts = Options {
+        reopt_edge_weight: ReoptEdgeWeight::Inherit,
+        ..dual_opts()
+    };
+    let mut handle = LpReopt::new();
+    let inherit = handle.reoptimize(&lp, &warm, &opts);
+    same_point(&inherit, &reference);
+    assert_eq!(inherit.reopt_pricer, Some(EdgeWeightMode::DualSteepestEdge));
+    assert_eq!(
+        root.reopt_pricer, None,
+        "a cold solve names no child pricer"
+    );
+    // Devex on every child: a fresh framework from pivot 0, the same optimum.
+    let opts = Options {
+        reopt_edge_weight: ReoptEdgeWeight::Devex,
+        ..dual_opts()
+    };
+    let mut handle = LpReopt::new();
+    let devex = handle.reoptimize(&lp, &warm, &opts);
+    same_point(&devex, &reference);
+    assert_eq!(devex.reopt_pricer, Some(EdgeWeightMode::DualDevex));
+    // Auto on a two-row model: under the row floor the regime can never read dense, so the
+    // child keeps steepest-edge whatever the parent's τ density was.
+    let opts = Options {
+        reopt_edge_weight: ReoptEdgeWeight::Auto,
+        ..dual_opts()
+    };
+    let mut handle = LpReopt::new();
+    let auto = handle.reoptimize(&lp, &warm, &opts);
+    same_point(&auto, &reference);
+    assert_eq!(auto.reopt_pricer, Some(EdgeWeightMode::DualSteepestEdge));
 }

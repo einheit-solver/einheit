@@ -42,7 +42,7 @@ const DSE_ABANDON_MIN_TAU_DENSITY: f64 = 0.01;
 /// (2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance (HiGHS's costly_DSE_measure is a RATIO of DSE's solve density to the unavoidable solves' — so on an instance where everything is dense it reads "proportionate" while DSE is absolutely ruinous. Measured: fastxgemm scored 3.5 against a bar of 1000 and dropping DSE there is a 2.02x win.) — fastxgemm scored
 /// 3.5 against a bar of 1000 while dropping DSE there won 2.02×). **Provisional**: an
 /// order-of-magnitude starting point read off the measured cells, never a fit.
-const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
+pub(super) const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
 
 /// **cost criterion, absolute term — the support floor.** `τ` must touch this many entries per
 /// pivot, in absolute units (`density · m`), before its cost counts as large rather than merely
@@ -50,7 +50,7 @@ const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
 /// ≈2367 on the firing side against greenbea ≈1608 and degen3 ≈1350 on the other, so a bar here
 /// separates them — but neos-3024952-loue sits at ≈1990, half a percent under, and a margin that
 /// thin is not a calibration. It is the first constant the forge fitting must replace.
-const DSE_ABANDON_ABS_MIN_TAU_SUPPORT: f64 = 2000.0;
+pub(super) const DSE_ABANDON_ABS_MIN_TAU_SUPPORT: f64 = 2000.0;
 
 /// **sustained guard — the costly fraction** (HiGHS's `0.05`). The criterion must hold on more
 /// than this share of the evaluated iterations before the switch fires, so a momentary dense patch
@@ -95,11 +95,12 @@ impl<
         );
         // /affordability sensor: τ's OWN result density (the same density HiGHS tracks for its own DSE row solve).
         // `index.len()` is an O(1) read, not a scan.
-        if self.dse_cost_sensor_live() {
-            let support = self.dual.dse_tau.index.len();
-            self.dual.dse_cost_tau_density =
-                Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
-        }
+        // Always live: the τ EWMA is a decision input — the persistent handle's
+        // `ReoptEdgeWeight::Auto` reads the parent's final value to pick the child's pricer — so
+        // it is algorithm-essential state, one division per pivot, not instrumentation.
+        let support = self.dual.dse_tau.index.len();
+        self.dual.dse_cost_tau_density =
+            Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
     }
 
     /// **** whether the per-role density sensor is being maintained on this solve.

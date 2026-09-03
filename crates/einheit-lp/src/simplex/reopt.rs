@@ -117,6 +117,28 @@ impl LpReopt {
     #[must_use]
     pub fn reoptimize(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         let ntot = lp.num_cols() + lp.num_rows();
+        // The child's pricer (`ReoptEdgeWeight`): decided from the parent's persisted τ regime
+        // before the seed is consumed, and applied by dispatching this call with `edge_weight`
+        // overridden — a fresh Devex framework on the parent's basis, never a mid-solve switch.
+        let parent_tau = self.persist.as_ref().map_or(0.0, |p| p.parts.tau_density);
+        let devex_child = match opts.reopt_edge_weight {
+            ReoptEdgeWeight::Inherit => false,
+            ReoptEdgeWeight::Devex => true,
+            ReoptEdgeWeight::Auto => {
+                parent_tau >= super::dse::DSE_ABANDON_ABS_MIN_TAU_DENSITY
+                    && lp.num_rows() as f64 >= super::dse::DSE_ABANDON_ABS_MIN_TAU_SUPPORT
+            }
+        };
+        let devex_opts;
+        let opts = if devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
+            devex_opts = Options {
+                edge_weight: EdgeWeightMode::DualDevex,
+                ..opts.clone()
+            };
+            &devex_opts
+        } else {
+            opts
+        };
         let seed = match self.persist.take() {
             Some(p) if p.parts.status.len() == ntot => {
                 narrow_reopt_hint(&p.basis_fact, lp, opts);
@@ -129,8 +151,9 @@ impl LpReopt {
             ),
             None => SolverSeed::Fresh(fresh_lu(lp, opts)),
         };
-        let (sol, persist) = warm_dispatch(lp, opts, seed, warm);
+        let (mut sol, persist) = warm_dispatch(lp, opts, seed, warm);
         self.persist = Some(persist);
+        sol.reopt_pricer = Some(opts.edge_weight);
         sol
     }
 }

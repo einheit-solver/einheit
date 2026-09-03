@@ -53,6 +53,25 @@ pub enum Driver {
     Dual,
 }
 
+/// A warm child's pricer on the persistent handle ([`Options::reopt_edge_weight`]).
+///
+/// Steepest-edge's marginal cost is one FTRAN per pivot, `τ = B⁻¹ρ`; on a tall, slack-heavy
+/// basis τ is dense and that solve costs a dense sweep per pivot (neos-1122047's child: 0.54 ms
+/// of a 1.45 ms pivot). Devex needs no τ. A child re-solve is a new solve entered from pivot 0 on
+/// the parent's final basis — not the mid-solve switch a reference-framework pricer cannot take —
+/// so the child may pick its pricer, and the shipped rule is the field's: every child on Devex
+/// (ADR 0081: a warm child re-solved on the handle prices on Devex).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReoptEdgeWeight {
+    /// The off-switch: the parent's pricer, on the persisted weights.
+    Inherit,
+    /// The default: every warm child on a fresh Devex framework.
+    Devex,
+    /// Devex when the parent's τ density read at or above the dense bar with enough rows to
+    /// matter; steepest-edge on the persisted weights otherwise.
+    Auto,
+}
+
 /// Which **dual** leaving-variable (pricing) rule the [`Driver::Dual`] loop uses (ADR 0002 (Pluggable strategies) pluggable
 /// strategy, selected on [`Options`]). This is the *dual-side* analogue of the primal
 /// [`Pricing`] trait — but DSE is **row-indexed** (a weight per basic
@@ -686,6 +705,13 @@ pub struct Options {
     /// [`EdgeWeightMode::DualDantzig`] (the spine behavior); [`EdgeWeightMode::DualSteepestEdge`]
     /// is the lever. **Ignored by the primal driver** (ADR 0002 (Pluggable strategies), behind the dual's own seam).
     pub edge_weight: EdgeWeightMode,
+    /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
+    /// Defaults to [`ReoptEdgeWeight::Devex`] — every child on a fresh Devex framework, the
+    /// field's rule (ADR 0081: a warm child re-solved on the handle prices on Devex). `Inherit`
+    /// is the off-switch that runs the parent's pricer on the persisted weights; `Auto` starts a
+    /// child on Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ`
+    /// solve dense (a refused race arm, kept for the read). Selected by `--reopt-edge-weight`.
+    pub reopt_edge_weight: ReoptEdgeWeight,
     /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
     /// [`DualPhase1Mode::CostShift`] (the spine); [`DualPhase1Mode::BoundFlip`] is the structural
     /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
@@ -1373,6 +1399,7 @@ impl Default for Options {
             time_limit: None,
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
+            reopt_edge_weight: ReoptEdgeWeight::Devex,
             dual_phase1: DualPhase1Mode::BoundFlip,
             // Adaptive (max(ntot, 5000) abandon window) is the default — promoted on the Sprint
             // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
@@ -1570,6 +1597,7 @@ mod tests {
             time_limit,
             driver,
             edge_weight,
+            reopt_edge_weight,
             dual_phase1,
             phase1_strategy,
             dual:
@@ -1659,6 +1687,10 @@ mod tests {
         // Coarse structural selectors — the dual+DSE+bound-flip+Adaptive carry.
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
+        // the warm child's pricer — a fresh Devex framework on every child (ADR 0081: a warm
+        // child re-solved on the handle prices on Devex, the field's rule); `inherit` is the
+        // off-switch that runs the parent's pricer on the persisted weights.
+        assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Devex);
         assert_eq!(dual_phase1, DualPhase1Mode::BoundFlip);
         assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
         // Dual DSE pricer tuning — smart-refresh + sustain armed; sweep seams `None` =

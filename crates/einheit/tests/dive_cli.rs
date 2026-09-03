@@ -245,3 +245,46 @@ fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factoriz
         "handle:\n{warm}\nstateless:\n{plain}"
     );
 }
+
+#[test]
+fn the_child_pricer_option_is_honoured_and_reported_per_node() {
+    let dive = write("chain-pricer", "dive", DIVE);
+    let path = dive.to_str().unwrap();
+    // The default is the field's rule (ADR 0081): every warm child on a fresh Devex framework.
+    let (ok, devex, err) = run(&["--presolve", "off", "--dive", path]);
+    assert!(ok, "replay failed:\n{devex}\n{err}");
+    assert_eq!(
+        value(&devex, "dive.node.1.pricer").as_deref(),
+        Some("devex")
+    );
+    // `inherit` is the off-switch: the parent's pricer on the persisted weights.
+    let (ok, inherit, err) = run(&[
+        "--presolve",
+        "off",
+        "--dive",
+        path,
+        "--reopt-edge-weight",
+        "inherit",
+    ]);
+    assert!(ok, "inherit replay failed:\n{inherit}\n{err}");
+    assert_eq!(
+        value(&inherit, "dive.node.1.pricer").as_deref(),
+        Some("steepest")
+    );
+    for key in [
+        "dive.node.1.objective",
+        "dive.node.2.objective",
+        "dive.node.3.status",
+    ] {
+        assert_eq!(value(&inherit, key), value(&devex, key), "{key} differs");
+    }
+    let (ok, _out, err) = run(&[
+        "--presolve",
+        "off",
+        "--dive",
+        path,
+        "--reopt-edge-weight",
+        "bogus",
+    ]);
+    assert!(!ok, "an unknown pricer must be refused; stderr:\n{err}");
+}

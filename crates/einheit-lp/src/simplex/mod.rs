@@ -341,7 +341,7 @@ mod options;
 pub use options::{
     ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode,
     DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope,
-    Phase1Strategy, PositiveEdgeConfig, PresolveMode,
+    Phase1Strategy, PositiveEdgeConfig, PresolveMode, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -1403,6 +1403,9 @@ struct Parts {
     /// `basis_fact` factors `basis` exactly as it stands: the previous solve left on it and its
     /// updates were applied in step. False after an unrepairable singular basis.
     lu_valid: bool,
+    /// The parent solve's final τ-density EWMA (`dse_cost_tau_density`): the regime the handle's
+    /// `ReoptEdgeWeight::Auto` reads to pick the child's pricer. `0.0` when no τ was ever solved.
+    tau_density: f64,
 }
 
 /// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
@@ -1629,67 +1632,77 @@ impl<
         hi[n..].copy_from_slice(&lp.row_upper);
 
         // Column store for `[A | −I]`.
-        let (cols, dual_tol, row_view, status, basis, x, dse_weight, lu_valid) = match kept {
-            Some(k) => {
-                let dual_tol = if k.optimality_tol == opts.optimality_tol {
-                    k.dual_tol
-                } else {
-                    dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
-                };
-                let row_view = match (pricer.needs_pivot_row(), k.row_view) {
-                    (true, None) => Some(build_row_view(&k.cols, m)),
-                    (true, rv) => rv,
-                    (false, _) => None,
-                };
-                // Edge weights are dual-only and row-indexed; a persisted set is the previous
-                // solve's exact weights for the basis it left on, kept when the pricer wants them.
-                let dse_weight = if weights_enabled && k.dse_weight.len() == m {
-                    k.dse_weight
-                } else if weights_enabled {
-                    vec![1.0; m]
-                } else {
-                    Vec::new()
-                };
-                (
-                    k.cols, dual_tol, row_view, k.status, k.basis, k.x, dse_weight, k.lu_valid,
-                )
-            }
-            None => {
-                let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
-                for (j, col) in cols[..n].iter_mut().enumerate() {
-                    for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                        col.push((lp.row_idx[k], lp.val[k]));
+        let (cols, dual_tol, row_view, status, basis, x, dse_weight, lu_valid, tau_density) =
+            match kept {
+                Some(k) => {
+                    let dual_tol = if k.optimality_tol == opts.optimality_tol {
+                        k.dual_tol
+                    } else {
+                        dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
+                    };
+                    let row_view = match (pricer.needs_pivot_row(), k.row_view) {
+                        (true, None) => Some(build_row_view(&k.cols, m)),
+                        (true, rv) => rv,
+                        (false, _) => None,
+                    };
+                    // Edge weights are dual-only and row-indexed; a persisted set is the previous
+                    // solve's exact weights for the basis it left on, kept when the pricer wants them.
+                    let dse_weight = if weights_enabled && k.dse_weight.len() == m {
+                        k.dse_weight
+                    } else if weights_enabled {
+                        vec![1.0; m]
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        k.cols,
+                        dual_tol,
+                        row_view,
+                        k.status,
+                        k.basis,
+                        k.x,
+                        dse_weight,
+                        k.lu_valid,
+                        k.tau_density,
+                    )
+                }
+                None => {
+                    let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
+                    for (j, col) in cols[..n].iter_mut().enumerate() {
+                        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                            col.push((lp.row_idx[k], lp.val[k]));
+                        }
                     }
+                    for i in 0..m {
+                        cols[n + i].push((i, -1.0));
+                    }
+                    let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
+                    // start from the all-logical basis: every structural nonbasic at its lower bound
+                    let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
+                    for i in 0..m {
+                        status[n + i] = VarStatus::Basic;
+                    }
+                    let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+                    // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
+                    // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
+                    let dse_weight = if weights_enabled {
+                        vec![1.0; m]
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        cols,
+                        dual_tol,
+                        row_view,
+                        status,
+                        (n..ntot).collect(),
+                        vec![0.0; ntot],
+                        dse_weight,
+                        false,
+                        0.0,
+                    )
                 }
-                for i in 0..m {
-                    cols[n + i].push((i, -1.0));
-                }
-                let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
-                // start from the all-logical basis: every structural nonbasic at its lower bound
-                let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
-                for i in 0..m {
-                    status[n + i] = VarStatus::Basic;
-                }
-                let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
-                // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
-                // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
-                let dse_weight = if weights_enabled {
-                    vec![1.0; m]
-                } else {
-                    Vec::new()
-                };
-                (
-                    cols,
-                    dual_tol,
-                    row_view,
-                    status,
-                    (n..ntot).collect(),
-                    vec![0.0; ntot],
-                    dse_weight,
-                    false,
-                )
-            }
-        };
+            };
 
         Self {
             // The shared per-pivot machinery (Phase 4). Same initial values, same order —
@@ -1862,7 +1875,7 @@ impl<
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
-                dse_cost_tau_density: 0.0,
+                dse_cost_tau_density: tau_density,
                 dse_cost_ep_density: 0.0,
                 dse_cost_aq_density: 0.0,
                 dse_cost_costly_iters: 0,
