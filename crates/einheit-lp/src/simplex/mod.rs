@@ -2007,6 +2007,10 @@ impl<
                 absorb_armed: absorb_armed_at.is_some(),
                 absorb_armed_at,
                 recompute_at_iters: 0,
+                absorbed_in_interval: Vec::new(),
+                absorb_once_deferred: 0,
+                absorbed_shift: Vec::new(),
+                absorb_bounded_deferred: 0,
                 #[cfg(feature = "stats")]
                 first_recompute_flips: 0,
                 #[cfg(feature = "stats")]

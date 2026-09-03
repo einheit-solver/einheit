@@ -628,6 +628,22 @@ pub struct DualConfig {
     /// When the absorption is live ([`AbsorbGate`]): from the first pass (the carry), or only
     /// after a recompute has read a flip storm. A race arm (`--dual-absorb-gate storm`).
     pub absorb_gate: AbsorbGate,
+    /// **Absorb each boxed column at most once per recompute interval** (`--dual-absorb-once`).
+    /// The absorption's named loss is re-absorption: on support10 the same boxed columns are
+    /// shifted 700k times over 54k pivots and the accumulated shifts cost 57% more pivots. Under
+    /// this arm a column's first crossing since the last from-scratch recompute is absorbed as
+    /// the carry does; a second crossing is left standing for the recompute to flip (the column
+    /// wants its other bound), so no shift can pile up. Constant-free. A race arm, default off;
+    /// observable `Solution::absorb_once_deferred`.
+    pub absorb_once: bool,
+    /// **Absorb a boxed column only while its accumulated absorbed shift stays within
+    /// `optimality_tol`** (`--dual-absorb-bounded`). What the absorption hides per column is the
+    /// sum of the shifts it recorded; inside the tolerance the column is still within tolerance
+    /// of feasible at the true costs, past it the column is genuinely infeasible and wants its
+    /// other bound — its crossing is left standing for the recompute's flip. The bound is the
+    /// tolerance the crossings are already judged by, so no new constant. A race arm, default
+    /// off; observable `Solution::absorb_bounded_deferred`.
+    pub absorb_bounded: bool,
 }
 
 impl Default for DualConfig {
@@ -644,6 +660,8 @@ impl Default for DualConfig {
             perturb_multiplier: 1.0,
             absorb_crossings: true,
             absorb_gate: AbsorbGate::Always,
+            absorb_once: false,
+            absorb_bounded: false,
         }
     }
 }
@@ -1656,6 +1674,8 @@ mod tests {
                     perturb_multiplier,
                     absorb_crossings,
                     absorb_gate,
+                    absorb_once,
+                    absorb_bounded,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -1769,6 +1789,9 @@ mod tests {
         assert!(absorb_crossings);
         // the storm gate on the absorption — a default-off race arm (`--dual-absorb-gate storm`)
         assert_eq!(absorb_gate, AbsorbGate::Always);
+        // absorb-once — a default-off race arm (`--dual-absorb-once`)
+        assert!(!absorb_once);
+        assert!(!absorb_bounded);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

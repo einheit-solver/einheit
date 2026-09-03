@@ -881,6 +881,16 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// The pivot count at the last from-scratch recompute's repair, so the next repair can size
     /// its flips against the pivots that produced them.
     pub(super) recompute_at_iters: u64,
+    /// `DualConfig::absorb_once`: which columns have been absorbed since the last from-scratch
+    /// recompute (sized on first use, cleared at every recompute repair), and how many
+    /// crossings were left standing for the recompute because their column already had been.
+    pub(super) absorbed_in_interval: Vec<bool>,
+    pub(super) absorb_once_deferred: u64,
+    /// `DualConfig::absorb_bounded`: the shift the absorption has recorded per column since the
+    /// last strip (sized on first use, cleared with `perturb`), and the crossings left standing
+    /// because their column's accumulated shift had reached the tolerance.
+    pub(super) absorbed_shift: Vec<f64>,
+    pub(super) absorb_bounded_deferred: u64,
     /// Measurement (feature `stats`): the first from-scratch recompute's flips and the pivots
     /// that produced them — what an earlier storm signature would have to read.
     #[cfg(feature = "stats")]

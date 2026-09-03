@@ -139,3 +139,79 @@ fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it
     let (_out, err, ok) = run_lp("greenbea.mps", &["--dual-absorb-gate", "bogus"]);
     assert!(!ok, "an unknown gate must be refused; stderr:\n{err}");
 }
+
+#[test]
+fn absorb_once_shifts_a_column_at_most_once_per_interval_and_defers_the_rest_to_the_recompute() {
+    let (carry, err, ok) = run_lp("greenbea.mps", &[]);
+    assert!(ok, "the carry must solve; stderr:\n{err}");
+    assert_eq!(
+        stat(&carry, "absorb_once_deferred"),
+        0,
+        "off: nothing deferred:\n{carry}"
+    );
+
+    let (once, err, ok) = run_lp("greenbea.mps", &["--dual-absorb-once"]);
+    assert!(ok, "the once arm must solve; stderr:\n{err}");
+    assert!(once.contains("Model status: Optimal"), "stdout:\n{once}");
+    let deferred = stat(&once, "absorb_once_deferred");
+    assert!(
+        deferred > 0,
+        "greenbea's passes re-cross on boxed columns inside a recompute interval; a zero means \
+         the arm never reached the pass:\n{once}"
+    );
+    assert!(
+        stat(&once, "absorbed_crossings") > 0,
+        "the arm still absorbs the first crossing of a column:\n{once}"
+    );
+    assert!(
+        (objective(&once) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
+        "same optimum: {} vs {}",
+        objective(&once),
+        objective(&carry)
+    );
+    let (off, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--dual-absorb-once", "--no-dual-absorb-crossings"],
+    );
+    assert!(ok, "stderr:\n{err}");
+    assert_eq!(stat(&off, "absorbed_crossings"), 0);
+    assert_eq!(stat(&off, "absorb_once_deferred"), 0);
+}
+
+#[test]
+fn absorb_bounded_stops_absorbing_a_column_past_the_tolerance_and_reports_it() {
+    let (carry, err, ok) = run_lp("greenbea.mps", &[]);
+    assert!(ok, "stderr:\n{err}");
+    assert_eq!(
+        stat(&carry, "absorb_bounded_deferred"),
+        0,
+        "off: nothing deferred:\n{carry}"
+    );
+
+    let (bounded, err, ok) = run_lp("greenbea.mps", &["--dual-absorb-bounded"]);
+    assert!(ok, "the bounded arm must solve; stderr:\n{err}");
+    assert!(
+        bounded.contains("Model status: Optimal"),
+        "stdout:\n{bounded}"
+    );
+    // Every crossing is within the tolerance, so a column's first absorption is always taken;
+    // whatever the bound then defers, the total of taken and deferred is what the carry
+    // absorbed on the same path prefix — never more than the carry.
+    assert!(
+        stat(&bounded, "absorbed_crossings") > 0,
+        "a first crossing is always within the bound:\n{bounded}"
+    );
+    assert!(
+        (objective(&bounded) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
+        "same optimum: {} vs {}",
+        objective(&bounded),
+        objective(&carry)
+    );
+    let (off, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--dual-absorb-bounded", "--no-dual-absorb-crossings"],
+    );
+    assert!(ok, "stderr:\n{err}");
+    assert_eq!(stat(&off, "absorbed_crossings"), 0);
+    assert_eq!(stat(&off, "absorb_bounded_deferred"), 0);
+}

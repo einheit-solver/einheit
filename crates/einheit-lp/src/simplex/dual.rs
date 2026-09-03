@@ -531,6 +531,7 @@ impl<
             self.dual.perturb_basic_applied += basic_touched;
             if !applied {
                 self.dual.perturb.clear();
+                self.dual.absorbed_shift.clear();
             }
             return applied;
         }
@@ -564,7 +565,8 @@ impl<
         // (`0` when the near-optimal gate declined).
         self.dual.perturb_nonbasic_applied += nonbasic_touched;
         if !applied {
-            self.dual.perturb.clear(); // nothing applied (all basic / free-Zero): free the buffer
+            self.dual.perturb.clear();
+            self.dual.absorbed_shift.clear(); // nothing applied (all basic / free-Zero): free the buffer
         }
         applied
     }
@@ -627,6 +629,8 @@ impl<
     /// one `recompute_basic_values`).
     pub(super) fn dual_correct_infeasibilities_at_recompute(&mut self) -> bool {
         let opt = self.core.opts.optimality_tol;
+        // A new recompute interval for `absorb_once`: every column may be absorbed once more.
+        self.dual.absorbed_in_interval.fill(false);
         // A declined perturbation, and the recompute exposes what it would have prevented: on a
         // dual-degenerate node every pivot's tie group passes hundreds of zero-reduced-cost
         // columns, each overshooting its sign by up to the tolerance, and by the next recompute
@@ -757,6 +761,7 @@ impl<
             *c -= *p;
         }
         self.dual.perturb.clear();
+        self.dual.absorbed_shift.clear();
     }
 
     /// **Bound-flipping dual phase 1** (— the structural fix). Reaches dual feasibility at the
@@ -3109,8 +3114,20 @@ impl<
     /// ratio test) are skipped; fixed columns carry no sign condition.
     fn dual_absorb_crossings(&mut self, q: usize, leaving_var: usize) {
         let opt = self.core.opts.optimality_tol;
+        let once = self.core.opts.dual.absorb_once;
+        if once && self.dual.absorbed_in_interval.len() != self.core.ntot {
+            // Sized on first use, never per step; cleared at every recompute repair.
+            self.dual.absorbed_in_interval = vec![false; self.core.ntot];
+        }
+        let bounded = self.core.opts.dual.absorb_bounded;
+        if bounded && self.dual.absorbed_shift.len() != self.core.ntot {
+            // Sized on first use; cleared with the perturbation it is part of.
+            self.dual.absorbed_shift = vec![0.0; self.core.ntot];
+        }
         let alpha = std::mem::take(&mut self.core.alpha_buf);
         let mut absorbed = 0u64;
+        let mut deferred = 0u64;
+        let mut bounded_deferred = 0u64;
         let mut absorb = |this: &mut Self, j: usize| {
             if j == q || j == leaving_var {
                 return;
@@ -3137,6 +3154,25 @@ impl<
                 NonbasicAt::Zero => dj != 0.0 && dj.abs() <= opt,
             };
             if crossed {
+                if once {
+                    // Absorbed once already in this interval: the column wants its other bound.
+                    // Leave the crossing standing for the recompute's flip.
+                    if this.dual.absorbed_in_interval[j] {
+                        deferred += 1;
+                        return;
+                    }
+                    this.dual.absorbed_in_interval[j] = true;
+                }
+                if bounded {
+                    // Past the tolerance the column is genuinely infeasible at the true costs:
+                    // leave its crossing to the recompute's flip.
+                    let total = this.dual.absorbed_shift[j] - dj;
+                    if total.abs() > opt {
+                        bounded_deferred += 1;
+                        return;
+                    }
+                    this.dual.absorbed_shift[j] = total;
+                }
                 this.record_cost_shift(j, -dj);
                 this.dual.dual_d[j] = 0.0;
                 absorbed += 1;
@@ -3156,6 +3192,8 @@ impl<
             self.core.alpha_touched = touched;
         }
         self.dual.absorbed_crossings += absorbed;
+        self.dual.absorb_once_deferred += deferred;
+        self.dual.absorb_bounded_deferred += bounded_deferred;
         self.core.alpha_buf = alpha;
     }
 

@@ -403,6 +403,12 @@ pub struct Solution {
     /// absorption armed at, under `always` and the off switch a diagnostic of whether the storm
     /// signature fired.
     pub absorb_armed_at: Option<u64>,
+    /// `--dual-absorb-once`: crossings left standing for the recompute because their column had
+    /// already been absorbed in this recompute interval. `0` off.
+    pub absorb_once_deferred: u64,
+    /// `--dual-absorb-bounded`: crossings left standing for the recompute because their column's
+    /// accumulated absorbed shift had reached the optimality tolerance. `0` off.
+    pub absorb_bounded_deferred: u64,
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
     /// `None` on every other solve. What every dive says it chose.
     pub reopt_pricer: Option<crate::simplex::EdgeWeightMode>,
@@ -900,6 +906,8 @@ impl Solution {
             crossing_cap_wide_ties: 0,
             absorbed_crossings: 0,
             absorb_armed_at: None,
+            absorb_once_deferred: 0,
+            absorb_bounded_deferred: 0,
             reopt_pricer: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
