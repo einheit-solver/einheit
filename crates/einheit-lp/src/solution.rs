@@ -799,6 +799,22 @@ pub struct Solution {
     /// [`Options::scale`]: crate::simplex::Options::scale
     /// [`solve_scaled`]: crate::simplex::solve_scaled
     pub scaling_applied: bool,
+    /// The row duals `y` at the final basis — `Bᵀy = c_B` — in the objective sense and
+    /// coordinates of **the model the simplex solved** (a maximization model negates;
+    /// [`solve_scaled`] unscales; presolve does **not** lift them, so under presolve they are the
+    /// reduced model's, one per reduced row). Empty on every outcome but
+    /// [`Optimal`](Status::Optimal). The dualizer reads the dual form's row duals back as the
+    /// primal solution ([`solve_dualized`]) inside presolve, where the coordinates agree.
+    ///
+    /// [`solve_scaled`]: crate::simplex::solve_scaled
+    /// [`solve_dualized`]: crate::simplex::solve_dualized
+    pub row_duals: Vec<f64>,
+    /// `true` when the solve ran on the LP dual ([`solve_dualized`]) and `x`, `objective` and
+    /// [`row_duals`](Self::row_duals) were mapped back to the model as given; every count on this
+    /// solution is then the dual form's.
+    ///
+    /// [`solve_dualized`]: crate::simplex::solve_dualized
+    pub dualized: bool,
     /// **— the routed DSE-recompute decision, when the route ran.** `None` unless the
     /// unit was armed
     /// ([`adaptive_dse_batch_enabled`](crate::simplex::Options::adaptive_dse_batch_enabled) — tuned
@@ -1011,6 +1027,8 @@ impl Solution {
             // Presolve-proven infeasible — the selector never ran (inc2).
             node_shape_route: NodeShapeRoute::Off,
             scaling_applied: false,
+            row_duals: Vec::new(),
+            dualized: false,
             // Presolve-proven infeasible — no solve ran, so no prediction either.
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,

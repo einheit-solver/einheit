@@ -111,6 +111,14 @@ impl Scaling {
             *xj *= cj;
         }
     }
+
+    /// Map row duals of the scaled model back: `A' = R·A·C`, `c' = C·c`, so `A'ᵀy' = c'` gives
+    /// `Aᵀ(R·y') = c` and the original duals are `y = R·y'`.
+    pub fn unscale_y(&self, y: &mut [f64]) {
+        for (yi, &ri) in y.iter_mut().zip(&self.row) {
+            *yi *= ri;
+        }
+    }
 }
 
 /// A swappable matrix-scaling strategy (ADR 0002 (Pluggable strategies)). Computes [`Scaling`] factors from the LP's

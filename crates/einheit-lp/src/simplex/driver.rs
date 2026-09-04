@@ -441,11 +441,13 @@ impl<
             crash_abandoned: self.core.crash_abandoned, // abandon observable
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,               // solve_scaled stamps it when the scaler fires
-            adaptive_dse_batch: None,             // the erased entry overrides after predicting
-            adaptive_refactor_clock: None,        // likewise
-            slipstream_route: None,               // inc6: likewise
-            adaptive_compound: None,              // likewise
-            adaptive_ft_chain: None,              // likewise
+            row_duals: Vec::new(),
+            dualized: false,
+            adaptive_dse_batch: None, // the erased entry overrides after predicting
+            adaptive_refactor_clock: None, // likewise
+            slipstream_route: None,   // inc6: likewise
+            adaptive_compound: None,  // likewise
+            adaptive_ft_chain: None,  // likewise
             composition: Self::composition(),
         }
     }
@@ -597,11 +599,13 @@ impl<
             crash_abandoned: self.core.crash_abandoned, // abandon observable
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,               // solve_scaled stamps it when the scaler fires
-            adaptive_dse_batch: None,             // the erased entry overrides after predicting
-            adaptive_refactor_clock: None,        // likewise
-            slipstream_route: None,               // inc6: likewise
-            adaptive_compound: None,              // likewise
-            adaptive_ft_chain: None,              // likewise
+            row_duals: Vec::new(),
+            dualized: false,
+            adaptive_dse_batch: None, // the erased entry overrides after predicting
+            adaptive_refactor_clock: None, // likewise
+            slipstream_route: None,   // inc6: likewise
+            adaptive_compound: None,  // likewise
+            adaptive_ft_chain: None,  // likewise
             composition: Self::composition(),
         }
     }
@@ -1702,6 +1706,7 @@ impl<
                 // you return.
                 let x: Vec<f64> = self.core.x[..self.core.n].to_vec();
                 let objective = self.core.report_objective(&x);
+                let row_duals = self.core.model_sense_duals();
                 Solution {
                     status,
                     stop_reason,
@@ -1844,11 +1849,13 @@ impl<
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    row_duals,
+                    dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // likewise
-                    slipstream_route: None, // inc6: likewise
-                    adaptive_compound: None, // likewise
-                    adaptive_ft_chain: None, // likewise
+                    slipstream_route: None,   // inc6: likewise
+                    adaptive_compound: None,  // likewise
+                    adaptive_ft_chain: None,  // likewise
                     composition: Self::composition(),
                 }
             }
@@ -1998,11 +2005,13 @@ impl<
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    row_duals: Vec::new(),
+                    dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // likewise
-                    slipstream_route: None, // inc6: likewise
-                    adaptive_compound: None, // likewise
-                    adaptive_ft_chain: None, // likewise
+                    slipstream_route: None,   // inc6: likewise
+                    adaptive_compound: None,  // likewise
+                    adaptive_ft_chain: None,  // likewise
                     composition: Self::composition(),
                 }
             }

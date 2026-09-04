@@ -882,6 +882,19 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         bx.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
     }
 
+    /// The row duals at the current basis in the model's own objective sense: `Bᵀy = c_B` on the
+    /// internal minimization cost, negated for a maximization model. One BTRAN; read at an
+    /// `Optimal` finish, where every perturbation and shift has been stripped from `cost`.
+    pub(super) fn model_sense_duals(&self) -> Vec<f64> {
+        let mut y = self.btran(&self.cost);
+        if self.lp.sense == crate::model::Sense::Maximize {
+            for v in &mut y {
+                *v = -*v;
+            }
+        }
+        y
+    }
+
     /// BTRAN: solve `Bᵀ y = c_B`, returning the dual vector `y = (B⁻¹)ᵀ c_B`.
     pub(super) fn btran(&self, cost: &[f64]) -> Vec<f64> {
         // c_B[i] = cost of the variable basic in row i.

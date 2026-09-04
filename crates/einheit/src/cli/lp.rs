@@ -157,6 +157,9 @@
 //!   step (dfl001: 781 such pivots on an already-optimal basis). **The carry default since ADR
 //!   0076 (the primal pricing screens fixed nonbasics)** (Tempo ship-gate 0.9905 at 16 cycles,
 //!   Sprint 0.9884); `--no-…` reaches the pre-flip A arm. Same-optimum path change, math-gated.
+//! - `--dualize on|off`: **the dualizer** — solve the LP dual of the presolved model and map
+//!   the solution back; the basis is one row per primal column, the mechanism GLOP's dualizer uses.
+//!   Default `off` (a rung-1 static variant, measured per cell); `stats.dualized` echoes the arm.
 //! - `--presolve-implied-lone-infinite on|off`: with the implied column-bound layer on, record a
 //!   member's implied bound even when that member is its row's one unbounded contributor on
 //!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
@@ -743,6 +746,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // the medium-tier presolve regression is gone). --presolve off|auto restore the old behaviours;
     // with no presolve-config flags the presolver is `DefaultPresolve::shipped()` (aggressive + gate).
     let mut presolve = PresolveMode::On;
+    let mut dualize = false;
     // Force the strict doubleton-only presolve (the pre-carry) even under the new On default —
     // the escape for A/B and benchmark baselines. Overrides the shipped aggressive default.
     let mut presolve_strict = false;
@@ -1436,6 +1440,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+            }
+            "--dualize" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --dualize needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                dualize = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!("einheit lp: unknown dualize '{other}' (want on|off)");
+                        return ExitCode::FAILURE;
+                    }
+                };
             }
             "--presolve" => {
                 let Some(value) = args.next() else {
@@ -2462,7 +2480,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let sol = match result.status {
             PresolveStatus::Infeasible => Solution::structurally_infeasible(),
             PresolveStatus::Reduced => {
-                let mut s = solve_fn(&result.model);
+                let mut s = if dualize {
+                    simplex::solve_dualized(&result.model, solve_fn)
+                } else {
+                    solve_fn(&result.model)
+                };
                 if s.status == Status::Optimal {
                     let x = result.reductions.postsolve(&s.x);
                     let dot: f64 = lp.obj.iter().zip(&x).map(|(&c, &xj)| c * xj).sum();
@@ -2478,7 +2500,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         (sol, ps, dims)
     } else {
         // Presolve off — solve the original model directly, so IT is the solve-time model.
-        let sol = simplex::solve_with_presolve(&lp, false, solve_fn);
+        let sol = if dualize {
+            simplex::solve_dualized(&lp, solve_fn)
+        } else {
+            simplex::solve_with_presolve(&lp, false, solve_fn)
+        };
         let scan = std::time::Instant::now();
         dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&lp));
         stats_scan_cost += scan.elapsed();
@@ -2742,6 +2768,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.crossing_cap_wide_ties={}",
             sol.crossing_cap_wide_ties
         );
+        println!("stats.dualized={}", u8::from(sol.dualized));
         println!("stats.absorbed_crossings={}", sol.absorbed_crossings); // --dual-perturb-scope all: basic costs perturbed
         // the pivot a recompute read the flip storm at (`--dual-absorb-gate storm` arms there;
         // under `always` and the off switch it is a diagnostic), or `never`.

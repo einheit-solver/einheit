@@ -1144,6 +1144,15 @@ pub struct Options {
     ///
     /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: PresolveMode,
+    /// **The dualizer** — solve the LP dual of the (presolved) model and map the solution back
+    /// ([`solve_dualized`](crate::simplex::solve_dualized)). The dual form's basis has one row per
+    /// primal column, so a tall model (rows ≫ columns) pivots on a basis a fraction the size;
+    /// GLOP's dualizer is its whole edge on `support10` (12k pivots against 136k with it forced
+    /// off). Measured per cell, not by shape: four of seven tall Tempo cells win offline (fastxgemm
+    /// 0.09, bnatt400 0.35, support10 0.78) and three lose (supportcase40 13.8), so the route is a
+    /// per-instance decision. **Default `false`** — a rung-1 static variant, default-off until a
+    /// forge-fitted route wins the ship-gate; `--dualize on` is the arm.
+    pub dualize: bool,
     /// Whether to apply iterated geometric-mean matrix [scaling](crate::scaling) before the first
     /// factorization. **Default `true`** since the promotion — the historical
     /// default solved unscaled even though the whole open-source field scales (HiGHS equilibration,
@@ -1546,6 +1555,7 @@ impl Default for Options {
             // the reduction set changed materially, the medium-tier regression is gone). The default
             // presolver is `DefaultPresolve::shipped()` (aggressive + gate), see `solve_with_presolve`.
             presolve: PresolveMode::On,
+            dualize: false,
             // the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
             // (default-on) — promoted on a verified Sprint cross-section win (researcher's ON B/A
             // wall SGM 0.8069, 19% faster; the win entirely csched007's ~4× at 6034→2638 iters,
@@ -1710,6 +1720,7 @@ mod tests {
                     pace_check_consts,
                 },
             presolve,
+            dualize,
             scale,
             start_crash,
             node_shape_select,
@@ -1875,6 +1886,7 @@ mod tests {
         // pinned carry is presolve-ON (the presolver is `DefaultPresolve::shipped()`, asserted
         // field-by-field in `shipped_default_matches_measured_b_arm`).
         assert_eq!(presolve, PresolveMode::On);
+        assert!(!dualize); // the dualizer is a default-off rung-1 variant
         assert!(scale); // residual-gated scaling armed in the carry (default-on, verified)
         // the primal start-construction crash is a default-off race component (carry sacrosanct).
         assert!(!start_crash);

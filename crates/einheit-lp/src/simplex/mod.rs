@@ -348,6 +348,7 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 /// Carved into [`options`]  — pure config, no solve logic — and re-exported flat so
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
+pub use dualize::{dual_form, solve_dualized};
 pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
@@ -401,6 +402,7 @@ mod devex;
 /// carved out of the `Solver` loop. The primal/dual drivers reach the shared plumbing
 /// through `pub(super)`. Byte-identical move.
 mod driver;
+mod dualize;
 
 /// The LP<->B&B reoptimization entry (surfaces 1+2): dual warm-start a node relaxation
 /// from a parent's basis statement + node bound overrides.
@@ -494,7 +496,7 @@ fn solve_pipeline<C: Composition>(
         _ => opts,
     };
     let presolver = C::Presolver::fresh(lp, use_opts);
-    let mut sol = presolve_then(lp, &presolver, enabled, |model| {
+    let run = |model: &Lp| {
         if use_opts.scale {
             // the reduced model is scaled, so presolve and scaling both run — the CLI's
             // composition, now the library's too.
@@ -502,6 +504,15 @@ fn solve_pipeline<C: Composition>(
             solve_scaled(model, &scaler, |scaled| inner(scaled, use_opts))
         } else {
             inner(model, use_opts)
+        }
+    };
+    // The dualizer sits inside presolve and outside scaling: the dual form is built from the
+    // reduced primal, and the inner solve scales whichever form it is handed.
+    let mut sol = presolve_then(lp, &presolver, enabled, |model| {
+        if use_opts.dualize {
+            dualize::solve_dualized(model, run)
+        } else {
+            run(model)
         }
     });
     if let Some(r) = route {
@@ -1046,6 +1057,9 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
     let mut sol = solve_fn(&scaled);
     if !sol.x.is_empty() {
         scaling.unscale_x(&mut sol.x);
+    }
+    if !sol.row_duals.is_empty() {
+        scaling.unscale_y(&mut sol.row_duals);
     }
     sol.scaling_applied = true;
     sol
