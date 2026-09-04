@@ -21,6 +21,7 @@
 
 mod compound_tree;
 mod dse_batch_tree;
+mod dualize_tree;
 mod ft_chain_tree;
 mod refactor_clock_tree;
 mod slipstream_tree;
@@ -46,6 +47,13 @@ pub const COMPOUND_DEFAULT: bool = false;
 /// The compiled default of the **FT-chain route** ([`ft_chain`]) — `false`: the carry runs the
 /// shipped clock and scheme on every instance. A race arm until the ship-gate says otherwise.
 pub const FT_CHAIN_DEFAULT: bool = false;
+/// The compiled default of the **dualize route** ([`dualize`]) — `false`: the carry solves every
+/// model as given. A race arm until the ship-gate says otherwise.
+pub const DUALIZE_DEFAULT: bool = false;
+/// Whether [`dualize`]'s tree is a fitted artifact (`true`) or the pre-fit placeholder that
+/// routes every instance to the primal (`false`). The CLI refuses to arm the route while it is
+/// `false`, so a placeholder can never be mistaken for a decision.
+pub const DUALIZE_FITTED: bool = false;
 
 /// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
 /// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis
@@ -492,6 +500,26 @@ impl CompoundRoute {
 #[must_use]
 pub fn compound(features: &ModelDims) -> CompoundRoute {
     compound_tree::route(features)
+}
+
+/// Which **form** the solve runs on, routed by [`dualize`]: the model as given, or its LP dual
+/// ([`crate::simplex::solve_dualized`]) — the dualizer variant whose basis is one row per primal
+/// column, worth 0.36 on support10 and 0.13 on fastxgemm at their roots and 7.6× *against* on
+/// supportcase40, so a decision the model's shape has to take per instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualizeRoute {
+    /// Solve the model as given — the shipped carry.
+    Primal,
+    /// Solve the LP dual and map back.
+    Dual,
+}
+
+/// The dualize route's decision for one solve-time model — the model **before** the dualizer
+/// transforms it (post-presolve, pre-scaling), the coordinates the training rows were measured
+/// in. The decision is the fitted tree in `dualize_tree` — see its provenance header.
+#[must_use]
+pub fn dualize(features: &ModelDims) -> DualizeRoute {
+    dualize_tree::route(features)
 }
 
 /// The **FT-chain route** — which refactor-clock × FT-update-scheme pair this instance's solve

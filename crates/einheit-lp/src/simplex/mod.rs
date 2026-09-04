@@ -507,13 +507,22 @@ fn solve_pipeline<C: Composition>(
         }
     };
     // The dualizer sits inside presolve and outside scaling: the dual form is built from the
-    // reduced primal, and the inner solve scales whichever form it is handed.
+    // reduced primal, and the inner solve scales whichever form it is handed. The dualize route
+    // decides here too, from the presolved model's dimensions — the coordinates its corpus was
+    // measured in — unless an explicit `dualize` pin already decided.
     let mut sol = presolve_then(lp, &presolver, enabled, |model| {
-        if use_opts.dualize {
+        let routed = (!use_opts.dualize && use_opts.adaptive_dualize_enabled()).then(|| {
+            crate::adaptive::instance::dualize(&crate::adaptive::instance::ModelDims::of(model))
+        });
+        let to_dual = use_opts.dualize
+            || matches!(routed, Some(crate::adaptive::instance::DualizeRoute::Dual));
+        let mut sol = if to_dual {
             dualize::solve_dualized(model, run)
         } else {
             run(model)
-        }
+        };
+        sol.adaptive_dualize = routed;
+        sol
     });
     if let Some(r) = route {
         sol.node_shape_route = r;

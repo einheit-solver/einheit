@@ -1326,6 +1326,16 @@ pub struct Options {
     /// exposes `--adaptive-compound` / `--no-adaptive-compound`, and an explicit `--edge-weight` (a
     /// pin on the routed knob itself) always wins over the route.
     pub adaptive_compound: Option<bool>,
+    /// **The instance-adaptive dualize route.** When armed, the solve pipeline decides, per
+    /// instance and from the presolved model's dimensions, whether the solve runs on the model as
+    /// given or on its LP dual ([`dualize`](Self::dualize) forced on) —
+    /// [`crate::adaptive::instance::DualizeRoute`]. The same tri-state as
+    /// [`adaptive_compound`](Self::adaptive_compound): `None` takes
+    /// [`crate::adaptive::instance::DUALIZE_DEFAULT`], `Some` is an explicit arm or stand-down. An
+    /// explicit [`dualize`](Self::dualize) pin always wins over the route. Read through
+    /// [`adaptive_dualize_enabled`](Self::adaptive_dualize_enabled), never directly. The decision
+    /// is surfaced on [`Solution::adaptive_dualize`](crate::solution::Solution::adaptive_dualize).
+    pub adaptive_dualize: Option<bool>,
     /// **— the instance-adaptive FT-chain route.** When armed, the solve entry decides, per
     /// instance, which refactor-clock × FT-update-scheme pair this model runs under: the shipped
     /// pair, the clock disarmed, or the append scheme
@@ -1418,6 +1428,15 @@ impl Options {
     pub fn adaptive_compound_enabled(&self) -> bool {
         self.adaptive_compound
             .unwrap_or(crate::adaptive::instance::COMPOUND_DEFAULT)
+    }
+
+    /// Whether the instance-adaptive dualize route runs — the same shape as
+    /// [`adaptive_compound_enabled`](Self::adaptive_compound_enabled), over
+    /// [`crate::adaptive::instance::DUALIZE_DEFAULT`].
+    #[must_use]
+    pub fn adaptive_dualize_enabled(&self) -> bool {
+        self.adaptive_dualize
+            .unwrap_or(crate::adaptive::instance::DUALIZE_DEFAULT)
     }
 
     /// Whether the instance-adaptive FT-chain route runs — the same shape as
@@ -1585,6 +1604,7 @@ impl Default for Options {
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
             adaptive_compound: None,
+            adaptive_dualize: None,
             adaptive_ft_chain: None,
         }
     }
@@ -1730,6 +1750,7 @@ mod tests {
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
+            adaptive_dualize,
             adaptive_ft_chain,
             slipstream_route,
         } = Options::default();
@@ -1904,6 +1925,9 @@ mod tests {
         // to stay unset, on top of `COMPOUND_DEFAULT` being `false`: its tree is still the
         // placeholder (`COMPOUND_FITTED == false`), so there is nothing fitted to arm.
         assert_eq!(adaptive_compound, None);
+        // the instance-adaptive dualize route is UNSET too (`DUALIZE_DEFAULT` is `false`, and its
+        // tree is the placeholder: `DUALIZE_FITTED == false`).
+        assert_eq!(adaptive_dualize, None);
         // the instance-adaptive FT-chain route is UNSET too (`FT_CHAIN_DEFAULT` is `false`).
         assert_eq!(adaptive_ft_chain, None);
         // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,

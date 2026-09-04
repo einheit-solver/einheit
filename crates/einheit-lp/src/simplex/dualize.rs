@@ -225,6 +225,12 @@ impl DualForm {
         sol.objective = dot + primal.obj_offset;
         sol.x = x;
         sol.row_duals = y;
+        // The statuses on `sol` are the dual form's basis — one per dual column and dual row —
+        // and mean nothing as a primal warm start; a dive that read them would seat the wrong
+        // variables. The primal basis of a dualized solve is the second increment (a bound change
+        // on the primal is an objective change on the dual); until then a dualized solution has
+        // no basis to hand on.
+        sol.var_status.clear();
         sol.dualized = true;
         sol
     }

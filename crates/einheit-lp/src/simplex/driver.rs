@@ -447,7 +447,8 @@ impl<
             adaptive_refactor_clock: None, // likewise
             slipstream_route: None,   // inc6: likewise
             adaptive_compound: None,  // likewise
-            adaptive_ft_chain: None,  // likewise
+            adaptive_dualize: None,
+            adaptive_ft_chain: None, // likewise
             composition: Self::composition(),
         }
     }
@@ -605,7 +606,8 @@ impl<
             adaptive_refactor_clock: None, // likewise
             slipstream_route: None,   // inc6: likewise
             adaptive_compound: None,  // likewise
-            adaptive_ft_chain: None,  // likewise
+            adaptive_dualize: None,
+            adaptive_ft_chain: None, // likewise
             composition: Self::composition(),
         }
     }
@@ -1855,7 +1857,8 @@ impl<
                     adaptive_refactor_clock: None, // likewise
                     slipstream_route: None,   // inc6: likewise
                     adaptive_compound: None,  // likewise
-                    adaptive_ft_chain: None,  // likewise
+                    adaptive_dualize: None,
+                    adaptive_ft_chain: None, // likewise
                     composition: Self::composition(),
                 }
             }
@@ -2011,7 +2014,8 @@ impl<
                     adaptive_refactor_clock: None, // likewise
                     slipstream_route: None,   // inc6: likewise
                     adaptive_compound: None,  // likewise
-                    adaptive_ft_chain: None,  // likewise
+                    adaptive_dualize: None,
+                    adaptive_ft_chain: None, // likewise
                     composition: Self::composition(),
                 }
             }

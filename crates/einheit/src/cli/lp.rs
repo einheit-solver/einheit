@@ -157,6 +157,11 @@
 //!   step (dfl001: 781 such pivots on an already-optimal basis). **The carry default since ADR
 //!   0076 (the primal pricing screens fixed nonbasics)** (Tempo ship-gate 0.9905 at 16 cycles,
 //!   Sprint 0.9884); `--no-…` reaches the pre-flip A arm. Same-optimum path change, math-gated.
+//! - `--adaptive-dualize`: **the instance-adaptive dualize route** — decide per instance, from the
+//!   presolved model's dimensions, whether to solve the LP dual (`--dualize on`) or the model as
+//!   given; `--no-adaptive-dualize` is the OFF arm, and an explicit `--dualize` pins the knob and
+//!   stands the route down. Refused while the tree is the pre-fit placeholder. The decision is on
+//!   `stats.adaptive.dualize` (`primal|dual`).
 //! - `--dualize on|off`: **the dualizer** — solve the LP dual of the presolved model and map
 //!   the solution back; the basis is one row per primal column, the mechanism GLOP's dualizer uses.
 //!   Default `off` (a rung-1 static variant, measured per cell); `stats.dualized` echoes the arm.
@@ -734,6 +739,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `--edge-weight` — a pin on the routed knob itself — outranks it, tracked by
     // `edge_weight_explicit` exactly as `dse_explicit` tracks the knob's pin.
     let mut adaptive_compound = defaults.adaptive_compound;
+    let mut adaptive_dualize = defaults.adaptive_dualize;
+    let mut dualize_explicit = false;
     let mut adaptive_ft_chain = defaults.adaptive_ft_chain;
     // an explicit `--ft-scheme` pins a knob the FT-chain route would decide (`refactor_clock`'s
     // `Option` already tracks the other), so the route stands down.
@@ -1425,6 +1432,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // arming it is a no-op — it answers the hard compound (the carry pricer) for every model.
             "--adaptive-compound" => adaptive_compound = Some(true),
             "--no-adaptive-compound" => adaptive_compound = Some(false),
+            "--adaptive-dualize" => adaptive_dualize = Some(true),
+            "--no-adaptive-dualize" => adaptive_dualize = Some(false),
             "--adaptive-ft-chain" => adaptive_ft_chain = Some(true),
             "--no-adaptive-ft-chain" => adaptive_ft_chain = Some(false),
             "--dse-batch-tile" => {
@@ -1446,6 +1455,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     eprintln!("einheit lp: --dualize needs a value (on|off)");
                     return ExitCode::FAILURE;
                 };
+                dualize_explicit = true;
                 dualize = match value {
                     "on" => true,
                     "off" => false,
@@ -2172,6 +2182,32 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     if edge_weight_explicit {
         adaptive_compound = Some(false);
     }
+    // likewise, an explicit `--dualize` pins the form the dualize route would choose.
+    if dualize_explicit {
+        adaptive_dualize = Some(false);
+    }
+    // A dualized root has no primal basis to warm-start from (a bound change on the primal is an
+    // objective change on the dual): the dive path is the dualizer's second increment, so until
+    // it exists `--dualize on` is refused with `--dive` and the dualize route stands down on
+    // every dive run — the node leg measures the carry.
+    if dive_path.is_some() {
+        if dualize {
+            eprintln!(
+                "einheit lp: --dive cannot run on the dual form (--dualize on): a dualized root \
+                 carries no primal basis to warm-start the children from"
+            );
+            return ExitCode::FAILURE;
+        }
+        adaptive_dualize = Some(false);
+    }
+    // the route cannot be armed on the placeholder tree: nothing fitted decides there.
+    if adaptive_dualize == Some(true) && !einheit_lp::adaptive::instance::DUALIZE_FITTED {
+        eprintln!(
+            "einheit lp: --adaptive-dualize: the dualize tree is the pre-fit placeholder \
+             (DUALIZE_FITTED is false); fit it first"
+        );
+        return ExitCode::FAILURE;
+    }
     // likewise, an explicit `--refactor-clock` or `--ft-scheme` pins a knob the FT-chain route
     // would decide, so that route stands down — `Some(false)`, an explicit stand-down, for the
     // same reason as above.
@@ -2259,6 +2295,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         adaptive_dse_batch,
         adaptive_refactor_clock,
         adaptive_compound,
+        adaptive_dualize,
         adaptive_ft_chain,
         slipstream_route,
         // guard rails — CLI caps over the library defaults (1M iters, no time limit).
@@ -2646,6 +2683,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 match route {
                     CompoundRoute::Hard => "hard",
                     CompoundRoute::Soft => "soft",
+                }
+            );
+        }
+        if let Some(route) = sol.adaptive_dualize {
+            println!(
+                "stats.adaptive.dualize={}",
+                match route {
+                    einheit_lp::adaptive::instance::DualizeRoute::Primal => "primal",
+                    einheit_lp::adaptive::instance::DualizeRoute::Dual => "dual",
                 }
             );
         }

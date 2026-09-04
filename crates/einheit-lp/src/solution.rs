@@ -859,6 +859,11 @@ pub struct Solution {
     /// — to claim the pricer actually moved, the same non-vacuity rule the training labels are
     /// screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
     pub adaptive_compound: Option<crate::adaptive::instance::CompoundRoute>,
+    /// **Which form the dualize route chose for this solve.** `None` means the unit was not
+    /// armed; `Some(route)` is the decision the pipeline took from the presolved model's
+    /// dimensions. Pair it with [`dualized`](Self::dualized) for non-vacuity: a `Dual` route
+    /// sets it, a `Primal` route leaves the carry solve byte-identical.
+    pub adaptive_dualize: Option<crate::adaptive::instance::DualizeRoute>,
     /// **— which FT-chain pair the route chose for this solve.** `None` means the unit was **not
     /// armed** — the resolver
     /// ([`adaptive_ft_chain_enabled`](crate::simplex::Options::adaptive_ft_chain_enabled)) said no,
@@ -1034,6 +1039,7 @@ impl Solution {
             adaptive_refactor_clock: None,
             slipstream_route: None,
             adaptive_compound: None,
+            adaptive_dualize: None,
             adaptive_ft_chain: None,
         }
     }
