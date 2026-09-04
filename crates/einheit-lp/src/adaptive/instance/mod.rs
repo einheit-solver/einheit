@@ -53,7 +53,7 @@ pub const DUALIZE_DEFAULT: bool = false;
 /// Whether [`dualize`]'s tree is a fitted artifact (`true`) or the pre-fit placeholder that
 /// routes every instance to the primal (`false`). The CLI refuses to arm the route while it is
 /// `false`, so a placeholder can never be mistaken for a decision.
-pub const DUALIZE_FITTED: bool = false;
+pub const DUALIZE_FITTED: bool = true;
 
 /// The **solve-time model dimensions** every unit's features derive from: the model exactly as the
 /// solve entry receives it (post-presolve in the presolved pipelines), the same model whose basis

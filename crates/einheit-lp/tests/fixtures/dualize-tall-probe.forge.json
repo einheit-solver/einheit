@@ -1,0 +1,22 @@
+{
+  "calibration_version": "2026-09-04@32807291a872",
+  "data_snapshot": "osm-roads-berlin-brandenburg@d1029f239960dc56",
+  "family": "road-attribute-fit",
+  "forge_version": "0.1.0",
+  "hardness": "sprint",
+  "knobs": {
+    "pair_features": 0,
+    "segments": 3000,
+    "slack_price": 0.05,
+    "tag_keys": 6,
+    "weight_bound": 200.0
+  },
+  "master_seed": null,
+  "ordinal": null,
+  "role": "fitting-corpus",
+  "seed": 7,
+  "status_contract": null,
+  "stream": "tuning",
+  "substrate": "osm-roads-berlin-brandenburg",
+  "transform": null
+}

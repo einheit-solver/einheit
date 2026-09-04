@@ -3,8 +3,10 @@
 //! What this gate is for. The route changes which *form* the solve runs on and must not change
 //! the answer; an unarmed solve records no route at all; an explicit `--dualize` pin stands the
 //! route down; and while the tree is the pre-fit placeholder the CLI refuses to arm it, so a
-//! placeholder can never be mistaken for a decision. The fitted-tree assertions (which cells route
-//! `dual`, same optimum on a `dual` route) join this file when the tree is fitted.
+//! placeholder can never be mistaken for a decision. With the tree fitted, a tall probe (a
+//! road-attribute regression at the forge's sprint rung, inside the fitted leaf's support box)
+//! routes `dual` at the direct
+//! optimum and a square one routes `primal`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -107,4 +109,47 @@ fn a_dive_never_runs_on_the_dual_form() {
     assert!(ok, "{err}");
     assert!(!out.contains("stats.adaptive.dualize="), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The tall probe: `dualize-tall-probe.mps`, a road-attribute regression minted by the forge
+/// at its sprint rung (4,642 rows by 273 columns after presolve), the shape the tree routes to
+/// the dual form and the fence admits.
+const TALL: &str = "dualize-tall-probe.mps";
+
+#[test]
+fn a_tall_probe_routes_dual_and_reaches_the_direct_optimum() {
+    if !einheit_lp::adaptive::instance::DUALIZE_FITTED {
+        return;
+    }
+    let (direct, err, ok) = run_lp(TALL, &[]);
+    assert!(ok, "{err}");
+    let (routed, err, ok) = run_lp(TALL, &["--adaptive-dualize"]);
+    assert!(ok, "{err}");
+    assert!(routed.contains("stats.adaptive.dualize=dual"), "{routed}");
+    assert!(
+        routed.contains("stats.dualized=1"),
+        "the route was recorded but not taken:\n{routed}"
+    );
+    let obj = |o: &str| {
+        o.lines()
+            .find_map(|l| l.strip_prefix("Objective value:"))
+            .map(|v| v.trim().parse::<f64>().unwrap())
+            .unwrap_or_else(|| panic!("no objective in:\n{o}"))
+    };
+    let (a, b) = (obj(&direct), obj(&routed));
+    assert!(
+        (a - b).abs() <= 1e-6 * a.abs().max(1.0),
+        "direct {a} vs routed {b}"
+    );
+}
+
+#[test]
+fn a_square_probe_routes_primal_and_solves_as_given() {
+    if !einheit_lp::adaptive::instance::DUALIZE_FITTED {
+        return;
+    }
+    let (out, err, ok) = run_lp("afiro.mps", &["--adaptive-dualize"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("stats.adaptive.dualize=primal"), "{out}");
+    assert!(out.contains("stats.dualized=0"), "{out}");
 }

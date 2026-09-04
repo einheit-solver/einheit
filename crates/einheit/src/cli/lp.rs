@@ -396,7 +396,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use einheit_lp::adaptive::instance::CompoundRoute;
+use einheit_lp::adaptive::instance::{CompoundRoute, DUALIZE_DEFAULT, DualizeRoute};
 use einheit_lp::model::Lp;
 use einheit_lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveStats, PresolveStatus, Presolver,
@@ -2517,11 +2517,22 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         let sol = match result.status {
             PresolveStatus::Infeasible => Solution::structurally_infeasible(),
             PresolveStatus::Reduced => {
-                let mut s = if dualize {
+                // The dualize route decides here, from the reduced model's dimensions — the
+                // coordinates its corpus was measured in — unless an explicit `--dualize` pin
+                // already decided. Only a routed solve pays the dimension scan before the solve;
+                // the carry path touches nothing until after it (below).
+                let routed = (!dualize && adaptive_dualize.unwrap_or(DUALIZE_DEFAULT)).then(|| {
+                    einheit_lp::adaptive::instance::dualize(
+                        &einheit_lp::adaptive::instance::ModelDims::of(&result.model),
+                    )
+                });
+                let to_dual = dualize || matches!(routed, Some(DualizeRoute::Dual));
+                let mut s = if to_dual {
                     simplex::solve_dualized(&result.model, solve_fn)
                 } else {
                     solve_fn(&result.model)
                 };
+                s.adaptive_dualize = routed;
                 if s.status == Status::Optimal {
                     let x = result.reductions.postsolve(&s.x);
                     let dot: f64 = lp.obj.iter().zip(&x).map(|(&c, &xj)| c * xj).sum();
@@ -2536,12 +2547,19 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         };
         (sol, ps, dims)
     } else {
-        // Presolve off — solve the original model directly, so IT is the solve-time model.
-        let sol = if dualize {
+        // Presolve off — solve the original model directly, so IT is the solve-time model, and
+        // the dualize route reads it as such.
+        let routed = (!dualize && adaptive_dualize.unwrap_or(DUALIZE_DEFAULT)).then(|| {
+            einheit_lp::adaptive::instance::dualize(&einheit_lp::adaptive::instance::ModelDims::of(
+                &lp,
+            ))
+        });
+        let mut sol = if dualize || matches!(routed, Some(DualizeRoute::Dual)) {
             simplex::solve_dualized(&lp, solve_fn)
         } else {
             simplex::solve_with_presolve(&lp, false, solve_fn)
         };
+        sol.adaptive_dualize = routed;
         let scan = std::time::Instant::now();
         dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&lp));
         stats_scan_cost += scan.elapsed();
