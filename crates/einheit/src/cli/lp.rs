@@ -1274,15 +1274,26 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dse-divergence-max" => {
+                // The DSE divergence reset's bar (ADR 0029: 30), or `off` — no divergence-triggered
+                // exact recompute at all, the field's schedule (HiGHS never recomputes mid-solve);
+                // the per-CHUZR exact write and the refactorize sweep stay.
                 let Some(value) = args.next() else {
-                    eprintln!("einheit lp: --dse-divergence-max needs a value (e.g. 25.0)");
+                    eprintln!(
+                        "einheit lp: --dse-divergence-max needs a value (ratio > 1, or `off`)"
+                    );
                     return ExitCode::FAILURE;
                 };
-                dual_dse_divergence_max = match value.parse::<f64>() {
-                    Ok(d) if d >= 1.0 && d.is_finite() => Some(d),
-                    _ => {
-                        eprintln!("einheit lp: --dse-divergence-max wants a float >= 1.0");
-                        return ExitCode::FAILURE;
+                dual_dse_divergence_max = if value.eq_ignore_ascii_case("off") {
+                    Some(f64::INFINITY)
+                } else {
+                    match value.parse::<f64>() {
+                        Ok(r) if r > 1.0 => Some(r),
+                        _ => {
+                            eprintln!(
+                                "einheit lp: --dse-divergence-max wants a ratio > 1, or `off`"
+                            );
+                            return ExitCode::FAILURE;
+                        }
                     }
                 };
             }

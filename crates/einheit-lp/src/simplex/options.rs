@@ -332,9 +332,10 @@ pub struct DseConfig {
     /// set (changes the pivot path).
     pub accept_ratio: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the divergence recompute trigger
-    /// `DSE_DIVERGENCE_RATIO_MAX` (`30.0` since ADR 0029; `9.0` reaches the pre-flip carry): the
-    /// [`smart_refresh`](Self::smart_refresh) guard fires an exact whole-vector weight recompute
-    /// when the worst per-CHUZR cheap/exact ratio exceeds this.
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`f64::INFINITY` since ADR 0083 — the reset never fires; `30.0`
+    /// reaches the pre-flip carry, ADR 0029's bar): the [`smart_refresh`](Self::smart_refresh)
+    /// guard fires an exact whole-vector weight recompute when the worst per-CHUZR cheap/exact
+    /// ratio exceeds this. `off` on the CLI is this seam at `∞`.
     /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
     pub divergence_max: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the CHUZR re-choice safety-cap multiple

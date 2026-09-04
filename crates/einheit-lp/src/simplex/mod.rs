@@ -126,7 +126,17 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
 /// triggers anyway, more expensively. 30 is the conservative end of the flat region.
 /// `--dse-divergence-max 9` reaches the pre-flip carry.
-const DSE_DIVERGENCE_RATIO_MAX: f64 = 30.0;
+///
+/// **Off since ADR 0083 (2026-09-04): the reset never fires.** HiGHS never recomputes its DSE
+/// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
+/// is a Devex fallback, not a sweep — so the divergence reset was our own rot guard, and on woodw
+/// it was 85% of the solve: 189 all-row recomputes in 1,090 pivots on a 703-row model. With it
+/// gone woodw solves in 0.040 s from 0.291 s at 3% more pivots; pilot87, where its 28 firings were
+/// paying, takes 7% longer (the filed debt). Tempo ABBA 0.9920 against the run's own null
+/// [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
+/// the refactorize sweep are the whole schedule. `--dse-divergence-max 30` reaches the pre-flip
+/// carry; the constant stays a sweep seam.
+const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 
 /// **sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
 /// removes is the exact recompute's `m` BTRANs per reset, so the prize scales with `m`: below a few
