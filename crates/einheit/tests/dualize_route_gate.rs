@@ -112,7 +112,7 @@ fn a_dive_never_runs_on_the_dual_form() {
 }
 
 /// The tall probe: `dualize-tall-probe.mps`, a road-attribute regression minted by the forge
-/// at its sprint rung (4,642 rows by 273 columns after presolve), the shape the tree routes to
+/// at its sprint rung (1,952 rows by 324 columns after presolve), the shape the tree routes to
 /// the dual form and the fence admits.
 const TALL: &str = "dualize-tall-probe.mps";
 

@@ -5,10 +5,11 @@
   "forge_version": "0.1.0",
   "hardness": "sprint",
   "knobs": {
+    "column_depth": 25,
     "pair_features": 0,
-    "segments": 3000,
+    "segments": 1000,
     "slack_price": 0.05,
-    "tag_keys": 6,
+    "tag_keys": 3,
     "weight_bound": 200.0
   },
   "master_seed": null,
