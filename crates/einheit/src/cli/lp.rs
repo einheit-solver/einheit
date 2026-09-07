@@ -2654,6 +2654,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // whether a singular crash basis was abandoned to the all-logical start (the wedge
         // fix). `1` only when a mis-routed crash's basis factorized singular. The safety gate reads it.
         println!("stats.crash_abandoned={}", u8::from(sol.crash_abandoned));
+        println!(
+            "stats.warm_restart_abandoned={}",
+            u8::from(sol.warm_restart_abandoned)
+        );
         // increment 2: how the node-shape selector routed this solve (Off unless
         // --node-shape-select; else Carry|Crash). The non-vacuity / carry-tax observable — a
         // benchmark or gate reads it to prove the selector routed to crash on a network shape and

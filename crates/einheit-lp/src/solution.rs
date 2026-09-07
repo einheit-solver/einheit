@@ -782,6 +782,17 @@ pub struct Solution {
     /// safety gate reads it to prove the abandon path fired on a wedge-shape instance. Set once at
     /// solve start, never per-pivot.
     pub crash_abandoned: bool,
+    /// **warm-restart abandon observable.** `true` when a warm re-solve ([`reoptimize`] or the
+    /// persistent handle) restored a parent basis that factorized **singular** and abandoned it to
+    /// the all-logical start — the cold dual from `B = −I` — instead of running the exact
+    /// rank-completion repair. That repair is an O(m³) elimination bounded only by the solve's
+    /// deadline: on a 20k-row node it consumed the entire time cap at zero iterations and then
+    /// reported `singular_basis`. A donated basis that does not factor is a bad warm start, and a
+    /// bad warm start's fallback is a cold solve, not a stall. `false` on every cold solve and on
+    /// every warm re-solve whose parent basis factored. Set once at re-entry, never per-pivot.
+    ///
+    /// [`reoptimize`]: crate::simplex::reoptimize
+    pub warm_restart_abandoned: bool,
     /// **increment 2 — how the node-shape selector routed this solve** (`Off` unless
     /// [`node_shape_select`](crate::simplex::Options::node_shape_select) was armed). The
     /// non-vacuity / carry-tax observable — see [`NodeShapeRoute`]. Set once by the [`solve`] entry
@@ -1028,7 +1039,8 @@ impl Solution {
             composition: "",
             // Presolve-proven infeasible — no crash construction ran.
             crash_seated: 0,
-            crash_abandoned: false, // no crash ran
+            crash_abandoned: false,        // no crash ran
+            warm_restart_abandoned: false, // not a warm re-solve
             // Presolve-proven infeasible — the selector never ran (inc2).
             node_shape_route: NodeShapeRoute::Off,
             scaling_applied: false,

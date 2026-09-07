@@ -380,17 +380,24 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
     /// gate asserts on it), so un-gated per the instrumentation rule.
     pub(super) crash_seated: usize,
-    /// **crash-abandon guard.** When `true`, a singular basis reported by `refactorize`
-    /// skips the O(m³) rank-completion repair and sets `singular_basis` directly, so the crash
-    /// startup can abandon to the all-logical basis instead of paying the unbounded repair. Armed
-    /// **only** around the crash's startup factorize (cleared immediately after), so every
-    /// other refactorize keeps the repair path byte-identically. Never surfaced.
-    pub(super) crash_no_repair: bool,
+    /// **startup no-repair guard.** When `true`, a singular basis reported by `refactorize`
+    /// skips the O(m³) rank-completion repair and sets `singular_basis` directly, so a startup
+    /// that factorizes a *donated* basis — the crash's, or a warm restore's parent basis — can
+    /// abandon to the all-logical basis instead of paying the unbounded repair. Armed **only**
+    /// around those two startup factorizes (cleared immediately after), so every other
+    /// refactorize keeps the repair path byte-identically. Never surfaced.
+    pub(super) startup_no_repair: bool,
     /// **crash-abandon observable.** `true` when a crash basis factorized singular and
     /// was abandoned to the all-logical start (a plain-primal fallback). `0`/false on every other
     /// solve. Surfaced on [`Solution::crash_abandoned`] so the safety gate can prove the abandon
     /// path fired on the wedge instances (and stayed dark elsewhere). Set once at solve start.
     pub(super) crash_abandoned: bool,
+    /// **warm-restart abandon observable.** `true` when a warm re-solve's restored parent basis
+    /// factorized singular and was abandoned to the all-logical start (the cold dual from
+    /// `B = −I`, cost-shift phase 1 and all), instead of the exact rank-completion repair whose
+    /// O(m³) elimination ran to the node's time cap on a 20k-row basis. Surfaced on
+    /// [`Solution::warm_restart_abandoned`]. Set once at re-entry, never per-pivot.
+    pub(super) warm_restart_abandoned: bool,
 }
 
 impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {

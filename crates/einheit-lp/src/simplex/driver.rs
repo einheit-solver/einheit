@@ -43,7 +43,7 @@ impl<
             self.core.crash_seated = self.construct_crash_start();
             // arm the crash-abandon guard so a singular crash basis skips the O(m³)
             // repair (unbounded, 97s on seymour) and is abandoned to the all-logical start instead.
-            self.core.crash_no_repair = true;
+            self.core.startup_no_repair = true;
         }
 
         // Factorize the starting basis (`B = −I` for the all-logical / no-crash start, else the
@@ -62,7 +62,7 @@ impl<
             "setup-profile: first_factorize_nanos={}",
             sp_first_lu.elapsed().as_nanos()
         );
-        self.core.crash_no_repair = false; // the guard is crash-startup-only
+        self.core.startup_no_repair = false; // the guard is startup-only
         if crashed {
             if self.core.singular_basis {
                 // abandon-to-all-slack: the crash basis was singular — a mis-route onto a
@@ -71,7 +71,7 @@ impl<
                 // stays as recorded (the crash fired); `crash_abandoned` flags it was discarded.
                 self.core.singular_basis = false;
                 self.core.crash_abandoned = true;
-                self.abandon_crash_to_all_logical();
+                self.abandon_to_all_logical();
             }
         } else {
             assert!(
@@ -439,8 +439,9 @@ impl<
             var_status,
             crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // abandon observable
+            warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
-            scaling_applied: false,               // solve_scaled stamps it when the scaler fires
+            scaling_applied: false,                // solve_scaled stamps it when the scaler fires
             row_duals: Vec::new(),
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
@@ -598,8 +599,9 @@ impl<
             var_status: Vec::new(),
             crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // abandon observable
+            warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
-            scaling_applied: false,               // solve_scaled stamps it when the scaler fires
+            scaling_applied: false,                // solve_scaled stamps it when the scaler fires
             row_duals: Vec::new(),
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
@@ -611,12 +613,13 @@ impl<
             composition: Self::composition(),
         }
     }
-    /// **abandon-to-all-slack.** Discard a singular crash basis and restart from the
-    /// all-logical (all-slack) basis — the trivial start every non-crash solve uses — then factorize
-    /// it (`B = −I`, never singular). The subsequent plain primal reaches the same optimum in bounded
-    /// time, paying none of the O(m³) exact repair. A clean full reset (not a mid-construction
-    /// abandon): every logical becomes basic in its own row, every structural nonbasic at a bound.
-    fn abandon_crash_to_all_logical(&mut self) {
+    /// **abandon-to-all-slack.** Discard a singular donated basis — a crash's, or a warm
+    /// restore's parent basis — and restart from the all-logical (all-slack) basis, the trivial
+    /// start every cold solve uses, then factorize it (`B = −I`, never singular). The subsequent
+    /// solve reaches the same optimum in bounded time, paying none of the O(m³) exact repair. A
+    /// clean full reset (not a mid-construction abandon): every logical becomes basic in its own
+    /// row, every structural nonbasic at a bound.
+    pub(super) fn abandon_to_all_logical(&mut self) {
         let n = self.core.n;
         let m = self.core.m;
         for i in 0..m {
@@ -657,14 +660,15 @@ impl<
             self.core.factorize_samples.push(dt);
         }
         if !ok {
-            // crash-abandon guard: when the crash's startup factorize finds the crash
-            // basis singular, do NOT pay the rank-completion repair — its `dependent_pivots`
-            // exact elimination is O(m³) and *unbounded by the resource cap* (seymour: 97s). A
-            // mis-routed crash has already lost the bet, so the repair is sunk cost; signal singular
-            // and let the caller abandon to the all-logical start (a cheap plain-primal solve). Only
-            // the crash startup sets this flag, so every other refactorize (residual/eta/mid-solve)
-            // keeps the repair path byte-identically.
-            if self.core.crash_no_repair {
+            // startup no-repair guard: when a startup factorize of a *donated* basis — the
+            // crash's, or a warm restore's parent basis — finds it singular, do NOT pay the
+            // rank-completion repair: its `dependent_pivots` exact elimination is O(m³), bounded
+            // only by the solve's deadline (seymour: 97 s; a 20k-row warm node: the entire time
+            // cap at zero iterations). A donated basis that does not factor has already lost the
+            // bet, so the repair is sunk cost; signal singular and let the caller abandon to the
+            // all-logical start. Only those two startups set this flag, so every other
+            // refactorize (residual/eta/mid-solve) keeps the repair path byte-identically.
+            if self.core.startup_no_repair {
                 self.core.singular_basis = true;
                 return;
             }
@@ -1870,6 +1874,7 @@ impl<
                     var_status,
                     crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
                     row_duals,
@@ -2027,6 +2032,7 @@ impl<
                     var_status,
                     crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
                     row_duals: Vec::new(),

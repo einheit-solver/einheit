@@ -11,8 +11,8 @@
 //! is not MIP-sound, see the contract page).
 //!
 //! Mechanics per the Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. recipe: restore the basis *selection* → fresh LU (a
-//! rank-deficient restore is **logical-patched** by the repair inside
-//! [`refactorize_basis`](Solver::refactorize_basis), observable via `Solution::singular_repairs`) →
+//! restore that factorizes **singular** is abandoned to the all-logical start — the cold dual from
+//! `B = −I` — never the O(m³) exact repair; observable via `Solution::warm_restart_abandoned`) →
 //! park nonbasics on their restored sides against the node bounds → cost-shifting dual phase 1,
 //! which on a dual-feasible parent basis is a **pivot-free no-op** (zero shifts — phase 1 skipped)
 //! → dual phase 2 → the ordinary handoff. A stale/donated basis that is *not* dual-feasible falls
@@ -325,15 +325,24 @@ impl<
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
         }
 
-        // 3. Fresh LU over the restored basis — recipe step 1's second half. A rank-deficient
-        //    restore is logical-patched by the repair *inside* `refactorize_basis`
-        //    (`singular_repairs` counts it — the warm-start-quality observable); only an
-        //    unrepairable basis leaves `singular_basis` set, and the dual loop surfaces that as
-        //    IterationLimit rather than solving on garbage.
+        // 3. Fresh LU over the restored basis — recipe step 1's second half. A restored basis
+        //    that factorizes singular is **abandoned to the all-logical start**, never repaired:
+        //    the rank-completion repair's exact elimination is O(m³), bounded only by the solve's
+        //    deadline, and on a 20k-row node it consumed the entire time cap at zero iterations
+        //    before reporting `singular_basis`. A parent basis that does not factor is a bad warm
+        //    start, and a bad warm start's fallback is the cold dual from `B = −I` (cost-shift
+        //    phase 1 does the rest, exactly as on a stale basis) — an answer in bounded time,
+        //    observable via `Solution::warm_restart_abandoned`. The guard is armed around this
+        //    one factorize only; a mid-solve singular keeps the repair path byte-identically.
         if !same_basis {
+            self.core.startup_no_repair = true;
             self.refactorize_basis();
+            self.core.startup_no_repair = false;
             if self.core.singular_basis {
-                return self.finish_persist(Status::IterationLimit);
+                self.core.singular_basis = false;
+                self.core.warm_restart_abandoned = true;
+                self.abandon_to_all_logical();
+                debug_assert!(!self.core.singular_basis);
             }
         }
 

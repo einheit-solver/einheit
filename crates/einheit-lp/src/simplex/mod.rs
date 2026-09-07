@@ -1851,8 +1851,9 @@ impl<
                 singular_basis: false,
                 infeasible_point: false,
                 crash_seated: 0, // set by construct_crash_start when --start-crash arms it
-                crash_no_repair: false, // armed only around the crash startup factorize
+                startup_no_repair: false, // armed only around a donated-basis startup factorize
                 crash_abandoned: false, // set if a singular crash basis is abandoned
+                warm_restart_abandoned: false, // set if a singular warm restore is abandoned
                 phases: PhaseBreakdown::default(),
             },
             // The primal backend's strategies + per-pivot views (Phase 4). Same initial

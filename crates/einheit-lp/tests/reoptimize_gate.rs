@@ -208,11 +208,13 @@ fn stale_alien_basis_falls_back_not_errors() {
 }
 
 #[test]
-fn rank_deficient_restore_is_logical_patched() {
+fn rank_deficient_restore_is_abandoned_to_the_all_logical_start() {
     // A statement whose "basic" set cannot span: make the SAME structural column basic twice…
     // impossible per-variable; instead pick two structurals whose columns are linearly dependent.
     // Duplicate-column model: two identical columns both marked basic on a 2-row model — B is
-    // singular; the repair must logical-patch and the solve must still conclude Optimal.
+    // singular; the restore must be abandoned to the all-logical start (never the exact
+    // rank-completion repair, whose O(m³) elimination ran a 20k-row node to its cap) and the
+    // solve must still conclude Optimal.
     let mut b = LpBuilder::new().named("REOPT_SINGULAR");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 5.0);
@@ -240,11 +242,15 @@ fn rank_deficient_restore_is_logical_patched() {
     assert_eq!(
         sol.status,
         Status::Optimal,
-        "repair then solve, never abort"
+        "abandon then solve, never abort"
     );
     assert!(
-        sol.singular_repairs > 0,
-        "the logical patch must be observable on the warm path"
+        sol.warm_restart_abandoned,
+        "the abandon must be observable on the warm path"
+    );
+    assert_eq!(
+        sol.singular_repairs, 0,
+        "the exact repair never runs on a restore"
     );
     let cold = solve(&lp, &opts);
     assert!((sol.objective - cold.objective).abs() < 1e-9);
