@@ -96,6 +96,17 @@ class Solution:
         """
 
     @property
+    def pricer(self) -> str | None:
+        """The pricer a warm child on :class:`LpReopt` ran — ``"devex"``, ``"steepest"`` or
+        ``"dantzig"`` — and ``None`` on a cold solve."""
+
+    @property
+    def budget_abort(self) -> int | None:
+        """The warm child's pivot-budget abort (``reopt_pivot_budget``): the pivots the aborted
+        Devex child discarded before the node was re-entered on steepest-edge, ``None`` when no
+        abort happened."""
+
+    @property
     def is_optimal(self) -> bool:
         """``True`` iff the solve reached a proven optimum."""
 
@@ -295,6 +306,10 @@ class LpReopt:
     def clear(self) -> None:
         """Drop the held solver; the next call rebuilds from scratch."""
 
+    def set_root_pivots(self, pivots: int) -> None:
+        """Tell the handle the dive's root pivot count — the Devex child's pivot budget when
+        ``reopt_pivot_budget`` is on. Without it no budget is armed."""
+
     def reoptimize(
         self,
         basis: list[str],
@@ -302,9 +317,13 @@ class LpReopt:
         *,
         max_iters: int | None = None,
         time_limit: float | None = None,
+        reopt_pivot_budget: bool = False,
     ) -> Solution:
         """Re-solve the handle's model under a child node's bounds from ``basis``.
 
-        See :func:`reoptimize` for the parameters and the errors; the handle adds only the
-        reuse. Releases the GIL while the CPU-bound simplex runs.
+        See :func:`reoptimize` for the parameters and the errors; the handle adds the reuse
+        and ``reopt_pivot_budget``: with it on, a child priced on Devex gets a pivot budget
+        equal to the root's count (:meth:`set_root_pivots`) and is re-entered on steepest-edge
+        when it spends it; :attr:`Solution.budget_abort` and :attr:`Solution.pricer` say what
+        happened. Releases the GIL while the CPU-bound simplex runs.
         """

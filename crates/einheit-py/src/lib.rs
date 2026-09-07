@@ -140,6 +140,14 @@ struct PySolution {
     /// reading it as a budget is exactly the mistake this field exists to prevent.
     #[pyo3(get)]
     stop_reason: String,
+    /// The pricer a warm child on the handle ran (`"devex"` / `"steepest"` / `"dantzig"`);
+    /// `None` on a cold solve.
+    #[pyo3(get)]
+    pricer: Option<String>,
+    /// The warm child's pivot-budget abort: the pivots the aborted Devex child discarded
+    /// before the node was re-entered on steepest-edge; `None` when no abort happened.
+    #[pyo3(get)]
+    budget_abort: Option<u64>,
 }
 
 /// Validate a caller-supplied wall deadline in seconds.
@@ -472,6 +480,8 @@ fn solve(
         refactorizations: sol.refactorizes,
         wall_secs: wall,
         stop_reason: sol.stop_reason.as_str().to_owned(),
+        pricer: None,
+        budget_abort: None,
     })
 }
 
@@ -501,6 +511,7 @@ fn warm_args(
     bound_changes: &[(usize, f64, f64)],
     max_iters: Option<u64>,
     time_limit: Option<f64>,
+    reopt_pivot_budget: bool,
 ) -> PyResult<(Vec<BasisStatus>, Options)> {
     let ntot = lp.num_cols() + lp.num_rows();
     if basis.len() != ntot {
@@ -521,6 +532,7 @@ fn warm_args(
         .collect::<PyResult<_>>()?;
     let mut opts = Options {
         driver: Driver::Dual,
+        reopt_pivot_budget,
         ..Options::default()
     };
     if let Some(cap) = max_iters {
@@ -545,6 +557,15 @@ fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution 
         refactorizations: sol.refactorizes,
         wall_secs: wall,
         stop_reason: sol.stop_reason.as_str().to_owned(),
+        pricer: sol.reopt_pricer.map(|p| {
+            match p {
+                einheit::lp::simplex::EdgeWeightMode::DualDantzig => "dantzig",
+                einheit::lp::simplex::EdgeWeightMode::DualSteepestEdge => "steepest",
+                einheit::lp::simplex::EdgeWeightMode::DualDevex => "devex",
+            }
+            .to_owned()
+        }),
+        budget_abort: sol.reopt_budget_abort,
     }
 }
 
@@ -558,7 +579,14 @@ fn reoptimize(
     max_iters: Option<u64>,
     time_limit: Option<f64>,
 ) -> PyResult<PySolution> {
-    let (statuses, opts) = warm_args(&lp.inner, &basis, &bound_changes, max_iters, time_limit)?;
+    let (statuses, opts) = warm_args(
+        &lp.inner,
+        &basis,
+        &bound_changes,
+        max_iters,
+        time_limit,
+        false,
+    )?;
     let (sol, wall) = py.detach(|| {
         let warm = RustWarmStart {
             basis: &statuses,
@@ -609,7 +637,7 @@ impl PyLpReopt {
         self.inner.clear();
     }
 
-    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None))]
+    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=false))]
     fn reoptimize(
         &mut self,
         py: Python<'_>,
@@ -617,9 +645,17 @@ impl PyLpReopt {
         bound_changes: Vec<(usize, f64, f64)>,
         max_iters: Option<u64>,
         time_limit: Option<f64>,
+        reopt_pivot_budget: bool,
     ) -> PyResult<PySolution> {
         let lp = self.lp.get();
-        let (statuses, opts) = warm_args(&lp.inner, &basis, &bound_changes, max_iters, time_limit)?;
+        let (statuses, opts) = warm_args(
+            &lp.inner,
+            &basis,
+            &bound_changes,
+            max_iters,
+            time_limit,
+            reopt_pivot_budget,
+        )?;
         let handle = &mut self.inner;
         let (sol, wall) = py.detach(|| {
             let warm = RustWarmStart {
