@@ -412,6 +412,12 @@ pub struct Solution {
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
     /// `None` on every other solve. What every dive says it chose.
     pub reopt_pricer: Option<crate::simplex::EdgeWeightMode>,
+    /// **The warm child's pivot-budget abort** (`Options::reopt_pivot_budget`): `Some(k)` when
+    /// this child first ran on Devex, spent its budget of `k` pivots (the root's own count)
+    /// without concluding, and was re-entered on the same node from the parent's basis on exact
+    /// steepest-edge weights — the solve reported here is the re-entry, `k` the pivots discarded
+    /// before it. `None` on every other solve.
+    pub reopt_budget_abort: Option<u64>,
     /// **dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
     /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
     /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
@@ -941,6 +947,7 @@ impl Solution {
             absorb_once_deferred: 0,
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
+            reopt_budget_abort: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,

@@ -599,6 +599,12 @@ impl PyLpReopt {
     }
 
     /// Drop the held solver; the next call rebuilds from scratch.
+    /// Tell the handle the dive's root pivot count — the Devex child's pivot budget when
+    /// `reopt_pivot_budget` is on. Without it no budget is armed.
+    fn set_root_pivots(&mut self, pivots: u64) {
+        self.inner.set_root_pivots(pivots);
+    }
+
     fn clear(&mut self) {
         self.inner.clear();
     }

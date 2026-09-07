@@ -753,6 +753,15 @@ pub struct Options {
     /// child on Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ`
     /// solve dense (a refused race arm, kept for the read). Selected by `--reopt-edge-weight`.
     pub reopt_edge_weight: ReoptEdgeWeight,
+    /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
+    /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
+    /// **root solve's own pivot count** (`LpReopt::set_root_pivots`); a child that spends it has
+    /// left the warm regime — it is aborted and the same node is re-entered from the parent's
+    /// basis on exact steepest-edge weights, and the handle prices every later child on
+    /// steepest-edge. No fitted constant: the bar is 1× the root's pivots. `Solution::
+    /// reopt_budget_abort` records the abort and the pivots it discarded. Off by default until
+    /// the Tempo ABBA decides; selected by `--reopt-pivot-budget`.
+    pub reopt_pivot_budget: bool,
     /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
     /// [`DualPhase1Mode::CostShift`] (the spine); [`DualPhase1Mode::BoundFlip`] is the structural
     /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
@@ -1469,6 +1478,7 @@ impl Default for Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             reopt_edge_weight: ReoptEdgeWeight::Devex,
+            reopt_pivot_budget: false,
             dual_phase1: DualPhase1Mode::BoundFlip,
             // Adaptive (max(ntot, 5000) abandon window) is the default — promoted on the Sprint
             // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
@@ -1669,6 +1679,7 @@ mod tests {
             driver,
             edge_weight,
             reopt_edge_weight,
+            reopt_pivot_budget,
             dual_phase1,
             phase1_strategy,
             dual:
@@ -1767,6 +1778,9 @@ mod tests {
         // child re-solved on the handle prices on Devex, the field's rule); `inherit` is the
         // off-switch that runs the parent's pricer on the persisted weights.
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Devex);
+        // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
+        // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
+        assert!(!reopt_pivot_budget);
         assert_eq!(dual_phase1, DualPhase1Mode::BoundFlip);
         assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
         // Dual DSE pricer tuning — smart-refresh + sustain armed; sweep seams `None` =

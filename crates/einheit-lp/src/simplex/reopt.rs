@@ -49,7 +49,7 @@ pub struct WarmStart<'a> {
 /// children (surface 3).
 #[must_use]
 pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
-    warm_dispatch(lp, opts, SolverSeed::Fresh(fresh_lu(lp, opts)), warm).0
+    warm_dispatch(lp, opts, SolverSeed::Fresh(fresh_lu(lp, opts)), warm, false).0
 }
 
 /// The factorization a stateless call starts from, with the narrow-reopt DSE routing applied.
@@ -91,6 +91,15 @@ fn narrow_reopt_hint(basis: &SparseLu, lp: &Lp, opts: &Options) {
 #[derive(Default)]
 pub struct LpReopt {
     persist: Option<Persist<SparseLu>>,
+    /// The root solve's pivot count — the warm child's pivot budget under
+    /// `Options::reopt_pivot_budget`. `None` until the caller says (`set_root_pivots`), and then
+    /// no budget is armed: the handle never sees the root solve itself.
+    root_pivots: Option<u64>,
+    /// Latched by the first budget abort: every later child prices on steepest-edge, the
+    /// inherited weights, for the rest of the dive.
+    steepest_latched: bool,
+    /// How many children this handle aborted on their budget and re-entered on steepest-edge.
+    budget_aborts: u64,
 }
 
 impl LpReopt {
@@ -107,8 +116,36 @@ impl LpReopt {
     }
 
     /// Drop the held parts; the next call rebuilds from scratch (a different model, or a reset).
+    /// The root's pivot count and the steepest-edge latch are dropped with them.
     pub fn clear(&mut self) {
         self.persist = None;
+        self.root_pivots = None;
+        self.steepest_latched = false;
+    }
+
+    /// Tell the handle how many pivots the dive's **root** solve took: the pivot budget every
+    /// Devex child gets under [`Options::reopt_pivot_budget`]. Without it no budget is armed.
+    pub fn set_root_pivots(&mut self, pivots: u64) {
+        self.root_pivots = Some(pivots);
+    }
+
+    /// The root pivot count the handle was told, if any.
+    #[must_use]
+    pub fn root_pivots(&self) -> Option<u64> {
+        self.root_pivots
+    }
+
+    /// Whether a budget abort has latched this handle onto steepest-edge for the rest of the dive.
+    #[must_use]
+    pub fn steepest_latched(&self) -> bool {
+        self.steepest_latched
+    }
+
+    /// How many children this handle aborted on their pivot budget and re-entered on
+    /// steepest-edge.
+    #[must_use]
+    pub fn budget_aborts(&self) -> u64 {
+        self.budget_aborts
     }
 
     /// Solve `lp` under `warm`'s node bounds from `warm.basis`, reusing what the previous call
@@ -121,25 +158,85 @@ impl LpReopt {
         // before the seed is consumed, and applied by dispatching this call with `edge_weight`
         // overridden — a fresh Devex framework on the parent's basis, never a mid-solve switch.
         let parent_tau = self.persist.as_ref().map_or(0.0, |p| p.parts.tau_density);
-        let devex_child = match opts.reopt_edge_weight {
-            ReoptEdgeWeight::Inherit => false,
-            ReoptEdgeWeight::Devex => true,
-            ReoptEdgeWeight::Auto => {
-                parent_tau >= super::dse::DSE_ABANDON_ABS_MIN_TAU_DENSITY
-                    && lp.num_rows() as f64 >= super::dse::DSE_ABANDON_ABS_MIN_TAU_SUPPORT
-            }
-        };
-        let devex_opts;
-        let opts = if devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
-            devex_opts = Options {
+        // A latched handle prices every child on steepest-edge — the inherited weights — for the
+        // rest of the dive: a budget abort has shown this dive's children are not short.
+        let devex_child = !self.steepest_latched
+            && match opts.reopt_edge_weight {
+                ReoptEdgeWeight::Inherit => false,
+                ReoptEdgeWeight::Devex => true,
+                ReoptEdgeWeight::Auto => {
+                    parent_tau >= super::dse::DSE_ABANDON_ABS_MIN_TAU_DENSITY
+                        && lp.num_rows() as f64 >= super::dse::DSE_ABANDON_ABS_MIN_TAU_SUPPORT
+                }
+            };
+        // The pivot budget: a Devex child gets the root's own pivot count as its `max_iters`
+        // (never more than the caller's cap); spending it is the abort signal below. Armed only
+        // when the budget is on, the child prices on Devex, and the root's count is known.
+        let budget = (opts.reopt_pivot_budget && devex_child)
+            .then_some(self.root_pivots)
+            .flatten()
+            .filter(|&b| b < opts.max_iters);
+        let child_opts;
+        let child = if devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
+            child_opts = Options {
                 edge_weight: EdgeWeightMode::DualDevex,
+                max_iters: budget.unwrap_or(opts.max_iters),
                 ..opts.clone()
             };
-            &devex_opts
+            &child_opts
+        } else if let Some(b) = budget {
+            child_opts = Options {
+                max_iters: b,
+                ..opts.clone()
+            };
+            &child_opts
         } else {
             opts
         };
-        let seed = match self.persist.take() {
+        let seed = self.take_seed(lp, child, ntot);
+        let (mut sol, persist) = warm_dispatch(lp, child, seed, warm, false);
+        self.persist = Some(persist);
+        sol.reopt_pricer = Some(child.edge_weight);
+
+        // The budget abort: the Devex child spent the root's pivots and did not conclude. It has
+        // left the warm regime — re-enter the SAME node from the parent's basis on steepest-edge
+        // with the weights re-established exactly for that basis (one all-row sweep), and latch
+        // the handle onto steepest-edge for the rest of the dive. A cap the caller set (the time
+        // limit, or a `max_iters` below the budget) is not the budget's signal and is returned as
+        // it stands.
+        let aborted = budget.is_some_and(|b| {
+            sol.status == Status::IterationLimit
+                && sol.stop_reason == StopReason::IterationCap
+                && sol.iters >= b
+        });
+        if !aborted {
+            return sol;
+        }
+        let wasted = sol.iters;
+        self.steepest_latched = true;
+        self.budget_aborts += 1;
+        let steep_opts;
+        let steep = if opts.edge_weight == EdgeWeightMode::DualSteepestEdge {
+            opts
+        } else {
+            steep_opts = Options {
+                edge_weight: EdgeWeightMode::DualSteepestEdge,
+                ..opts.clone()
+            };
+            &steep_opts
+        };
+        let seed = self.take_seed(lp, steep, ntot);
+        let (mut sol, persist) = warm_dispatch(lp, steep, seed, warm, true);
+        self.persist = Some(persist);
+        sol.reopt_pricer = Some(steep.edge_weight);
+        sol.reopt_budget_abort = Some(wasted);
+        sol
+    }
+
+    /// The seed the next dispatch starts from: the persisted parts when they fit this model,
+    /// a fresh factorization on the first call.
+    fn take_seed(&mut self, lp: &Lp, opts: &Options, ntot: usize) -> SolverSeed<SparseLu> {
+        match self.persist.take() {
             Some(p) if p.parts.status.len() == ntot => {
                 narrow_reopt_hint(&p.basis_fact, lp, opts);
                 SolverSeed::Persisted(Box::new(p))
@@ -150,11 +247,7 @@ impl LpReopt {
                 p.parts.status.len()
             ),
             None => SolverSeed::Fresh(fresh_lu(lp, opts)),
-        };
-        let (mut sol, persist) = warm_dispatch(lp, opts, seed, warm);
-        self.persist = Some(persist);
-        sol.reopt_pricer = Some(opts.edge_weight);
-        sol
+        }
     }
 }
 
@@ -171,6 +264,7 @@ fn warm_dispatch(
     opts: &Options,
     seed: SolverSeed<SparseLu>,
     warm: &WarmStart,
+    exact_dse_on_entry: bool,
 ) -> (Solution, Persist<SparseLu>) {
     assert_eq!(
         opts.driver,
@@ -181,7 +275,7 @@ fn warm_dispatch(
     macro_rules! warm {
         ($dp:expr, $dr:expr, $h:expr) => {
             Solver::build(lp, opts, seed, Devex::new(), Standard, Serial, $dp, $dr, $h)
-                .warm_run_persist(warm)
+                .warm_run_persist(warm, exact_dse_on_entry)
         };
     }
     use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
@@ -247,7 +341,16 @@ impl<
     /// Drive a warm-started dual solve: restore `warm`'s statuses and node bounds over the cold
     /// constructor state, factorize the restored basis, and run the cost-shift dual path (phase 1
     /// a no-op when the parent basis is dual-feasible). See the module docs for the recipe.
-    pub(super) fn warm_run_persist(mut self, warm: &WarmStart) -> (Solution, Persist<B>) {
+    ///
+    /// `exact_dse_on_entry` re-establishes the steepest-edge weights exactly for the basis the
+    /// solve enters on — one all-row sweep — before any pivot: the budget abort's re-entry, whose
+    /// persisted weights are the aborted Devex child's reference weights, not edge norms. A no-op
+    /// under any other pricer.
+    pub(super) fn warm_run_persist(
+        mut self,
+        warm: &WarmStart,
+        exact_dse_on_entry: bool,
+    ) -> (Solution, Persist<B>) {
         assert_eq!(
             warm.basis.len(),
             self.core.ntot,
@@ -343,6 +446,18 @@ impl<
                 self.core.warm_restart_abandoned = true;
                 self.abandon_to_all_logical();
                 debug_assert!(!self.core.singular_basis);
+            }
+        }
+
+        // 3b. The budget abort's re-entry: the weights the handle holds describe the aborted
+        //     Devex child's framework, not this basis's edge norms. Re-establish them exactly —
+        //     the same all-row sweep a from-scratch refactorize pays under the smart refresh —
+        //     so the steepest-edge child starts on the truth, not on unit weights.
+        if exact_dse_on_entry && !self.dual.dse_weight.is_empty() {
+            self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+            if self.recompute_dse_weights() {
+                self.dual.dse_recomputes += 1;
+                self.dual.last_dse_recompute_iter = self.core.iters;
             }
         }
 
