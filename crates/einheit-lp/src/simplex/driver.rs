@@ -1288,19 +1288,40 @@ impl<
         }
         // Row activities from the structurals alone (`Ax`), against the row boxes the logicals
         // carry — independent of the maintained logical values, which is the point.
+        //
+        // Judged at the engine tolerance PLUS the rounding-error floor of the sum that produced
+        // the activity: `|fl(Σ a_ij x_j) − Σ a_ij x_j| ≤ γ_k Σ |a_ij x_j|` with `γ_k ≈ k u` for a
+        // `k`-term sum (Higham, *Accuracy and Stability of Numerical Algorithms*, §4.2). A
+        // violation inside that floor is not observable — neither by this audit nor by the
+        // refinement above, whose residual is the same sum — so a row of large cancelling terms
+        // (leo1's row 0: terms of order 1e7–1e9 summing to 0, an equality at 0) would otherwise
+        // be failed at 1e-7 for a `1.6e-7` that double precision cannot resolve, and the cold
+        // scaled path would pass the same vertex only because it audits in scaled space (leo1:
+        // every warm re-solve on the handle, and the unscaled cold solve, read
+        // `InfeasiblePoint` at 0 pivots on a node the field solves). The floor is per row,
+        // bounded by the row's own terms, and is zero on a row whose terms are small — a real
+        // violation (dano3mip's 664 rows at 1e3) stays a real violation.
         let mut act = vec![0.0f64; self.core.m];
+        let mut act_abs = vec![0.0f64; self.core.m];
+        let mut terms = vec![0u32; self.core.m];
         for j in 0..n {
             let x = self.core.x[j];
             if x == 0.0 {
                 continue;
             }
             for &(i, a) in &self.core.cols[j] {
-                act[i] += a * x;
+                let t = a * x;
+                act[i] += t;
+                act_abs[i] += t.abs();
+                terms[i] += 1;
             }
         }
         for (i, &v) in act.iter().enumerate() {
             let (lo, hi) = (self.core.lo[n + i], self.core.hi[n + i]);
-            let tol = self.bound_violation_tol(v, lo, hi);
+            // γ_k with the unit roundoff u = ε/2 (the 1/(1 − k u) factor is 1 to double precision
+            // for any k a row can hold).
+            let tol = self.bound_violation_tol(v, lo, hi)
+                + f64::from(terms[i]) * (f64::EPSILON / 2.0) * act_abs[i];
             if !v.is_finite() || v < lo - tol || v > hi + tol {
                 #[cfg(feature = "iter-profile")]
                 if trace {

@@ -143,6 +143,17 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Gunzip,
         used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps); compound_route_gate.rs (the_five_increment_5_cells_route_as_measured)",
     },
+    // leo1's root relaxation, whose row `R0000001` sums 72 terms of
+    // magnitude up to 3.9e8 to an equality at 0 — the final audit's rounding-error floor is
+    // exercised on the raw MIPLIB file exactly as on the yardstick's re-serialised root.
+    InstanceSpec {
+        name: "leo1",
+        dest: "node-lp-work/leo1_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/leo1.mps.gz",
+        sha256: "c35f75215199e1d80775756ccf47ee7d4b9d510dbf5d529484b442408a884c39",
+        transform: Transform::Gunzip,
+        used_by: "audit_roundoff_floor_gate.rs (leo1_warm_resolve_on_the_root_basis_is_optimal)",
+    },
     // The compound route's two `soft` acceptance cells. The route was measured on a re-serialised
     // root capture of each (the same relaxation written back out by the generator that produced
     // it); the raw MIPLIB file is the same model — identical rows, columns, nonzeros and bounds,
