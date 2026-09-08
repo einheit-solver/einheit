@@ -24,11 +24,8 @@
 //! update ([`SparseLu`]); the milestone 1–2 dense `B⁻¹`
 //! ([`DenseInverse`](crate::basis::DenseInverse)) remains behind the same seam as a reference.
 //!
-//! Implemented by `math-engineer`. See `Simplex driver — The iteration loop that ties the einheit-lp together: choose the entering variable by pricing, choose the leaving variable by ratio test, pivot, update the basis factorization, repeat.`,
-//! `Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.`,
-//! `Pricing — choosing the entering variable each simplex iteration: which non-basic variable would most improve the objective if it entered the basis.`,
-//! `Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound.`,
-//! and `LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.`.
+//! Implemented by `math-engineer`. See `Simplex driver — The iteration loop that ties the einheit-lp together: choose entering variable (pricing),...`,
+//! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::compensated::Compensated;
@@ -130,7 +127,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// triggers anyway, more expensively. 30 is the conservative end of the flat region.
 /// `--dse-divergence-max 9` reaches the pre-flip carry.
 ///
-/// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
+/// **Off since ADR 0083 (2026-09-04): the reset never fires.** HiGHS never recomputes its DSE
 /// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
 /// is a Devex fallback, not a sweep — so the divergence reset was our own rot guard, and on woodw
 /// it was 85% of the solve: 189 all-row recomputes in 1,090 pivots on a 703-row model. With it
@@ -355,7 +352,8 @@ pub use dualize::{dual_form, solve_dualized};
 pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
-    PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, ReoptEdgeWeight,
+    PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, REOPT_PIVOT_BUDGET_RATIO,
+    ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -596,7 +594,7 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
 }
 
 /// The named structural **approaches** registry (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)),
-/// `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every parallel structural approach plugs into.`). Each approach is a whole *composition* over
+/// `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: Accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every...`). Each approach is a whole *composition* over
 /// the factorization (Seam F) and orchestrator (Seam O) seams, selected **once per solve** — a
 /// coarse decision where dynamic dispatch is fine (ADR 0002 (Pluggable strategies)); the chosen composition is then
 /// statically dispatched on the per-pivot hot path.
@@ -1419,7 +1417,7 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 /// basis statement, the point it reached, and its steepest-edge weights. Everything else —
 /// counters, phase records, perturbation and cost-shift state, the node's bounds — is rebuilt
 /// fresh by [`Solver::build`], so a persisted solve is a stateless [`reopt::reoptimize`] minus
-/// exactly the rebuild and the cold factorize (the follow-on of the reopt contract).
+/// exactly the rebuild and the cold factorize (the `#997` follow-on of the reopt contract).
 struct Persist<B> {
     parts: Parts,
     basis_fact: B,

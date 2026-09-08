@@ -126,7 +126,7 @@ const U_ROW_GROWTH_DEFAULT: u32 = 2;
 /// `[s, t]`, and eliminates the single residual bump row at step `target` (`= t`); the forward
 /// multipliers from that elimination are one row eta.
 ///
-/// Application (ordering is load-bearing — see `Forrest–Tomlin update (lp einheit) — How lp einheit realizes the Forrest–Tomlin (FT) basis update inside the sparse LU, behind the existing basis-update seam.`):
+/// Application (ordering is load-bearing — see `Forrest–Tomlin update (lp einheit) — How lp einheit realizes the Forrest–Tomlin (FT) basis update inside...`):
 /// FTRAN runs the row etas **forward, before** the `U` back-solve — `y[target] -= Σ f·y[src]` over
 /// the eta's `(src, f)` multipliers. BTRAN runs them **reversed and transposed, after** the `Uᵀ`
 /// solve — `y[src] -= f·y[target]`. Every `src` is an earlier elimination step (`src < target`).
@@ -728,13 +728,13 @@ pub struct SparseLu {
     /// Scratch cursors for [`FlatAdj`]'s two-pass rebuild (one per column-step) — retained here so
     /// the rebuild allocates nothing at steady state.
     u_col_adj_cur: std::cell::RefCell<Vec<u32>>,
-    /// Consumption signal for the incremental commit patch: `true` iff a sparse FTRAN
+    /// **** consumption signal for the incremental commit patch: `true` iff a sparse FTRAN
     /// read `u_col_adj` since the last FT commit. The patch pays per **update**, the lazy rebuild
     /// per **consumption** — patching a structure nothing will read before the next update is
     /// pure loss (measured +10–17% wall on the rare-consumption cells when patched
     /// unconditionally), so the commit patches only a hot structure and invalidates otherwise.
     u_col_adj_hot: std::cell::Cell<bool>,
-    /// Opt-in: run the dense FTRAN U-back-solve as a column-scatter instead of the
+    /// **** opt-in: run the dense FTRAN U-back-solve as a column-scatter instead of the
     /// shipped row dot-product over `u_rows` — the same shape HiGHS's own FTRAN U-solve uses, which pipelines
     /// (independent stores) instead of fighting the dot-product's serial reduction chain — a
     /// 2.2–3.9× spike over the dot-product. Since (dual-store phase 2) the column source is
@@ -774,7 +774,7 @@ pub struct SparseLu {
     /// not `O(span²)` — the difference between FT being a win or a regression on large-bump instances
     /// like greenbea (ft-update-design). Reused across updates; always returned to all-zero.
     ft_acc: Vec<f64>,
-    /// The FT update's remaining per-pivot buffers, pooled on the `ft_acc` pattern
+    /// **** the FT update's remaining per-pivot buffers, pooled on the `ft_acc` pattern
     /// (taken at entry, handed back at every exit — the hot cadence allocates nothing):
     /// the dense spike (cleared to zeros on take — the same memset the fresh alloc paid; the
     /// saving is malloc/free plus the swapped-out buffer's drop), the bump-row support /
@@ -853,7 +853,7 @@ pub struct SparseLu {
     /// shipped guard never patches; the store stays byte-identical to a rebuild at every multiple.
     #[cfg(feature = "wide-bump-probe")]
     probe_guard_mult: f64,
-    /// Per-band bump-width histogram + rebuild/read/staleness aggregates, dumped at `Drop`.
+    /// **** per-band bump-width histogram + rebuild/read/staleness aggregates, dumped at `Drop`.
     #[cfg(feature = "wide-bump-probe")]
     wbp: std::cell::RefCell<WideBumpProbe>,
     /// The **pivot sequence**: `ap_seq_rows[pos]` = the U pivot-row id (base elimination step,
@@ -1176,7 +1176,7 @@ pub struct SparseLu {
     /// attributed) — the denominator for the scatter-back share below.
     #[cfg(feature = "ftran-profile")]
     dense_solve_nanos: std::cell::Cell<u64>,
-    /// Total nanoseconds spent in the **permutation scatter-back + FT-gather** passes of those
+    /// **** total nanoseconds spent in the **permutation scatter-back + FT-gather** passes of those
     /// dense solves (the two-pass `work[k]=out[k]` copy + `out[piv[k]]=work[k]` scatter at the end of
     /// `lu_ftran`/`lu_btran`, plus the `u_perm` FT-gather round-trip). `scatter_nanos / dense_solve_nanos`
     /// is the constant-factor overhead a HiGHS-style fused permutation would remove — the prize-size.
@@ -1221,7 +1221,7 @@ pub struct SparseLu {
     /// alloc share below.
     #[cfg(feature = "ftran-profile")]
     ft_update_nanos: std::cell::Cell<u64>,
-    /// Total nanoseconds spent **allocating** the per-pivot `ft_update` scratch — the
+    /// **** total nanoseconds spent **allocating** the per-pivot `ft_update` scratch — the
     /// `vec![0.0; m]` spike (and the conditional `gathered` Vec when an FT eta chain is active). This is
     /// exactly the malloc/free a hoisted clear-and-reuse buffer would remove (NOT the O(m) zeroing, which
     /// happens either way). `ft_alloc_nanos / ft_update_nanos` sizes whether the hoist could cash —
@@ -1464,7 +1464,7 @@ pub struct SparseLu {
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
 
-/// Dense-routed col-class observation stride: the core-level dense route feeds the
+/// **** dense-routed col-class observation stride: the core-level dense route feeds the
 /// `col_density` estimator only every this-many dense-routed solves, because the O(m) support
 /// count it needs is 10–20% of a dense solve's cost — paid on every call it would re-create the
 /// fallback tax the core-level route exists to remove (the first ABBA: +3–11% wall on the
@@ -1972,7 +1972,7 @@ impl Drop for SparseLu {
 /// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
 /// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
 /// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost).
-/// The U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern,
+/// **** the U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern,
 /// index-only): `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, ascending `k`. Two maintenance
 /// modes: the full two-pass rebuild (refactorize / stale fallback) and the **incremental commit
 /// patch** — five bounded edge-class updates the FT commit applies so the structure stays valid
@@ -2018,7 +2018,7 @@ struct FlatAdj {
     len: Vec<u32>,
     /// Per-column slot capacity (`cap[s] ≥ len[s]`); a fresh rebuild has `cap == len`.
     cap: Vec<u32>,
-    /// Running total live edge count — the invariant `live == Σ len[s]` (= the live
+    /// **** running total live edge count — the invariant `live == Σ len[s]` (= the live
     /// off-diagonal nnz of `U` when the store is valid, since the patch keeps `u_col_adj` equal to a
     /// rebuild of `u_rows`). Maintained O(1) at every `len[s]` change so the consumption-aware guard
     /// can trade on live nnz — the regime-robust denominator — without an `O(m)` `total_nnz` scan on
@@ -2429,11 +2429,11 @@ impl SparseLu {
             ft_spike_prev_support: std::cell::RefCell::new(Vec::new()),
             ft_spike_prev_valid: std::cell::Cell::new(false),
             ft_spike_sparse_clear: true,
-            // ADR 0034 (the FT update's two remaining spike scans ride the support): Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
+            // / ADR 0034 (the FT update's two remaining spike scans ride the support): Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
             ft_spike_scan_sparse: true,
             // default off until the ship-gate says otherwise.
             adj_warm_on_cold: false,
-            // ADR 0035 (the above-window pass writes only the rows that change): Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
+            // / ADR 0035 (the above-window pass writes only the rows that change): Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
             abover_touched_only: true,
             ft_inject_buf: std::cell::RefCell::new(Vec::new()),
             // default off until the ship-gate says otherwise; the window gather is the carry.
@@ -3223,7 +3223,7 @@ impl SparseLu {
         self.ap_updates.get()
     }
 
-    /// Count of exact-retries: capped-mode factorizations that reported singular and were
+    /// **** count of exact-retries: capped-mode factorizations that reported singular and were
     /// recovered by re-factoring with exact Markowitz (a false singular from the cap's pivot order).
     /// Always `0` in exact mode. A test can assert this advances on the 25fv47-cap8 repro.
     #[must_use]

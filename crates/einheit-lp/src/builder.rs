@@ -27,7 +27,7 @@
 //! contract the round-trip test in this module checks.
 //!
 //! Generalist scope (part of): this is **model construction only** — it touches the
-//! [`Lp`] data, never the solver. See `Problem model — The in-memory linear program every part of the einheit-lp shares — what the MPS parser produces and what the simplex consumes.` and
+//! [`Lp`] data, never the solver. See `Problem model — The in-memory linear program every part of the einheit-lp shares — what the...` and
 //! `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.` (REQ-MODEL-01 (Support mixed-integer linear programs: a linear objective subject to linear constraints.)..04).
 
 use crate::model::{Lp, VarType};

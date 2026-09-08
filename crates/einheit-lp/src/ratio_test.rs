@@ -361,7 +361,7 @@ const EXPAND_RESET_INTERVAL: u64 = 10_000;
 /// returned solution stays feasible to within `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)). Selectable behind the
 /// [`RatioTest`] seam via [`solve_with_ratio_test`](crate::simplex::solve_with_ratio_test);
 /// [`Standard`] remains the compiled default (ADR 0003 (Benchmark harness orchestration)). See the `ratio-test-techniques` concept
-/// page (`Ratio-test techniques — Once the simplex picks an entering variable, the ratio test picks the leaving one; the concept-level survey of how (Harris, EXPAND, bound-flipping).`).
+/// page (`Ratio-test techniques — Once the simplex picks an entering variable, the ratio test picks the leaving...`).
 #[derive(Debug, Clone, Copy)]
 pub struct Expand {
     /// Steps taken since the last reset (drives the drift; see [`EXPAND_RESET_INTERVAL`]).

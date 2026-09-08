@@ -8,7 +8,6 @@
  */
 import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
 import { pages } from "virtual:starlight-rustdoc";
-import SymbolSearch from "./SymbolSearch.astro";
 import type { Page } from "./model.ts";
 
 export function getStaticPaths() {
@@ -66,8 +65,6 @@ const KIND_LABEL: Record<string, string> = {
 	module's index.
 -->
 <StarlightPage frontmatter={{ title: page.title }} headings={headings}>
-	<SymbolSearch />
-
 	<div class="rustdoc" set:html={page.docs} />
 
 	{

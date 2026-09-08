@@ -19,7 +19,7 @@
 //!   for the per-pivot update, and **periodic / residual-triggered refactorize**. Phase 1 keeps
 //!   the *simplest correct* update (eta/PFI); Forrest–Tomlin and hyper-sparsity are Phase 2.
 //!
-//! See `Basis factorization — The inner-loop bottleneck of the einheit-lp: every simplex iteration solves two linear systems against the basis matrix — FTRAN forward, BTRAN backward — using a maintained factorization rather than refactoring each step.`, `LP data layout — Mechanical sympathy for the einheit-lp: the simplex inner loop is memory-bound, so layout decides speed as much as the algorithm does.` and `LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.`.
+//! See `Basis factorization — The inner-loop bottleneck of the einheit-lp: every simplex iteration solves...`, `lp-data-layout.md`, `lp-numerics.md`.
 
 mod sparse_lu;
 
@@ -332,7 +332,7 @@ pub trait Basis {
     /// `true`. The default returns `false` (no batched kernel) so the caller keeps the per-row BTRAN
     /// loop; [`SparseLu`] overrides it with a cache-blocked multi-RHS pass — but only when its
     /// batched routing is armed (default off), so the shipped path is unchanged.
-    /// Arm the next FTRAN to stash its pre-U intermediate (`R^-1 L^-1 P a_q`) for the
+    /// **** — arm the next FTRAN to stash its pre-U intermediate (`R^-1 L^-1 P a_q`) for the
     /// FT update, which otherwise recomputes it from the raw column. Advisory: an implementation
     /// may ignore it, and a stash is only ever consumed by the update immediately following the
     /// solve that produced it. Default: no-op.
@@ -413,7 +413,7 @@ pub trait Basis {
         0
     }
 
-    /// Opt into the column-scatter dense FTRAN U-back-solve (the same shape HiGHS's own FTRAN U-solve uses) instead of
+    /// **** Opt into the column-scatter dense FTRAN U-back-solve (the same shape HiGHS's own FTRAN U-solve uses) instead of
     /// the shipped row dot-product. Default no-op (only [`SparseLu`] has the two forms); the driver
     /// calls it once from [`Options`](crate::simplex::Options) at construction. NOT bit-identical when
     /// on (reassociates the FP sum → can flip a ratio-test tie — math-gated, oracle-gated).
@@ -421,7 +421,7 @@ pub trait Basis {
         let _ = on;
     }
 
-    /// Opt into the append FT-update scheme (the same Forrest-Tomlin update HiGHS runs: sequence-end delete/append +
+    /// **** Opt into the append FT-update scheme (the same Forrest-Tomlin update HiGHS runs: sequence-end delete/append +
     /// product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
     /// retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
     /// (a whole-configuration race arm, ADR 0009 (Racing an approach: the build-gate vs the ship-gate)). Default no-op (only [`SparseLu`] carries both
@@ -492,7 +492,7 @@ pub trait Basis {
         let _ = on;
     }
 
-    /// How many FT updates took the shifted-row append off elim's list. Defaults to `0`
+    /// ****: how many FT updates took the shifted-row append off elim's list. Defaults to `0`
     /// for implementations without an FT update — the guard-only counter shape the lever gate's
     /// non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
     /// [`Solution::shift_elim_updates`](crate::solution::Solution).
@@ -500,20 +500,20 @@ pub trait Basis {
         0
     }
 
-    /// How many shifted-row spike nonzeros were appended off elim's list — the coverage
+    /// ****: how many shifted-row spike nonzeros were appended off elim's list — the coverage
     /// half of the non-vacuity pair. Surfaced on
     /// [`Solution::shift_elim_entries`](crate::solution::Solution).
     fn shift_elim_entry_count(&self) -> u64 {
         0
     }
 
-    /// How many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
+    /// ****: how many class-routed entering-column FTRANs ([`ftran_sparse_col`]) took the
     /// sparse reachability path. Defaults to `0` for implementations without a class router — the
     /// guard-only counter shape the routing gate's non-vacuity arm asserts on (`on > 0 && off == 0`).
     /// Surfaced on [`Solution::col_ftran_sparse_routes`](crate::solution::Solution).
     ///
     /// [`ftran_sparse_col`]: Basis::ftran_sparse_col
-    /// How many per-pivot updates ran the append the FT update scheme. Defaults to `0`
+    /// ****: how many per-pivot updates ran the append the FT update scheme. Defaults to `0`
     /// (the carry, and any factorization without the scheme) — the guard-only counter shape the
     /// scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
     /// [`Solution::append_updates`](crate::solution::Solution).
@@ -528,7 +528,7 @@ pub trait Basis {
         0
     }
 
-    /// How many per-pivot updates committed under the anchored column store. Defaults to
+    /// ****: how many per-pivot updates committed under the anchored column store. Defaults to
     /// `0` (any factorization without the store) — the guard-only counter shape the gate's
     /// non-vacuity arm asserts on. Surfaced on
     /// [`Solution::anchor_updates`](crate::solution::Solution). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip the store is
@@ -541,7 +541,7 @@ pub trait Basis {
         0
     }
 
-    /// How many FT commits the consumption-aware guard patched where the shipped `× 3`
+    /// **** — how many FT commits the consumption-aware guard patched where the shipped `× 3`
     /// guard would have declined (the paired-config non-vacuity observable). Defaults to `0` (the
     /// carry, and any factorization without the guard); `> 0` only when the paired
     /// `ft_update_column_u + adj_guard_consumption` config actually rescued a wide bump. Surfaced on
@@ -550,7 +550,7 @@ pub trait Basis {
         0
     }
 
-    /// Core-level route query for the entering-column class: would a col-class solve
+    /// **** core-level route query for the entering-column class: would a col-class solve
     /// with an `rhs_nnz`-nonzero seed take the sparse reachability path? Lets the caller keep the
     /// **dense** route on the carry's exact shape (no dual-form scatter, no extra copy — the first
     /// ABBA measured that fallback overhead at +3–11% wall on the never-firing cells) and enter
@@ -561,7 +561,7 @@ pub trait Basis {
         false
     }
 
-    /// Estimator feed for a **dense-routed** col-class solve: give the class's
+    /// **** estimator feed for a **dense-routed** col-class solve: give the class's
     /// result-density estimator the dense image so a parked class can still observe its regime
     /// (and un-park when results turn sparse). Implementations subsample the O(m) support count so
     /// the dense route stays carry-cheap. Default no-op.

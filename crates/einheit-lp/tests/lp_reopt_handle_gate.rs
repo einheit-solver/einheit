@@ -225,7 +225,7 @@ fn a_warm_child_runs_the_pricer_the_option_names_and_says_so() {
         bound_changes: &b1,
     };
     let reference = cold_with_bounds(&lp, &b1, &dual_opts());
-    // The default is the field's rule — ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework.
+    // The default is the field's rule (ADR 0081): a fresh Devex framework on every child.
     let mut handle = LpReopt::new();
     let default = handle.reoptimize(&lp, &warm, &dual_opts());
     same_point(&default, &reference);

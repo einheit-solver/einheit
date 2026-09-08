@@ -1,9 +1,10 @@
-//! **The warm child's pivot budget** — on the persistent handle a Devex child (ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework; a warm
+//! **The warm child's pivot budget** — on the persistent handle a Devex child (ADR 0081: a warm
 //! child re-solved on the handle prices on Devex) gets a pivot budget equal to the root solve's
 //! own pivot count; a child that spends it without concluding is aborted and re-entered on the
 //! same node from the parent's basis on exact steepest-edge weights, and the handle prices every
-//! later child on steepest-edge for the rest of the dive. No fitted constant: the bar is 1× the
-//! root's pivots, and the caller says what the root took (`LpReopt::set_root_pivots`).
+//! later child on steepest-edge for the rest of the dive. The bar is
+//! `Options::reopt_pivot_budget_ratio` × the root's pivots, and the caller says what the root
+//! took (`LpReopt::set_root_pivots`).
 //!
 //! * **RPB-1** ([`a_child_that_spends_its_budget_is_re_entered_on_steepest_edge`]): the
 //!   mechanism, driven with a root count of one pivot on a node that needs several — the child
@@ -14,6 +15,10 @@
 //!   the same node with the budget off, with the root count untold, and with a root count the
 //!   child never reaches, runs Devex and reports no abort; and a `max_iters` the caller set at or
 //!   below the budget is the caller's cap, not the budget's signal.
+//! * **RPB-3** ([`the_ratio_scales_the_budget`]): the budget is `ceil(ratio × root_pivots)`, read
+//!   off the abort's own report of the pivots it discarded — `1.0` is the whole root (ADR 0085's
+//!   shipped bar), a fraction is that fraction rounded up, and a ratio small enough to put the
+//!   budget under the child's Devex path aborts a child that the whole root lets conclude.
 
 use einheit_lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
 use einheit_lp::{
@@ -21,11 +26,18 @@ use einheit_lp::{
 };
 
 fn dual_opts(budget: bool) -> Options {
+    ratio_opts(budget, 1.0)
+}
+
+/// The same options at an explicit budget ratio — `1.0` is ADR 0085's shipped bar, pinned here
+/// rather than read off the default so these tests keep testing the bar when the forge re-fits it.
+fn ratio_opts(budget: bool, ratio: f64) -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
         reopt_edge_weight: ReoptEdgeWeight::Devex,
         reopt_pivot_budget: budget,
+        reopt_pivot_budget_ratio: ratio,
         ..Options::default()
     }
 }
@@ -156,7 +168,7 @@ fn the_budget_is_inert_off_or_untold_or_unspent() {
         bound_changes: &NODE_1,
     };
 
-    // off: the ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework) child, whatever the root took.
+    // off: the ADR 0081 child, whatever the root took.
     let mut off = LpReopt::new();
     off.set_root_pivots(1);
     let s = off.reoptimize(&lp, &warm, &dual_opts(false));
@@ -206,4 +218,90 @@ fn the_budget_is_inert_off_or_untold_or_unspent() {
     assert_eq!(s.reopt_pricer, Some(EdgeWeightMode::DualDevex));
     assert_eq!(s.reopt_budget_abort, None);
     assert!(!capped.steepest_latched());
+}
+
+/// Seventeen columns fixed to 1, every third around the cycle: each is a basic variable pushed
+/// off its value, so the child's Devex path is long enough for a ten-pivot budget to sit strictly
+/// inside it — which is what makes the ratios below distinguishable at all.
+const NODE_LONG: [(usize, f64, f64); 17] = {
+    let mut n = [(0usize, 1.0, 1.0); 17];
+    let mut i = 0;
+    while i < 17 {
+        n[i] = (i * 3, 1.0, 1.0);
+        i += 1;
+    }
+    n
+};
+
+/// **RPB-3.**
+#[test]
+fn the_ratio_scales_the_budget() {
+    let lp = cyclic_cover(M);
+    let root = solve(&lp, &dual_opts(true));
+    assert_eq!(root.status, Status::Optimal);
+    let node_obj = cold_with_bounds(&lp, &NODE_LONG, &dual_opts(true));
+    let warm = WarmStart {
+        basis: &root.var_status,
+        bound_changes: &NODE_LONG,
+    };
+
+    // what the child costs on Devex with no budget in the way — the length every bar below is
+    // placed against, measured rather than assumed.
+    let mut free = LpReopt::new();
+    let devex = free.reoptimize(&lp, &warm, &dual_opts(false));
+    assert_eq!(devex.status, Status::Optimal);
+    let devex_iters = devex.iters;
+    assert!(
+        devex_iters > 10,
+        "the fixture must need more than the largest bar under test, took {devex_iters}"
+    );
+
+    // A root of ten pivots. The budget is `ceil(ratio × 10)` and the abort reports exactly the
+    // pivots it discarded, so the arithmetic is observable — including the rounding UP that keeps
+    // a small ratio from silently becoming a smaller budget than asked for.
+    for (ratio, want) in [(1.0, 10u64), (0.5, 5), (0.44, 5), (0.1, 1)] {
+        let opts = ratio_opts(true, ratio);
+        let mut handle = LpReopt::new();
+        handle.set_root_pivots(10);
+        let child = handle.reoptimize(&lp, &warm, &opts);
+        assert_eq!(
+            child.reopt_budget_abort,
+            Some(want),
+            "ratio {ratio} of a ten-pivot root is a budget of {want}"
+        );
+        assert_eq!(child.status, Status::Optimal, "the re-entry concludes");
+        assert!(
+            (child.objective - node_obj).abs() < 1e-9,
+            "ratio {ratio}: re-entered child {} vs cold node {node_obj}",
+            child.objective
+        );
+        assert_eq!(child.reopt_pricer, Some(EdgeWeightMode::DualSteepestEdge));
+        assert!(handle.steepest_latched());
+    }
+
+    // The bar that separates the ratio from the whole root: a root the child concludes inside at
+    // 1.0 — no abort, ADR 0085's shipped behaviour — aborts once the ratio puts the budget under
+    // the child's own Devex path. Without this the knob could be inert and RPB-3 would still pass.
+    let roomy_root = devex_iters + 1;
+    let mut whole = LpReopt::new();
+    whole.set_root_pivots(roomy_root);
+    let s = whole.reoptimize(&lp, &warm, &ratio_opts(true, 1.0));
+    assert_eq!(
+        s.reopt_budget_abort, None,
+        "the whole root covers the child"
+    );
+    assert_eq!(s.reopt_pricer, Some(EdgeWeightMode::DualDevex));
+    assert!(!whole.steepest_latched());
+
+    let mut cut = LpReopt::new();
+    cut.set_root_pivots(roomy_root);
+    let s = cut.reoptimize(&lp, &warm, &ratio_opts(true, 0.5));
+    assert_eq!(
+        s.reopt_budget_abort,
+        Some(roomy_root.div_ceil(2)),
+        "half that root does not, and the child is aborted on it"
+    );
+    assert_eq!(s.status, Status::Optimal);
+    assert!((s.objective - node_obj).abs() < 1e-9);
+    assert_eq!(s.reopt_pricer, Some(EdgeWeightMode::DualSteepestEdge));
 }

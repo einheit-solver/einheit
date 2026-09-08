@@ -10,7 +10,7 @@
 //! carry dropped a folded coefficient only below an absolute `1e-14`, kept the residual as a real
 //! coefficient, and the singleton-row fold then divided the row's right-hand side by it.
 //!
-//! **Where it came from.** Mészáros `problematic/iprob`: 3000 doubleton equations
+//! **Where it came from** (#1995). Mészáros `problematic/iprob`: 3000 doubleton equations
 //! `aᵢ·x₁ + xᵢ = 1` over free columns and one dense row `Σ wᵢ·xᵢ = 1` whose weights are built so
 //! that `Σ wᵢaᵢ = 0` exactly — the model is `0 = 1 − Σ wᵢ`, infeasible, and our own simplex proves
 //! it so with presolve off (as do HiGHS and CLP). With presolve on the chain folded the whole model
@@ -235,7 +235,7 @@ fn an_exact_cancellation_leaves_an_infeasible_model_not_an_optimal_one() {
         shipped_presolve_status(&lp),
         PresolveStatus::Infeasible,
         "presolve kept the cancellation residual as a coefficient and reduced an infeasible model \
-         to a solved one (the false Optimal)"
+         to a solved one (the #1995 false Optimal)"
     );
 
     // ...and the production path agrees with the oracle: presolve changes speed, never the answer.
@@ -362,7 +362,7 @@ fn iprob_is_proved_infeasible_with_presolve_on() {
     assert_eq!(
         shipped_presolve_status(&lp),
         PresolveStatus::Infeasible,
-        "presolve reduced iprob to 0x0 and called it solved"
+        "presolve reduced iprob to 0x0 and called it solved (#1995)"
     );
     let with_presolve = solve_with(&lp, PresolveMode::On);
     assert_eq!(
@@ -383,6 +383,6 @@ fn iprob_is_proved_infeasible_with_presolve_on() {
             .status,
         PresolveStatus::Infeasible,
         "under the rescan drain presolve reduced iprob to a solved model (the transported \
-         residual)"
+         residual, #1995)"
     );
 }

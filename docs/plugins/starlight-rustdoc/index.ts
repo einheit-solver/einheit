@@ -24,8 +24,6 @@ import { fileURLToPath } from "node:url";
 import { createMarkdownProcessor } from "@astrojs/markdown-remark";
 import type { StarlightPlugin } from "@astrojs/starlight/types";
 import { build, type Mount, type Page } from "./model.ts";
-import { renderMarkdown } from "./markdown.ts";
-import { collectSymbols, type SymbolEntry } from "./symbols.ts";
 
 export interface RustdocOptions {
 	/** Crates to document, and where each is mounted in the path. */
@@ -87,16 +85,9 @@ export default function starlightRustdoc(
 					json: fileURLToPath(new URL(crate.json, astroConfig.root)),
 				}));
 				const pages = build(crates, options.root, base);
-				// BEFORE `renderAll`. The symbol index and `llms.txt` want the
-				// markdown the crate's authors wrote; taking them afterwards means
-				// stripping tags back out of HTML to get a sentence, which is both
-				// lossy and a second markdown flavour nobody chose.
-				const symbols = collectSymbols(pages);
-				const llms = renderMarkdown(pages);
 				await renderAll(pages);
 				logger.info(
-					`${pages.length} module pages, ${symbols.length} symbols from ` +
-						`${options.crates.length} crates`,
+					`${pages.length} module pages from ${options.crates.length} crates`,
 				);
 
 				const group = {
@@ -136,27 +127,8 @@ export default function starlightRustdoc(
 					hooks: {
 						"astro:config:setup"({ injectRoute, updateConfig: updateAstro }) {
 							updateAstro({
-								vite: {
-									plugins: [
-										virtualData({ pages, symbols, llms, base, root: options.root }),
-									],
-								},
+								vite: { plugins: [virtualPages(pages)] },
 							});
-							// The three artifacts go in FIRST. Astro matches injected routes in
-							// order, and `[...slug]` below matches `symbols.json` too — the
-							// reference would answer its own index route for all three and
-							// serve a module page where an inventory was asked for.
-							for (const [file, entrypoint] of [
-								["symbols.json", "./symbols-route.ts"],
-								["objects.inv", "./inventory-route.ts"],
-								["llms.txt", "./llms-route.ts"],
-							] as const) {
-								injectRoute({
-									pattern: `/${base}/${file}`,
-									entrypoint: fileURLToPath(new URL(entrypoint, import.meta.url)),
-									prerender: true,
-								});
-							}
 							injectRoute({
 								// SCOPED TO THIS REFERENCE'S BASE. A catch-all at `/api/` would
 								// swallow every other reference mounted under it — the Python
@@ -206,14 +178,8 @@ function sidebarItems(pages: Page[]) {
 		}));
 }
 
-/** The build's data, handed to the route components without touching the filesystem. */
-function virtualData(data: {
-	pages: Page[];
-	symbols: SymbolEntry[];
-	llms: string;
-	base: string;
-	root: string;
-}) {
+/** The pages, handed to the route component without touching the filesystem. */
+function virtualPages(pages: Page[]) {
 	const id = "virtual:starlight-rustdoc";
 	const resolved = `\0${id}`;
 	return {
@@ -223,9 +189,7 @@ function virtualData(data: {
 		},
 		load(source: string) {
 			if (source !== resolved) return null;
-			return Object.entries(data)
-				.map(([key, value]) => `export const ${key} = ${JSON.stringify(value)};`)
-				.join("\n");
+			return `export const pages = ${JSON.stringify(pages)};`;
 		},
 	};
 }

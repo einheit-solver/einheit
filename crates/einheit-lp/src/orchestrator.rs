@@ -1,5 +1,5 @@
 //! Solve orchestration — **Seam O** of the structural-approach framework
-//! (ADR 0007, `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every parallel structural approach plugs into.`).
+//! (ADR 0007, `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: Accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every...`).
 //!
 //! Every simplex pivot solves several linear systems against the basis factorization (the
 //! [`Basis`] seam, ADR 0002 (Pluggable strategies)): the BTRAN `B⁻ᵀ e_p` that forms the pivot row, the PRICE projection

@@ -366,8 +366,8 @@ impl Cell {
 /// It is ignored rather than deleted or weakened so it fails again the moment it should stop:
 /// **re-enable it when lands labeled evidence near the suites**, and treat a red result then
 /// as a real finding about the route. Weakening this assertion to make it pass would be the exact
-/// move 2026-08-13-fit-and-the-red-gate (The fit trains cleanly — 623 labeled rows, carry recall 0.916 against a 0.60 floor — and the gate is RED for a reason no re-fit can touch: every suite instance is SILENT in the corpus (ceiling 0 of 16), so the evidence fence refuses every deviation and the router is a CONSTANT on the suite. All five acceptance cells route `hard`. Safe, and vacuous. A corpus problem, not a fit problem.) forbids. Full evidence in that page and in
-/// the experiment's own verdict.
+/// move 2026-08-13-fit-and-the-red-gate (The fit trains cleanly — 623 labeled rows, carry recall 0.916 against a 0.60 floor — and the gate is RED for a reason no re-fit can touch: every suite instance is SILENT in the corpus (ceiling 0 of 16), so the evidence fence refuses every deviation and the router is a CONSTANT on the suite. All five acceptance cells route `hard`. Safe, and vacuous. A corpus problem, not a fit problem.) forbids. Full evidence in that page and the
+/// experiment's `verdict.md`.
 #[test]
 #[ignore = "known-failure: the two prize cells route carry because the fitted \
            BOUNDARY says so, not because the fence refuses — re-enable when the corpus \

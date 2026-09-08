@@ -2,12 +2,12 @@
 //!
 //! Companion to [`boundflip_phase1_singular_fallback`], which covers the *other* entry into the
 //! bound-flip→cost-shift fallback: a **singular synthetic basis** that stalls *before any pivot*. This
-//! file covers the **degenerate-grind** entry: the bound-flip phase-1 reaches a dual-feasible handoff
-//! fine, but the restored-true-bounds **post-handoff dual phase-2** loop *degenerate-grinds* without
-//! converging (the pathology that capped `qap10` / `sct2` / `neos-5107597-kakapo` at the iteration
-//! limit). The fix arms an internal early-abandon budget around that post-handoff loop and, when it
-//! trips *before* the user's real cap, abandons bound-flip and re-solves via the robust cost-shifting
-//! phase 1 — landing the true optimum instead of a false `IterationLimit`.
+//! file covers the **** entry: the bound-flip phase-1 reaches a dual-feasible handoff fine, but the
+//! restored-true-bounds **post-handoff dual phase-2** loop *degenerate-grinds* without converging (the
+//! pathology that capped `qap10` / `sct2` / `neos-5107597-kakapo` at the iteration limit). The fix
+//! arms an internal early-abandon budget around that post-handoff loop and, when it trips *before* the
+//! user's real cap, abandons bound-flip and re-solves via the robust cost-shifting phase 1 — landing the
+//! true optimum instead of a false `IterationLimit`.
 //!
 //! ## Why the abandon-floor seam
 //!

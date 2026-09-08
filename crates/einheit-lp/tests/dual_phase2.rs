@@ -6,7 +6,7 @@
 //! primal oracle and the known optimum, so the loop PR is green on its own. It exercises every status
 //! branch the spine owns (Optimal off the slack basis, boxed variables, and the dual-unbounded ⇒
 //! primal-infeasible path), with a dual-feasible start (the spine assumes one; dual phase 1 is a
-//! later sub-issue). See `Dual simplex driver (lp einheit) — design input — How lp einheit should realize the dual simplex driver behind the existing driver interface, reusing the landed Forrest–Tomlin LU update and the hyper-sparse FTRAN/BTRAN.`.
+//! later sub-issue). See `Dual simplex driver (lp einheit) — design input — How lp einheit should realize the dual simplex driver, behind the existing...`.
 
 mod common;
 

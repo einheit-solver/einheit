@@ -29,7 +29,7 @@
 //! byte-identical; the branch-and-bound layer is the sole consumer of `col_type` (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
 //!
 //! Implemented by `math-engineer` (milestone 1). See
-//! `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`.
+//! `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`.
 
 use std::collections::HashMap;
 

@@ -512,6 +512,7 @@ fn warm_args(
     max_iters: Option<u64>,
     time_limit: Option<f64>,
     reopt_pivot_budget: bool,
+    reopt_pivot_budget_ratio: Option<f64>,
 ) -> PyResult<(Vec<BasisStatus>, Options)> {
     let ntot = lp.num_cols() + lp.num_rows();
     if basis.len() != ntot {
@@ -535,6 +536,14 @@ fn warm_args(
         reopt_pivot_budget,
         ..Options::default()
     };
+    if let Some(ratio) = reopt_pivot_budget_ratio {
+        if !ratio.is_finite() || ratio < 0.0 {
+            return Err(PyValueError::new_err(format!(
+                "reopt_pivot_budget_ratio must be finite and >= 0, got {ratio}"
+            )));
+        }
+        opts.reopt_pivot_budget_ratio = ratio;
+    }
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
@@ -586,6 +595,7 @@ fn reoptimize(
         max_iters,
         time_limit,
         false,
+        None,
     )?;
     let (sol, wall) = py.detach(|| {
         let warm = RustWarmStart {
@@ -628,7 +638,8 @@ impl PyLpReopt {
 
     /// Drop the held solver; the next call rebuilds from scratch.
     /// Tell the handle the dive's root pivot count — the Devex child's pivot budget when
-    /// `reopt_pivot_budget` is on. Without it no budget is armed.
+    /// `reopt_pivot_budget` is on (scaled by `reopt_pivot_budget_ratio`). Without it no budget
+    /// is armed.
     fn set_root_pivots(&mut self, pivots: u64) {
         self.inner.set_root_pivots(pivots);
     }
@@ -637,7 +648,10 @@ impl PyLpReopt {
         self.inner.clear();
     }
 
-    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=false))]
+    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=false, reopt_pivot_budget_ratio=None))]
+    // the Python signature IS the argument list: every knob a warm re-solve exposes is a keyword,
+    // and grouping them behind a struct would hide them from `help()` and from the caller.
+    #[allow(clippy::too_many_arguments)]
     fn reoptimize(
         &mut self,
         py: Python<'_>,
@@ -646,6 +660,7 @@ impl PyLpReopt {
         max_iters: Option<u64>,
         time_limit: Option<f64>,
         reopt_pivot_budget: bool,
+        reopt_pivot_budget_ratio: Option<f64>,
     ) -> PyResult<PySolution> {
         let lp = self.lp.get();
         let (statuses, opts) = warm_args(
@@ -655,6 +670,7 @@ impl PyLpReopt {
             max_iters,
             time_limit,
             reopt_pivot_budget,
+            reopt_pivot_budget_ratio,
         )?;
         let handle = &mut self.inner;
         let (sol, wall) = py.detach(|| {

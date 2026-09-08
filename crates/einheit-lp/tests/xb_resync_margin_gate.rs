@@ -1,5 +1,5 @@
 //! **x_B resync-margin seam — correctness gate.** The `xb_resync_margin` Option seam
-//! (`--xb-resync-margin N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
+//! (`--xb-resync-margin N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028; 50 reaches the
 //! pre-flip carry): the long-chain guard recomputes the basic values from scratch on every pivot
 //! whose eta count is within `margin` of the eta budget.
 //!
@@ -11,7 +11,7 @@
 //!
 //! ## The fixture size is load-bearing, and it was not
 //!
-//! ADR 0028 (cut the x_B resync margin 50 → 10) touched this file, and the pin kept asserting
+//! ADR 0028 cut the constant 50 → 10 and touched this file, and the pin kept asserting
 //! `None ≡ Some(50)`. It stayed green because the fixture was `band_lp(160)`, where the guard does
 //! not fire **at any margin** — so the pin could not distinguish 10 from 50, and the zero-margin
 //! test was asserting `0` against a carry that was already `0`. Measured:
@@ -87,7 +87,7 @@ fn solve_at(lp: &Lp, margin: Option<usize>) -> einheit_lp::solution::Solution {
 
 /// **Default pinning, with the arm that stops it being vacuous.** `None` and an explicit **10** are
 /// the same run, bit for bit — so the seam ships byte-identical to the carry and the compiled const
-/// stays the production value — *and* an explicit **50** (the pre-flip value) is visibly a
+/// stays the production value — *and* an explicit **50** (the pre-ADR-0028 value) is visibly a
 /// different run on the same fixture. Without the second half the first is green on any fixture
 /// where the guard never fires, which is exactly how the stale `Some(50)` pin survived the flip.
 #[test]
@@ -109,7 +109,7 @@ fn explicit_default_margin_is_the_carry() {
     let pre_flip = solve_at(&lp, Some(50));
     assert_ne!(
         carry.xb_resyncs, pre_flip.xb_resyncs,
-        "margin 50 (the pre-flip value) must be distinguishable from the compiled default on \
+        "margin 50 (the pre-ADR-0028 value) must be distinguishable from the compiled default on \
          this fixture; if it is not, this fixture no longer pins anything"
     );
 }

@@ -1,7 +1,7 @@
 //! **The LP↔B&B reoptimization entry** (surfaces 1+2, the build): solve a node
 //! relaxation by Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. from a parent basis instead of a cold solve.
 //!
-//! The contract (`The LP↔B&B reoptimization contract — The seam every branch-and-bound node hangs on: what einheit-lp exposes so the search core can solve node relaxations by dual warm start instead of cold solves.`) is **stateless by design**:
+//! The contract (`The LP↔B&B reoptimization contract — The seam every B&B node hangs on: what einheit-lp exposes so the bnb-search core can...`) is **stateless by design**:
 //! the root `Lp` stays immutable and shared; each call carries the node's warm state — the parent's
 //! per-variable [`BasisStatus`] statement plus the node's **absolute** bound overrides. v1
 //! semantics, deliberately bounded: the internal `[A|−I]` form is rebuilt and the restored basis is
@@ -169,12 +169,14 @@ impl LpReopt {
                         && lp.num_rows() as f64 >= super::dse::DSE_ABANDON_ABS_MIN_TAU_SUPPORT
                 }
             };
-        // The pivot budget: a Devex child gets the root's own pivot count as its `max_iters`
-        // (never more than the caller's cap); spending it is the abort signal below. Armed only
-        // when the budget is on, the child prices on Devex, and the root's count is known.
+        // The pivot budget: a Devex child gets `reopt_pivot_budget_ratio` of the root's own pivot
+        // count as its `max_iters` (never more than the caller's cap); spending it is the abort
+        // signal below. Armed only when the budget is on, the child prices on Devex, and the
+        // root's count is known.
         let budget = (opts.reopt_pivot_budget && devex_child)
             .then_some(self.root_pivots)
             .flatten()
+            .map(|root| scaled_budget(root, opts.reopt_pivot_budget_ratio))
             .filter(|&b| b < opts.max_iters);
         let child_opts;
         let child = if devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
@@ -249,6 +251,28 @@ impl LpReopt {
             None => SolverSeed::Fresh(fresh_lu(lp, opts)),
         }
     }
+}
+
+/// The warm child's pivot budget: `ceil(ratio x root_pivots)`, saturating.
+///
+/// `ratio == 1.0` is exactly `root_pivots` (the ADR 0085 bar) for every count a solve can reach.
+/// A ratio of zero — or a root that took no pivots — is a budget of zero, which aborts the first
+/// Devex child on entry and prices the rest of the dive on steepest-edge; that is a meaningful
+/// end of the sweep, not a degenerate case, so it is not floored away. A non-finite or negative
+/// ratio reads as zero rather than panicking in the middle of a solve.
+fn scaled_budget(root_pivots: u64, ratio: f64) -> u64 {
+    let scaled = root_pivots as f64 * ratio;
+    // Spelled out rather than `!(scaled > 0.0)`: NaN, a negative ratio and zero
+    // all read as no budget, and no comparison here is a negated partial one.
+    if scaled.is_nan() || scaled <= 0.0 {
+        return 0;
+    }
+    if scaled >= u64::MAX as f64 {
+        return u64::MAX;
+    }
+    // exact for every count a solve can reach: `root as f64` is lossless below 2^53 and `ratio
+    // == 1.0` leaves it untouched, so the round-trip through f64 returns `root_pivots` itself.
+    scaled.ceil() as u64
 }
 
 /// The one warm dispatch both entries share: erase the three runtime dual selectors

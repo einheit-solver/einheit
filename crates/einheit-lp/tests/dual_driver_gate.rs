@@ -1,7 +1,7 @@
 //! **The dual-driver correctness gate.**
 //!
 //! Implements the observable correctness-gate spec
-//! (`Dual driver validation gate — spec — The correctness-gate specification for the dual simplex driver.`) for the dual simplex
+//! (`Dual driver validation gate — spec — The correctness-gate specification for the dual simplex driver —`) for the dual simplex
 //! driver, staged **ahead** of math's phase-2 — the way the FT validation gate
 //! (`tests/sparse_equivalence.rs`) was ready before the FT merge and the EXPAND gate
 //! (`tests/expand_ratio_test_gate.rs`) before EXPAND. Every assertion is **observable** (solve

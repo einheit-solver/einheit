@@ -95,7 +95,7 @@ impl<
     H: DualPhase1,
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
-    /// Whether *this* pivot is priced by the Devex reference framework.
+    /// **** whether *this* pivot is priced by the Devex reference framework.
     ///
     /// Two ways in, and the second is why this is a method rather than a bare const. The
     /// [`DualDevex`](crate::dual_pricing::DualDevex) pricer is Devex for the whole solve. A
