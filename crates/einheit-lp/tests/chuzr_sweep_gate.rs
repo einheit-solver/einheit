@@ -31,7 +31,7 @@ use einheit_lp::solution::{Solution, Status};
 /// Solve with the sweep shape pinned (presolve off so the roster models are solved as-is).
 ///
 /// **`slipstream_route: false` is load-bearing**: since
-/// ADR 0043 (the routed slipstream configuration is the default)
+/// ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried)
 /// the route may engage the candidate set on a large model, and a solve on the set arm never
 /// runs the sweep at all — the gate would then compare two identical set-arm solves. Pinning the
 /// route off (with `chuzr_set` at its `false` default) puts every cell on the sweep path.

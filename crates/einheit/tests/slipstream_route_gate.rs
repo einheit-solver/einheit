@@ -1,4 +1,4 @@
-//! **— the slipstream size route's correctness gate, and since ADR 0043 (the routed slipstream configuration is the default) the DEFAULT's gate.**
+//! **— the slipstream size route's correctness gate, and since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) the DEFAULT's gate.**
 //! A no-flag solve does not mean "engage the members"; it means "arm the members and let the size
 //! route decide". That introduces exactly the failure modes a routed knob always has, and each is
 //! pinned here on the real binary rather than on the source:
@@ -110,10 +110,16 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
     let mut routed_out = Vec::new();
 
     for instance in POOL {
-        // A = the off-switch, which post-flip is the only spelling of the pre-flip carry.
-        // B = the shipped default, spelled with no flags so this reads the configuration users get.
-        let carry = run(instance, &["--no-slipstream"]);
-        let routed = run(instance, &[]);
+        // A = the pre-flip carry, now spelled with BOTH switches. `--no-slipstream` alone no
+        // longer reaches it: it restores the members to their compiled defaults, and member 2's
+        // default is now `true`, so the fold keeps running. That is the correct meaning — member 2
+        // has left the slipstream configuration — but it means the A arm has to say so.
+        // B = the route, spelled explicitly: it is no longer the shipped default, because
+        // re-measured on Tempo against the routed carry it reads 1.0015 vs null
+        // [0.9925, 1.0076], p = 0.637. This test is about whether the route DECIDES honestly when
+        // it is armed, which is still worth pinning for as long as `--slipstream` exists.
+        let carry = run(instance, &["--no-slipstream", "--no-xfold-sparse"]);
+        let routed = run(instance, &["--slipstream"]);
 
         assert_eq!(
             get(&carry, "stats.slipstream"),
@@ -207,18 +213,19 @@ fn force_engages_below_the_break_even() {
 /// Asserted on a model the route would otherwise decline, so a pass cannot be the route agreeing by
 /// coincidence.
 ///
-/// **The pin is all-or-nothing, and post-flip that is visible.** The route decides both members
-/// together, so a pin on either one disarms it for both: `--no-chuzr-set` on a model the route would
-/// engage leaves member 2 at its compiled `false` as well. Pre-flip that was invisible (both were
-/// already off); now it means naming one member opts the solve out of the *configuration*, not just
-/// out of that member. Pinned here rather than left to be rediscovered — see ADR 0043 (the routed slipstream configuration is the default)'s off-switch
-/// table for the spelling that keeps the other member.
+/// **The pin is no longer all-or-nothing, and that is the point.** The route used to decide both
+/// members together, so pinning either one disarmed it for both and silently took member 2 away
+/// with it. Member 2 is now unconditional and outside the route entirely, so naming member 1 opts
+/// the solve out of *member 1's routing* and nothing else — the fold keeps running. That is a
+/// strictly better contract than the one it replaces, and it is asserted here rather than left to
+/// be rediscovered.
 #[test]
 fn naming_a_member_disarms_the_route() {
-    // Spelled without `--slipstream` because post-flip the route is already armed — this is the
-    // invocation a user actually types. The `--slipstream --chuzr-set` ordering is covered by
-    // `explicit_member_flag_wins_by_position` in `slipstream_flag_pin`.
-    let pinned = run("afiro.mps", &["--chuzr-set"]);
+    // Spelled WITH `--slipstream` because the route is no longer armed by default; this is the
+    // precedence question — an explicit member knob outranks an armed route — and it needs the
+    // route armed to mean anything. afiro is a model the route declines, so a pass cannot be the
+    // route agreeing by coincidence.
+    let pinned = run("afiro.mps", &["--slipstream", "--chuzr-set"]);
     assert_eq!(
         get(&pinned, "stats.slipstream"),
         "1",
@@ -227,18 +234,22 @@ fn naming_a_member_disarms_the_route() {
     let scans: u64 = get(&pinned, "stats.chuzr_set_scans").parse().unwrap();
     assert!(scans > 0, "the pinned member must run");
 
-    // The negative pin is the same rule in the other direction: `--no-chuzr-set` keeps the member
+    // The negative pin is the same rule in the other direction: `--no-chuzr-set` keeps member 1
     // off whatever the route would have said. Asserted on the engage probe — the one pool model
     // this router DOES engage — so a pass tests the pin rather than the route happening to agree.
-    // (Before the re-fit this assertion lived on greenbea, which the re-fitted route now
-    // sends to the carry; the pin needs an engaged model or it proves nothing.)
-    let pinned_off = run("slipstream-engage-probe.mps", &["--no-chuzr-set"]);
+    let pinned_off = run(
+        "slipstream-engage-probe.mps",
+        &["--slipstream", "--no-chuzr-set"],
+    );
     assert_eq!(get(&pinned_off, "stats.slipstream"), "1");
     assert_eq!(get(&pinned_off, "stats.chuzr_set_scans"), "0");
-    assert_eq!(
-        get(&pinned_off, "stats.xfold_sparse_folds"),
-        "0",
-        "the pin disarms the route, so member 2 falls back to its compiled default too — the \
-         all-or-nothing contract, asserted rather than assumed"
+    let folds: u64 = get(&pinned_off, "stats.xfold_sparse_folds")
+        .parse()
+        .unwrap();
+    assert!(
+        folds > 0,
+        "pinning member 1 must NOT take member 2 with it: the fold is unconditional now, so it \
+         keeps running on a model that arms supports. A zero here means member 2 was dragged back \
+         under the route."
     );
 }

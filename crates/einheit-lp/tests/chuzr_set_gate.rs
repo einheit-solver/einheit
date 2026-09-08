@@ -22,12 +22,12 @@ use einheit_lp::solution::{Solution, Status};
 
 /// Solve with the CHUZR set on/off (presolve off so the roster models are solved as-is).
 ///
-/// **`slipstream_route: false` is load-bearing, not tidying.** Since ADR 0043 (the routed slipstream configuration is the default) the route ships armed,
-/// and at the solve entry it *overwrites* both members with its own decision — so an arm that sets
-/// `chuzr_set: true` while leaving the route armed gets silently routed back to `false` on any model
-/// below the crossing, and this whole gate would compare two carries. The CLI spells the same rule
-/// as "naming a member disarms the route" (`member_pinned`); a library caller has to spell it
-/// itself, which is what this does.
+/// **`slipstream_route: false` is belt-and-braces now, and stays.** It matches the compiled default
+/// since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried), so this no longer changes
+/// anything — but when the route WAS armed it was load-bearing: the solve entry *overwrites* both
+/// members with the route's decision, so an arm setting `chuzr_set: true` under an armed route got
+/// silently routed back to `false` below the crossing and the gate compared two carries. Spelling
+/// it keeps the arm honest if the route is ever re-armed by default.
 fn solve_arm(lp: &Lp, set: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -82,24 +82,25 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
     );
 }
 
-/// **Member-default pin.** `Options::chuzr_set` itself stays `false`; what ships since ADR 0043 (the routed slipstream configuration is the default) is
-/// the *route* that decides it per solve. The distinction is the promotion's whole safety property —
-/// the member's `false` is what "routed out" restores, so if this default ever flipped, the route's
-/// carry branch would quietly become a second lever and `--no-slipstream` would stop reaching the
-/// pre-flip carry.
+/// **Member-default pin.** `Options::chuzr_set` stays `false`, and since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) nothing turns it on
+/// by default: the route that used to decide it per solve is no longer carried. So member 1 is
+/// simply absent from the carry, reachable only by `--chuzr-set` or by arming `--slipstream`.
 ///
-/// On adlittle (small, dense) the shipped route declines, so the default solve must still be
-/// bit-identical to an explicit `chuzr_set: false` and leave the counter at zero.
+/// On adlittle the default solve must therefore be bit-identical to an explicit `chuzr_set: false`
+/// and leave the counter at zero — which is now true of every model, not just the ones the route
+/// declined.
 #[test]
 fn the_member_default_is_off_and_the_route_owns_it() {
     assert!(
         !Options::default().chuzr_set,
-        "/ADR 0043 (the routed slipstream configuration is the default): the member default must stay false — the route turns it on per solve, \
-         and this false is what a routed-out solve restores"
+        "ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): member 1 is not in the carry — \
+         only `--chuzr-set` or an armed `--slipstream` turns it on"
     );
     assert!(
-        Options::default().slipstream_route,
-        "ADR 0043 (the routed slipstream configuration is the default): the route ships armed; if this is false the promotion was reverted"
+        !Options::default().slipstream_route,
+        "ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): the route is NOT carried — \
+         re-measured on Tempo it reads 1.0015 vs null [0.9925, 1.0076], p = 0.637, a wash. A true \
+         here means the disarming was reverted"
     );
     let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
     let default_arm = solve(

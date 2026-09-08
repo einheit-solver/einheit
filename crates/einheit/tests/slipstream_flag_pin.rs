@@ -1,4 +1,4 @@
-//! **flag-pinning — the slipstream arm must demonstrably route.** Since ADR 0043 (the routed slipstream configuration is the default) the
+//! **flag-pinning — the slipstream arm must demonstrably route.** Since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) the
 //! slipstream configuration is the **shipped default**: a no-flag solve arms the size route, which
 //! decides per model whether the members (increment 1's sparse CHUZR and increment 2's sparse
 //! `x_B` fold) engage. The flag-pinning trap for a configuration selector is double: the selector
@@ -27,9 +27,17 @@ fn fixture_path(name: &str) -> PathBuf {
 }
 
 fn run_lp(args: &[&str]) -> (String, String, bool) {
+    run_lp_on("afiro.mps", args)
+}
+
+/// The same runner on a named fixture. afiro is 21 rows post-presolve and solves in **3
+/// iterations**, which is too small for the entering-column FTRAN to arm a support — so the sparse
+/// fold correctly never fires there and cannot witness its own arrival. A pin on the fold's
+/// presence needs a fixture big enough to arm one.
+fn run_lp_on(fixture: &str, args: &[&str]) -> (String, String, bool) {
     let bin = env!("CARGO_BIN_EXE_einheit");
     let mut cmd = Command::new(bin);
-    cmd.arg("lp").arg(fixture_path("afiro.mps")).arg("--stats");
+    cmd.arg("lp").arg(fixture_path(fixture)).arg("--stats");
     for a in args {
         cmd.arg(a);
     }
@@ -109,20 +117,25 @@ fn xfold_sparse_preserves_the_answer() {
     assert_eq!(
         stat(&carry, "xfold_sparse_folds"),
         "0",
-        "the carry must never take the sparse fold"
+        "`--no-slipstream` is the PRE-FLIP carry and must never take the sparse fold; the carry \
+         itself now does, which is pinned in `the_carry_takes_the_sparse_fold`"
     );
 }
 
-/// **The default solve is route-armed and reports what the route decided (ADR 0043 (the routed slipstream configuration is the default)).** Without any
-/// flag the arm is armed, so `stats.slipstream` is the routed decision — never `0`, which post-flip
-/// means "the off-switch was given". afiro is 21 rows post-presolve, far below any plausible
-/// break-even, so the decision must be `2` (armed, routed to the carry) and both member counters
-/// must read 0: a routed-out solve runs the carry's code, not something near it.
+/// **The default solve is route-DISARMED, and member 1 is not in the carry.** The size route is no
+/// longer carried: re-measured on Tempo against the routed carry, removing the route and both
+/// members reads 1.0015 vs the run's own null [0.9925, 1.0076], p = 0.637 — it earns nothing. So a
+/// no-flag run reports `slipstream = 0` and never engages the sparse CHUZR.
 ///
-/// This replaces the pre-flip `carry_runs_without_the_arm`, which pinned the opposite contract
-/// (no flag ⇒ `slipstream=0`). That pin was the promotion's tripwire and it fired as designed.
+/// This replaces the pre-flip `the_default_solve_is_route_armed`, which pinned the opposite
+/// contract (no flag ⇒ `slipstream = 2`) as the tripwire for the route's promotion. It fired as
+/// designed when the route was un-promoted — exactly as its own predecessor,
+/// `carry_runs_without_the_arm`, had fired when the route arrived.
+///
+/// The fold's arrival is pinned separately in `the_carry_takes_the_sparse_fold`: afiro is too
+/// small to arm a support, so it cannot witness that half.
 #[test]
-fn the_default_solve_is_route_armed() {
+fn the_default_solve_is_route_disarmed() {
     let (stdout, stderr, ok) = run_lp(&[]);
     assert!(
         ok,
@@ -130,12 +143,45 @@ fn the_default_solve_is_route_armed() {
     );
     assert_eq!(
         stat(&stdout, "slipstream"),
-        "2",
-        "afiro must be routed OUT by the default configuration — `0` would mean the route is not \
-         armed at all, i.e. the flip was reverted"
+        "0",
+        "the size route must NOT be armed in the carry — a routed decision here would mean the \
+         disarming was reverted"
     );
-    assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
-    assert_eq!(stat(&stdout, "xfold_sparse_folds"), "0");
+    assert_eq!(
+        stat(&stdout, "chuzr_set_scans"),
+        "0",
+        "member 1 (the sparse CHUZR) is not carried; only `--chuzr-set` or `--slipstream` engage it"
+    );
+}
+
+/// **The carry takes the sparse fold, unconditionally.** This is the load-bearing half of the new
+/// carry's identity and the drift trap for `Options::xfold_sparse`: promoted on Tempo 0.9722 vs
+/// null [0.9932, 1.0062], p = 0.000, at 39/39 same optimum and identical iteration counts.
+///
+/// 80bau3b is used rather than afiro because the fold only fires on pivots whose entering FTRAN
+/// armed a support: afiro solves in 3 iterations and arms none, while 80bau3b folds on 2,893 of its
+/// 2,897 pivots. `--no-xfold-sparse` is the A arm of any re-race and must fold zero times.
+#[test]
+fn the_carry_takes_the_sparse_fold() {
+    let (carry, stderr, ok) = run_lp_on("80bau3b.mps", &[]);
+    assert!(
+        ok,
+        "the default configuration must solve; stderr:\n{stderr}"
+    );
+    let folds: u64 = stat(&carry, "xfold_sparse_folds").parse().unwrap_or(0);
+    assert!(
+        folds > 0,
+        "the carry must take the sparse fold — `xfold_sparse_folds = 0` on a fixture that arms \
+         supports means the default was reverted, or the fold stopped firing"
+    );
+
+    let (off, _, ok_off) = run_lp_on("80bau3b.mps", &["--no-xfold-sparse"]);
+    assert!(ok_off, "the off-switch must solve");
+    assert_eq!(
+        stat(&off, "xfold_sparse_folds"),
+        "0",
+        "`--no-xfold-sparse` is the pre-flip carry and must never take the fold"
+    );
 }
 
 /// **The off-switch reaches the pre-flip carry.** Once a default ships ON the off-switch is the only

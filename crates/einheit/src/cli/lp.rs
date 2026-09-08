@@ -43,7 +43,7 @@
 //!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
 //!   OVERRIDES `--driver`/`--start-crash` per instance (it is the routing policy). The route is on
 //!   `stats.node_shape_route` (off|carry|crash). `--no-node-shape-select` is the OFF arm.
-//! - `--slipstream`: **the slipstream configuration — the DEFAULT since ADR 0043 (the routed slipstream configuration is the default).** The
+//! - `--slipstream`: **the slipstream configuration — NOT the default since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried).** The
 //!   cross-phase per-iteration-sparsity configuration (build-gate charter
 //!   `2026-08-12-racing-charter-slipstream-1545 (The build-gate charter for slipstream — the cross-phase per-iteration-sparsity configuration (chuzr-set regime routing, sparse x_B fold with INVERT-anchored resync, per-role density sensor, dual Devex, DSE abandonment) raced as one whole configuration against the dense-sweep carry. Rung 1; debt owner: the LP specialist.)`), raced as ONE configuration against the carry and
 //!   never lever-swapped in piecewise. The member set is the sparse CHUZR (`--chuzr-set`) and
@@ -695,9 +695,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut phase1_route_shift_share = defaults.phase1_route_shift_share; // census route
     let mut costshift_dual_strip = defaults.costshift_dual_strip; // dual-side strip
     let mut primal_fixed_screen = defaults.primal_fixed_screen; // primal pricing's fixed screen
-    // / ADR 0043 (the routed slipstream configuration is the default): the slipstream configuration ships route-armed, so the arm identity tracks
-    // the route rather than starting at `false` — a no-flag run is armed and reports what the route
-    // decided. `--no-slipstream` clears both back to the pre-flip carry.
+    // / ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): the slipstream configuration does NOT ship route-armed; so the arm identity tracks
+    // these start from the compiled defaults — route `false`, member 1 `false`, member 2 `true` —
+    // so a no-flag run takes the fold, consults no route, and reports `stats.slipstream=0`.
+    // `--no-xfold-sparse` is the pre-flip carry.
     let mut slipstream = defaults.slipstream_route;
     let mut slipstream_route = defaults.slipstream_route; // inc6: the arm's size route
     // inc6: did the argv name a member knob directly? An explicit pin outranks the route.
@@ -1166,11 +1167,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
-            // slipstream — the cross-phase per-iteration-sparsity configuration. PROMOTED to
-            // the default by ADR 0043 (the routed slipstream configuration is the default), so this flag now RESTATES the shipped configuration rather
-            // than opting into it; it stays spelled out because it is how a run re-arms the route
-            // after an earlier `--no-slipstream` on the same argv, and because every increment-1..6
-            // gate script names it. Sugar for its member variants at this argv position, so a later
+            // slipstream — the cross-phase per-iteration-sparsity configuration. NOT the
+            // default since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): this flag opts INTO the
+            // route rather than restating it, which is also how a run re-arms it after an earlier
+            // `--no-slipstream` on the same argv, and how every increment-1..6 gate script names
+            // it. Note it sets member 2 too, which the carry already has on — harmless, and kept
+            // so the flag still means "the whole configuration as it was raced". Sugar for its member variants at this argv position, so a later
             // explicit member flag still wins. Member set: the sparse CHUZR (increment 1) and
             // the sparse x_B fold (increment 2).
             "--slipstream" => {
@@ -1188,10 +1190,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 xfold_sparse = true;
                 slipstream_route = false;
             }
-            // / ADR 0043 (the routed slipstream configuration is the default): the promotion's off-switch, and the reason the two member defaults
-            // must stay `false` (pinned in `carry_identity_is_pinned`). Disarming the route
-            // and returning both members to their compiled defaults is the WHOLE pre-flip carry, so
-            // this is the A arm any re-race of the promotion runs against.
+            // The slipstream configuration's off-switch: disarm the route and return both members
+            // to their compiled defaults.
+            //
+            // This NO LONGER reaches the pre-flip carry on its own. Member 2 (the sparse x_B fold)
+            // ships unconditionally now and has left the configuration, so its compiled default is
+            // `true` and this switch leaves it running. That is the honest meaning — "no slipstream
+            // configuration", not "no fold" — but it means the pre-flip carry is now spelled
+            // `--no-xfold-sparse` (which also disarms the route by pinning a member), and that is
+            // the A arm any re-race runs against.
             "--no-slipstream" => {
                 slipstream = false;
                 chuzr_set = defaults.chuzr_set;
@@ -2827,13 +2834,16 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // what it chose) — the race harness reads this as the arm identity check. The member
         // counter below is member 2's non-vacuity observable.
         //
-        // Three states: `0` the arm is not armed — since ADR 0043 (the routed slipstream configuration is the default) that means `--no-slipstream` was
-        // given, because the shipped configuration is armed; `1` the members engaged (routed in, or
-        // `--slipstream-force`); `2` the arm was armed and the route sent this model to the carry
-        // because it sits below the members' break-even. `2` is therefore a carry solve that says
-        // so, which is what lets a gate tell "routed out" apart from "off" without re-reading the
-        // argv — and on the shipped default a mix of `1` and `2` across a suite is the route
-        // working, not a configuration drift.
+        // Three states, and since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) the SHIPPED
+        // value is `0`: the arm is not armed, because the route is no longer carried. `1` the
+        // members engaged (routed in, `--slipstream`, or `--slipstream-force`); `2` the arm was
+        // armed and the route sent this model to the carry because it sits below member 1's
+        // break-even — a carry solve that says so, which is what lets a gate tell "routed out"
+        // apart from "off" without re-reading the argv.
+        //
+        // This value says nothing about the sparse x_B fold any more: the fold ships
+        // unconditionally and outside the route, so its observable is `stats.xfold_sparse_folds`
+        // below and nothing else.
         println!(
             "stats.slipstream={}",
             match (slipstream, sol.slipstream_route) {

@@ -1410,9 +1410,12 @@ pub struct Options {
     /// [`Solution::slipstream_route`](crate::solution::Solution::slipstream_route) and echoed by the
     /// CLI as `stats.slipstream` (`0` off · `1` engaged · `2` armed-but-routed-out).
     ///
-    /// **Default `true` (ADR 0043 (the routed slipstream configuration is the default)).** A default solve is route-armed: the route decides per solve
-    /// and `--slipstream` is now a no-op restatement of it. `--no-slipstream` disarms the route and
-    /// returns both members to their compiled defaults — the pre-flip carry, wholesale.
+    /// **Default `false` (ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried)).** The route is not carried:
+    /// re-measured on Tempo against the routed carry it reads 1.0015 vs that run's own split-half
+    /// null [0.9925, 1.0076], p = 0.637 — a wash. Its win had been member 2, which now ships
+    /// unconditionally and sits outside the route entirely. `--slipstream` arms it for an A/B arm.
+    /// `--no-slipstream` returns both members to their compiled defaults, which is NO LONGER the
+    /// pre-flip carry — member 2's default is now `true`, so that is spelled `--no-xfold-sparse`.
     /// `--slipstream-force` runs the unrouted arm (the A/B arm of the increment-1..5 gates), and an
     /// explicit member flag (`--chuzr-set`, `--xfold-sparse`, or either negation) pins the knob and
     /// disarms the route, the same explicit-knob-wins rule the other instance-adaptive units hold.
@@ -1538,16 +1541,31 @@ impl Default for Options {
             // ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75): row-wise accumulate PRICE, column sweep only above 0.75 (the same density
             // switch HiGHS uses to pick its own PRICE technique). Old carry: `--no-price-accumulate`.
             price_accumulate: true,
-            // slipstream member 2: the sparse x_B fold — its own default stays `false`, which
-            // is what "routed out" restores. The route below is what turns it on, per solve.
-            xfold_sparse: false,
-            // / ADR 0043 (the routed slipstream configuration is the default): the slipstream size route is PROMOTED to the default. The solve
-            // entry reads the post-presolve model's shape and decides per solve whether the two
-            // members engage; the members' own defaults stay `false`, so a routed-out solve IS the
-            // pre-flip carry. Cruise 0.9841 formal cross-section WIN (node leg 0.9643 WIN, no formal
-            // leg LOSS at either tier, Sprint 1.0002 neutral) at 20 cycles presolve-ON.
-            // `--no-slipstream` reaches the pre-flip carry wholesale (default-flip-drift-trap-16).
-            slipstream_route: true,
+            // slipstream member 2: the sparse x_B fold, PROMOTED to the default and no longer
+            // routed. Tempo 0.9722 vs the run's own split-half null [0.9932, 1.0062], p = 0.000,
+            // 39/39 cells same optimum at IDENTICAL iteration counts; dense 0.9546, stochastic
+            // 0.8949 and network 0.8923 each a formal leg WIN, no leg a LOSS.
+            //
+            // It was gated behind the size route because it shipped paired with member 1, whose
+            // set maintenance is a fixed per-pivot cost needing a break-even. This one has no
+            // fixed cost — it rides `col_support`, which the entering-column FTRAN already
+            // computes — so there is nothing for a size gate to protect against, and the pairing
+            // was denying it on every model below member 1's break-even. Measured three ways on
+            // the same tier: fold alone everywhere 0.9722, both members everywhere 0.9921, and
+            // neither with the route armed 1.0015 (a wash, p = 0.637).
+            // `--no-xfold-sparse` is the pre-flip carry, the A arm of any re-race.
+            xfold_sparse: true,
+            // The slipstream size route, DISARMED in the carry. It was promoted on a Cruise
+            // 0.9841 cross-section when it gated both members together; re-measured on Tempo
+            // against today's carry it reads 1.0015 vs null [0.9925, 1.0076], p = 0.637 — a wash,
+            // earning nothing. Its win had been member 2, which now ships unconditionally above,
+            // and what remains to route is member 1, whose fixed per-pivot cost the route was
+            // built to gate. `--slipstream` re-arms it; `--chuzr-set` pins member 1 alone.
+            //
+            // The route was fitted 2026-08-12 and the carry has moved underneath it since,
+            // including in the x_B path its members touch. A break-even is a statement about the
+            // carry it was fitted against.
+            slipstream_route: false,
             ft_update_column_u: true,
             // the relaxed live-nnz patch guard, effective because ft_update_column_u is now on
             // (the every-update consumer it is tuned for). No-op if that is turned back off.
@@ -1892,7 +1910,7 @@ mod tests {
         // / ADR 0038 (the shifted-row append rides the elimination's walk) — the shifted-row append rides elim's walk by default.
         // Old carry: `--no-ft-shift-rides-elim`.
         assert!(ft_shift_rides_elim);
-        // / ADR 0043 (the routed slipstream configuration is the default) — the slipstream size route is the shipped default, and the two members
+        // / ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) — the slipstream size route is the shipped default, and the two members
         // it routes keep their own defaults `false`. That trio is ONE assertion in three parts, and
         // the two `false`s are the load-bearing half: they are what "routed OUT" restores, so a
         // routed-out solve is the pre-flip carry exactly while both stay off. Flipping either
@@ -1901,7 +1919,10 @@ mod tests {
         // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
         // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
         assert_eq!(chuzr_sweep, ChuzrSweep::Maintained);
-        assert!(!xfold_sparse); // member 2 — the sparse x_B fold, same
+        // member 2 — the sparse x_B fold — is PROMOTED and unrouted (Tempo 0.9722, p = 0.000).
+        // It is deliberately NOT part of the trio above any more: nothing restores it, because
+        // nothing routes it.
+        assert!(xfold_sparse);
         // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) — the synthetic phase-1 stall budget is the default. The same pin that
         // held it off through its ABBA now holds the promotion: `--no-phase1-stall-budget` is the A
         // arm of any re-race, and it only reaches the pre-flip carry while this default is `true`.
@@ -1926,7 +1947,11 @@ mod tests {
         // default (Tempo 0.9905 at 16 cycles, Sprint 0.9884). `--no-primal-fixed-screen` is the
         // pre-flip carry, the A arm of any re-race.
         assert!(primal_fixed_screen);
-        assert!(slipstream_route);
+        // The slipstream size route is DISARMED in the carry. Measured on Tempo against the
+        // routed carry, removing the route and both members reads 1.0015 vs null
+        // [0.9925, 1.0076], p = 0.637 — it earns nothing, so it is not carried. `--slipstream`
+        // re-arms it for an A/B arm; member 1 remains reachable by `--chuzr-set`.
+        assert!(!slipstream_route);
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);
