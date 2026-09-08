@@ -50,8 +50,62 @@ pub(super) mod invert_profile {
     /// The **constructor subset** of Phase A + Phase C's init: `vec![…; m]`,
     /// `FlatRows::with_row_lens`, `FlatLists::with_lens`, `ColStats::new`, `CountLinks::new`,
     /// `ScanMarks::new`, and the two peel worklist collects. A strict subset of
-    /// `SETUP_NANOS + PEEL_NANOS + BUMPINIT_NANOS`, and the exact prize of a hoist.
+    /// `SETUP_NANOS + PEEL_NANOS + BUMPINIT_NANOS`.
+    ///
+    /// **This is an attributed share, NOT what pooling would remove**, and the gap between the two
+    /// is large. Measured on a 47k x 134k stochastic-recourse LP (the 2026-09-08 factorize-hoist
+    /// counterfactual, a matched pooled re-preparation timed beside every real allocation): of
+    /// 306.4 ms attributed here, **52.8 ms** is removable. Three reasons, all structural rather
+    /// than instance-specific:
+    ///
+    /// * a pool removes the allocation and never the initialization — where a buffer's zeros are
+    ///   read before they are written, only the malloc and the first-touch faults can go. The
+    ///   `vec![...; m]` class measured *negative*: 21.4 ms attributed against 23.0 ms pooled.
+    /// * the two peel worklist collects are an `O(m)` predicate sweep, not an allocation at all.
+    ///   They are 28.6 % of this bucket and a pool cannot supply their result.
+    /// * the whole removable part is the arena constructors, whose lanes are written before they
+    ///   are read.
+    ///
+    /// Size any hoist against a counterfactual, not against this counter.
     pub(super) static ALLOC_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// **What a hoist would actually remove — the four classes of [`ALLOC_NANOS`], split.**
+    ///
+    /// [`ALLOC_NANOS`] is what the work costs; these four say which parts of it a pool could take.
+    /// Pooling a buffer removes the *allocation*, never the *initialization* the constructor also
+    /// performs, and one of the four regions charged to `alloc` is not an allocation at all.
+    ///
+    /// - `SCALAR` — the `vec![x; m]` family. A pool removes the malloc and the first-touch page
+    ///   faults; the `m`-wide write stays, because the counters are accumulated with `+=` and the
+    ///   liveness flags are read before they are written. [`HOIST_SCALAR_NANOS`] measures exactly
+    ///   what is left after a pool, on the same `m`, in the same call.
+    /// - `ARENA` — `FlatRows::with_row_lens` / `FlatLists::with_lens`. Sized from a fresh count
+    ///   pass every rebuild, so a pool can keep the capacity but must still lay out the pointers.
+    /// - `SCAN` — the two peel worklist `filter().collect()`s. **Not allocation**: an `O(m)`
+    ///   predicate sweep whose result a pool cannot supply.
+    /// - `STRUCT` — `ColStats::new` / `CountLinks::new` / `ScanMarks::new`.
+    pub(super) static ALLOC_SCALAR_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ALLOC_ARENA_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ALLOC_SCAN_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ALLOC_STRUCT_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The **counterfactual**: the same scalar buffers re-prepared from a retained pool
+    /// (`resize` to `m` then `fill`), timed beside the real allocation in the same rebuild and
+    /// then thrown away. `ALLOC_SCALAR_NANOS − HOIST_SCALAR_NANOS` is the measured removable
+    /// fraction of the scalar class — a matched read on the real instance and the real allocator
+    /// state, not an argument from the mechanism.
+    ///
+    /// Behind its own feature because it does real extra work: with `hoist-probe` off, neither the
+    /// pools nor the second timing exist.
+    #[cfg(feature = "hoist-probe")]
+    pub(super) static HOIST_SCALAR_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The arena class's counterfactual. Both arena constructors allocate a payload they then
+    /// **never read before writing** — `FlatRows` a `vec![0; total]` index lane *and* a
+    /// `vec![0.0; total]` value lane, `FlatLists` a `vec![0; acc]` index lane — because every list
+    /// starts at `len = 0` and entries are appended. A pool therefore skips that zero-fill
+    /// entirely and pays it only when the high-water mark grows, while the `O(m)` descriptor
+    /// loops and the `len` clear survive. This times exactly that shape.
+    #[cfg(feature = "hoist-probe")]
+    pub(super) static HOIST_ARENA_NANOS: AtomicU64 = AtomicU64::new(0);
+
     /// Phase B — the triangular peel, worklist builds included.
     pub(super) static PEEL_NANOS: AtomicU64 = AtomicU64::new(0);
     /// Phase C's initialization: the bump adjacency, `ColStats`, row links, scan marks and the
@@ -111,6 +165,157 @@ pub(super) mod invert_profile {
     /// re-reading `elim` ns per bump step against the un-timed figure.
     pub(super) static SEARCH_NANOS: AtomicU64 = AtomicU64::new(0);
 
+    /// The counterfactual's total, or `0` when `hoist-probe` is not built — so the printed row
+    /// set does not change shape with the feature, and a `0` reads as "not measured".
+    #[inline]
+    fn hoist_scalar_nanos() -> u64 {
+        #[cfg(feature = "hoist-probe")]
+        {
+            HOIST_SCALAR_NANOS.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "hoist-probe"))]
+        {
+            0
+        }
+    }
+
+    /// The arena counterfactual's total, `0` when `hoist-probe` is not built.
+    #[inline]
+    fn hoist_arena_nanos() -> u64 {
+        #[cfg(feature = "hoist-probe")]
+        {
+            HOIST_ARENA_NANOS.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "hoist-probe"))]
+        {
+            0
+        }
+    }
+
+    /// **The pooled counterfactual.** Re-prepare the same buffer shape from a retained pool and
+    /// charge it to [`HOIST_SCALAR_NANOS`]; the result is discarded, so the factorization is
+    /// unaffected and only the clock moves. Run beside the real allocation in the same rebuild, on
+    /// the same `m`, with the allocator in the same state — which is what makes the difference a
+    /// measurement of the removal rather than an argument about it.
+    #[cfg(feature = "hoist-probe")]
+    pub(super) mod hoist {
+        use super::{HOIST_SCALAR_NANOS, Ordering};
+        use std::cell::RefCell;
+
+        thread_local! {
+            static USIZE_A: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            static USIZE_B: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            static USIZE_C: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            static BOOLS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn charge(by: u64) {
+            HOIST_SCALAR_NANOS.fetch_add(by, Ordering::Relaxed);
+        }
+
+        /// The counterfactual for `(vec![0usize; m], vec![0usize; m])`.
+        pub(in super::super) fn usize_pair(m: usize) {
+            let t = std::time::Instant::now();
+            USIZE_A.with_borrow_mut(|v| {
+                v.resize(m, 0);
+                v[..m].fill(0);
+            });
+            USIZE_B.with_borrow_mut(|v| {
+                v.resize(m, 0);
+                v[..m].fill(0);
+            });
+            charge(t.elapsed().as_nanos() as u64);
+        }
+
+        /// The counterfactual for `vec![true; m]`.
+        pub(in super::super) fn bools(m: usize) {
+            let t = std::time::Instant::now();
+            BOOLS.with_borrow_mut(|v| {
+                v.resize(m, true);
+                v[..m].fill(true);
+            });
+            charge(t.elapsed().as_nanos() as u64);
+        }
+
+        thread_local! {
+            static A_OFF: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+            static A_CAP: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+            static A_LEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+            static A_IDX: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+            static A_VAL: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn charge_arena(by: u64) {
+            super::HOIST_ARENA_NANOS.fetch_add(by, Ordering::Relaxed);
+        }
+
+        /// The descriptor half both arena constructors pay and a pool cannot avoid: the `O(m)`
+        /// offset prefix sum, the capacity lane, and the `len` clear.
+        fn descriptors(lens: &[usize], slack: usize) -> usize {
+            let n = lens.len();
+            let mut total = 0usize;
+            A_OFF.with_borrow_mut(|off| {
+                off.clear();
+                let mut acc = 0u32;
+                for &l in lens {
+                    off.push(acc);
+                    acc += (l + slack) as u32;
+                }
+                total = acc as usize;
+            });
+            A_CAP.with_borrow_mut(|cap| {
+                cap.clear();
+                cap.extend(lens.iter().map(|&l| (l + slack) as u32));
+            });
+            A_LEN.with_borrow_mut(|len| {
+                len.resize(n, 0);
+                len[..n].fill(0);
+            });
+            total
+        }
+
+        /// The counterfactual for `FlatRows::with_row_lens` — descriptors, then the two payload
+        /// lanes grown only past their high-water mark (never re-zeroed: nothing reads them before
+        /// `push` writes them).
+        pub(in super::super) fn arena_rows(lens: &[usize]) {
+            let t = std::time::Instant::now();
+            let total = descriptors(lens, 0);
+            A_IDX.with_borrow_mut(|v| {
+                if v.len() < total {
+                    v.resize(total, 0);
+                }
+            });
+            A_VAL.with_borrow_mut(|v| {
+                if v.len() < total {
+                    v.resize(total, 0.0);
+                }
+            });
+            charge_arena(t.elapsed().as_nanos() as u64);
+        }
+
+        /// The counterfactual for `FlatLists::with_lens` — one payload lane, same rule.
+        pub(in super::super) fn arena_lists(lens: &[usize], slack: usize) {
+            let t = std::time::Instant::now();
+            let total = descriptors(lens, slack);
+            A_IDX.with_borrow_mut(|v| {
+                if v.len() < total {
+                    v.resize(total, 0);
+                }
+            });
+            charge_arena(t.elapsed().as_nanos() as u64);
+        }
+
+        /// The counterfactual for the bump's `vec![0usize; m]`.
+        pub(in super::super) fn usize_one(m: usize) {
+            let t = std::time::Instant::now();
+            USIZE_C.with_borrow_mut(|v| {
+                v.resize(m, 0);
+                v[..m].fill(0);
+            });
+            charge(t.elapsed().as_nanos() as u64);
+        }
+    }
+
     /// Add `by` to one accumulator.
     #[inline]
     pub(super) fn add(acc: &AtomicU64, by: u64) {
@@ -124,13 +329,19 @@ pub(super) mod invert_profile {
     }
 
     /// Every accumulator, in print order: `(label, nanos)`.
-    pub(in super::super) fn snapshot() -> [(&'static str, u64); 16] {
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 22] {
         [
             ("calls", CALLS.load(Ordering::Relaxed)),
             ("steps", STEPS.load(Ordering::Relaxed)),
             ("peeled", PEELED.load(Ordering::Relaxed)),
             ("setup", SETUP_NANOS.load(Ordering::Relaxed)),
             ("alloc", ALLOC_NANOS.load(Ordering::Relaxed)),
+            ("alloc_scalar", ALLOC_SCALAR_NANOS.load(Ordering::Relaxed)),
+            ("alloc_arena", ALLOC_ARENA_NANOS.load(Ordering::Relaxed)),
+            ("alloc_scan", ALLOC_SCAN_NANOS.load(Ordering::Relaxed)),
+            ("alloc_struct", ALLOC_STRUCT_NANOS.load(Ordering::Relaxed)),
+            ("hoist_scalar", hoist_scalar_nanos()),
+            ("hoist_arena", hoist_arena_nanos()),
             ("peel", PEEL_NANOS.load(Ordering::Relaxed)),
             ("bumpinit", BUMPINIT_NANOS.load(Ordering::Relaxed)),
             ("elim", ELIM_NANOS.load(Ordering::Relaxed)),
@@ -169,6 +380,39 @@ macro_rules! invert_phase {
 #[cfg(not(feature = "iter-profile"))]
 macro_rules! invert_phase {
     ($acc:ident, $body:block) => {{ $body }};
+}
+
+/// Charge one region to **two** accumulators — the existing total and the class sub-bucket — so
+/// the split cannot drift from the total it partitions.
+#[cfg(feature = "iter-profile")]
+macro_rules! invert_phase2 {
+    ($acc:ident, $sub:ident, $body:block) => {{
+        let __t = std::time::Instant::now();
+        let __r = $body;
+        let __d = __t.elapsed().as_nanos() as u64;
+        invert_profile::add(&invert_profile::$acc, __d);
+        invert_profile::add(&invert_profile::$sub, __d);
+        __r
+    }};
+}
+
+#[cfg(not(feature = "iter-profile"))]
+macro_rules! invert_phase2 {
+    ($acc:ident, $sub:ident, $body:block) => {{ $body }};
+}
+
+/// Run the pooled counterfactual beside a real allocation. Expands to nothing unless BOTH
+/// `iter-profile` (which owns the accumulators) and `hoist-probe` are built.
+#[cfg(all(feature = "iter-profile", feature = "hoist-probe"))]
+macro_rules! hoist_probe {
+    ($f:ident, $($a:expr),+ $(,)?) => {
+        invert_profile::hoist::$f($($a),+);
+    };
+}
+
+#[cfg(not(all(feature = "iter-profile", feature = "hoist-probe")))]
+macro_rules! hoist_probe {
+    ($f:ident, $($a:expr),+ $(,)?) => {};
 }
 
 /// **density trace** — measurement only, behind `iter-profile` AND the
@@ -1122,8 +1366,10 @@ impl InvertKernel for BumpInvert {
         // column-ascending order at zero relocation. `col_len` doubles as the peel's live count
         // per column (a killed or absent column reads 0, so no separate liveness array).
         let (mut rows, col_rows, mut row_live, mut col_count) = invert_phase!(SETUP_NANOS, {
-            let (mut row_len, mut col_len) =
-                invert_phase!(ALLOC_NANOS, { (vec![0usize; m], vec![0usize; m]) });
+            let (mut row_len, mut col_len) = invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, {
+                (vec![0usize; m], vec![0usize; m])
+            });
+            hoist_probe!(usize_pair, m);
             for (j, cl) in col_len.iter_mut().enumerate() {
                 cols.column(j, &mut |i, v| {
                     if v != 0.0 {
@@ -1132,7 +1378,10 @@ impl InvertKernel for BumpInvert {
                     }
                 });
             }
-            let mut rows = invert_phase!(ALLOC_NANOS, { FlatRows::with_row_lens(&row_len) });
+            let mut rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                FlatRows::with_row_lens(&row_len)
+            });
+            hoist_probe!(arena_rows, &row_len);
             for j in 0..m {
                 cols.column(j, &mut |i, v| {
                     if v != 0.0 {
@@ -1143,13 +1392,17 @@ impl InvertKernel for BumpInvert {
             // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no fill, so
             // nothing is pushed after this build) and validated on read, entries going stale as rows
             // die.
-            let mut col_rows = invert_phase!(ALLOC_NANOS, { FlatLists::with_lens(&col_len, 0) });
+            let mut col_rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                FlatLists::with_lens(&col_len, 0)
+            });
+            hoist_probe!(arena_lists, &col_len, 0);
             for i in 0..m {
                 for &ju in rows.row_idx(i) {
                     col_rows.push(ju as usize, i as u32);
                 }
             }
-            let row_live = invert_phase!(ALLOC_NANOS, { vec![true; m] });
+            let row_live = invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, { vec![true; m] });
+            hoist_probe!(bools, m);
             (rows, col_rows, row_live, col_len)
         });
 
@@ -1158,7 +1411,7 @@ impl InvertKernel for BumpInvert {
         // while queued). Every peeled pivot is arithmetic-free: a column singleton has no other
         // row to eliminate from; a row singleton's pivot row has no off-pivot columns to spread.
         let peeled = invert_phase!(PEEL_NANOS, {
-            let (mut col_q, mut row_q) = invert_phase!(ALLOC_NANOS, {
+            let (mut col_q, mut row_q) = invert_phase2!(ALLOC_NANOS, ALLOC_SCAN_NANOS, {
                 (
                     (0..m)
                         .filter(|&j| col_count[j] == 1)
@@ -1302,7 +1555,9 @@ impl InvertKernel for BumpInvert {
         if peeled < m {
             let (mut bump_col_rows, mut stats, mut row_links, mut marks) =
                 invert_phase!(BUMPINIT_NANOS, {
-                    let mut bump_col_len = invert_phase!(ALLOC_NANOS, { vec![0usize; m] });
+                    let mut bump_col_len =
+                        invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, { vec![0usize; m] });
+                    hoist_probe!(usize_one, m);
                     for (i, &live) in row_live.iter().enumerate() {
                         if live {
                             for &ju in rows.row_idx(i) {
@@ -1311,10 +1566,14 @@ impl InvertKernel for BumpInvert {
                         }
                     }
                     // 2 slots of slack per column so the first couple of fill entries land in place.
-                    let mut bump_col_rows =
-                        invert_phase!(ALLOC_NANOS, { FlatLists::with_lens(&bump_col_len, 2) });
-                    let mut stats = invert_phase!(ALLOC_NANOS, { ColStats::new(m) });
-                    let mut row_links = invert_phase!(ALLOC_NANOS, { CountLinks::new(m) });
+                    let mut bump_col_rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                        FlatLists::with_lens(&bump_col_len, 2)
+                    });
+                    hoist_probe!(arena_lists, &bump_col_len, 2);
+                    let mut stats =
+                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { ColStats::new(m) });
+                    let mut row_links =
+                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { CountLinks::new(m) });
                     for (i, &live) in row_live.iter().enumerate() {
                         if !live {
                             continue;
@@ -1327,7 +1586,8 @@ impl InvertKernel for BumpInvert {
                         }
                         row_links.link(i, rows.row_len(i));
                     }
-                    let marks = invert_phase!(ALLOC_NANOS, { ScanMarks::new(m) });
+                    let marks =
+                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { ScanMarks::new(m) });
                     (bump_col_rows, stats, row_links, marks)
                 });
             let eliminated = invert_phase!(ELIM_NANOS, {

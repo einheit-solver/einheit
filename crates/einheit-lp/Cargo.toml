@@ -93,6 +93,16 @@ dse-trip-probe = []
 # the private `u_rows` / `l_cols` once in `Drop`, never on the hot path; the default release build is
 # byte-for-byte unaffected (the scan compiles out entirely, like `ftran-profile`).
 ustruct-probe = []
+# Measurement-only: the factorize hoist counterfactual. `iter-profile`'s `alloc` bucket is
+# documented as "the exact prize of a hoist"; it is not, because pooling a buffer removes the
+# allocation and never the initialization the constructor also does, and two of the regions charged
+# to it are an O(m) predicate sweep rather than an allocation at all. With this on, every scalar
+# allocation in the invert is followed by the SAME buffer shape re-prepared from a retained pool,
+# timed and then discarded — so `alloc_scalar - hoist_scalar` is a matched measurement of what a
+# pool would actually remove, taken on the real instance with the allocator in the real state.
+# Requires `iter-profile` (which owns the accumulators); the pools, the second clock read and the
+# discarded work all compile out of a default release build.
+hoist-probe = []
 # Measurement-only (degen3 FMA-gap): count the multiply-adds each triangular solve executes,
 # split by leg (L/U/eta) and path (dense/sparse), so `basis_probe` can quantify how many FMAs the
 # DENSE sweep does over the hyper-sparse REACHABLE minimum on a given basis — the "6× more FMAs"

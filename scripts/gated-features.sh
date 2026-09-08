@@ -36,6 +36,10 @@
 #   * `lane2-profile`   — shares its output line with `ftran-profile`
 #     (`#[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]`), so a marker found in the
 #     all-features binary does not attribute to it. Its compile is checked; its wiring is not.
+#   * `hoist-probe`     — its number rides `iter-profile`'s existing `invert` line as one more
+#     `key=value` pair, and the key is printed either way (`0` when the probe is not built), so no
+#     string appears or disappears with it. Compile-checked only; its non-vacuity is the `0` — a
+#     `hoist_scalar=0` in a run that reports `alloc_scalar>0` means the probe was not built.
 #
 # NOT MIRRORED IN PREK, deliberately. Eleven `cargo check`s plus two link steps is minutes, not
 # seconds — the same reason the heavy test jobs are CI-only (`ci-workflows` §"Mirror the fast ones").
@@ -55,6 +59,7 @@ FEATURES=(
   dse-trip-probe
   dual-residual-probe
   ftran-profile
+  hoist-probe
   iter-profile
   lane2-profile
   phase1-probe
