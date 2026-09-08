@@ -1394,6 +1394,7 @@ impl<
                 dual_tol: self.core.dual_tol,
                 optimality_tol: self.core.opts.optimality_tol,
                 row_view: self.core.row_view,
+                col_csc: self.core.col_csc,
                 status: self.core.status,
                 basis: self.core.basis,
                 x: self.core.x,
@@ -1501,6 +1502,20 @@ impl<
             line("dse_recompute", self.dual.dse_recompute_nanos);
             line("upd_duals", self.dual.ip_upd_duals_nanos.get());
             line("dse_update", self.dual.ip_dse_nanos.get());
+            // resync split: the three parts of `recompute_basic_values`, plus what its
+            // assembly actually walked. `cols_deref / (calls * ntot)` says whether the assembly
+            // dereferences the column store or merely scans past zero-valued nonbasics.
+            eprintln!(
+                "iter-profile: xb_asm_nanos={} xb_ftran_nanos={} xb_scatter_nanos={} \
+                 xb_calls={} xb_cols_deref={} xb_nnz_touched={} ntot={}",
+                self.core.xb_asm_nanos,
+                self.core.xb_ftran_nanos,
+                self.core.xb_scatter_nanos,
+                self.core.xb_calls,
+                self.core.xb_cols_deref,
+                self.core.xb_nnz_touched,
+                self.core.ntot,
+            );
             eprintln!(
                 "iter-profile: iters={} rt_fallback_calls={}",
                 self.core.iters,

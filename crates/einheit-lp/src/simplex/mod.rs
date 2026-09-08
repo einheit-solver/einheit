@@ -1365,6 +1365,43 @@ struct RowView {
     rank: Vec<u32>,
 }
 
+/// Flat CSC of the `[A | −I]` column store: `idx[ptr[k]..ptr[k+1]]` / `val[ptr[k]..ptr[k+1]]` are
+/// column `k`'s rows and coefficients, in the same order [`SimplexCore::cols`] holds them.
+///
+/// Derived from `cols` once, and `cols` is immutable after construction, so the two never diverge.
+/// Persisted across a dive beside the row view for the same reason the row view is: rebuilding it
+/// per warm child would put an `O(nnz)` pass on the node path.
+struct ColCsc {
+    /// `ntot + 1` column starts.
+    ptr: Vec<u32>,
+    idx: Vec<u32>,
+    val: Vec<f64>,
+}
+
+/// Build the flat CSC view of the column store `cols` — `ptr`/`idx`/`val` over one contiguous
+/// allocation each, in the SAME within-column order `cols` holds, so a consumer that switches to it
+/// executes the identical arithmetic in the identical order.
+///
+/// `cols` is a `Vec<Vec<(usize, f64)>>`: one heap allocation per column, and a 16-byte AoS pair per
+/// entry. A consumer walking many columns therefore pays a dependent load per column before it can
+/// read a single coefficient. The flat form pays none — and is smaller, `4 + 8` bytes an entry
+/// against `16`, in two streams a prefetcher can follow.
+fn build_col_csc(cols: &[Vec<(usize, f64)>]) -> ColCsc {
+    let nnz: usize = cols.iter().map(Vec::len).sum();
+    let mut ptr = Vec::with_capacity(cols.len() + 1);
+    let mut idx = Vec::with_capacity(nnz);
+    let mut val = Vec::with_capacity(nnz);
+    ptr.push(0u32);
+    for c in cols {
+        for &(r, v) in c {
+            idx.push(u32::try_from(r).expect("row index fits u32 (m < u32::MAX)"));
+            val.push(v);
+        }
+        ptr.push(u32::try_from(idx.len()).expect("nnz fits u32"));
+    }
+    ColCsc { ptr, idx, val }
+}
+
 /// Build the CSR row-view of the `m`-row column store `cols`. One counting pass + one fill pass;
 /// within a row, entries land in ascending column order, and each carries its within-column
 /// storage rank (see [`RowView`]'s bit-stability contract).
@@ -1430,6 +1467,8 @@ struct Parts {
     /// The `optimality_tol` `dual_tol` was derived from; a different one rebuilds it.
     optimality_tol: f64,
     row_view: Option<RowView>,
+    /// The flat column view of `cols`, carried for the same reason `row_view` is.
+    col_csc: ColCsc,
     status: Vec<VarStatus>,
     basis: Vec<usize>,
     x: Vec<f64>,
@@ -1675,6 +1714,7 @@ impl<
             cols,
             dual_tol,
             row_view,
+            col_csc,
             status,
             basis,
             x,
@@ -1707,6 +1747,7 @@ impl<
                     k.cols,
                     dual_tol,
                     row_view,
+                    k.col_csc,
                     k.status,
                     k.basis,
                     k.x,
@@ -1732,6 +1773,7 @@ impl<
                 for i in 0..m {
                     status[n + i] = VarStatus::Basic;
                 }
+                let col_csc = build_col_csc(&cols);
                 let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
                 // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
                 // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
@@ -1744,6 +1786,7 @@ impl<
                     cols,
                     dual_tol,
                     row_view,
+                    col_csc,
                     status,
                     (n..ntot).collect(),
                     vec![0.0; ntot],
@@ -1795,6 +1838,7 @@ impl<
                 col_pool: Vec::new(),
                 alpha_buf: vec![0.0; ntot],
                 row_view,
+                col_csc,
                 scatter_buf: Vec::new(),
                 // the per-column bucket regroup. `col_count`/`col_cursor` are indexed by
                 // column so they are `ntot`-sized; `scatter_dst` grows to the product count.
@@ -1815,6 +1859,18 @@ impl<
                 proj_dense_visited: 0,
                 #[cfg(feature = "iter-profile")]
                 proj_dense_multiplied: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_asm_nanos: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_ftran_nanos: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_scatter_nanos: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_calls: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_cols_deref: 0,
+                #[cfg(feature = "iter-profile")]
+                xb_nnz_touched: 0,
                 iters: 0,
                 stall_since_commit: 0,
                 max_stall_since_commit: 0,

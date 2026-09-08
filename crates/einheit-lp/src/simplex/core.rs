@@ -163,6 +163,10 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// CSR row-view of `[A | −I]` for the fully sparse projection (see [`RowView`]). Built only
     /// when the pricer asks for pivot rows (Devex) — Dantzig never pays for it.
     pub(super) row_view: Option<RowView>,
+    /// The flat CSC of [`Self::cols`] — same entries, same per-column order, one contiguous
+    /// allocation per lane. Read by the `x_B` resync, whose assembly walks a large share of the
+    /// columns per call and paid a dependent load per column against `cols`.
+    pub(super) col_csc: ColCsc,
     /// Scratch: the scatter's `(j·2^RANK_BITS + rank, ρ_r·a_rj)` pairs, sorted so each `α_j`'s
     /// products are summed in the dense sweep's exact (storage) order — bit-identical sums, not
     /// merely the same support. Reused so the projection never allocates.
@@ -221,6 +225,29 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) proj_dense_visited: u64,
     #[cfg(feature = "iter-profile")]
     pub(super) proj_dense_multiplied: u64,
+
+    /// **x_B resync split (measurement-only, `iter-profile`).** The three parts of
+    /// [`Self::recompute_basic_values`] — the `N x_N` right-hand-side assembly, the FTRAN, and the
+    /// scatter back into `x` — timed separately, plus what the assembly actually walked.
+    ///
+    /// The leg table charges the whole resync to `ptail_longchain` / `ptail_periodic` /
+    /// `ptail_rebuild`, which cannot say whether the assembly is bound by **dereferencing** the
+    /// column store or merely by **scanning** `0..ntot` past columns whose `x_k` is zero. Those
+    /// two have different cures and only one of them is a data-layout change, so `cols_deref`
+    /// (columns whose entries were actually walked) against `calls * ntot` is the discriminator —
+    /// counted on the branch that already runs, never as a new scan.
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_asm_nanos: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_ftran_nanos: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_scatter_nanos: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_calls: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_cols_deref: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) xb_nnz_touched: u64,
 
     pub(super) iters: u64,
     /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
@@ -416,21 +443,54 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // a wholesale x_B rewrite — the CHUZR candidate set rebuilds on epoch mismatch.
         self.xb_epoch += 1;
         // rhs_i = − Σ_{k nonbasic} a_{i,k} x_k   (the augmented system's RHS is 0)
+        #[cfg(feature = "iter-profile")]
+        let xb_t = std::time::Instant::now();
         self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
         for k in 0..self.ntot {
             if let VarStatus::Nonbasic(_) = self.status[k] {
                 let xk = self.x[k];
                 if xk != 0.0 {
-                    for &(row, val) in &self.cols[k] {
-                        self.rhs_buf[row] -= val * xk;
+                    // resync split: this is the branch that dereferences the column store,
+                    // so counting it here (and not the loop trip above) is what separates a
+                    // pointer-chase cost from a plain `0..ntot` scan.
+                    let (s, e) = (
+                        self.col_csc.ptr[k] as usize,
+                        self.col_csc.ptr[k + 1] as usize,
+                    );
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        self.xb_cols_deref += 1;
+                        self.xb_nnz_touched += (e - s) as u64;
+                    }
+                    // Same entries in the same order as `cols[k]`, so the sum accumulates
+                    // identically — the flat lanes change where the bytes are, never the arithmetic.
+                    for t in s..e {
+                        self.rhs_buf[self.col_csc.idx[t] as usize] -= self.col_csc.val[t] * xk;
                     }
                 }
             }
         }
+        #[cfg(feature = "iter-profile")]
+        {
+            self.xb_asm_nanos += xb_t.elapsed().as_nanos() as u64;
+            self.xb_calls += 1;
+        }
+        #[cfg(feature = "iter-profile")]
+        let xb_f = std::time::Instant::now();
         self.orchestrator
             .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
+        #[cfg(feature = "iter-profile")]
+        {
+            self.xb_ftran_nanos += xb_f.elapsed().as_nanos() as u64;
+        }
+        #[cfg(feature = "iter-profile")]
+        let xb_s = std::time::Instant::now();
         for i in 0..self.m {
             self.x[self.basis[i]] = self.out_buf[i];
+        }
+        #[cfg(feature = "iter-profile")]
+        {
+            self.xb_scatter_nanos += xb_s.elapsed().as_nanos() as u64;
         }
     }
 
