@@ -20,13 +20,12 @@ license = "MIT"
 # entries carry both — `path` is what a workspace build uses, `version` is what publishing and
 # every crates.io consumer use.
 #
-# ONLY our own crates belong in this table, and that is load-bearing rather than tidy: the
-# release-please updater bumps them with the wildcard jsonpath
-# `$.workspace.dependencies.*.version`, so an external dependency parked here would have its
-# version rewritten to Einheit's on the next release. External deps stay in the crate that uses
-# them. scripts/check-release-please-config.py fails if any of these drifts from the manifest
-# version, because a jsonpath that matches nothing is otherwise invisible — the exact failure
-# that left every crate pinned at 0.0.0 through a shipped v0.1.0.
+# ONLY our own crates belong in this table, and that is load-bearing rather than tidy:
+# `scripts/set-version.py` rewrites every `version = "..."` it finds here, so an external
+# dependency parked in this table would have its version rewritten to Einheit's on the next
+# release. External deps stay in the crate that uses them. `scripts/check-version-sites.py` fails
+# if any of these drifts from `[workspace.package].version`, because the drift is otherwise
+# invisible until a published crate resolves a sibling at a version that was never released.
 [workspace.dependencies]
 einheit = { path = "crates/einheit", version = "0.3.0" }
 einheit-lp = { path = "crates/einheit-lp", version = "0.3.0" }
