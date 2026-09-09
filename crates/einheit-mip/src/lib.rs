@@ -11,7 +11,7 @@
 //!   (its column substitution eliminates variables B&B must branch on), so `x` is original-space
 //!   throughout and incumbents verify directly against the un-reduced instance.
 //! * **Most-fractional branching**, best-bound + local plunge node selection — both pluggable
-//!   seams (ADR ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
+//!   seams (ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
 //! * No cuts, no heuristics, no conflict analysis, no racing — each is a later, measurement-pulled

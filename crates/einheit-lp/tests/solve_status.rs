@@ -154,7 +154,7 @@ fn exhausted_time_limit_exits_iteration_limit() {
         &lp,
         &Options {
             time_limit: Some(f64::MIN_POSITIVE),
-            // / ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): the default is now presolve-ON, which solves this trivial
+            // ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): the default is now presolve-ON, which solves this trivial
             // single-variable LP structurally (no simplex, no cap ever bites → Optimal). This test
             // exercises the SIMPLEX resource-cap exit, so pin presolve OFF to force the simplex path.
             presolve: PresolveMode::Off,

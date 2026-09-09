@@ -1070,13 +1070,13 @@ impl DefaultPresolve {
         self
     }
 
-    /// **The shipped default presolve config (ADR ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
+    /// **The shipped default presolve config (ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
     /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
     /// **ungated** (/ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
     /// 0.20 bar was reverting reductions that cash to wall, dfl001's −16% among them, while the
     /// cells it was built to protect no longer need it under the ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) carry: gate-off Cruise
     /// B/A 0.9802), and the implied column-bound layer **`Off`** (: the `Admit` half of
-    /// ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) returned a wrong optimum on sierra/d2q06c and was reverted the same day —
+    //ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) returned a wrong optimum on sierra/d2q06c and was reverted the same day —
     /// correctness is absolute). It is what `solve_with_presolve` and the CLI run by default.
     /// [`default`](Self::default) stays strict for tests; the gate machinery is kept and
     /// reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`--presolve-agg-gate`).

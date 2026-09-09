@@ -32,7 +32,7 @@ pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
     solve_mip_with(lp, opts, MostFractional)
 }
 
-/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR ADR 0002 (Pluggable strategies) —
+/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR 0002 (Pluggable strategies) —
 /// static dispatch; the racing seam for whole search shapes is ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), not this hook).
 #[must_use]
 pub fn solve_mip_with<Br: Brancher>(lp: &Lp, opts: &MipOptions, brancher: Br) -> MipSolution {

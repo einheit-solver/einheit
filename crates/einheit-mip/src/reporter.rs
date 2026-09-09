@@ -1,4 +1,4 @@
-//! Pluggable solver output — the Reporter seam (ADR ADR 0002 (Pluggable strategies)).
+//! Pluggable solver output — the Reporter seam (ADR 0002 (Pluggable strategies)).
 //!
 //! Three shipped modes, one interface, chosen once at entry and **monomorphized** into the
 //! search (static dispatch, like the [`Brancher`](crate::brancher::Brancher) seam):

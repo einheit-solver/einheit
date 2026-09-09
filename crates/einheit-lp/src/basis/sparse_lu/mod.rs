@@ -2429,11 +2429,11 @@ impl SparseLu {
             ft_spike_prev_support: std::cell::RefCell::new(Vec::new()),
             ft_spike_prev_valid: std::cell::Cell::new(false),
             ft_spike_sparse_clear: true,
-            // / ADR 0034 (the FT update's two remaining spike scans ride the support): Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
+            // ADR 0034 (the FT update's two remaining spike scans ride the support): Sprint 0.9967, Cruise 0.9906, both p<0.001 against their own nulls.
             ft_spike_scan_sparse: true,
             // default off until the ship-gate says otherwise.
             adj_warm_on_cold: false,
-            // / ADR 0035 (the above-window pass writes only the rows that change): Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
+            // ADR 0035 (the above-window pass writes only the rows that change): Sprint 0.9864, Cruise 0.9881, both p<0.001 against their own nulls.
             abover_touched_only: true,
             ft_inject_buf: std::cell::RefCell::new(Vec::new()),
             // default off until the ship-gate says otherwise; the window gather is the carry.

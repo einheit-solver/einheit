@@ -1,4 +1,4 @@
-//! Branching-variable selection — a pluggable seam (ADR ADR 0002 (Pluggable strategies), static
+//! Branching-variable selection — a pluggable seam (ADR 0002 (Pluggable strategies), static
 //! dispatch on the node hot path).
 //!
 //! v1 carries **most-fractional** only (Branching rules — which fractional variable to branch on in branch-and-bound; this single choice can change the search tree size by orders of magnitude.): the weakest field-proven rule, but
