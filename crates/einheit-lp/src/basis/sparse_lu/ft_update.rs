@@ -243,7 +243,7 @@ impl SparseLu {
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
     /// one row eta to `R` ([`FtEtaFile`]), and patches the step↔original maps and the hyper-sparse transpose
     /// adjacency. Returns `false` (and leaves the factorization untouched) when the spike's pivot is
-    /// numerically unsafe — the driver then refactorizes. See `ft-update-design.md`.
+    /// numerically unsafe — the driver then refactorizes. See `Forrest-Tomlin update design — how lp einheit realizes the FT basis update.`.
     ///
     /// Step space (`pos = 0..m`, the elimination order) is the working frame:
     /// `piv_col[pos]` / `piv_row[pos]` are the original column / row a step owns;

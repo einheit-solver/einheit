@@ -24,8 +24,11 @@
 //! update ([`SparseLu`]); the milestone 1–2 dense `B⁻¹`
 //! ([`DenseInverse`](crate::basis::DenseInverse)) remains behind the same seam as a reference.
 //!
-//! Implemented by `math-engineer`. See `Simplex driver — The iteration loop that ties the einheit-lp together: choose entering variable (pricing),...`,
-//! `basis-factorization.md`, `pricing.md`, `ratio-test.md`, and `lp-numerics.md`.
+//! Implemented by `math-engineer`. See `Simplex driver — The iteration loop that ties the einheit-lp together: choose the entering variable by pricing, choose the leaving variable by ratio test, pivot, update the basis factorization, repeat.`,
+//! `Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.`,
+//! `Pricing — choosing the entering variable each simplex iteration: which non-basic variable would most improve the objective if it entered the basis.`,
+//! `Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound.`,
+//! and `LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.`.
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::compensated::Compensated;
@@ -593,7 +596,7 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
 }
 
 /// The named structural **approaches** registry (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)),
-/// `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: Accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every...`). Each approach is a whole *composition* over
+/// `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every parallel structural approach plugs into.`). Each approach is a whole *composition* over
 /// the factorization (Seam F) and orchestrator (Seam O) seams, selected **once per solve** — a
 /// coarse decision where dynamic dispatch is fine (ADR 0002 (Pluggable strategies)); the chosen composition is then
 /// statically dispatched on the per-pivot hot path.

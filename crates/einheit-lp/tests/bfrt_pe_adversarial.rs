@@ -2,7 +2,7 @@
 //!
 //! Since the shipped `Options::default()` carry is **dual + DSE + bound-flip (BFRT) + + PE
 //! (ψ = 0.5)**, and promotes BFRT from opt-in to the compiled default. The new default does
-//! *long-step bound-flips through boxed breakpoints* (`dual-bfrt.md`) while PE biases the leaving-row
+//! *long-step bound-flips through boxed breakpoints* (`Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test.`) while PE biases the leaving-row
 //! choice toward degenerate-cutting *compatible* rows. That **composition** had no targeted adversarial
 //! coverage: `bfrt_boxed_gate.rs` proves the BFRT long step alone, and the broad-9 gate proves
 //! *same-optimum* in aggregate — but a same-optimum / all-9-objective check cannot see a path-only or
@@ -13,7 +13,7 @@
 //! * **PE1 — BFRT picks the STABLE pivot inside the long step** ([`bfrt_long_step_prefers_stable_pivot`]).
 //!   A boxed LP whose pivotal row offers a **tiny-`α`** smallest breakpoint *and* a stable larger-`α`
 //!   one. The standard ratio test's literal smallest ratio would pick the unstable tiny pivot; BFRT's
-//!   own largest-`|α|` pick at the chosen breakpoint group (`dual-bfrt.md` sub-step 3 — the
+//!   own largest-`|α|` pick at the chosen breakpoint group (the bound-flipping long-step dual ratio test's sub-step 3 — the
 //!   dual analog of the Markowitz largest-pivot tiebreak) must reach the **published optimum** without
 //!   an unstable-pivot blow-up. Guards the pivot-stability pass under the new default.
 //! * **PE2 — BFRT composes with PE on a degenerate boxed LP** ([`bfrt_composes_with_pe_on_degenerate_boxed_lp`]).

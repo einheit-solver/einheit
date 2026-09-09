@@ -6,7 +6,7 @@
 //! constraint propagation, substitute variables out through equality rows
 //! (doubleton and longer aggregator / free-column rows, fill-guarded), and
 //! drop dominated constraints — so every downstream solve works a smaller,
-//! better conditioned problem (`Presolve — Transformations applied before search to shrink and tighten the model. Often the single biggest...`,
+//! better conditioned problem (`Presolve — Transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.`,
 //! It is **off the
 //! simplex hot path**: it runs once, transforms the model, and the driver is
 //! unchanged.
@@ -17,7 +17,7 @@
 //! [`Reductions`] log. After the reduced model is solved, [`Reductions::postsolve`]
 //! replays the log **in reverse** to map the reduced primal point back to the
 //! *original* variable space exactly — same `n`, same column order
-//! (`Presolve — Transformations applied before search to shrink and tighten the model. Often the single biggest...`: "Presolve must be reversible"). Reductions that
+//! (`Presolve — Transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.`: "Presolve must be reversible"). Reductions that
 //! only *tighten* a bound (constraint propagation) keep the variable in place and
 //! so need no postsolve entry — the tighter box is still a valid box for the
 //! original variable.
@@ -524,7 +524,7 @@ impl Presolver for IdentityPresolve {
     }
 }
 
-/// The baseline reduction set (`Presolve — Transformations applied before search to shrink and tighten the model. Often the single biggest...`, milestone-4 §3),
+/// The baseline reduction set (`Presolve — Transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.`, milestone-4 §3),
 /// extended with doubleton-equation substitution and dominated-constraint removal:
 ///
 /// 1. **Bound tightening** by constraint propagation.

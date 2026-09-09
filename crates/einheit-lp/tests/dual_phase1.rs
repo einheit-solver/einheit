@@ -5,7 +5,7 @@
 //! is the cold-root self-test. It drives **real LPs that are NOT dual-feasible at the slack basis**
 //! through `Options { driver: Driver::Dual, .. }` — so dual phase 1 must run cost-shifting first —
 //! and cross-checks value + feasibility against the primal oracle, plus checks the Farkas certificate
-//! on infeasible cold roots. See `Dual phase 1 + Farkas ray (lp einheit) — design input — Status (landed). Dual phase 1 + the Farkas ray are implemented. Phase 1 makes the cold...`.
+//! on infeasible cold roots. See `Dual phase 1 + Farkas ray (lp einheit) — design input — Status: landed. Dual phase 1 and the Farkas ray are implemented; phase 1 makes the cold all-logical basis dual-feasible by cost shifting.`.
 
 mod common;
 

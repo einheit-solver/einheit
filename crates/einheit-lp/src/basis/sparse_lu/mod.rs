@@ -126,7 +126,7 @@ const U_ROW_GROWTH_DEFAULT: u32 = 2;
 /// `[s, t]`, and eliminates the single residual bump row at step `target` (`= t`); the forward
 /// multipliers from that elimination are one row eta.
 ///
-/// Application (ordering is load-bearing — see `Forrest–Tomlin update (lp einheit) — How lp einheit realizes the Forrest–Tomlin (FT) basis update inside...`):
+/// Application (ordering is load-bearing — see `Forrest–Tomlin update (lp einheit) — How lp einheit realizes the Forrest–Tomlin (FT) basis update inside the sparse LU, behind the existing basis-update seam.`):
 /// FTRAN runs the row etas **forward, before** the `U` back-solve — `y[target] -= Σ f·y[src]` over
 /// the eta's `(src, f)` multipliers. BTRAN runs them **reversed and transposed, after** the `Uᵀ`
 /// solve — `y[src] -= f·y[target]`. Every `src` is an earlier elimination step (`src < target`).

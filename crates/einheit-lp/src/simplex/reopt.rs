@@ -1,7 +1,7 @@
 //! **The LP↔B&B reoptimization entry** (surfaces 1+2, the build): solve a node
 //! relaxation by Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. from a parent basis instead of a cold solve.
 //!
-//! The contract (`The LP↔B&B reoptimization contract — The seam every B&B node hangs on: what einheit-lp exposes so the bnb-search core can...`) is **stateless by design**:
+//! The contract (`The LP↔B&B reoptimization contract — The seam every branch-and-bound node hangs on: what einheit-lp exposes so the search core can solve node relaxations by dual warm start instead of cold solves.`) is **stateless by design**:
 //! the root `Lp` stays immutable and shared; each call carries the node's warm state — the parent's
 //! per-variable [`BasisStatus`] statement plus the node's **absolute** bound overrides. v1
 //! semantics, deliberately bounded: the internal `[A|−I]` form is rebuilt and the restored basis is

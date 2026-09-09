@@ -19,7 +19,7 @@
 //!   for the per-pivot update, and **periodic / residual-triggered refactorize**. Phase 1 keeps
 //!   the *simplest correct* update (eta/PFI); Forrest–Tomlin and hyper-sparsity are Phase 2.
 //!
-//! See `Basis factorization — The inner-loop bottleneck of the einheit-lp: every simplex iteration solves...`, `lp-data-layout.md`, `lp-numerics.md`.
+//! See `Basis factorization — The inner-loop bottleneck of the einheit-lp: every simplex iteration solves two linear systems against the basis matrix — FTRAN forward, BTRAN backward — using a maintained factorization rather than refactoring each step.`, `LP data layout — Mechanical sympathy for the einheit-lp: the simplex inner loop is memory-bound, so layout decides speed as much as the algorithm does.` and `LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.`.
 
 mod sparse_lu;
 

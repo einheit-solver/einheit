@@ -80,7 +80,7 @@
   --ein-signal-dim: #8d8d8d;
   --ein-trace: #8d8d8d;
   --ein-trace-dim: #2a2a2a;
-  /* Status colour is the one open question in colour.md — argued as an addition
+  /* Status colour is the one open question the colour direction leaves open — argued as an addition
      when something genuinely needs it, not smuggled in as a leftover token. */
 
   --sl-color-accent-low: #2a2a2a;

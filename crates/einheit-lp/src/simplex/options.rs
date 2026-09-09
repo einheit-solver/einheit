@@ -717,7 +717,7 @@ pub struct DebugSeams {
 }
 
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
-/// (`Correctness — Soundness and exactness. Downstream of the soul ("honest and exact"). These are the...`) and are documented where chosen.
+/// (`Correctness — Soundness and exactness, downstream of the soul's "honest and exact": the non-negotiables — speed is never bought with a wrong answer.`) and are documented where chosen.
 ///
 /// **Pluggability Phase 1.** The dual carry's tuning levers live in the strategy configs they
 /// belong to — [`DualConfig`] (on [`dual`](Self::dual)) for the dual pricer / ratio test / positive-edge
