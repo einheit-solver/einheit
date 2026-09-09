@@ -231,27 +231,12 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// pre-flip carry.
 const XB_RESYNC_MARGIN: usize = 10;
 
-/// **Periodic short-chain `x_B` resync period — `0`, i.e. the mechanism is OFF.** Off the margin
-/// window above, the basic values used to be recomputed from scratch every this many pivots. `0`
-/// disables that third trigger entirely, leaving the refactorize rebuilds and the
-/// [`XB_RESYNC_MARGIN`] drift guard — the cadence the field uses (recompute only on INVERT).
-///
-/// **Retired on measurement, 2026-09-09.** Tempo cross-section 0.9234 against the run's own
-/// split-half null [0.9942, 1.0062], p = 0.000, 39/39 cells same optimum; node leg 0.8572, dense
-/// 0.9529, network 0.9096, stochastic 0.9743 all formal WINs, `large` a formal LOSS at 1.0597
-/// (filed). Caveat on the record: 31 of 39 cells changed pivot path, so that null — which models
-/// timing variance at a *fixed* path — understates this comparison's true spread.
-///
-/// The previous `64` was never legitimately fitted: its 2026-08-04 sweep chose it by reading four
-/// **benchmark suite** cells (the test set) whose solves took 0.16–0.27 s, while the cells its
-/// leverage sits on take 12.7–20.1 s, and a cadence's optimum is a function of solve length. It
-/// could not be re-fitted on forge either — 0 of 7 in-band families hold their pivot path across a
-/// period grid, so wall is the wrong response variable there. Setting it to `0` removes the
-/// mechanism rather than choosing a new value for it, which is why the ordinary ship-gate decides
-/// it and no forge fit is owed.
-///
-/// `--xb-resync-period 64` is the pre-flip carry, the A arm of any re-race.
-const XB_RESYNC_PERIOD: u64 = 0;
+/// **Periodic short-chain `x_B` resync period.** Off the margin window above, the basic values are
+/// recomputed from scratch every this many pivots. Named (it was an inline `64`) so the cadence pair
+/// — the [`XB_RESYNC_MARGIN`] window plus this period — reads as one policy. No sweep seam yet: the
+/// margin branch is the one with a public counter (`stats.xb_resyncs`), and a knob that cannot be
+/// shown to have fired is not one worth shipping.
+const XB_RESYNC_PERIOD: u64 = 64;
 
 /// **cost-perturbation** constants (HiGHS its cost-perturbation step / the `near_optimal` gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than

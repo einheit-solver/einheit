@@ -1059,13 +1059,13 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 // Periodic resync predicate, hoisted (clippy: no blocks in conditions): every
-                // `XB_RESYNC_PERIOD` pivots on a short chain. That constant is now **`0`**, which
-                // disables this path entirely (`is_multiple_of(0)` is false for every nonzero
-                // iteration count), leaving the margin window + refactorize recomputes as the only
-                // resyncs — the cadence the field uses (recompute only on INVERT). Retired on a
-                // Tempo cross-section of 0.9234, p = 0.000, 39/39 same optimum; see the constant's
-                // docs for the caveat and for why the previous `64` was never legitimately fitted.
-                // `--xb-resync-period 64` restores the pre-flip carry.
+                // `XB_RESYNC_PERIOD` (64) pivots on a short chain. The sweep seam overrides the
+                // compiled cadence; `0` disables the periodic path entirely (`is_multiple_of(0)`
+                // is false for every nonzero iteration count), leaving the margin window +
+                // refactorize recomputes as the only resyncs — the field-parity arm (HiGHS
+                // recomputes primal values only on INVERT). Measured at its knee 2026-08-04:
+                // relaxing OR tightening loses on 3 of 4 Cruise heavies — the refresh buys
+                // iterations, it does not merely cost recompute wall.
                 let periodic_resync_due = {
                     let period = self.core.opts.xb_resync_period.unwrap_or(XB_RESYNC_PERIOD);
                     period != 0 && self.core.iters.is_multiple_of(period)

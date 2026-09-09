@@ -1274,8 +1274,7 @@ pub struct Options {
     /// solve. Any change needs the same-optimum oracle over the hard tier, not just a wall
     /// number. Observable via `stats.xb_resyncs`.
     pub xb_resync_margin: Option<usize>,
-    /// [`xb_resync_period`](Self::xb_resync_period) overrides `XB_RESYNC_PERIOD` (`0` since
-    /// 2026-09-09 — the periodic path is retired): off the
+    /// [`xb_resync_period`](Self::xb_resync_period) overrides `XB_RESYNC_PERIOD` (`64`): off the
     /// margin window, the basic values are recomputed from scratch every this many pivots. `0`
     /// disables the periodic path entirely (the margin window and refactorize recomputes remain —
     /// HiGHS's own cadence recomputes primal values only on INVERT). The compiled `64` predates
@@ -1646,7 +1645,7 @@ impl Default for Options {
             // batched recompute default until the MILP per-lever gate earns the flip.
             dse_reopt_per_row_below: None,
             // x_B resync cadence: `None` ⇒ the compiled consts (`XB_RESYNC_MARGIN` 10,
-            // `XB_RESYNC_PERIOD`, now 0), so the shipped build is byte-identical to the pre-seam carry.
+            // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
             xb_resync_period: None,
             // // the tri-state instance-adaptive units are UNSET — each takes its
@@ -1997,7 +1996,7 @@ mod tests {
         // the instance-adaptive FT-chain route is UNSET too (`FT_CHAIN_DEFAULT` is `false`).
         assert_eq!(adaptive_ft_chain, None);
         // x_B resync-cadence sweep seams — `None` = the compiled consts (`XB_RESYNC_MARGIN` 10,
-        // `XB_RESYNC_PERIOD`, now 0), so the shipped cadence stays compile-time and byte-identical
+        // `XB_RESYNC_PERIOD` 64), so the shipped cadence stays compile-time and byte-identical
         // to the pre-seam carry.
         assert_eq!(xb_resync_margin, None);
         assert_eq!(xb_resync_period, None);
