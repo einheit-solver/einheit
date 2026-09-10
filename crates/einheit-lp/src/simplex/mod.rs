@@ -1942,6 +1942,8 @@ impl<
                 dse_exact_writes: 0,
                 perturb_bound_flip_applied: 0,
                 perturb_before_phase1_applied: 0,
+                perturb_warm_entry_applied: 0,
+                perturb_warm_entry_declined: 0,
                 perturb_basic_applied: 0,
                 perturb_nonbasic_applied: 0,
                 #[cfg(feature = "iter-profile")]

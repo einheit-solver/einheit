@@ -609,6 +609,23 @@ pub struct DualConfig {
     /// costs is re-judged at the exact costs before anything is declared. Default-off race arm;
     /// firing observable `Solution::perturb_before_phase1_applied`.
     pub perturb_before_phase1: bool,
+    /// **Perturb a WARM re-solve at entry, ungated** (`false` — the byte-identical carry).
+    /// `reoptimize`'s entry applies the dual cost perturbation through the near-optimal gate: a
+    /// child whose primal infeasibility is small declines it, so a genuinely short re-solve does
+    /// not pay the perturbation's strip and primal cleanup. When the gate is wrong the drift it
+    /// would have prevented is repaired later, at the first recompute that exposes it
+    /// (`dual_correct_infeasibilities_at_recompute`, the recompute-time repair).
+    ///
+    /// `true` applies it unconditionally at entry instead. On satellites2-60-fs's node `s0_d3` the
+    /// lazy repair reaches -30.0 in 7,207 pivots / 9.6 s where entry-time perturbation takes 1,070
+    /// pivots / 2.5 s; on tiny nodes the strip and cleanup are the whole re-solve, which is why
+    /// the gate exists. Only a WARM workload can measure the trade — a cold solve is perturbed at
+    /// entry on either setting — and `Solution::perturb_warm_entry_declined` says how much of one
+    /// the two arms can even differ on: it counts the entries the gate turned down, which is
+    /// exactly the set `true` perturbs instead.
+    ///
+    /// Cold paths are untouched: this reads only at `reoptimize`'s entry.
+    pub perturb_warm_at_entry: bool,
     /// **Which costs the perturbation touches** — see [`PerturbScope`]. `Nonbasic` is the carry
     /// (seat-directed, basic columns untouched); `All` is the published form (every structural
     /// by bound type, basic included, logicals at a `1e-12` base). Applies wherever
@@ -663,6 +680,7 @@ impl Default for DualConfig {
             // ADR 0053: the bound-flip handoff is perturbed like every HiGHS dual solve is.
             perturb_bound_flip: true,
             perturb_before_phase1: false,
+            perturb_warm_at_entry: false,
             perturb_scope: PerturbScope::Nonbasic,
             perturb_multiplier: 1.0,
             absorb_crossings: true,
@@ -1753,6 +1771,7 @@ mod tests {
                     perturb,
                     perturb_bound_flip,
                     perturb_before_phase1,
+                    perturb_warm_at_entry,
                     perturb_scope,
                     perturb_multiplier,
                     absorb_crossings,
@@ -1870,6 +1889,9 @@ mod tests {
         // the perturbation's timing — the carry perturbs at the handoff; perturbing before the
         // synthetic phase 1 (the published timing, `--dual-perturb-before-phase1`) races default-off.
         assert!(!perturb_before_phase1);
+        // the entry-time WARM perturbation — the carry gates it on the child's distance from
+        // optimality; applying it unconditionally (`--dual-perturb-warm-entry`) races default-off.
+        assert!(!perturb_warm_at_entry);
         // the perturbation's scope — the carry is the seat-directed nonbasic-only form; the
         // published every-structural form (`--dual-perturb-scope all`) races behind the seam.
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);

@@ -558,6 +558,18 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// skipped it; the count of costs the entry perturbation touched otherwise. The lever's
     /// guard-only firing observable. Surfaced on [`Solution::perturb_before_phase1_applied`].
     pub(super) perturb_before_phase1_applied: u64,
+    /// **Warm re-solve entries whose cost perturbation was APPLIED** — one per `reoptimize`
+    /// entry that perturbed, on either arm. Paired with
+    /// [`perturb_warm_entry_declined`](Self::perturb_warm_entry_declined); a cold solve never
+    /// reaches this entry point, so both stay `0`. Surfaced on
+    /// [`Solution::perturb_warm_entry_applied`].
+    pub(super) perturb_warm_entry_applied: u64,
+    /// **Warm re-solve entries whose cost perturbation was DECLINED by the near-optimal gate**
+    /// (`DualConfig::perturb_warm_at_entry` off — the carry). This is exactly the set of entries
+    /// the ungated arm would perturb and the carry does not, so the pair says whether the two arms
+    /// can differ at all on a workload. `0` under the ungated arm by construction. Surfaced on
+    /// [`Solution::perturb_warm_entry_declined`].
+    pub(super) perturb_warm_entry_declined: u64,
     /// **Published perturbation scope — basic variables whose cost the perturbation touched**
     /// (`DualConfig::perturb_scope == All`). `0` under the carry scope by construction (it skips
     /// every basic variable); the scope's guard-only firing observable. Surfaced on

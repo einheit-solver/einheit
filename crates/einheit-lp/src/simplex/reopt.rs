@@ -513,9 +513,20 @@ impl<
         let snap = self.phase_snap();
         let shift = self.dual_phase1();
         self.core.phases.phase1 = self.phase_delta(snap);
-        let perturbed = self.dual_apply_perturbation();
+        // The entry-time perturbation, in its two arms. The carry gates it: a near-optimal child
+        // declines, so a genuinely short re-solve does not pay the perturbation's strip and primal
+        // cleanup, and a wrong decline is repaired at the first recompute that exposes the drift
+        // (`dual_correct_infeasibilities_at_recompute`). `perturb_warm_at_entry` applies it
+        // unconditionally instead. Default `false` is byte-identical to the carry.
+        let perturbed =
+            self.dual_apply_perturbation_gated(!self.core.opts.dual.perturb_warm_at_entry);
         if perturbed {
             self.dual.dual_d_valid = false;
+            self.dual.perturb_warm_entry_applied += 1;
+        } else if self.dual.perturb_declined {
+            // The gate turned it down. Counted on BOTH arms on purpose: under the carry this is
+            // the whole opportunity the ungated arm has, and under the arm it must be zero.
+            self.dual.perturb_warm_entry_declined += 1;
         }
         let snap = self.phase_snap();
         let status = self.dual_phase2();

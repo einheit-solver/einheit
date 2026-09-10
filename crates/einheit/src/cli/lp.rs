@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -182,6 +182,11 @@
 //! - `--dual-perturb-before-phase1`: race arm — apply the cost perturbation before the synthetic
 //!   phase-1 subproblem (the published timing) and carry it through the handoff; the carry
 //!   perturbs at the handoff. Off by default; `--no-dual-perturb-before-phase1` is the carry.
+//! - `--dual-perturb-warm-entry`: race arm — perturb a WARM re-solve at entry unconditionally.
+//!   The carry gates the entry-time perturbation on the child's distance from optimality, so a
+//!   near-optimal child declines it and pays neither the strip nor the primal cleanup; a wrong
+//!   decline is repaired at the first recompute that exposes the drift. Off by default;
+//!   `--no-dual-perturb-warm-entry` is the carry.
 //! - `--dual-perturb`: enable the anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
 //! - `--dual-perturb-scope nonbasic|all`: which costs the perturbation touches. `nonbasic` (the
@@ -305,6 +310,8 @@
 //!   dive.resolves=10                   nodes actually re-solved
 //!   dive.resolve_iters=131             sums over the re-solves — the root is NOT pooled in
 //!   dive.resolve_refactorizes=10
+//!   dive.perturb_warm_entry_applied=10  re-solves that perturbed at entry
+//!   dive.perturb_warm_entry_declined=0   ...and those the near-optimal gate turned down
 //!   dive.resolve_wall_secs=0.004910
 //!   dive.stopped_at=4                  only when the dive ended before the last node
 //!   ```
@@ -666,6 +673,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dual_perturb = defaults.dual.perturb;
     let mut dual_perturb_bound_flip = defaults.dual.perturb_bound_flip;
     let mut dual_perturb_before_phase1 = defaults.dual.perturb_before_phase1;
+    let mut dual_perturb_warm_at_entry = defaults.dual.perturb_warm_at_entry;
     let mut dual_perturb_multiplier = defaults.dual.perturb_multiplier; // probe: the magnitude
     let mut dual_crossing_cap = defaults.dual.ratio.crossing_cap; // race arm: the tie window's crossing budget
     let mut dual_absorb_crossings = defaults.dual.absorb_crossings; // the carry: boxed crossings absorbed at the pass
@@ -973,6 +981,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // perturbation through the handoff; default-off race arm, the carry perturbs at the handoff.
             "--dual-perturb-before-phase1" => dual_perturb_before_phase1 = true,
             "--no-dual-perturb-before-phase1" => dual_perturb_before_phase1 = false,
+            // perturb a WARM re-solve at entry unconditionally; the carry lets a near-optimal
+            // child decline. Default-off race arm.
+            "--dual-perturb-warm-entry" => dual_perturb_warm_at_entry = true,
+            "--no-dual-perturb-warm-entry" => dual_perturb_warm_at_entry = false,
             // which costs the perturbation touches: the carry's seat-directed nonbasic-only form,
             // or the published every-structural form (basic included, boxed toward sign(c)).
             "--dual-perturb-scope" => {
@@ -2157,7 +2169,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -2315,6 +2327,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             perturb: dual_perturb,
             perturb_bound_flip: dual_perturb_bound_flip,
             perturb_before_phase1: dual_perturb_before_phase1,
+            perturb_warm_at_entry: dual_perturb_warm_at_entry,
             perturb_scope: dual_perturb_scope,
             perturb_multiplier: dual_perturb_multiplier,
             absorb_crossings: dual_absorb_crossings,
@@ -2881,6 +2894,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.perturb_before_phase1_applied={}",
             sol.perturb_before_phase1_applied
         ); // costs perturbed at the bound-flip phase-1 entry (the published timing; default-off)
+        println!(
+            "stats.perturb_warm_entry_applied={}",
+            sol.perturb_warm_entry_applied
+        ); // warm re-solve entries that perturbed
+        println!(
+            "stats.perturb_warm_entry_declined={}",
+            sol.perturb_warm_entry_declined
+        ); // ...and those the near-optimal gate turned down — the ungated arm's whole opportunity
         println!("stats.perturb_basic_applied={}", sol.perturb_basic_applied);
         // the carry scope's own firing observable: nonbasic costs moved, `0` = every application
         // declined by the near-optimal gate.
@@ -3224,6 +3245,9 @@ fn run_dive(
     let mut resolves = 0usize;
     let (mut iters, mut refactorizes, mut wall) = (0u64, 0u64, 0.0f64);
     let mut budget_aborts = 0u64;
+    // the entry-time perturbation, summed over the re-solves: how many perturbed, and how many
+    // the near-optimal gate turned down (`--dual-perturb-warm-entry` drives the second to zero).
+    let (mut warm_entry_perturbed, mut warm_entry_declined) = (0u64, 0u64);
     let mut stopped_at: Option<usize> = None;
     if root.status != Status::Optimal {
         stopped_at = Some(0);
@@ -3272,6 +3296,8 @@ fn run_dive(
             println!("dive.node.{id}.wall_secs={secs:.6}");
             resolves += 1;
             iters += sol.iters;
+            warm_entry_perturbed += sol.perturb_warm_entry_applied;
+            warm_entry_declined += sol.perturb_warm_entry_declined;
             refactorizes += sol.refactorizes;
             wall += secs;
             if sol.status != Status::Optimal {
@@ -3286,6 +3312,8 @@ fn run_dive(
     println!("dive.resolves={resolves}");
     println!("dive.resolve_iters={iters}");
     println!("dive.budget_aborts={budget_aborts}");
+    println!("dive.perturb_warm_entry_applied={warm_entry_perturbed}");
+    println!("dive.perturb_warm_entry_declined={warm_entry_declined}");
     println!("dive.resolve_refactorizes={refactorizes}");
     println!("dive.resolve_wall_secs={wall:.6}");
     if let Some(k) = stopped_at {

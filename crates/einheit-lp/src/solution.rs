@@ -378,6 +378,17 @@ pub struct Solution {
     /// skipped it. The lever's firing observable — the same-optimum gate's non-vacuity arm.
     /// Diagnostics only.
     pub perturb_before_phase1_applied: u64,
+    /// **Warm re-solve entries whose cost perturbation was APPLIED at entry** — one per
+    /// re-optimize call that perturbed, on either arm. `0` on a cold solve, which never reaches
+    /// this entry point. Diagnostics only.
+    pub perturb_warm_entry_applied: u64,
+    /// **Warm re-solve entries whose cost perturbation the near-optimal gate DECLINED** — the
+    /// carry's behaviour, and exactly the set of entries `DualConfig::perturb_warm_at_entry`
+    /// would perturb instead. `0` under that arm by construction, and `0` on a cold solve.
+    /// The pair with [`perturb_warm_entry_applied`](Self::perturb_warm_entry_applied) is what says
+    /// whether the two arms can differ at all on a given workload: no declines, no difference.
+    /// Diagnostics only.
+    pub perturb_warm_entry_declined: u64,
     /// **Published perturbation scope — basic variables whose cost the perturbation touched**
     /// (`DualConfig::perturb_scope == PerturbScope::All`). `0` under the carry scope by
     /// construction, and `> 0` on every solve the published scope perturbs at all. The scope's
@@ -938,6 +949,8 @@ impl Solution {
             price_accumulate_projections: 0,
             perturb_bound_flip_applied: 0,
             perturb_before_phase1_applied: 0,
+            perturb_warm_entry_applied: 0,
+            perturb_warm_entry_declined: 0,
             perturb_basic_applied: 0,
             perturb_nonbasic_applied: 0,
             crossing_cap_clamps: 0,
