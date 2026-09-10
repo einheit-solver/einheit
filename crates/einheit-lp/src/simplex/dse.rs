@@ -103,7 +103,7 @@ impl<
             Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
     }
 
-    /// **** whether the per-role density sensor is being maintained on this solve.
+    /// Whether the per-role density sensor is being maintained on this solve.
     ///
     /// Two independent reasons, and the distinction is the whole instrumentation question. Under
     /// `stats` the densities are a **readout** and the build is a measurement build. Under
@@ -120,7 +120,7 @@ impl<
         cfg!(feature = "stats") || (self.dual.dse_abandon_armed && !self.dual.dse_abandoned)
     }
 
-    /// **** the same symmetric EWMA HiGHS uses for its own result-density tracking, at
+    /// The same symmetric EWMA HiGHS uses for its own result-density tracking, at
     /// a running-average multiplier of `0.05`.
     ///
     /// Deliberately **not** our [`observe_density`] rule, which ramps up fast (`0.5·(d+obs)` when

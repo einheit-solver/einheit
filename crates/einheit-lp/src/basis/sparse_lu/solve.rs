@@ -36,7 +36,7 @@ fn solve_get(solution: &[f64], i: usize) -> f64 {
     solution.iget(i)
 }
 
-/// **** mutable sibling of [`solve_get`] for the read-modify-write solve sites
+/// Mutable sibling of [`solve_get`] for the read-modify-write solve sites
 /// (`solution[i] -= …`). Same invariant and the same debug-checked / release-unchecked split.
 ///
 /// # Safety

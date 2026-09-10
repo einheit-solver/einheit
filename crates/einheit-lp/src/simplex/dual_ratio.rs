@@ -11,14 +11,14 @@
 
 use super::*;
 
-/// **** router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
+/// Router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
 /// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
 /// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
 /// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
 /// wall cost.
 const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 
-/// **** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
+/// EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
 /// the regime after a phase change).
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
@@ -1329,7 +1329,7 @@ impl<
     }
 }
 
-/// **** the BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
+/// The BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
 /// `total_cmp`, ties by index `j` — exactly the retired stable sort's order (collection ascends
 /// `j`; ratios are `|·|.max(0.0)`, so no ±0/NaN ambiguity). Min-heap via `Reverse`.
 struct BfrtBp((usize, f64, f64));

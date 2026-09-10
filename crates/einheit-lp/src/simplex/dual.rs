@@ -2539,7 +2539,7 @@ impl<
         (best, comp)
     }
 
-    /// **** rebuild the CHUZR candidate bitset from a full sweep of the current basic
+    /// Rebuild the CHUZR candidate bitset from a full sweep of the current basic
     /// values (exactly today's scan cost — the graceful-degradation path after any wholesale
     /// x_B rewrite), and stamp the epoch it was built against.
     fn chuzr_set_rebuild(&mut self) {
@@ -2579,7 +2579,7 @@ impl<
         }
     }
 
-    /// **** the set-arm CHUZR body: scan the candidate set ascending, compacting healed
+    /// The set-arm CHUZR body: scan the candidate set ascending, compacting healed
     /// members in place (two-pointer write-back — zero extra passes), scoring survivors with the
     /// sweep's exact arithmetic. Under Bland the first eligible member is recorded (not
     /// early-returned, so the compaction still completes — same pick, ascending order = lowest
