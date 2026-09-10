@@ -209,13 +209,27 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// | 150 (greenbea's eta-150 false-Infeasible case) | 140 | ~10 |
 /// | 50 (tight, diagnostic) | 40 | ~10 |
 ///
-/// The incremental `x_B` update (`x_B ← x_B − t·dir·col`) accumulates round-off as the chain
-/// grows; near the end of the chain — e.g. an eta-budget-capped solve of an ill-conditioned LP
-/// (`greenbea` at budget 150 under the cap8 Markowitz order) — that drift corrupts the
-/// ratio test into wrong leaving/step choices and a *false* `Infeasible`/`Unbounded` (the
-/// entering-column FTRAN residual is already tiny, so this `x_B` drift is the actual culprit
-/// —). A budget-relative threshold fires only near the budget boundary where drift is
-/// worst, rather than firing midway through the chain and paying O(m) per pivot unnecessarily.
+/// The incremental `x_B` update (`x_B ← x_B − t·dir·col`) accumulates round-off as the chain grows,
+/// and a budget-relative threshold fires only near the budget boundary where that drift is worst
+/// rather than midway through the chain, paying O(m) per pivot unnecessarily.
+///
+/// **The drift is real and the guard's original correctness claim is not** (measured 2026-09-10,
+/// the drift census below). Measured at every firing, the maintained vector's largest per-row error
+/// against the from-scratch solve reaches **19.6 on pilot87** — eight orders above the primal
+/// feasibility tolerance — and 3.8e-2 on greenbea. But no wrong answer follows from it in anything
+/// reachable: nine ill-conditioned Netlib models all stay Optimal at their own objective with the
+/// guard disabled, as do 150 greenbea configurations spanning both drivers, three factorize
+/// backends, five Markowitz limits and five eta budgets — **including the configuration this
+/// comment used to name as the case the guard prevents**. The record that case came from says the
+/// resync never closed it: the failure was a lottery over floating-point streams on the primal
+/// phase-1 declaration path, and the failing run resynced 6,174 times in 10,277 iterations and
+/// still misdeclared. What the guard measurably does is move the pivot path in both directions —
+/// `pilot` takes 1,976 iterations with it and 4,411 without, pilot87 11,208 with and 8,865 without.
+///
+/// And the drift is absent exactly where the guard is expensive: on ken-18 and stormg2-125 it fires
+/// 10,023 times to replace a drift that never reaches **1.3e-11**, which cannot move a decision
+/// taken at 1e-7. `Solution::xb_lc_drift_max` and `xb_lc_drift_buckets` (feature `stats`) are the
+/// measurement; a conditional cadence is the open follow-up.
 ///
 /// **50 → 10 (ADR 0024 (route node-root LPs by structural shape (raw 2-entry share + max row degree))).** The margin and [`crate::basis::sparse_lu`]'s eta budget were
 /// picked independently, and nobody had measured the *ratio* they form — which is the guard's firing
@@ -1885,6 +1899,16 @@ impl<
                 lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
+                #[cfg(feature = "stats")]
+                xb_last_drift: 0.0,
+                #[cfg(feature = "stats")]
+                xb_lc_drift_max: 0.0,
+                #[cfg(feature = "stats")]
+                xb_lc_drift_buckets: [0; 6],
+                #[cfg(feature = "stats")]
+                xb_pp_drift_max: 0.0,
+                #[cfg(feature = "stats")]
+                xb_pp_drift_buckets: [0; 6],
                 xb_sparse_folds: 0,
                 xb_periodic_resyncs: 0,
                 singular_repairs: 0,

@@ -3017,6 +3017,23 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // visited-basis taboo fires
         #[cfg(feature = "stats")]
         {
+            // What each x_B resync guard actually replaced: the maintained-vs-recomputed drift at
+            // the moment it fired. `over_1e7` is the count that could have moved a ratio test.
+            println!("stats.xb_lc_drift_max={:e}", sol.xb_lc_drift_max);
+            let b = sol.xb_lc_drift_buckets;
+            println!(
+                "stats.xb_lc_drift_buckets={},{},{},{},{},{}",
+                b[0], b[1], b[2], b[3], b[4], b[5]
+            );
+            println!("stats.xb_pp_drift_max={:e}", sol.xb_pp_drift_max);
+            let p = sol.xb_pp_drift_buckets;
+            println!(
+                "stats.xb_pp_drift_buckets={},{},{},{},{},{}",
+                p[0], p[1], p[2], p[3], p[4], p[5]
+            );
+        }
+        #[cfg(feature = "stats")]
+        {
             // degeneracy characterization — the two zero-progress pivot classes.
             println!(
                 "stats.degenerate_dual_pivots={}",

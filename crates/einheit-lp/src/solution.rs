@@ -249,6 +249,26 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for).
     pub xb_resyncs: u64,
+    /// **Long-chain resync drift census** (feature `stats`) — what the guard actually replaced.
+    /// At every firing the maintained `x_B` is compared against the from-scratch solve *before*
+    /// being overwritten; `xb_lc_drift_max` is the largest such difference over the solve and
+    /// `xb_lc_drift_buckets` its distribution by decade,
+    /// `[≤1e-12, ≤1e-10, ≤1e-9, ≤1e-8, ≤1e-7, >1e-7]`.
+    ///
+    /// The last bucket is the one that decides whether the guard is load-bearing: a firing whose
+    /// drift exceeds the primal feasibility tolerance is one that could have changed a ratio-test
+    /// decision. Reading the drift directly beats waiting for it to surface as a wrong answer,
+    /// which happens only when it lands on a comparison that flips — a lottery over
+    /// equally-valid floating-point streams. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub xb_lc_drift_max: f64,
+    #[cfg(feature = "stats")]
+    pub xb_lc_drift_buckets: [u64; 6],
+    /// The same census for the periodic short-chain resync, so the two cadences are comparable.
+    #[cfg(feature = "stats")]
+    pub xb_pp_drift_max: f64,
+    #[cfg(feature = "stats")]
+    pub xb_pp_drift_buckets: [u64; 6],
     /// How many pivot commits folded `x_B` over the entering column's armed support instead of the
     /// dense 0..m scan (slipstream member 2, `Options::xfold_sparse`). The arm's non-vacuity
     /// observable: an arm that claims the sparse fold must move this counter. Diagnostics only.
@@ -927,6 +947,14 @@ impl Solution {
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            #[cfg(feature = "stats")]
+            xb_lc_drift_max: 0.0,
+            #[cfg(feature = "stats")]
+            xb_lc_drift_buckets: [0; 6],
+            #[cfg(feature = "stats")]
+            xb_pp_drift_max: 0.0,
+            #[cfg(feature = "stats")]
+            xb_pp_drift_buckets: [0; 6],
             xfold_sparse_folds: 0,
             xb_periodic_resyncs: 0,
             singular_repairs: 0,

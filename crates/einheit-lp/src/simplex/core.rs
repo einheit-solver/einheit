@@ -315,6 +315,27 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
+    /// **Drift measured at the last [`recompute_basic_values`](Self::recompute_basic_values)**
+    /// (feature `stats`): `max_i |x_B_maintained[i] − x_B_recomputed[i]|` over the `m` basic rows,
+    /// taken **before** the recompute overwrites the maintained vector. This is the quantity every
+    /// resync guard exists to bound, read at the moment a guard replaces the vector — so it is what
+    /// the guard actually prevented, rather than the downstream wrong answer that drift sometimes
+    /// causes. Call sites bucket it into their own census.
+    #[cfg(feature = "stats")]
+    pub(super) xb_last_drift: f64,
+    /// **Long-chain guard drift census** (feature `stats`): the largest drift the guard ever
+    /// replaced, and its distribution by decade — `[≤1e-12, ≤1e-10, ≤1e-9, ≤1e-8, ≤1e-7, >1e-7]`.
+    /// The last bucket is the one that matters: a firing whose drift exceeds the primal
+    /// feasibility tolerance is a firing that could have changed a ratio-test decision.
+    #[cfg(feature = "stats")]
+    pub(super) xb_lc_drift_max: f64,
+    #[cfg(feature = "stats")]
+    pub(super) xb_lc_drift_buckets: [u64; 6],
+    /// The same census for the periodic short-chain resync, so the two cadences are comparable.
+    #[cfg(feature = "stats")]
+    pub(super) xb_pp_drift_max: f64,
+    #[cfg(feature = "stats")]
+    pub(super) xb_pp_drift_buckets: [u64; 6],
     /// How many pivot commits folded `x_B` over the entering column's **armed support** instead of
     /// the dense 0..m scan — the slipstream member-2 non-vacuity observable, surfaced on
     /// [`Solution::xfold_sparse_folds`]. Zero whenever [`Options::xfold_sparse`] is off or no
@@ -483,6 +504,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         {
             self.xb_ftran_nanos += xb_f.elapsed().as_nanos() as u64;
         }
+        // Measurement only, before the overwrite: how far the maintained vector had drifted from
+        // the value a from-scratch solve produces. Compiles out of a default release build.
+        #[cfg(feature = "stats")]
+        {
+            let mut d = 0.0f64;
+            for i in 0..self.m {
+                d = d.max((self.x[self.basis[i]] - self.out_buf[i]).abs());
+            }
+            self.xb_last_drift = d;
+        }
         #[cfg(feature = "iter-profile")]
         let xb_s = std::time::Instant::now();
         for i in 0..self.m {
@@ -491,6 +522,34 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         #[cfg(feature = "iter-profile")]
         {
             self.xb_scatter_nanos += xb_s.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Bucket [`xb_last_drift`](Self::xb_last_drift) into a resync guard's own census
+    /// (feature `stats`). `long_chain` picks the long-chain window's census over the periodic
+    /// one, so the two cadences are counted apart and can be compared.
+    #[cfg(feature = "stats")]
+    pub(super) fn record_xb_drift(&mut self, long_chain: bool) {
+        let d = self.xb_last_drift;
+        let b = if d <= 1e-12 {
+            0
+        } else if d <= 1e-10 {
+            1
+        } else if d <= 1e-9 {
+            2
+        } else if d <= 1e-8 {
+            3
+        } else if d <= 1e-7 {
+            4
+        } else {
+            5
+        };
+        if long_chain {
+            self.xb_lc_drift_buckets[b] += 1;
+            self.xb_lc_drift_max = self.xb_lc_drift_max.max(d);
+        } else {
+            self.xb_pp_drift_buckets[b] += 1;
+            self.xb_pp_drift_max = self.xb_pp_drift_max.max(d);
         }
     }
 
