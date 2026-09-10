@@ -141,7 +141,11 @@ impl PackedCols {
         self.start.len()
     }
 
-    /// Live entry count, `Σ (end − start)`. Cold (the consistency check).
+    /// Live entry count, `Σ (end − start)`. Cold: its only caller is
+    /// [`SparseLu::pk_debug_assert_consistent`], which is `#[cfg(debug_assertions)]`, so this is
+    /// gated the same way — otherwise it is dead in every release build and `dead_code` fires
+    /// there while a dev-profile clippy stays green.
+    #[cfg(debug_assertions)]
     fn total_nnz(&self) -> usize {
         self.start
             .iter()

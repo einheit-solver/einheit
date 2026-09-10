@@ -73,6 +73,12 @@ rust-linting:
     set -euo pipefail
     if command -v sccache >/dev/null 2>&1; then export RUSTC_WRAPPER=sccache; fi
     cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings
+    # The same lint over the profile that ships, into an ISOLATED target dir: the default
+    # `target/release/` is the slot a live benchmark binary occupies, and a lint run must never
+    # clobber it. The dev profile above has `debug_assertions` on, so a `cfg(debug_assertions)`
+    # caller keeps its callee alive and `dead_code` cannot fire there.
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}-release-lint" \
+      cargo clippy --release --all-targets -F einheit-good-lp/good_lp -- -D warnings
     cargo machete
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
 
