@@ -21,14 +21,18 @@
 //! **The bar: byte-identical** (order-preserving), per The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).. The
 //! flat kernel reproduces the incumbent's exact pivot sequence + elimination arithmetic + stored
 //! order, so the refactor fingerprint and the bit-identical-LU differential test hold and the
-//! ship-gate scores it as a pure speed lever — no racing charter, no pivot-order change. Gated in
-//! **exact** Markowitz mode (`search_limit = None`, the shipped carry); the opt-in cap-8 is layout-
-//! dependent and out of scope.
+//! ship-gate scores it as a pure speed lever — no racing charter, no pivot-order change. It was
+//! gated in **exact** Markowitz mode (`search_limit = None`), which was the shipped search when
+//! this kernel was built; the candidate cap of 8 that ships today is layout-dependent and was out
+//! of that gate's scope.
 //!
-//! **Default-off, carry sacrosanct.** Selected at basis construction via `EINHEIT_FACTORIZE`
-//! (`markowitz` = the shipped default, `flat_csc` = this kernel); the incumbent `MarkowitzInvert`
-//! stays the shipped carry. The selection is a **cold** per-refactorize `Box<dyn>` dispatch — the
-//! FTRAN/BTRAN hot path never dispatches through it (ADR 0004 (Hot-path zero-overhead policy)).
+//! **Not the default, and never was.** Selected at basis construction via `EINHEIT_FACTORIZE`
+//! (`markowitz` / `flat_csc` / `bump`). The shipped backend is `bump`, the peel+bump kernel that
+//! won the three-way race (ADR 0016 (The default INVERT backend is the peel+bump kernel)); this
+//! kernel's byte-identity contract stays defined against `markowitz`, which is a
+//! lineage-vs-lineage claim rather than a claim about the default. The selection is a **cold**
+//! per-refactorize `Box<dyn>` dispatch — the FTRAN/BTRAN hot path never dispatches through it
+//! (ADR 0004 (Hot-path zero-overhead policy)).
 //!
 //! [`FlatRows`]: super::FlatRows
 
