@@ -675,7 +675,7 @@ impl<
             }
             // Census (feature `stats`): how far past the tolerance the wrong-signed reduced cost
             // sits, bucketed by decade — the number that says whether a recompute-time repair is
-            // undoing a ~1e-6 cost perturbation (the tied-node storm of #2052) or catching a
+            // undoing a ~1e-6 cost perturbation (the tied-node storm) or catching a
             // genuine drift. Measurement only; compiles out.
             #[cfg(feature = "stats")]
             {

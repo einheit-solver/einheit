@@ -1,4 +1,4 @@
-//! **The warm child's pivot budget** — on the persistent handle a Devex child (ADR 0081: a warm
+//! **The warm child's pivot budget** — on the persistent handle a Devex child (ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework; a warm
 //! child re-solved on the handle prices on Devex) gets a pivot budget equal to the root solve's
 //! own pivot count; a child that spends it without concluding is aborted and re-entered on the
 //! same node from the parent's basis on exact steepest-edge weights, and the handle prices every
@@ -156,7 +156,7 @@ fn the_budget_is_inert_off_or_untold_or_unspent() {
         bound_changes: &NODE_1,
     };
 
-    // off: the ADR 0081 child, whatever the root took.
+    // off: the ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework) child, whatever the root took.
     let mut off = LpReopt::new();
     off.set_root_pivots(1);
     let s = off.reoptimize(&lp, &warm, &dual_opts(false));

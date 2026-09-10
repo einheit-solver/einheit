@@ -688,7 +688,8 @@ pub struct DefaultPresolve {
     /// never materialized. The carry's residual reads `±∞` as soon as any member, itself
     /// included, is unbounded, so a `[0, ∞)` column whose lower bound is implied by its own row
     /// (gen1: 251 such columns, every row's sole negative member) is never admitted as implied
-    /// free. `true` in [`Self::shipped`] since ADR 0082; `false` is the pre-flip carry.
+    /// free. `true` in [`Self::shipped`] since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's);
+    /// `false` is the pre-flip carry.
     implied_lone_infinite: bool,
     /// Size floor for the duplicate-column merge: the rule engages only when the INPUT model has
     /// at least this many rows (`None` ⇒ the compiled [`DUP_COLS_MIN_ROWS`], 1200). The floor is
@@ -1017,7 +1018,8 @@ impl DefaultPresolve {
         self
     }
 
-    /// **lone-infinite implied bounds** (builder). See the field. Shipped `true` (ADR 0082);
+    /// **lone-infinite implied bounds** (builder). See the field. Shipped `true`
+    /// (ADR 0082: gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's);
     /// `false` is the pre-flip carry. Needs the layer on to have any effect.
     #[must_use]
     pub fn implied_lone_infinite(mut self, on: bool) -> Self {
@@ -1082,7 +1084,7 @@ impl DefaultPresolve {
     /// reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`--presolve-agg-gate`).
     #[must_use]
     pub fn shipped() -> Self {
-        // ADR 0082 (gen1's aggregator stack, 2026-09-03): the aggregator's fill discipline is the
+        // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's), 2026-09-03: the aggregator's fill discipline is the
         // field's — a net cap of 10 (HiGHS's `presolve_substitution_maxfillin`) and NO per-row
         // cap (HiGHS keeps none) — with lone-infinite implied bounds in the layer. gen1's 251
         // zero-rhs rows each fold ~39 members into its 1,536-member row: net fill ≤ 0, row fill
@@ -1315,7 +1317,7 @@ const FILL_TOL: f64 = 1e-14;
 /// round-off of order `K·u·M`, so an exact cancellation does not surface as `0`: it surfaces as a
 /// residual that is tiny relative to `M` and arbitrarily large in absolute terms — and a
 /// substitution then *transports* that residual, multiplied by `c/a_p`, into rows whose own
-/// magnitudes say nothing about it. Mészáros `iprob` shows both (#1995): 3000 doubleton equations
+/// magnitudes say nothing about it. Mészáros `iprob` shows both: 3000 doubleton equations
 /// `aᵢ·x₁ + xᵢ = 1` over free columns fold into one dense row whose hub coefficient cancels
 /// **exactly** in the model's decimal data (`Σ wᵢaᵢ = 0`) and reads `~1e-10` in `f64` after terms
 /// of order `1e5` were summed — four orders above [`FILL_TOL`]; under the rescan drain the
@@ -2140,7 +2142,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             let (j, a) = w.row_singleton[i].expect("singleton row has its entry");
             // A lone coefficient inside its own running error bound is round-off left by an
             // exact cancellation, not a coefficient: dividing the right-hand side by it fixes the
-            // column at whatever the noise says (#1995: `2.5e-9·x = 3.2e7`, `x = 1.3e16`). The
+            // column at whatever the noise says (`2.5e-9·x = 3.2e7`, `x = 1.3e16`). The
             // entry leaves and the row becomes empty; (b) below judges its right-hand side.
             if a.abs() <= ERR_ZERO_FACTOR * w.row_col_err(i, j) {
                 #[cfg(feature = "presolve-profile")]
@@ -3298,7 +3300,7 @@ fn reduce_one_substitution(
 ///
 /// The bound is the whole test — see [`ERR_ZERO_FACTOR`]: a sum that lands inside it is round-off
 /// left by an exact cancellation, and keeping it as a coefficient is what turned Mészáros `iprob`
-/// from `Infeasible` into `Optimal` (#1995).
+/// from `Infeasible` into `Optimal`.
 fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64, e_delta: f64) {
     let pos = w.row_entries[row_i]
         .iter()
@@ -5341,7 +5343,7 @@ mod tests {
     /// MUST equal the exact shipped config —
     /// `--presolve on --presolve-fill-cap 10 --presolve-row-fill <none> --presolve-multi-sub
     /// --presolve-implied-lone-infinite on`, i.e. aggregator on at the field's fill discipline
-    /// (ADR 0082: net-fill cap 10, no per-row cap, lone-infinite implied bounds),
+    /// (ADR 0082 — gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's — i.e. net-fill cap 10, no per-row cap, lone-infinite implied bounds),
     /// multi-substitution on, **no keep-gate** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the 0.20 bar), implied layer
     /// **Off** (: the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
     /// field drifts, the compiled default no longer matches the number we ship and report — the
@@ -5350,21 +5352,18 @@ mod tests {
     fn shipped_default_matches_measured_b_arm() {
         let s = DefaultPresolve::shipped();
         assert!(s.aggregator, "shipped default must enable the aggregator");
-        // ADR 0082: the aggregator's fill discipline is the field's — a net cap of 10 (HiGHS's
+        // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's) — a net cap of 10 (HiGHS's
         // `presolve_substitution_maxfillin`) and no per-row cap (HiGHS keeps none); the lone
         // unbounded member's implied bound is recorded in the layer.
-        assert_eq!(
-            s.fill.cap, 10,
-            "net-fill cap = --presolve-fill-cap 10 (ADR 0082)"
-        );
+        assert_eq!(s.fill.cap, 10, "net-fill cap = --presolve-fill-cap 10");
         assert_eq!(
             s.fill.max_row_fill,
             usize::MAX,
-            "no per-row fill cap (ADR 0082; --presolve-row-fill 20 is the pre-flip carry)"
+            "no per-row fill cap (--presolve-row-fill 20 is the pre-flip carry)"
         );
         assert!(
             s.implied_lone_infinite,
-            "lone-infinite implied bounds on (ADR 0082; --presolve-implied-lone-infinite off is the pre-flip carry)"
+            "lone-infinite implied bounds on (--presolve-implied-lone-infinite off is the pre-flip carry)"
         );
         assert!(
             s.multi_substitution,

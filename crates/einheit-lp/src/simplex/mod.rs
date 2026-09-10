@@ -130,7 +130,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// triggers anyway, more expensively. 30 is the conservative end of the flat region.
 /// `--dse-divergence-max 9` reaches the pre-flip carry.
 ///
-/// **Off since ADR 0083 (2026-09-04): the reset never fires.** HiGHS never recomputes its DSE
+/// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
 /// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
 /// is a Devex fallback, not a sweep — so the divergence reset was our own rot guard, and on woodw
 /// it was 85% of the solve: 189 all-row recomputes in 1,090 pivots on a 703-row model. With it
@@ -1419,7 +1419,7 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
 /// basis statement, the point it reached, and its steepest-edge weights. Everything else —
 /// counters, phase records, perturbation and cost-shift state, the node's bounds — is rebuilt
 /// fresh by [`Solver::build`], so a persisted solve is a stateless [`reopt::reoptimize`] minus
-/// exactly the rebuild and the cold factorize (the `#997` follow-on of the reopt contract).
+/// exactly the rebuild and the cold factorize (the follow-on of the reopt contract).
 struct Persist<B> {
     parts: Parts,
     basis_fact: B,

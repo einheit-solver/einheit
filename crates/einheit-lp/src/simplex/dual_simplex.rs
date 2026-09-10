@@ -84,7 +84,8 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
     /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
     /// The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`] — `∞` since
-    /// ADR 0083, so under the carry it never does; reset to `1.0` at the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
+    /// ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), so under the carry it never does; reset to `1.0`
+    /// at the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
     pub(super) dse_max_divergence: f64,
     /// **per-role density instrumentation (measure-first).** How many DSE leaving-row validation
     /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated))

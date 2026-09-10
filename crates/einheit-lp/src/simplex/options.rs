@@ -60,7 +60,7 @@ pub enum Driver {
 /// of a 1.45 ms pivot). Devex needs no τ. A child re-solve is a new solve entered from pivot 0 on
 /// the parent's final basis — not the mid-solve switch a reference-framework pricer cannot take —
 /// so the child may pick its pricer, and the shipped rule is the field's: every child on Devex
-/// (ADR 0081: a warm child re-solved on the handle prices on Devex).
+/// (ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptEdgeWeight {
     /// The off-switch: the parent's pricer, on the persisted weights.
@@ -334,8 +334,9 @@ pub struct DseConfig {
     /// set (changes the pivot path).
     pub accept_ratio: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the divergence recompute trigger
-    /// `DSE_DIVERGENCE_RATIO_MAX` (`f64::INFINITY` since ADR 0083 — the reset never fires; `30.0`
-    /// reaches the pre-flip carry, ADR 0029's bar): the [`smart_refresh`](Self::smart_refresh)
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`f64::INFINITY` since ADR 0083 — the DSE divergence reset is removed: the field's weight schedule — so the reset
+    /// never fires; `30.0` reaches the pre-flip carry, the bar ADR 0029 (relax the DSE divergence trigger 9 → 30) set):
+    /// the [`smart_refresh`](Self::smart_refresh)
     /// guard fires an exact whole-vector weight recompute when the worst per-CHUZR cheap/exact
     /// ratio exceeds this. `off` on the CLI is this seam at `∞`.
     /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
@@ -547,7 +548,7 @@ impl Default for PositiveEdgeConfig {
 /// `perturb_bound_flip` is `true` — ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)).
 /// **When per-pass absorption of boxed crossings is live** (`DualConfig::absorb_gate`).
 ///
-/// Absorbing a boxed crossing at the pass (ADR 0080) wins where the recompute would otherwise
+/// Absorbing a boxed crossing at the pass (ADR 0080: a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute) wins where the recompute would otherwise
 /// flip a storm of them (neos-957323's tied nodes: 212k flips) and loses where the recompute
 /// would have flipped a handful cheaply: support10 absorbs the same columns 700k times over
 /// 54k pivots, the accumulated cost shifts distort the costs, and the dual walks 57% more
@@ -555,7 +556,7 @@ impl Default for PositiveEdgeConfig {
 /// more columns than the pivots that produced them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsorbGate {
-    /// The carry (ADR 0080): absorb from the first pass.
+    /// The carry — ADR 0080: a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute. Absorb from the first pass.
     Always,
     /// Absorb only after a recompute has flipped more boxed columns than the pivots since the
     /// previous recompute — the storm signature, read live and latched for the solve. Before
@@ -618,7 +619,7 @@ pub struct DualConfig {
     /// carry's magnitude leaves 72 % of pivots at a zero dual step (`neos-957323`, the rebuilt
     /// Tempo's worst cell); never a default until the ship-gate says so.
     pub perturb_multiplier: f64,
-    /// **The carry (since 2026-09-03, ADR 0080): a boxed candidate's sign crossing is absorbed at
+    /// **The carry since 2026-09-03 — ADR 0080: a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute. A boxed candidate's sign crossing is absorbed at
     /// the pass.** After the dual update, a boxed nonbasic in the pivot row's support whose reduced
     /// cost has crossed its sign by at most the tolerance is cost-shifted back to exactly zero —
     /// the same recorded shift the recompute-time repair applies to a non-boxed candidate, taken
@@ -755,7 +756,7 @@ pub struct Options {
     pub edge_weight: EdgeWeightMode,
     /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
     /// Defaults to [`ReoptEdgeWeight::Devex`] — every child on a fresh Devex framework, the
-    /// field's rule (ADR 0081: a warm child re-solved on the handle prices on Devex). `Inherit`
+    /// field's rule (ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework). `Inherit`
     /// is the off-switch that runs the parent's pricer on the persisted weights; `Auto` starts a
     /// child on Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ`
     /// solve dense (a refused race arm, kept for the read). Selected by `--reopt-edge-weight`.
@@ -1105,7 +1106,7 @@ pub struct Options {
     /// `phases.primal2.iters` drops on a cell whose cleanup priced fixed slacks.
     ///
     /// **Default `true` since ADR 0076 (the primal pricing screens fixed nonbasics)**: Tempo B/A
-    /// 0.9905 at 16 cycles within-run against the ADR 0075 carry (sparse 0.9819, degenerate
+    /// 0.9905 at 16 cycles within-run against the ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) carry (sparse 0.9819, degenerate
     /// 0.9696, dense 1.0005, node 0.9995), Sprint 0.9884, every cell the same optimum; dfl001
     /// 19 791 → 19 010 pivots, greenbea 2 399 → 2 234, degen3 769 → 695.
     /// `--no-primal-fixed-screen` is the pre-flip carry, the A arm of any re-race.
@@ -1251,7 +1252,7 @@ pub struct Options {
     /// a dense FTRAN, so each call is priced like a small refactorize).
     ///
     /// [`xb_resync_margin`](Self::xb_resync_margin) overrides `XB_RESYNC_MARGIN` (`10` since
-    //ADR 0028; `50` reaches the pre-flip carry): the guard resyncs on every pivot whose eta count
+    //ADR 0028 — cut the x_B resync margin 50 → 10 — so `50` reaches the pre-flip carry): the guard resyncs on every pivot whose eta count
     /// is within this many of the eta budget. Because the budget is also a constant
     /// (`DEFAULT_ETA_BUDGET = 200`), the pair fixes the guard's firing rate at `margin / budget` —
     /// **5% of all pivots** at the shipped `10`.
@@ -1791,7 +1792,7 @@ mod tests {
         // Coarse structural selectors — the dual+DSE+bound-flip+Adaptive carry.
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
-        // the warm child's pricer — a fresh Devex framework on every child (ADR 0081: a warm
+        // the warm child's pricer — a fresh Devex framework on every child (ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework; a warm
         // child re-solved on the handle prices on Devex, the field's rule); `inherit` is the
         // off-switch that runs the parent's pricer on the persisted weights.
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Devex);
@@ -1848,7 +1849,7 @@ mod tests {
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
         // the perturbation magnitude probe — the carry is HiGHS's base, multiplier 1.
         assert_eq!(perturb_multiplier, 1.0);
-        // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080, Tempo 0.8571,
+        // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080: a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute; Tempo 0.8571,
         // every cell the same optimum). `--no-dual-absorb-crossings` is the pre-promotion arm.
         assert!(absorb_crossings);
         // the storm gate on the absorption — a default-off race arm (`--dual-absorb-gate storm`)

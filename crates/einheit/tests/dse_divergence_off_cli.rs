@@ -1,4 +1,4 @@
-//! The DSE divergence reset is off by default (ADR 0083): no divergence-triggered exact recompute
+//! The DSE divergence reset is off by default — ADR 0083: the DSE divergence reset is removed: the field's weight schedule. No divergence-triggered exact recompute
 //! (HiGHS never recomputes mid-solve); the per-CHUZR exact write and the refactorize sweep stay.
 //! Two-arm gate: the shipped default and `--dse-divergence-max off` report zero divergence
 //! recomputes and reach the same optimum as the pre-flip carry (`--dse-divergence-max 30`); a
@@ -61,7 +61,7 @@ fn objective(stdout: &str) -> f64 {
 #[test]
 fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
     for fixture in ["greenbea.mps", "degen3.mps", "25fv47.mps"] {
-        // The pre-flip carry: ADR 0029's bar of 30.
+        // The pre-flip carry: the bar ADR 0029 (relax the DSE divergence trigger 9 → 30) set.
         let (carry, err, ok) = run_lp(fixture, &["--dse-divergence-max", "30"]);
         assert!(
             ok,
@@ -73,7 +73,7 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
         assert_eq!(
             stat(&shipped, "dse_recomputes"),
             0,
-            "{fixture}: the shipped default never fires the reset (ADR 0083):\n{shipped}"
+            "{fixture}: the shipped default never fires the reset:\n{shipped}"
         );
         let (off, err, ok) = run_lp(fixture, &["--dse-divergence-max", "off"]);
         assert!(ok, "{fixture}: the off arm must solve; stderr:\n{err}");

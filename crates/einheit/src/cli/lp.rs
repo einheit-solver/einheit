@@ -168,7 +168,7 @@
 //! - `--presolve-implied-lone-infinite on|off`: with the implied column-bound layer on, record a
 //!   member's implied bound even when that member is its row's one unbounded contributor on
 //!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
-//!   materialized. `on` since ADR 0082 (gen1's aggregator stack: Tempo 0.9151); `off` is the
+//!   materialized. `on` since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's) — Tempo 0.9151; `off` is the
 //!   pre-flip carry. Why: a `[0, ∞)` column whose lower bound is implied by its own row was never
 //!   admitted as implied free, because the carry's residual reads `−∞` the moment any member —
 //!   itself included — is unbounded; on gen1 that is every row's sole negative doubleton, the 251
@@ -185,7 +185,7 @@
 //!   **Already on in the shipped base**, so this only bites after `--presolve-strict`;
 //!   `--presolve-fill-cap` and `--presolve-row-fill` set it implicitly.
 //! - `--presolve-row-fill N`: the aggregator's **per-row** fill cap. **Default: no per-row cap**
-//!   (ADR 0082 (gen1's aggregator stack ships) took the field's discipline — a net cap of 10 and
+//!   (ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's) took the field's discipline — a net cap of 10 and
 //!   no row cap). `--presolve-fill-cap 5 --presolve-row-fill 20` is the pre-flip pair.
 //! - `--presolve-agg-gate F`: run the aggressive aggregator, then keep its reduction only when it
 //!   removed at least fraction `F` of the rows, reverting to the doubleton-only pass otherwise.
@@ -211,7 +211,7 @@
 //!   ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped
 //!   presolve default); `--presolve-implied-layer off` is the pre-flip carry.
 //! - `--presolve-dual-pin on|off`: fix a column whose dual constraint the layer certifies as
-//!   one-signed. **Default `on`**, same ADR 0072 promotion — with the layer it reaches the field's
+//!   one-signed. **Default `on`**, the same ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default) promotion — with the layer it reaches the field's
 //!   second presolve round on atrato (1946 -> 987 rows, 4687 -> 1286 pivots).
 //! - `--presolve-dual-pin-all-passes on|off`: run the dual pin on every fixpoint pass rather than
 //!   the first. **Default `off`** — a default-off race arm, not the carry.
@@ -277,7 +277,7 @@
 //!   the tolerance the crossings are already judged by — no new constant.
 //!   `stats.absorb_bounded_deferred` counts the crossings left to the recompute.
 //! - `--no-dual-absorb-crossings`: the pre-promotion carry — a boxed candidate's sign crossing
-//!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080)
+//!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080: a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute)
 //!   absorbs it at the pass: after each dual update, a boxed nonbasic in the pivot row's support
 //!   whose reduced cost has crossed its sign by at most the tolerance is cost-shifted back to
 //!   exactly zero (the recorded shift, stripped at the end with the perturbation), so no
@@ -416,7 +416,7 @@
 //!   prices every later child on steepest-edge. `dive.node.K.budget_abort=<pivots discarded>` on
 //!   the child it fired on; `dive.budget_aborts` sums them. Off by default.
 //! - `--reopt-edge-weight inherit|devex|auto`: the pricer a warm child re-solved on the handle
-//!   runs (default `devex`, ADR 0081: a warm child re-solved on the handle prices on Devex — a
+//!   runs (default `devex`, ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework — a
 //!   fresh Devex framework on every child, the field's rule). `inherit` is the off-switch: its
 //!   parent's pricer on the persisted weights. `auto` (a refused race arm, kept for the read)
 //!   picks Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ` solve
@@ -617,7 +617,8 @@ impl PresolveFlags {
         // is the shipped aggressive config (`DefaultPresolve::shipped()`, identical to
         // `solve_with_presolve`'s library default) — read the fill discipline and the rule set off
         // `shipped()` itself, never off a summary here, which is exactly how this comment came to
-        // describe a fill of 5/20 and a 0.20 row gate that ADR 0082 had already retired.
+        // describe a fill of 5/20 and a 0.20 row gate that ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's)
+        // had already retired.
         // `--presolve-strict` forces the doubleton-only baseline as the base instead.
         //
         // the aggregator family AMENDS that base like every other flag here. It used to
@@ -880,7 +881,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `--dive PATH`: a warm-start dive replayed after the root solve (see the module doc).
     let mut dive_path: Option<String> = None;
     let mut reopt_handle = true;
-    let mut reopt_edge_weight = defaults.reopt_edge_weight; // the warm child's pricer (ADR 0081)
+    // the warm child's pricer — ADR 0081: a warm child re-solved on the handle prices on a fresh Devex framework.
+    let mut reopt_edge_weight = defaults.reopt_edge_weight;
     let mut reopt_pivot_budget = defaults.reopt_pivot_budget; // the Devex child's pivot budget
     // doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
     // (HiGHS rule-9 parity). Applies on every path incl. the-gate REVERT (degen3's path).
@@ -1390,7 +1392,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dse-divergence-max" => {
-                // The DSE divergence reset's bar (ADR 0029: 30), or `off` — no divergence-triggered
+                // The DSE divergence reset's bar — ADR 0029 (relax the DSE divergence trigger 9 → 30) — or `off`: no divergence-triggered
                 // exact recompute at all, the field's schedule (HiGHS never recomputes mid-solve);
                 // the per-CHUZR exact write and the refactorize sweep stay.
                 let Some(value) = args.next() else {

@@ -610,7 +610,7 @@ impl<
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal
         }
-        // The crossing cap, on WIDE ties only (#2058): count the breakpoints inside the carry's
+        // The crossing cap, on WIDE ties only: count the breakpoints inside the carry's
         // tie band at the smallest ratio; a tie of `CROSSING_CAP_TIE_WIDTH` or more is the
         // tied-candidate storm's kind (neos-957323's child: ~100-way), where a passed candidate's
         // crossing accumulates across the tie past the perturbation. There the standard incumbent
