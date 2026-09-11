@@ -1356,6 +1356,25 @@ pub struct Options {
     /// would have the opposite property, because drift inside a chain grows monotonically and an
     /// early sample would systematically under-read it.
     pub xb_resync_adaptive: bool,
+    /// **The quiet bar** the adaptive cadence above decides on, as a fraction of
+    /// [`feasibility_tol`](Self::feasibility_tol) — `None` takes the compiled
+    /// `XB_ADAPTIVE_QUIET_FRACTION` (`1.0 / 64.0`). Read only when
+    /// [`xb_resync_adaptive`](Self::xb_resync_adaptive) is armed.
+    ///
+    /// Exposed so the value can be **swept without rebuilding** — it is a fitted value owed to the
+    /// forge (ADR 0025), and the corpus to fit it on only became available on 2026-09-12, so a
+    /// sweep needs to vary it per solve rather than per binary. (`--refactor-clock` is the same
+    /// idea reached a different way: its α is a runtime setter on the `Basis`, not an option, which
+    /// is why the carry pin below cannot see it.)
+    pub xb_adaptive_quiet_fraction: Option<f64>,
+    /// **The doubling backoff's ceiling** for the adaptive cadence — `None` takes the compiled
+    /// `XB_ADAPTIVE_SKIP_CAP` (`64`). Read only when
+    /// [`xb_resync_adaptive`](Self::xb_resync_adaptive) is armed.
+    ///
+    /// This is the cadence constant proper: it trades recompute cost against how stale the
+    /// *decision* may get, so its optimum is a function of solve length and it has to be fitted at
+    /// the operating point the lever's wins actually sit at (`climb` and `haul`).
+    pub xb_adaptive_skip_cap: Option<u32>,
     /// **— the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
     /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the kernel) should run
     /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
@@ -1726,6 +1745,8 @@ impl Default for Options {
             xb_resync_margin: None,
             xb_resync_period: None,
             xb_resync_adaptive: false,
+            xb_adaptive_quiet_fraction: None,
+            xb_adaptive_skip_cap: None,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -1880,6 +1901,8 @@ mod tests {
             xb_resync_margin,
             xb_resync_period,
             xb_resync_adaptive,
+            xb_adaptive_quiet_fraction,
+            xb_adaptive_skip_cap,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -2090,6 +2113,10 @@ mod tests {
         // the long-chain guard fires on POSITION in the eta window; firing on the drift it
         // last replaced (`--xb-resync-adaptive`) races default-off.
         assert!(!xb_resync_adaptive);
+        // Both None: the carry reads the compiled constants, which is what makes an unflagged
+        // solve the baseline arm of the forge sweep these overrides exist for.
+        assert!(xb_adaptive_quiet_fraction.is_none());
+        assert!(xb_adaptive_skip_cap.is_none());
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());

@@ -19,6 +19,11 @@
 //!   fraction of the carry's count and reaches the same optimum.
 //! * **ADP-3** ([`a_drifting_model_keeps_the_guard_on`]): on `25fv47` it does **not** back off — the
 //!   complement without which ADP-2 would also pass on a cadence that simply stops firing.
+//! * **ADP-4** ([`an_absent_override_is_the_compiled_constant`]): the two constants are exposed so a
+//!   forge sweep can vary them per solve, and an unflagged solve must be byte-identical to the one
+//!   that read the constants directly — otherwise the sweep's own baseline is not the carry.
+//! * **ADP-5** ([`the_overrides_actually_reach_the_cadence`]): each override changes the behaviour
+//!   it names. Without this, ADP-4 would also pass on a wiring that silently ignores both.
 
 mod common;
 
@@ -34,6 +39,15 @@ fn opts(adaptive: bool) -> Options {
         presolve: PresolveMode::Off,
         xb_resync_adaptive: adaptive,
         ..Options::default()
+    }
+}
+
+/// The armed cadence with one or both constants overridden — `None` takes the compiled value.
+fn opts_tuned(quiet: Option<f64>, cap: Option<u32>) -> Options {
+    Options {
+        xb_adaptive_quiet_fraction: quiet,
+        xb_adaptive_skip_cap: cap,
+        ..opts(true)
     }
 }
 
@@ -112,5 +126,80 @@ fn a_drifting_model_keeps_the_guard_on() {
         "armed objective {} differs from the carry's {}",
         armed.objective,
         carry.objective
+    );
+}
+
+/// **ADP-4.** A sweep varies these per solve; its baseline arm passes neither flag, so "no
+/// override" has to mean *exactly* the compiled constant — not "close to it".
+#[test]
+fn an_absent_override_is_the_compiled_constant() {
+    assert!(
+        Options::default().xb_adaptive_quiet_fraction.is_none()
+            && Options::default().xb_adaptive_skip_cap.is_none(),
+        "the overrides default to the compiled constants, which is what makes an unflagged run the \
+         carry"
+    );
+    let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 must parse");
+    let implicit = solve(&lp, &opts(true));
+    let explicit = solve(&lp, &opts_tuned(Some(1.0 / 64.0), Some(64)));
+
+    assert_eq!(
+        (implicit.xb_resyncs, implicit.xb_adaptive_skips),
+        (explicit.xb_resyncs, explicit.xb_adaptive_skips),
+        "passing the compiled values explicitly changed the cadence, so the unflagged arm is not \
+         the carry the sweep will compare against"
+    );
+    assert_eq!(
+        implicit.iters, explicit.iters,
+        "the pivot path must not move either"
+    );
+}
+
+/// **ADP-5.** The complement: a wiring that parsed both flags and dropped them on the floor would
+/// pass ADP-4 and every other case in this file.
+#[test]
+fn the_overrides_actually_reach_the_cadence() {
+    let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 must parse");
+    let armed = solve(&lp, &opts(true));
+    assert!(
+        armed.xb_adaptive_skips > 0,
+        "vacuous: the default cadence skips nothing on degen3, so neither override can be seen"
+    );
+
+    // degen3's firings replace ~5e-12, so a bar far below that disqualifies almost all of them and
+    // the backoff barely starts.
+    //
+    // NOT "never starts": the test read `== 0` first and failed at 26. The bar is a strict `<`, so a
+    // firing that replaced EXACTLY zero error is quiet under any positive fraction — and 26 of
+    // degen3's firings replace exactly zero. That is a property of the guard worth knowing (the
+    // maintained vector is sometimes bit-exact against the recompute) and it means no positive
+    // fraction can drive the skip count to zero. The directional claim is the honest one.
+    let never_quiet = solve(&lp, &opts_tuned(Some(1e-30), None));
+    assert!(
+        never_quiet.xb_adaptive_skips < armed.xb_adaptive_skips,
+        "a quiet bar of 1e-30 disqualifies every non-zero drift on this model, so it must skip far \
+         less than the compiled 1/64: {} against {} — the fraction is not reaching the cadence",
+        never_quiet.xb_adaptive_skips,
+        armed.xb_adaptive_skips
+    );
+
+    // The cap bounds the doubling run, so a cap of 1 must leave more firings standing than 64 does.
+    let tight_cap = solve(&lp, &opts_tuned(None, Some(1)));
+    assert!(
+        tight_cap.xb_resyncs > armed.xb_resyncs,
+        "a skip cap of 1 must fire more often than the compiled 64: {} against {} — the cap is not \
+         reaching the cadence",
+        tight_cap.xb_resyncs,
+        armed.xb_resyncs
+    );
+    assert_eq!(
+        never_quiet.status,
+        Status::Optimal,
+        "an override must not change the answer"
+    );
+    assert_eq!(
+        tight_cap.status,
+        Status::Optimal,
+        "an override must not change the answer"
     );
 }

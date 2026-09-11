@@ -543,8 +543,19 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// nowhere near either population it separates (the quiet models replace `1.3e-11` and below,
     /// the loud ones `1e-4` and above).
     pub(super) fn note_adaptive_drift(&mut self) {
-        if self.xb_last_drift < self.opts.feasibility_tol * XB_ADAPTIVE_QUIET_FRACTION {
-            self.xb_lc_skip_run = (self.xb_lc_skip_run * 2 + 1).min(XB_ADAPTIVE_SKIP_CAP);
+        // Both take the compiled constant unless overridden: the values are fitted on the forge
+        // (ADR 0025) and the override exists so a sweep can vary them per solve rather than per
+        // binary, exactly as `refactor_clock` does.
+        let quiet = self
+            .opts
+            .xb_adaptive_quiet_fraction
+            .unwrap_or(XB_ADAPTIVE_QUIET_FRACTION);
+        let cap = self
+            .opts
+            .xb_adaptive_skip_cap
+            .unwrap_or(XB_ADAPTIVE_SKIP_CAP);
+        if self.xb_last_drift < self.opts.feasibility_tol * quiet {
+            self.xb_lc_skip_run = (self.xb_lc_skip_run * 2 + 1).min(cap);
         } else {
             // One loud firing puts the guard back on every pivot of the window. That is what makes
             // the armed cadence strictly tighter than `xb_resync_margin = 0` rather than a gamble.

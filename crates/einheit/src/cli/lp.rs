@@ -463,6 +463,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--time-limit",
     "--markowitz-limit",
     "--eta-budget",
+    "--xb-adaptive-quiet-fraction",
+    "--xb-adaptive-skip-cap",
     "--hyper-ftran",
     "--u-row-growth",
     "--adj-guard-num",
@@ -839,6 +841,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // eta-budget override: Some(k) chains SparseLu::eta_budget(k) onto whatever construction
     // built (the downward re-test lane — only ever measured upward). None = untouched carry.
     let mut eta_budget: Option<usize> = None;
+    let mut xb_adaptive_quiet_fraction: Option<f64> = None;
+    let mut xb_adaptive_skip_cap: Option<u32> = None;
     // Hyper-sparse routing sweep seams (None => the compiled K_HYPER_* consts, carry-identical).
     let mut hyper_ftran: Option<f64> = None;
     let mut u_row_growth: Option<u32> = None;
@@ -1827,6 +1831,42 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 }
                 eta_budget = Some(k);
             }
+            // The adaptive long-chain resync cadence's two constants, exposed so a forge sweep can
+            // vary them per solve instead of per binary. Both are fitted values owed to the forge
+            // (ADR 0025); the compiled defaults stand when the flags are absent, so an unflagged
+            // run is byte-identical to the carry.
+            "--xb-adaptive-quiet-fraction" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --xb-adaptive-quiet-fraction needs a value (fraction of the \
+                         feasibility tolerance below which a firing counts as quiet)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(f) = value.parse::<f64>() else {
+                    eprintln!("einheit lp: --xb-adaptive-quiet-fraction '{value}' is not a number");
+                    return ExitCode::FAILURE;
+                };
+                if !(f.is_finite() && f > 0.0) {
+                    eprintln!("einheit lp: --xb-adaptive-quiet-fraction must be finite and > 0");
+                    return ExitCode::FAILURE;
+                }
+                xb_adaptive_quiet_fraction = Some(f);
+            }
+            "--xb-adaptive-skip-cap" => {
+                let Some(value) = args.next() else {
+                    eprintln!(
+                        "einheit lp: --xb-adaptive-skip-cap needs a value (ceiling on the doubling \
+                         backoff's skip run)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let Ok(k) = value.parse::<u32>() else {
+                    eprintln!("einheit lp: --xb-adaptive-skip-cap '{value}' is not an integer");
+                    return ExitCode::FAILURE;
+                };
+                xb_adaptive_skip_cap = Some(k);
+            }
             // Hyper-sparse routing thresholds, at the same shape as HiGHS's own FTRAN/BTRAN
             // switch points, but measured our reachability machinery at ~10-15x HiGHS's per-touched-nonzero
             // cost, so a break-even copied from their implementation may sit too high for ours.
@@ -2374,6 +2414,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         xb_resync_margin,
         xb_resync_period,
         xb_resync_adaptive,
+        xb_adaptive_quiet_fraction,
+        xb_adaptive_skip_cap,
         adaptive_dse_batch,
         adaptive_refactor_clock,
         adaptive_compound,
