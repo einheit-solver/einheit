@@ -1864,11 +1864,11 @@ impl<
             if self.dual.dual_d_valid {
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
-                self.dual_update_reduced_costs(q, leaving_var);
-                if self.core.opts.dual.absorb_crossings
+                let absorbing = self.core.opts.dual.absorb_crossings
                     && (self.core.opts.dual.absorb_gate == AbsorbGate::Always
-                        || self.dual.absorb_armed)
-                {
+                        || self.dual.absorb_armed);
+                self.dual_update_reduced_costs(q, leaving_var, absorbing);
+                if absorbing {
                     self.dual_absorb_crossings(q, leaving_var);
                 }
                 #[cfg(feature = "iter-profile")]
@@ -3157,12 +3157,7 @@ impl<
                 return;
             }
             let dj = this.dual.dual_d[j];
-            let crossed = match at {
-                NonbasicAt::Lower => dj < 0.0 && dj >= -opt,
-                NonbasicAt::Upper => dj > 0.0 && dj <= opt,
-                NonbasicAt::Zero => dj != 0.0 && dj.abs() <= opt,
-            };
-            if crossed {
+            if crossed(dj, at, opt) {
                 if once {
                     // Absorbed once already in this interval: the column wants its other bound.
                     // Leave the crossing standing for the recompute's flip.
@@ -3188,9 +3183,21 @@ impl<
             }
         };
         if self.core.alpha_dense {
-            for (j, &aj) in alpha.iter().enumerate() {
-                if aj != 0.0 {
-                    absorb(self, j);
+            if self.dual.absorb_candidates_valid {
+                let candidates = std::mem::take(&mut self.dual.absorb_candidates);
+                for &j in &candidates {
+                    absorb(self, j as usize);
+                }
+                self.dual.absorb_candidates = candidates;
+            } else {
+                // The update took its early return on a zero dual step, so no reduced cost moved
+                // and it collected nothing. Nothing NEW can have crossed — but a crossing this
+                // pass deferred earlier (`absorb_once`, `absorb_bounded`) is still standing, and
+                // re-walking keeps those deferral counts exactly what the unfused pass reported.
+                for (j, &aj) in alpha.iter().enumerate() {
+                    if aj != 0.0 {
+                        absorb(self, j);
+                    }
                 }
             }
         } else {
@@ -3206,14 +3213,40 @@ impl<
         self.core.alpha_buf = alpha;
     }
 
-    fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize) {
+    /// `collect_crossings`: gather the columns the absorption might want while updating them, so
+    /// it does not walk all `n` a second time. Only the dense-α path needs it — the sparse path's
+    /// absorption already walks `alpha_touched` rather than the whole buffer, which is why the
+    /// scan only ever cost the dense-α cells (measured: air05 1.128, supportcase6 1.244, both
+    /// bit-identical paths absorbing 0 and 3 crossings).
+    fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize, collect_crossings: bool) {
         let alpha = std::mem::take(&mut self.core.alpha_buf);
         let delta = self.dual.dual_d[q] / alpha[q];
+        let mut candidates = std::mem::take(&mut self.dual.absorb_candidates);
+        candidates.clear();
+        self.dual.absorb_candidates_valid = false;
         if delta != 0.0 {
             if self.core.alpha_dense {
-                for (dj, &aj) in self.dual.dual_d.iter_mut().zip(&alpha) {
-                    if aj != 0.0 {
-                        *dj -= delta * aj;
+                if collect_crossings {
+                    // Every `crossed` arm of the absorption requires `dj != 0` and `|dj| <= opt`,
+                    // so this pair of compares is a SUPERSET of its predicate — on a value already
+                    // in a register, having just been written. The full test, which needs the
+                    // column's status and bounds, then runs over the survivors in the same
+                    // ascending-`j` order the second walk visited them in.
+                    let opt = self.core.opts.optimality_tol;
+                    for (j, (dj, &aj)) in self.dual.dual_d.iter_mut().zip(&alpha).enumerate() {
+                        if aj != 0.0 {
+                            *dj -= delta * aj;
+                            if crossing_candidate(*dj, opt) {
+                                candidates.push(j as u32);
+                            }
+                        }
+                    }
+                    self.dual.absorb_candidates_valid = true;
+                } else {
+                    for (dj, &aj) in self.dual.dual_d.iter_mut().zip(&alpha) {
+                        if aj != 0.0 {
+                            *dj -= delta * aj;
+                        }
                     }
                 }
             } else {
@@ -3225,6 +3258,84 @@ impl<
         // Exact pivotal values, independent of the loop above (which may have touched both).
         self.dual.dual_d[q] = 0.0;
         self.dual.dual_d[leaving_var] = -delta;
+        self.dual.absorb_candidates = candidates;
         self.core.alpha_buf = alpha;
+    }
+}
+
+/// Cheap necessary condition for [`crossed`]: a reduced cost that has moved off zero but is still
+/// inside the optimality tolerance.
+///
+/// This is what the reduced-cost update tests while it walks, so the absorption does not have to
+/// walk `n` a second time. It **must stay a superset of [`crossed`]** — a column it rejects is one
+/// the absorption never sees — which `crossing_candidate_is_a_superset_of_crossed` pins.
+#[inline]
+pub(super) fn crossing_candidate(dj: f64, opt: f64) -> bool {
+    dj != 0.0 && dj.abs() <= opt
+}
+
+/// A nonbasic column's reduced cost has crossed its sign but has not left the optimality tolerance,
+/// so the recompute would flip it. Which side counts as crossed depends on the bound it sits at.
+#[inline]
+pub(super) fn crossed(dj: f64, at: NonbasicAt, opt: f64) -> bool {
+    match at {
+        NonbasicAt::Lower => dj < 0.0 && dj >= -opt,
+        NonbasicAt::Upper => dj > 0.0 && dj <= opt,
+        NonbasicAt::Zero => dj != 0.0 && dj.abs() <= opt,
+    }
+}
+
+#[cfg(test)]
+mod absorb_predicate_tests {
+    use super::{NonbasicAt, crossed, crossing_candidate};
+
+    /// The fused reduced-cost walk pushes a column only when [`crossing_candidate`] holds, and the
+    /// absorption then decides with [`crossed`]. If the cheap test ever stops implying the real
+    /// one, the absorption silently stops seeing columns it used to absorb — a behaviour change
+    /// with no compile error, no assertion, and no visible symptom beyond a moved pivot path.
+    ///
+    /// Exhaustive over the bound states, and over reduced costs placed on both sides of zero and
+    /// of the tolerance, including exactly on it. `crossed` is the source of truth; the candidate
+    /// filter is what has to keep up with it.
+    #[test]
+    fn crossing_candidate_is_a_superset_of_crossed() {
+        let opt = 1e-7_f64;
+        let magnitudes = [
+            0.0,
+            f64::MIN_POSITIVE,
+            1e-30,
+            opt * 0.5,
+            opt * (1.0 - f64::EPSILON),
+            opt,
+            opt * (1.0 + f64::EPSILON),
+            opt * 2.0,
+            1.0,
+            f64::MAX,
+            f64::INFINITY,
+        ];
+        for at in [NonbasicAt::Lower, NonbasicAt::Upper, NonbasicAt::Zero] {
+            for m in magnitudes {
+                for dj in [m, -m] {
+                    assert!(
+                        !crossed(dj, at, opt) || crossing_candidate(dj, opt),
+                        "crossed({dj:e}, {at:?}) but the candidate filter rejects it: the fused \
+                         walk would never offer this column to the absorption"
+                    );
+                }
+            }
+        }
+    }
+
+    /// NaN must not be routed either way. It cannot be `crossed` (every comparison is false), so
+    /// the implication holds trivially — the assertion here is that neither predicate *panics* or
+    /// quietly admits it, since a NaN reduced cost reaching `record_cost_shift` would poison the
+    /// perturbation for the rest of the solve.
+    #[test]
+    fn a_nan_reduced_cost_is_never_crossed() {
+        let opt = 1e-7_f64;
+        for at in [NonbasicAt::Lower, NonbasicAt::Upper, NonbasicAt::Zero] {
+            assert!(!crossed(f64::NAN, at, opt));
+        }
+        assert!(!crossing_candidate(f64::NAN, opt));
     }
 }

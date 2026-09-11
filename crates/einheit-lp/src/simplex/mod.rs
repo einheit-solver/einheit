@@ -2190,6 +2190,8 @@ impl<
                 absorb_armed_at,
                 recompute_at_iters: 0,
                 absorbed_in_interval: Vec::new(),
+                absorb_candidates: Vec::new(),
+                absorb_candidates_valid: false,
                 absorb_once_deferred: 0,
                 absorbed_shift: Vec::new(),
                 absorb_bounded_deferred: 0,

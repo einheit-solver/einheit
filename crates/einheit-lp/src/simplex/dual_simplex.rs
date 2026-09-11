@@ -914,6 +914,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// because their column's accumulated shift had reached the tolerance.
     pub(super) absorbed_shift: Vec<f64>,
     pub(super) absorb_bounded_deferred: u64,
+    /// Columns the reduced-cost update saw land inside the optimality tolerance, collected in
+    /// its own walk so the absorption does not need a second one. `dj != 0.0 && |dj| <= opt` holds
+    /// under every `NonbasicAt` variant of the crossing test, so this is a superset of what the
+    /// absorption absorbs and filtering on it changes nothing it decides. Valid only for the pivot
+    /// that filled it — `absorb_candidates_valid` says whether that happened, since the update
+    /// returns early on a zero dual step and then collects nothing.
+    pub(super) absorb_candidates: Vec<u32>,
+    pub(super) absorb_candidates_valid: bool,
     /// Measurement (feature `stats`): the first from-scratch recompute's flips and the pivots
     /// that produced them — what an earlier storm signature would have to read.
     #[cfg(feature = "stats")]
