@@ -425,8 +425,9 @@ impl<
     /// Reduced cost `d_k = cost_k − yᵀ a_k`.
     pub(super) fn reduced_cost(&self, k: usize, cost: &[f64], y: &[f64]) -> f64 {
         let mut d = cost[k];
-        for &(row, val) in &self.core.cols[k] {
-            d -= y[row] * val;
+        let (rows, vals) = self.core.col_csc.col(k);
+        for (&row, &val) in rows.iter().zip(vals) {
+            d -= y[row as usize] * val;
         }
         d
     }
@@ -547,10 +548,11 @@ impl<
         let mut arity = vec![0u32; n];
         let mut row_cols: Vec<Vec<usize>> = vec![Vec::new(); m];
         for j in 0..n {
-            for &(row, val) in &self.core.cols[j] {
+            let (rows, vals) = self.core.col_csc.col(j);
+            for (&row, &val) in rows.iter().zip(vals) {
                 if val.abs() > CRASH_PIVOT_TOL {
                     free_count[j] += 1;
-                    row_cols[row].push(j);
+                    row_cols[row as usize].push(j);
                 }
             }
             arity[j] = free_count[j];
@@ -574,9 +576,10 @@ impl<
                 1 => {
                     // Singleton: the unique free row. Upper-triangular — always rank-safe.
                     let mut p = None;
-                    for &(row, val) in &self.core.cols[j] {
-                        if !covered[row] && val.abs() > CRASH_PIVOT_TOL {
-                            p = Some(row);
+                    let (rows, vals) = self.core.col_csc.col(j);
+                    for (&row, &val) in rows.iter().zip(vals) {
+                        if !covered[row as usize] && val.abs() > CRASH_PIVOT_TOL {
+                            p = Some(row as usize);
                             break;
                         }
                     }
@@ -589,9 +592,10 @@ impl<
                     // the `_` arm and wait for the cascade to make them singletons (rank safety).
                     let mut rr = [(usize::MAX, 0.0f64); 2];
                     let mut k = 0;
-                    for &(row, val) in &self.core.cols[j] {
-                        if !covered[row] && val.abs() > CRASH_PIVOT_TOL {
-                            rr[k] = (row, val.abs());
+                    let (rows, vals) = self.core.col_csc.col(j);
+                    for (&row, &val) in rows.iter().zip(vals) {
+                        if !covered[row as usize] && val.abs() > CRASH_PIVOT_TOL {
+                            rr[k] = (row as usize, val.abs());
                             k += 1;
                             if k == 2 {
                                 break;

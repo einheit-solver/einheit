@@ -1211,7 +1211,9 @@ impl<
                     .set(self.dual.ip_degen_flips.get() + 1);
                 continue;
             }
-            for &(row, val) in self.core.cols.iref(j) {
+            let (col_rows, col_vals) = self.core.col_csc.col(j);
+            for (&row, &val) in col_rows.iter().zip(col_vals) {
+                let row = row as usize;
                 let slot = rhs.iget_mut(row);
                 if *slot == 0.0 {
                     touched.push(row);

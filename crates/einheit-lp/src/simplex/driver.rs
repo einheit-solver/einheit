@@ -673,7 +673,7 @@ impl<
     /// update reports a singular pivot.
     pub(super) fn refactorize_basis(&mut self) {
         let view = BasisView {
-            cols: &self.core.cols,
+            cols: &self.core.col_csc,
             basis: &self.core.basis,
         };
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
@@ -855,7 +855,7 @@ impl<
     /// deficiency no single round of own-row logicals covers) we decline rather than loop.
     fn repair_singular_basis(&mut self) -> bool {
         let view = BasisView {
-            cols: &self.core.cols,
+            cols: &self.core.col_csc,
             basis: &self.core.basis,
         };
         let Some(pivots) = self
@@ -900,7 +900,7 @@ impl<
         // Re-factorize the completed basis. `refactorize` runs the configured Markowitz search (cap8
         // retries exact on a singular), so a clean factor here confirms the rank completion.
         let view = BasisView {
-            cols: &self.core.cols,
+            cols: &self.core.col_csc,
             basis: &self.core.basis,
         };
         if !self.core.basis_fact.refactorize(&view) {
@@ -1068,15 +1068,23 @@ impl<
                 // valid across a pivot.
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
+                // `Basis::update` takes the raw entering column as `(row, value)` pairs; the
+                // column store is two parallel slices. One pooled gather per pivot bridges them —
+                // `nnz(a_q)` entries into a buffer that is cleared and refilled, never
+                // reallocated. `update_csc` below takes the slices directly and is what the
+                // sparse-LU schemes actually run; this AoS form remains for implementors that
+                // have not adopted it.
+                let (aq_rows, aq_vals) = self.core.col_csc.col(q);
                 let updated = if self.core.rho_row == Some(row) {
-                    self.core.basis_fact.update_with_pivot_row(
+                    self.core.basis_fact.update_with_pivot_row_csc(
                         row,
                         col,
-                        &self.core.cols[q],
+                        aq_rows,
+                        aq_vals,
                         &self.core.rho_buf,
                     )
                 } else {
-                    self.core.basis_fact.update(row, col, &self.core.cols[q])
+                    self.core.basis_fact.update_csc(row, col, aq_rows, aq_vals)
                 };
                 #[cfg(feature = "iter-profile")]
                 self.dual
@@ -1361,7 +1369,9 @@ impl<
             if x == 0.0 {
                 continue;
             }
-            for &(i, a) in &self.core.cols[j] {
+            let (rows, vals) = self.core.col_csc.col(j);
+            for (&i, &a) in rows.iter().zip(vals) {
+                let i = i as usize;
                 let t = a * x;
                 act[i] += t;
                 act_abs[i] += t.abs();
@@ -1436,7 +1446,6 @@ impl<
         let lu_valid = self.core.lu_valid && !self.core.singular_basis;
         Persist {
             parts: Parts {
-                cols: self.core.cols,
                 dual_tol: self.core.dual_tol,
                 optimality_tol: self.core.opts.optimality_tol,
                 row_view: self.core.row_view,

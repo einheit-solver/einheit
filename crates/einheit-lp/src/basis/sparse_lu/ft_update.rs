@@ -239,7 +239,8 @@ impl SparseLu {
     }
 
     /// One **Forrest–Tomlin** basis update, replacing the leaving basis column with the
-    /// raw entering column `entering_col` (`a_q`, original row indices). The factorization is
+    /// raw entering column `a_q` as `aq_rows`/`aq_vals` (original row indices, the column store's
+    /// own two-slice form). The factorization is
     /// `B = Pᵀ L R U`; this leaves `L` untouched, rewrites `U` over the bump range `[s, t]`, appends
     /// one row eta to `R` ([`FtEtaFile`]), and patches the step↔original maps and the hyper-sparse transpose
     /// adjacency. Returns `false` (and leaves the factorization untouched) when the spike's pivot is
@@ -248,7 +249,7 @@ impl SparseLu {
     /// Step space (`pos = 0..m`, the elimination order) is the working frame:
     /// `piv_col[pos]` / `piv_row[pos]` are the original column / row a step owns;
     /// `col_step` / `row_step` are their inverses.
-    pub(super) fn ft_update(&mut self, leaving: usize, entering_col: &[(usize, f64)]) -> bool {
+    pub(super) fn ft_update(&mut self, leaving: usize, aq_rows: &[u32], aq_vals: &[f64]) -> bool {
         let m = self.m;
         debug_assert!(self.factorized, "FT update against an unfactorized basis");
         // phase decomposition: one Instant per phase seam, accumulated into the ftp_*
@@ -338,8 +339,8 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             self.ft_alloc_nanos
                 .set(self.ft_alloc_nanos.get() + a_t0.elapsed().as_nanos() as u64);
-            for &(row, v) in entering_col {
-                spike[self.row_step[row]] = v;
+            for (&row, &v) in aq_rows.iter().zip(aq_vals) {
+                spike[self.row_step[row as usize]] = v;
             }
             for k in 0..m {
                 let yk = spike[k];

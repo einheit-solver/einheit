@@ -65,10 +65,6 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// tolerance (a loop-health criterion, and the synthetic phase-1 rounds flip at it).
     pub(super) dual_tol: Vec<f64>,
 
-    /// Column-wise nonzeros of `[A | −I]`. For structural `j`, the constraint coefficients; for
-    /// logical `n+i`, a single `−1` in row `i`. Stored as `(row, value)` per variable.
-    pub(super) cols: Vec<Vec<(usize, f64)>>,
-
     /// **— the final feasibility audit failed**: a loop concluded `Optimal` but the returned
     /// point violates the model at the engine tolerance; the status was downgraded
     /// ([`StopReason::InfeasiblePoint`](crate::solution::StopReason::InfeasiblePoint)).
@@ -598,8 +594,9 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         for k in 0..self.ntot {
             let xk = self.x[k];
             if xk != 0.0 {
-                for &(row, val) in &self.cols[k] {
-                    self.rhs_buf[row] += val * xk;
+                let (rows, vals) = self.col_csc.col(k);
+                for (&row, &val) in rows.iter().zip(vals) {
+                    self.rhs_buf[row as usize] += val * xk;
                 }
             }
         }
@@ -856,10 +853,11 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                     let mut s = 0.0;
                     #[cfg(feature = "iter-profile")]
                     {
-                        dense_visited += self.cols[j].len() as u64;
+                        dense_visited += self.col_csc.col_len(j) as u64;
                     }
-                    for &(r, v) in &self.cols[j] {
-                        let rr = rho[r];
+                    let (rows, vals) = self.col_csc.col(j);
+                    for (&r, &v) in rows.iter().zip(vals) {
+                        let rr = rho[r as usize];
                         if rr != 0.0 {
                             s += rr * v;
                             #[cfg(feature = "iter-profile")]
@@ -890,8 +888,11 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
 
         // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep
         // exactly (to the bit, including signed zeros) — same playbook as the ColStats gate.
+        // `alpha` is indexed by the same `j` the store is, so the two are walked together rather
+        // than with a bare range (clippy's `needless_range_loop`, and the pairing is the invariant
+        // the gate is about).
         #[cfg(debug_assertions)]
-        for (j, col) in self.cols.iter().enumerate() {
+        for (j, &alpha_j) in alpha.iter().enumerate() {
             // narrowed the contract: the scatter no longer computes `α` for BASIC columns (their
             // value is the identity row of `B⁻¹B` and the dual ratio test never reads it), so the
             // sparse-vs-dense equivalence is asserted over the NONBASIC columns the projection still
@@ -902,8 +903,9 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             }
             let mut s = 0.0;
             let mut mag = 0.0;
-            for &(r, v) in col {
-                let rr = rho[r];
+            let (col_rows, col_vals) = self.col_csc.col(j);
+            for (&r, &v) in col_rows.iter().zip(col_vals) {
+                let rr = rho[r as usize];
                 if rr != 0.0 {
                     s += rr * v;
                     mag += (rr * v).abs();
@@ -915,16 +917,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 // scaled by the products' magnitude (cancellation makes a relative-to-|s| bar
                 // meaningless), never to the bit.
                 debug_assert!(
-                    (alpha[j] - s).abs() <= 1e-9 * (1.0 + mag),
+                    (alpha_j - s).abs() <= 1e-9 * (1.0 + mag),
                     "accumulate pivot-row projection drifted from the dense sweep at α_{j}: {} vs {} (Σ|products| {mag})",
-                    alpha[j],
+                    alpha_j,
                     s
                 );
             } else {
                 debug_assert!(
-                    alpha[j].to_bits() == s.to_bits(),
+                    alpha_j.to_bits() == s.to_bits(),
                     "sparse pivot-row projection drifted from the dense sweep at α_{j}: {} vs {}",
-                    alpha[j],
+                    alpha_j,
                     s
                 );
             }
@@ -953,10 +955,12 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // (no dual-form scatter, no extra copy — the first ABBA measured that fallback overhead at
         // +3–11% wall on the never-firing cells), with a subsampled estimator feed so a parked
         // class can still un-park.
-        if self.opts.ftran_col_routing && self.basis_fact.col_route_sparse(self.cols[q].len()) {
+        if self.opts.ftran_col_routing && self.basis_fact.col_route_sparse(self.col_csc.col_len(q))
+        {
             self.col_rhs_buf.clear();
-            for &(row, val) in &self.cols[q] {
-                self.col_rhs_buf.push(row, val);
+            let (rows, vals) = self.col_csc.col(q);
+            for (&row, &val) in rows.iter().zip(vals) {
+                self.col_rhs_buf.push(row as usize, val);
             }
             self.orchestrator.ftran_sparse_col(
                 &self.basis_fact,
@@ -986,16 +990,19 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             a.iter().all(|&v| v == 0.0),
             ": the pooled seed buffer must come back support-clean"
         );
-        for &(row, val) in &self.cols[q] {
-            a[row] = val;
-        }
+        // The output buffer is taken BEFORE the store is borrowed: `take_col_buf` needs `&mut
+        // self`, and `seed_rows` lives until the support clean-up below.
         let mut out = self.take_col_buf();
+        let (seed_rows, seed_vals) = self.col_csc.col(q);
+        for (&row, &val) in seed_rows.iter().zip(seed_vals) {
+            a[row as usize] = val;
+        }
         self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
         if self.opts.ftran_col_routing {
             self.basis_fact.observe_col_result(&out);
         }
-        for &(row, _) in &self.cols[q] {
-            a[row] = 0.0; // leave the seed support-clean for the next pivot
+        for &row in seed_rows {
+            a[row as usize] = 0.0; // leave the seed support-clean for the next pivot
         }
         self.col_seed_buf = a;
         out
@@ -1028,14 +1035,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         let mut bx = vec![0.0; self.m];
         for (i, &ci) in col.iter().enumerate() {
             if ci != 0.0 {
-                for &(row, val) in &self.cols[self.basis[i]] {
-                    bx[row] += val * ci;
+                let (rows, vals) = self.col_csc.col(self.basis[i]);
+                for (&row, &val) in rows.iter().zip(vals) {
+                    bx[row as usize] += val * ci;
                 }
             }
         }
         // Subtract a_q (the entering column).
-        for &(row, val) in &self.cols[q] {
-            bx[row] -= val;
+        let (rows, vals) = self.col_csc.col(q);
+        for (&row, &val) in rows.iter().zip(vals) {
+            bx[row as usize] -= val;
         }
         bx.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
     }

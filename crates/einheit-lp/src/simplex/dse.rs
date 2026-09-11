@@ -469,7 +469,7 @@ impl<
     ///    nonbasic columns whose near-zero reduced cost makes their dual step degenerate). Basic columns
     ///    are excluded — their maintained `d̄` is pinned to 0 but they are not where dual degeneracy lives.
     /// 2. **Random aggregate** `wDual = Σ_{j∈D} ρ_j·A_j` — each degenerate column's **structural** column
-    ///    (`self.core.cols[j]`; a logical/slack is its `(i, −1)` unit) scaled by the seeded
+    ///    (`self.core.col_csc.col(j)`; a logical/slack is its `(i, −1)` unit) scaled by the seeded
     ///    [`positive_edge_rho`](Self::positive_edge_rho) and summed into one row-space vector (`A_D·ρ`).
     /// 3. **One FTRAN** `wDual ← B⁻¹·wDual` — the *whole* per-refresh cost: a single triangular solve of
     ///    the aggregate, *not* a solve per candidate.
@@ -499,8 +499,9 @@ impl<
                 continue;
             }
             let rho = Self::positive_edge_rho(j);
-            for &(row, val) in self.core.cols.iref(j) {
-                *agg.iget_mut(row) += rho * val;
+            let (col_rows, col_vals) = self.core.col_csc.col(j);
+            for (&row, &val) in col_rows.iter().zip(col_vals) {
+                *agg.iget_mut(row as usize) += rho * val;
             }
         }
         // 3. One FTRAN: wDual ← B⁻¹·(A_D·ρ), into the reused `positive_edge_w` result buffer.

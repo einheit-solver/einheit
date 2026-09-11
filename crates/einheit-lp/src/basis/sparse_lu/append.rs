@@ -99,13 +99,14 @@ impl SparseLu {
     /// then refactorizes, exactly as with the carry.
     ///
     /// `ftran_col` is the entering column's full FTRAN image (`α = ftran_col[leaving]`);
-    /// `entering_col` the raw `a_q` — the same input surface as the carry's `ft_update`, so the
+    /// `aq_rows`/`aq_vals` the raw `a_q` — the same input surface as the carry's `ft_update`, so the
     /// scheme slots behind the unchanged [`Basis::update`](crate::basis::Basis::update) seam.
     pub(super) fn ap_update(
         &mut self,
         leaving: usize,
         ftran_col: &[f64],
-        entering_col: &[(usize, f64)],
+        aq_rows: &[u32],
+        aq_vals: &[f64],
     ) -> bool {
         let m = self.m;
         debug_assert!(
@@ -135,8 +136,8 @@ impl SparseLu {
         let mut spike = std::mem::take(&mut self.ft_spike);
         spike.clear();
         spike.resize(m, 0.0);
-        for &(row, v) in entering_col {
-            spike[self.row_step[row]] = v;
+        for (&row, &v) in aq_rows.iter().zip(aq_vals) {
+            spike[self.row_step[row as usize]] = v;
         }
         for k in 0..m {
             let yk = spike[k];

@@ -1781,10 +1781,10 @@ impl<
                 if dens < crate::basis::K_HYPER_FTRAN {
                     self.core.col_ftran_below_k += 1;
                 }
-                self.core.col_ftran_input_nnz += self.core.cols[q].len() as u64;
+                self.core.col_ftran_input_nnz += self.core.col_csc.col_len(q) as u64;
                 self.core
                     .col_ftran_seq
-                    .push((self.core.cols[q].len() as u32, support as u32));
+                    .push((self.core.col_csc.col_len(q) as u32, support as u32));
             }
             // trace: small pivots (the singular-basis suspects) — the row pivot `α_pq` the
             // ratio test chose and the column pivot the FTRAN produced, plus the entering's

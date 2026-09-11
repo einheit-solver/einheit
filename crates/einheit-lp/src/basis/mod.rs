@@ -370,6 +370,49 @@ pub trait Basis {
         self.update(leaving, ftran_col, entering_col)
     }
 
+    /// [`update`](Self::update) with the entering column in the **column store's own form**: two
+    /// parallel slices, `rows` (`u32` row indices) and `vals`, always the same length.
+    ///
+    /// This is what the driver calls. The store is flat CSC — `4 + 8` bytes an entry, no
+    /// per-column indirection — so handing it to a factorization as `(usize, f64)` pairs would
+    /// mean gathering `nnz(a_q)` entries into a scratch buffer on **every pivot**, for the sole
+    /// purpose of changing a layout. The default implementation does exactly that gather and
+    /// delegates, so an implementor that only has [`update`](Self::update) keeps working
+    /// unchanged; an implementor that can read the two slices overrides this and the gather never
+    /// happens.
+    fn update_csc(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        rows: &[u32],
+        vals: &[f64],
+    ) -> bool {
+        let aq: Vec<(usize, f64)> = rows
+            .iter()
+            .zip(vals)
+            .map(|(&r, &v)| (r as usize, v))
+            .collect();
+        self.update(leaving, ftran_col, &aq)
+    }
+
+    /// [`update_with_pivot_row`](Self::update_with_pivot_row) in the column store's own two-slice
+    /// form, for the same reason [`update_csc`](Self::update_csc) exists.
+    fn update_with_pivot_row_csc(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        rows: &[u32],
+        vals: &[f64],
+        pivotal_row: &SparseVec,
+    ) -> bool {
+        let aq: Vec<(usize, f64)> = rows
+            .iter()
+            .zip(vals)
+            .map(|(&r, &v)| (r as usize, v))
+            .collect();
+        self.update_with_pivot_row(leaving, ftran_col, &aq, pivotal_row)
+    }
+
     /// Whether the factorization wants a refactorize before the next pivot (eta file grown past
     /// its budget, or accuracy/age limit). The driver checks this each iteration.
     fn needs_refactorize(&self) -> bool;

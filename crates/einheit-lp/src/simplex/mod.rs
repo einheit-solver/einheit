@@ -1408,11 +1408,17 @@ struct RowView {
 }
 
 /// Flat CSC of the `[A | −I]` column store: `idx[ptr[k]..ptr[k+1]]` / `val[ptr[k]..ptr[k+1]]` are
-/// column `k`'s rows and coefficients, in the same order [`SimplexCore::cols`] holds them.
+/// column `k`'s rows and coefficients.
 ///
-/// Derived from `cols` once, and `cols` is immutable after construction, so the two never diverge.
-/// Persisted across a dive beside the row view for the same reason the row view is: rebuilding it
-/// per warm child would put an `O(nnz)` pass on the node path.
+/// **This is the column store.** It was introduced beside a `Vec<Vec<(usize, f64)>>` carrying the
+/// same matrix, which it has now replaced: two representations kept in step by a comment were one
+/// future writer away from a silent divergence, and the pair cost `16` bytes an entry plus a `Vec`
+/// header per column where this costs `4 + 8` and none. On a 412,909-entry, 181,655-column model
+/// that is ~5.7 MB against ~11 MB.
+///
+/// Built once from the model's own CSC and immutable thereafter. Persisted across a dive beside
+/// the row view for the same reason the row view is: rebuilding it per warm child would put an
+/// `O(nnz)` pass on the node path.
 struct ColCsc {
     /// `ntot + 1` column starts.
     ptr: Vec<u32>,
@@ -1420,25 +1426,59 @@ struct ColCsc {
     val: Vec<f64>,
 }
 
-/// Build the flat CSC view of the column store `cols` — `ptr`/`idx`/`val` over one contiguous
-/// allocation each, in the SAME within-column order `cols` holds, so a consumer that switches to it
-/// executes the identical arithmetic in the identical order.
+impl ColCsc {
+    /// Column `k`'s rows and coefficients. The two slices are always the same length.
+    #[inline]
+    fn col(&self, k: usize) -> (&[u32], &[f64]) {
+        let (a, b) = (self.ptr[k] as usize, self.ptr[k + 1] as usize);
+        (&self.idx[a..b], &self.val[a..b])
+    }
+
+    /// Column `k`'s nonzero count, without materializing either slice.
+    #[inline]
+    fn col_len(&self, k: usize) -> usize {
+        (self.ptr[k + 1] - self.ptr[k]) as usize
+    }
+
+    /// Total nonzeros over every column.
+    #[inline]
+    fn nnz(&self) -> usize {
+        self.val.len()
+    }
+
+    /// Number of columns.
+    #[inline]
+    fn num_cols(&self) -> usize {
+        self.ptr.len() - 1
+    }
+}
+
+/// Build the column store: `[A | −I]` as `ptr`/`idx`/`val` over one contiguous allocation each,
+/// in the model's own within-column order, so the arithmetic every consumer executes is the order
+/// the model states.
 ///
-/// `cols` is a `Vec<Vec<(usize, f64)>>`: one heap allocation per column, and a 16-byte AoS pair per
-/// entry. A consumer walking many columns therefore pays a dependent load per column before it can
-/// read a single coefficient. The flat form pays none — and is smaller, `4 + 8` bytes an entry
-/// against `16`, in two streams a prefetcher can follow.
-fn build_col_csc(cols: &[Vec<(usize, f64)>]) -> ColCsc {
-    let nnz: usize = cols.iter().map(Vec::len).sum();
-    let mut ptr = Vec::with_capacity(cols.len() + 1);
+/// Built straight from `lp`'s CSC rather than through an intermediate `Vec<Vec<(usize, f64)>>`:
+/// that form cost one heap allocation per column and a 16-byte AoS pair per entry, so a consumer
+/// walking many columns paid a dependent load per column before it could read a coefficient. This
+/// pays none, and is smaller — `4 + 8` bytes an entry against `16` — in two streams a prefetcher
+/// can follow.
+fn build_col_csc(lp: &Lp, n: usize, m: usize) -> ColCsc {
+    let nnz = lp.val.len() + m;
+    let mut ptr = Vec::with_capacity(n + m + 1);
     let mut idx = Vec::with_capacity(nnz);
     let mut val = Vec::with_capacity(nnz);
     ptr.push(0u32);
-    for c in cols {
-        for &(r, v) in c {
-            idx.push(u32::try_from(r).expect("row index fits u32 (m < u32::MAX)"));
-            val.push(v);
+    for j in 0..n {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            idx.push(u32::try_from(lp.row_idx[k]).expect("row index fits u32 (m < u32::MAX)"));
+            val.push(lp.val[k]);
         }
+        ptr.push(u32::try_from(idx.len()).expect("nnz fits u32"));
+    }
+    // the logicals: column `n + i` is `−eᵢ`.
+    for i in 0..m {
+        idx.push(u32::try_from(i).expect("row index fits u32 (m < u32::MAX)"));
+        val.push(-1.0);
         ptr.push(u32::try_from(idx.len()).expect("nnz fits u32"));
     }
     ColCsc { ptr, idx, val }
@@ -1447,13 +1487,13 @@ fn build_col_csc(cols: &[Vec<(usize, f64)>]) -> ColCsc {
 /// Build the CSR row-view of the `m`-row column store `cols`. One counting pass + one fill pass;
 /// within a row, entries land in ascending column order, and each carries its within-column
 /// storage rank (see [`RowView`]'s bit-stability contract).
-fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
-    let nnz: usize = cols.iter().map(Vec::len).sum();
+fn build_row_view(csc: &ColCsc, m: usize) -> RowView {
+    let nnz: usize = csc.nnz();
     let mut ptr = vec![0usize; m + 1];
-    for col in cols {
-        for &(r, _) in col {
-            ptr[r + 1] += 1;
-        }
+    // Every entry belongs to exactly one row, so the counting pass reads the flat index stream
+    // once and never touches the column boundaries.
+    for &r in &csc.idx {
+        ptr[r as usize + 1] += 1;
     }
     for r in 0..m {
         ptr[r + 1] += ptr[r];
@@ -1462,13 +1502,15 @@ fn build_row_view(cols: &[Vec<(usize, f64)>], m: usize) -> RowView {
     let mut vals = vec![0.0f64; nnz];
     let mut ranks = vec![0u32; nnz];
     let mut next = ptr.clone();
-    for (j, c) in cols.iter().enumerate() {
+    for j in 0..csc.num_cols() {
         let j32 = u32::try_from(j).expect("column index fits u32 (m, n < u32::MAX)");
+        let (rows, coeffs) = csc.col(j);
         assert!(
-            c.len() < (1 << RANK_BITS),
+            rows.len() < (1 << RANK_BITS),
             "column nonzero count exceeds the scatter-key rank field"
         );
-        for (rank, &(r, v)) in c.iter().enumerate() {
+        for (rank, (&r, &v)) in rows.iter().zip(coeffs).enumerate() {
+            let r = r as usize;
             let k = next[r];
             next[r] += 1;
             col_idx[k] = j32;
@@ -1504,12 +1546,12 @@ struct Persist<B> {
 
 /// The owned, factorization-independent half of [`Persist`].
 struct Parts {
-    cols: Vec<Vec<(usize, f64)>>,
     dual_tol: Vec<f64>,
     /// The `optimality_tol` `dual_tol` was derived from; a different one rebuilds it.
     optimality_tol: f64,
     row_view: Option<RowView>,
-    /// The flat column view of `cols`, carried for the same reason `row_view` is.
+    /// The column store itself, carried for the same reason `row_view` is: rebuilding it per warm
+    /// child would put an `O(nnz)` pass on the node path.
     col_csc: ColCsc,
     status: Vec<VarStatus>,
     basis: Vec<usize>,
@@ -1539,17 +1581,16 @@ enum SolverSeed<B> {
 
 /// Per-column dual feasibility tolerances: `optimality_tol` scaled down on a column whose entries
 /// spread far from 1, so a badly scaled column is not certified on a slack it cannot express.
-fn dual_tolerances(cols: &[Vec<(usize, f64)>], n: usize, ntot: usize, opt: f64) -> Vec<f64> {
+fn dual_tolerances(csc: &ColCsc, n: usize, ntot: usize, opt: f64) -> Vec<f64> {
     (0..ntot)
         .map(|k| {
-            if k >= n || cols[k].is_empty() {
+            let (_, vals) = csc.col(k);
+            if k >= n || vals.is_empty() {
                 return opt;
             }
-            let (amax, amin) = cols[k]
-                .iter()
-                .fold((0.0f64, f64::INFINITY), |(mx, mn), &(_, v)| {
-                    (mx.max(v.abs()), mn.min(v.abs()))
-                });
+            let (amax, amin) = vals.iter().fold((0.0f64, f64::INFINITY), |(mx, mn), &v| {
+                (mx.max(v.abs()), mn.min(v.abs()))
+            });
             let factor = (amax * amin).sqrt().recip().max(1.0);
             opt / factor
         })
@@ -1756,7 +1797,6 @@ impl<
 
         // Column store for `[A | −I]`.
         let (
-            cols,
             dual_tol,
             row_view,
             col_csc,
@@ -1772,10 +1812,10 @@ impl<
                 let dual_tol = if k.optimality_tol == opts.optimality_tol {
                     k.dual_tol
                 } else {
-                    dual_tolerances(&k.cols, n, ntot, opts.optimality_tol)
+                    dual_tolerances(&k.col_csc, n, ntot, opts.optimality_tol)
                 };
                 let row_view = match (pricer.needs_pivot_row(), k.row_view) {
-                    (true, None) => Some(build_row_view(&k.cols, m)),
+                    (true, None) => Some(build_row_view(&k.col_csc, m)),
                     (true, rv) => rv,
                     (false, _) => None,
                 };
@@ -1789,7 +1829,6 @@ impl<
                     Vec::new()
                 };
                 (
-                    k.cols,
                     dual_tol,
                     row_view,
                     k.col_csc,
@@ -1803,23 +1842,16 @@ impl<
                 )
             }
             None => {
-                let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); ntot];
-                for (j, col) in cols[..n].iter_mut().enumerate() {
-                    for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                        col.push((lp.row_idx[k], lp.val[k]));
-                    }
-                }
-                for i in 0..m {
-                    cols[n + i].push((i, -1.0));
-                }
-                let dual_tol = dual_tolerances(&cols, n, ntot, opts.optimality_tol);
+                let col_csc = build_col_csc(lp, n, m);
+                let dual_tol = dual_tolerances(&col_csc, n, ntot, opts.optimality_tol);
                 // start from the all-logical basis: every structural nonbasic at its lower bound
                 let mut status = vec![VarStatus::Nonbasic(NonbasicAt::Lower); ntot];
                 for i in 0..m {
                     status[n + i] = VarStatus::Basic;
                 }
-                let col_csc = build_col_csc(&cols);
-                let row_view = pricer.needs_pivot_row().then(|| build_row_view(&cols, m));
+                let row_view = pricer
+                    .needs_pivot_row()
+                    .then(|| build_row_view(&col_csc, m));
                 // Edge weights are dual-only and row-indexed; allocate (to unit) only when the dual
                 // driver runs a weighted pricer, so Dantzig — primal or dual — pays no storage at all.
                 let dse_weight = if weights_enabled {
@@ -1828,7 +1860,6 @@ impl<
                     Vec::new()
                 };
                 (
-                    cols,
                     dual_tol,
                     row_view,
                     col_csc,
@@ -1856,7 +1887,6 @@ impl<
                 lo,
                 hi,
                 dual_tol,
-                cols,
                 status,
                 basis,
                 x,
@@ -2493,7 +2523,7 @@ enum RatioOutcome {
 /// factorization on (re)factorize so it can read the current basic columns of `[A | −I]` without
 /// the driver copying the matrix.
 struct BasisView<'a> {
-    cols: &'a [Vec<(usize, f64)>],
+    cols: &'a ColCsc,
     basis: &'a [usize],
 }
 
@@ -2503,8 +2533,9 @@ impl BasisColumns for BasisView<'_> {
     }
 
     fn column(&self, i: usize, f: &mut dyn FnMut(usize, f64)) {
-        for &(row, val) in &self.cols[self.basis[i]] {
-            f(row, val);
+        let (rows, vals) = self.cols.col(self.basis[i]);
+        for (&row, &val) in rows.iter().zip(vals) {
+            f(row as usize, val);
         }
     }
 }

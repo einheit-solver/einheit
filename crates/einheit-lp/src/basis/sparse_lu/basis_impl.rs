@@ -363,28 +363,11 @@ impl Basis for SparseLu {
         // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 (the alpha cross-check is the dual spine's drift signal) cross-check
         // identity; the drift guard has already bounded their disagreement at 1e-7 relative
         // before any pivot commits). The whole suite certifies the handshake through this.
-        #[cfg(debug_assertions)]
-        {
-            let alpha_row: f64 = entering_col
-                .iter()
-                .map(|&(r, v)| pivotal_row.values[r] * v)
-                .sum();
-            let alpha_col = ftran_col[leaving];
-            // No agreement is promised at a numerically degenerate pivot: both readings are
-            // round-off around zero there (catastrophic cancellation), and the machinery already
-            // handles it (the `ZERO_PIVOT` refusal below / the drift guard's refactorize) — the
-            // contract binds only where the pivot is meaningful.
-            if alpha_col.abs().min(alpha_row.abs()) > 1e-9 {
-                let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
-                debug_assert!(
-                    (alpha_row - alpha_col).abs() <= band,
-                    "seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
-                );
-            }
-        }
-        // The carry scheme ignores ρ (the append scheme,, is its consumer).
+        let (rows, vals) = self.split_entering(entering_col);
+        self.check_alpha_seam(leaving, ftran_col, &rows, &vals, pivotal_row);
+        // The carry scheme ignores ρ (the append scheme is its consumer).
         let _ = pivotal_row;
-        self.update(leaving, ftran_col, entering_col)
+        self.update_slices(leaving, ftran_col, &rows, &vals)
     }
 
     fn arm_spike_stash(&self) {
@@ -403,22 +386,35 @@ impl Basis for SparseLu {
     }
 
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool {
-        if ftran_col[leaving].abs() <= ZERO_PIVOT {
-            return false;
-        }
-        // time the whole per-pivot update (either scheme) — the denominator for the
-        // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
-        #[cfg(feature = "ftran-profile")]
-        let u_t0 = std::time::Instant::now();
-        let ok = match self.ft_scheme {
-            FtScheme::Carry => self.ft_update(leaving, entering_col),
-            FtScheme::Append => self.ap_update(leaving, ftran_col, entering_col),
-            FtScheme::Packed => self.pk_update(leaving, ftran_col, entering_col),
-        };
-        #[cfg(feature = "ftran-profile")]
-        self.ft_update_nanos
-            .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
-        ok
+        // The `(row, value)` form is the trait's original surface, kept for implementors and
+        // callers that hold an AoS column. The driver does not: it hands the column store's own
+        // two slices to `update_csc` below, so this split costs nothing on the solve path.
+        let (rows, vals) = self.split_entering(entering_col);
+        self.update_slices(leaving, ftran_col, &rows, &vals)
+    }
+
+    fn update_csc(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        rows: &[u32],
+        vals: &[f64],
+    ) -> bool {
+        self.update_slices(leaving, ftran_col, rows, vals)
+    }
+
+    fn update_with_pivot_row_csc(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        rows: &[u32],
+        vals: &[f64],
+        pivotal_row: &super::SparseVec,
+    ) -> bool {
+        self.check_alpha_seam(leaving, ftran_col, rows, vals, pivotal_row);
+        // The carry scheme ignores ρ (the append scheme is its consumer).
+        let _ = pivotal_row;
+        self.update_slices(leaving, ftran_col, rows, vals)
     }
 
     fn needs_refactorize(&self) -> bool {
@@ -678,5 +674,86 @@ impl SparseLu {
         // pays (the reach it marks and sorts), and a numeric count under it routes dense-reach
         // calls sparse. Only the handed-on support is numeric.
         Some(step_support.len())
+    }
+}
+
+/// The update path's internals, shared by the trait's `(row, value)` entry points and the
+/// column-store two-slice ones.
+impl SparseLu {
+    /// Split an AoS entering column into the two-slice form the update schemes take. Only the
+    /// trait's `(row, value)` entry point reaches this; the driver never does.
+    /// The seam contract (debug builds only): `pivotal_row` must be the pivotal row of `B⁻¹` for
+    /// the basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise
+    /// and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 cross-check identity —
+    /// the alpha cross-check is the dual spine's drift signal; the drift guard has already bounded
+    /// their disagreement at 1e-7 relative before any pivot commits). The whole suite certifies
+    /// the handshake through this.
+    fn check_alpha_seam(
+        &self,
+        leaving: usize,
+        ftran_col: &[f64],
+        aq_rows: &[u32],
+        aq_vals: &[f64],
+        pivotal_row: &super::SparseVec,
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            let alpha_row: f64 = aq_rows
+                .iter()
+                .zip(aq_vals)
+                .map(|(&r, &v)| pivotal_row.values[r as usize] * v)
+                .sum();
+            let alpha_col = ftran_col[leaving];
+            // No agreement is promised at a numerically degenerate pivot: both readings are
+            // round-off around zero there (catastrophic cancellation), and the machinery already
+            // handles it (the `ZERO_PIVOT` refusal / the drift guard's refactorize) — the contract
+            // binds only where the pivot is meaningful.
+            if alpha_col.abs().min(alpha_row.abs()) > 1e-9 {
+                let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
+                debug_assert!(
+                    (alpha_row - alpha_col).abs() <= band,
+                    "seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
+                );
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = (leaving, ftran_col, aq_rows, aq_vals, pivotal_row);
+        }
+    }
+
+    fn split_entering(&self, entering_col: &[(usize, f64)]) -> (Vec<u32>, Vec<f64>) {
+        let mut rows = Vec::with_capacity(entering_col.len());
+        let mut vals = Vec::with_capacity(entering_col.len());
+        for &(r, v) in entering_col {
+            rows.push(u32::try_from(r).expect("row index fits u32 (m < u32::MAX)"));
+            vals.push(v);
+        }
+        (rows, vals)
+    }
+
+    fn update_slices(
+        &mut self,
+        leaving: usize,
+        ftran_col: &[f64],
+        aq_rows: &[u32],
+        aq_vals: &[f64],
+    ) -> bool {
+        if ftran_col[leaving].abs() <= ZERO_PIVOT {
+            return false;
+        }
+        // time the whole per-pivot update (either scheme) — the denominator for the
+        // per-pivot alloc share `ft_alloc_nanos / ft_update_nanos`.
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let ok = match self.ft_scheme {
+            FtScheme::Carry => self.ft_update(leaving, aq_rows, aq_vals),
+            FtScheme::Append => self.ap_update(leaving, ftran_col, aq_rows, aq_vals),
+            FtScheme::Packed => self.pk_update(leaving, ftran_col, aq_rows, aq_vals),
+        };
+        #[cfg(feature = "ftran-profile")]
+        self.ft_update_nanos
+            .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+        ok
     }
 }
