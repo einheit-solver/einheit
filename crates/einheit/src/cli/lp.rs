@@ -852,6 +852,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // x_B resync cadence sweep seams (None ⇒ the compiled consts → byte-identical carry).
     let mut xb_resync_margin: Option<usize> = defaults.xb_resync_margin;
     let mut xb_resync_period: Option<u64> = defaults.xb_resync_period;
+    let mut xb_resync_adaptive = defaults.xb_resync_adaptive;
     // INVERT-backend selection: Some(name) chains SparseLu::invert_backend(name) onto every
     // constructed basis (markowitz|flat_csc|bump). None = the shipped carry, untouched.
     let mut factorize_backend: Option<String> = None;
@@ -1969,6 +1970,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             // The sibling cadence seam: the periodic short-chain resync period (compiled 64).
             // `0` disables the periodic path (margin window + refactorize recomputes remain).
+            // fire the long-chain guard on the drift its last firing replaced instead of on
+            // position in the eta window; default-off race arm.
+            "--xb-resync-adaptive" => xb_resync_adaptive = true,
+            "--no-xb-resync-adaptive" => xb_resync_adaptive = false,
             "--xb-resync-period" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --xb-resync-period requires a value");
@@ -2360,6 +2365,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         node_shape_select,
         xb_resync_margin,
         xb_resync_period,
+        xb_resync_adaptive,
         adaptive_dse_batch,
         adaptive_refactor_clock,
         adaptive_compound,
@@ -2809,6 +2815,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // analysis), so a nonzero count on a `--start-crash` run flags a non-triangular construction.
         println!("stats.singular_repairs={}", sol.singular_repairs);
         println!("stats.xb_resyncs={}", sol.xb_resyncs);
+        println!("stats.xb_adaptive_skips={}", sol.xb_adaptive_skips);
+        // long-chain firing opportunities the adaptive cadence passed over; `0` under the
+        // positional carry, so with `xb_resyncs` it says what the lever actually skipped.
         println!("stats.xb_periodic_resyncs={}", sol.xb_periodic_resyncs);
         println!(
             "stats.col_ftran_sparse_routes={}",

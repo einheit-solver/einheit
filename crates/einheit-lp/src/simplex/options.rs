@@ -1301,6 +1301,38 @@ pub struct Options {
     /// period trades recompute wall against incremental `x_B` drift, so any change needs the
     /// same-optimum oracle, not just a wall number. Observable via `stats.xb_periodic_resyncs`.
     pub xb_resync_period: Option<u64>,
+    /// **Adaptive long-chain resync cadence** (`false` — the byte-identical carry). The long-chain
+    /// guard fires on **position**: every pivot inside the last [`xb_resync_margin`](Self::xb_resync_margin) steps of the
+    /// eta budget, whatever the model. Armed, it fires on **measurement** instead — it keeps firing
+    /// until a firing shows the error it replaced was quiet, then skips a run of firings that
+    /// doubles after each further quiet one and collapses to zero the moment one is not.
+    ///
+    /// The measurement is free: the guard recomputes `x_B` from scratch anyway, so comparing the
+    /// maintained vector against that recompute before the overwrite costs one pass over the basic
+    /// rows and no extra solve. Nothing is computed when this is off.
+    ///
+    /// **Why a measured cadence is the right shape here** (2026-09-10): the drift the guard
+    /// replaces splits the corpus by seven orders of magnitude, and it splits *against* the cost.
+    /// ken-18 and stormg2-125 — which carry 42-54 % of the two biggest gate cells' wall in resyncs
+    /// — fire 10,023 times between them to replace an error that never reaches `1.3e-11`, four
+    /// orders below [`feasibility_tol`](Self::feasibility_tol) and unable to move any decision
+    /// taken at it. pilot87 replaces `19.6`. A positional guard cannot tell those apart; one
+    /// measurement can.
+    ///
+    /// **What a skip risks, exactly:** nothing the eta chain does not already permit. The
+    /// refactorize at the end of the chain recomputes `x_B` regardless, so skipping a long-chain
+    /// firing has the same exposure as `xb_resync_margin = 0` — and it is strictly tighter than
+    /// that arm, because one non-quiet measurement puts the guard back on every pivot of the
+    /// window.
+    ///
+    /// **Why the feedback loop cannot talk itself into ignorance.** A firing measures the drift
+    /// accumulated *since the last recompute*, not since the last pivot — so after a skip run it
+    /// covers every opportunity that run passed over, and a refactorize bounds the span it can
+    /// cover. Skipping more therefore measures more drift, and the run collapses on the first
+    /// reading that is not quiet. A cadence that sampled a fixed position in the window instead
+    /// would have the opposite property, because drift inside a chain grows monotonically and an
+    /// early sample would systematically under-read it.
+    pub xb_resync_adaptive: bool,
     /// **— the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
     /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the kernel) should run
     /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
@@ -1666,6 +1698,7 @@ impl Default for Options {
             // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
             xb_resync_period: None,
+            xb_resync_adaptive: false,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -1818,6 +1851,7 @@ mod tests {
             dse_reopt_per_row_below,
             xb_resync_margin,
             xb_resync_period,
+            xb_resync_adaptive,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -2022,6 +2056,9 @@ mod tests {
         // to the pre-seam carry.
         assert_eq!(xb_resync_margin, None);
         assert_eq!(xb_resync_period, None);
+        // the long-chain guard fires on POSITION in the eta window; firing on the drift it
+        // last replaced (`--xb-resync-adaptive`) races default-off.
+        assert!(!xb_resync_adaptive);
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());

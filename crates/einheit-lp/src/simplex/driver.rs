@@ -312,6 +312,7 @@ impl<
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            xb_adaptive_skips: 0,
             #[cfg(feature = "stats")]
             xb_lc_drift_max: 0.0,
             #[cfg(feature = "stats")]
@@ -480,6 +481,7 @@ impl<
             lu_fill_first: self.core.lu_fill_first,
             lu_fill_sum: self.core.lu_fill_sum,
             xb_resyncs: self.core.xb_resyncs,
+            xb_adaptive_skips: self.core.xb_adaptive_skips,
             #[cfg(feature = "stats")]
             xb_lc_drift_max: self.core.xb_lc_drift_max,
             #[cfg(feature = "stats")]
@@ -1128,13 +1130,24 @@ impl<
                     // pattern as `residual_refactorizes` for).
                     #[cfg(feature = "iter-profile")]
                     let ptail_lc_t = std::time::Instant::now();
-                    self.core.xb_resyncs += 1;
-                    self.core.recompute_basic_values();
-                    // What this firing actually replaced — the census that says whether the guard
-                    // is load-bearing on a given model, without waiting for drift to surface as a
-                    // wrong answer. Compiles out of a default release build.
-                    #[cfg(feature = "stats")]
-                    self.core.record_xb_drift(true);
+                    if self.core.opts.xb_resync_adaptive && self.core.xb_lc_skips_left > 0 {
+                        // The adaptive cadence: the last firing showed the drift it replaced was
+                        // quiet, so this opportunity is passed over. The refactorize that ends this
+                        // eta chain still recomputes `x_B`, which is what bounds a skip's exposure.
+                        self.core.xb_lc_skips_left -= 1;
+                        self.core.xb_adaptive_skips += 1;
+                    } else {
+                        self.core.xb_resyncs += 1;
+                        self.core.recompute_basic_values();
+                        if self.core.opts.xb_resync_adaptive {
+                            self.core.note_adaptive_drift();
+                        }
+                        // What this firing actually replaced — the census that says whether the
+                        // guard is load-bearing on a given model, without waiting for drift to
+                        // surface as a wrong answer. Compiles out of a default release build.
+                        #[cfg(feature = "stats")]
+                        self.core.record_xb_drift(true);
+                    }
                     #[cfg(feature = "iter-profile")]
                     self.dual.ip_ptail_longchain_nanos.set(
                         self.dual.ip_ptail_longchain_nanos.get()
@@ -1792,6 +1805,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xb_adaptive_skips: self.core.xb_adaptive_skips,
                     #[cfg(feature = "stats")]
                     xb_lc_drift_max: self.core.xb_lc_drift_max,
                     #[cfg(feature = "stats")]
@@ -1961,6 +1975,7 @@ impl<
                     lu_fill_first: self.core.lu_fill_first,
                     lu_fill_sum: self.core.lu_fill_sum,
                     xb_resyncs: self.core.xb_resyncs,
+                    xb_adaptive_skips: self.core.xb_adaptive_skips,
                     #[cfg(feature = "stats")]
                     xb_lc_drift_max: self.core.xb_lc_drift_max,
                     #[cfg(feature = "stats")]

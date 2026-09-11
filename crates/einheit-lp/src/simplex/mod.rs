@@ -252,6 +252,34 @@ const XB_RESYNC_MARGIN: usize = 10;
 /// shown to have fired is not one worth shipping.
 const XB_RESYNC_PERIOD: u64 = 64;
 
+/// **Adaptive long-chain cadence — the largest run of firings the guard will skip**
+/// ([`Options::xb_resync_adaptive`]). The guard doubles its skip run after every firing that
+/// replaced a quiet drift and drops it to zero after one that did not, so this caps how far a
+/// quiet model can back off: at `64` a model whose drift never wakes the guard settles at roughly
+/// one firing in sixty-five.
+///
+/// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a
+/// skipped firing leaves the refactorize-time recompute at the end of the eta chain untouched, so
+/// a skip's exposure is exactly the exposure of `xb_resync_margin = 0`, which reached the same
+/// optimum on 39 Tempo cells, 150 greenbea configurations and nine ill-conditioned Netlib models
+/// (2026-09-10). The adaptive form is strictly tighter than that arm: it still fires on every
+/// pivot of the window once a measurement says the drift is not quiet.
+const XB_ADAPTIVE_SKIP_CAP: u32 = 64;
+
+/// **What counts as a quiet drift**, as a fraction of [`Options::feasibility_tol`]: a firing that
+/// replaced less than this much error is evidence the guard is not doing work on this model, and
+/// the skip run grows. The margin below the tolerance is the whole safety story — the guard decides
+/// on the *last* measurement, so the bar has to leave room for drift to grow between checks.
+///
+/// Measured 2026-09-10: the models where the guard is expensive replace `1.3e-11` and below
+/// (ken-18, stormg2-125, degen3), and the models where it is not replace `1e-4` and above (25fv47,
+/// greenbea, pilot87). The two populations are separated by seven orders of magnitude, so this bar
+/// is nowhere near either of them and its exact value is not delicate — which is why `1/64` of the
+/// tolerance is a defensible starting point and still a **fitted value owed to the forge**
+/// (ADR 0025 (values are fitted on the forge corpus, never on a benchmark suite)), not to the
+/// six models that motivated it.
+const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
+
 /// **cost-perturbation** constants (HiGHS its cost-perturbation step / the `near_optimal` gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
 /// [`PERTURB_NEAR_OPTIMAL_COUNT`] primal infeasibilities **and** the worst below
@@ -1899,7 +1927,9 @@ impl<
                 lu_fill_first: 0,
                 lu_fill_sum: 0,
                 xb_resyncs: 0,
-                #[cfg(feature = "stats")]
+                xb_lc_skip_run: 0,
+                xb_lc_skips_left: 0,
+                xb_adaptive_skips: 0,
                 xb_last_drift: 0.0,
                 #[cfg(feature = "stats")]
                 xb_lc_drift_max: 0.0,

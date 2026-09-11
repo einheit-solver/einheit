@@ -249,6 +249,11 @@ pub struct Solution {
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
     /// fired (same pattern as the `residual_refactorizes` gate for).
     pub xb_resyncs: u64,
+    /// **Adaptive long-chain cadence — firing opportunities passed over**
+    /// (`Options::xb_resync_adaptive`). `0` under the positional carry by construction, so the pair
+    /// with [`xb_resyncs`](Self::xb_resyncs) is the lever's firing observable: armed, their sum is
+    /// the number of pivots the positional guard would have resynced on. Diagnostics only.
+    pub xb_adaptive_skips: u64,
     /// **Long-chain resync drift census** (feature `stats`) — what the guard actually replaced.
     /// At every firing the maintained `x_B` is compared against the from-scratch solve *before*
     /// being overwritten; `xb_lc_drift_max` is the largest such difference over the solve and
@@ -947,6 +952,7 @@ impl Solution {
             lu_fill_first: 0,
             lu_fill_sum: 0,
             xb_resyncs: 0,
+            xb_adaptive_skips: 0,
             #[cfg(feature = "stats")]
             xb_lc_drift_max: 0.0,
             #[cfg(feature = "stats")]

@@ -315,13 +315,26 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
-    /// **Drift measured at the last [`recompute_basic_values`](Self::recompute_basic_values)**
-    /// (feature `stats`): `max_i |x_B_maintained[i] − x_B_recomputed[i]|` over the `m` basic rows,
+    /// **Adaptive long-chain cadence state** ([`Options::xb_resync_adaptive`]): how long the
+    /// current skip run is, and how much of it is left. `skip_run` doubles (plus one) after every
+    /// firing that replaced a quiet drift and drops to `0` after one that did not; `skips_left`
+    /// counts down over the firing opportunities the guard then passes over. Both stay `0` when the
+    /// cadence is off, and neither is read there.
+    pub(super) xb_lc_skip_run: u32,
+    pub(super) xb_lc_skips_left: u32,
+    /// How many long-chain firing opportunities the adaptive cadence **passed over** — the lever's
+    /// firing observable, and `0` under the positional carry by construction. Surfaced on
+    /// [`Solution::xb_adaptive_skips`]. Diagnostics only.
+    pub(super) xb_adaptive_skips: u64,
+    /// **Drift measured at the last [`recompute_basic_values`](Self::recompute_basic_values)**:
+    /// `max_i |x_B_maintained[i] − x_B_recomputed[i]|` over the `m` basic rows,
     /// taken **before** the recompute overwrites the maintained vector. This is the quantity every
     /// resync guard exists to bound, read at the moment a guard replaces the vector — so it is what
     /// the guard actually prevented, rather than the downstream wrong answer that drift sometimes
-    /// causes. Call sites bucket it into their own census.
-    #[cfg(feature = "stats")]
+    /// causes. Two readers: the `stats` census buckets it, and the adaptive cadence
+    /// ([`Options::xb_resync_adaptive`]) decides on it — which is why the field is not itself behind
+    /// the `stats` gate. **The scan that fills it is**, and it runs only when one of the two
+    /// readers exists; with neither, `recompute_basic_values` touches nothing extra.
     pub(super) xb_last_drift: f64,
     /// **Long-chain guard drift census** (feature `stats`): the largest drift the guard ever
     /// replaced, and its distribution by decade — `[≤1e-12, ≤1e-10, ≤1e-9, ≤1e-8, ≤1e-7, >1e-7]`.
@@ -504,10 +517,11 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         {
             self.xb_ftran_nanos += xb_f.elapsed().as_nanos() as u64;
         }
-        // Measurement only, before the overwrite: how far the maintained vector had drifted from
-        // the value a from-scratch solve produces. Compiles out of a default release build.
-        #[cfg(feature = "stats")]
-        {
+        // How far the maintained vector had drifted from the value a from-scratch solve produces,
+        // read before the overwrite erases it. The adaptive cadence decides on it and the `stats`
+        // census buckets it; with neither reader the loop does not run — the gate is on the scan,
+        // not on the store.
+        if self.opts.xb_resync_adaptive || cfg!(feature = "stats") {
             let mut d = 0.0f64;
             for i in 0..self.m {
                 d = d.max((self.x[self.basis[i]] - self.out_buf[i]).abs());
@@ -523,6 +537,24 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         {
             self.xb_scatter_nanos += xb_s.elapsed().as_nanos() as u64;
         }
+    }
+
+    /// Fold the drift this firing just replaced into the adaptive long-chain cadence
+    /// ([`Options::xb_resync_adaptive`]): a quiet one doubles the skip run, a loud one collapses it.
+    ///
+    /// "Quiet" is [`XB_ADAPTIVE_QUIET_FRACTION`] of [`Options::feasibility_tol`] — far enough below
+    /// the tolerance that drift has room to grow between checks, and, per the 2026-09-10 census,
+    /// nowhere near either population it separates (the quiet models replace `1.3e-11` and below,
+    /// the loud ones `1e-4` and above).
+    pub(super) fn note_adaptive_drift(&mut self) {
+        if self.xb_last_drift < self.opts.feasibility_tol * XB_ADAPTIVE_QUIET_FRACTION {
+            self.xb_lc_skip_run = (self.xb_lc_skip_run * 2 + 1).min(XB_ADAPTIVE_SKIP_CAP);
+        } else {
+            // One loud firing puts the guard back on every pivot of the window. That is what makes
+            // the armed cadence strictly tighter than `xb_resync_margin = 0` rather than a gamble.
+            self.xb_lc_skip_run = 0;
+        }
+        self.xb_lc_skips_left = self.xb_lc_skip_run;
     }
 
     /// Bucket [`xb_last_drift`](Self::xb_last_drift) into a resync guard's own census
