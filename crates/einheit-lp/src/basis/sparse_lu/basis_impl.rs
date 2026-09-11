@@ -450,6 +450,10 @@ impl Basis for SparseLu {
         SparseLu::sparse_col_ftran_count(self)
     }
 
+    fn sparse_btran_count(&self) -> u64 {
+        SparseLu::sparse_btran_count(self)
+    }
+
     fn append_update_count(&self) -> u64 {
         SparseLu::append_update_count(self)
     }

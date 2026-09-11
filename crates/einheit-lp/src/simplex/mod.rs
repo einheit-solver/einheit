@@ -2042,6 +2042,8 @@ impl<
                 validation_btran_support_sum: 0,
                 #[cfg(feature = "stats")]
                 validation_btran_sparse_routable: 0,
+                #[cfg(feature = "stats")]
+                validation_btran_routed_sparse: 0,
                 dse_cost_tau_density: tau_density,
                 dse_cost_ep_density: 0.0,
                 dse_cost_aq_density: 0.0,

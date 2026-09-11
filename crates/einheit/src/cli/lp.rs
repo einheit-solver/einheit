@@ -3021,6 +3021,14 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 "stats.validation_btran_sparse_routable={}",
                 sol.validation_btran_sparse_routable
             );
+            // How many of those the router ACTUALLY sent sparse. `sparse_routable` says how many
+            // could have; the difference between the two is the misroute, and it is the only one of
+            // the three that sizes a re-routing lever — a 100% routable share buys nothing if the
+            // router already sends them sparse.
+            println!(
+                "stats.validation_btran_routed_sparse={}",
+                sol.validation_btran_routed_sparse
+            );
             // DSE-affordability sensor: the same affordability-ratio inputs HiGHS measures and the
             // "would HiGHS's own switch to Devex pricing have fired?" counters, evaluated on our solves. The ratio
             // `dse_cost_costly_iters / dse_cost_eval_iters` is the 5% bar; `dse_cost_measure_max`

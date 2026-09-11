@@ -404,6 +404,8 @@ impl<
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
             #[cfg(feature = "stats")]
+            validation_btran_routed_sparse: 0,
+            #[cfg(feature = "stats")]
             dse_cost_tau_density: 0.0,
             #[cfg(feature = "stats")]
             dse_cost_ep_density: 0.0,
@@ -573,6 +575,8 @@ impl<
             validation_btran_support_sum: self.dual.validation_btran_support_sum,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
+            #[cfg(feature = "stats")]
+            validation_btran_routed_sparse: self.dual.validation_btran_routed_sparse,
             #[cfg(feature = "stats")]
             dse_cost_tau_density: self.dual.dse_cost_tau_density,
             #[cfg(feature = "stats")]
@@ -1899,6 +1903,8 @@ impl<
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
                     #[cfg(feature = "stats")]
+                    validation_btran_routed_sparse: self.dual.validation_btran_routed_sparse,
+                    #[cfg(feature = "stats")]
                     dse_cost_tau_density: self.dual.dse_cost_tau_density,
                     #[cfg(feature = "stats")]
                     dse_cost_ep_density: self.dual.dse_cost_ep_density,
@@ -2069,6 +2075,8 @@ impl<
                     validation_btran_support_sum: self.dual.validation_btran_support_sum,
                     #[cfg(feature = "stats")]
                     validation_btran_sparse_routable: self.dual.validation_btran_sparse_routable,
+                    #[cfg(feature = "stats")]
+                    validation_btran_routed_sparse: self.dual.validation_btran_routed_sparse,
                     #[cfg(feature = "stats")]
                     dse_cost_tau_density: self.dual.dse_cost_tau_density,
                     #[cfg(feature = "stats")]

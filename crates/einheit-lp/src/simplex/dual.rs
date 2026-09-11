@@ -2872,6 +2872,10 @@ impl<
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
             #[cfg(feature = "ftran-profile")]
             let vbtran_t0 = std::time::Instant::now();
+            // Snapshot the factorization's sparse-BTRAN counter so the block below can tell which
+            // path THIS call took. Gated: a default release build reads nothing here.
+            #[cfg(feature = "stats")]
+            let sparse_btrans_before = self.core.basis_fact.sparse_btran_count();
             let exact = self.core.btran_leaving_row(p);
             #[cfg(feature = "ftran-profile")]
             {
@@ -2898,6 +2902,11 @@ impl<
                     };
                     if density < crate::basis::K_HYPER_BTRAN {
                         self.dual.validation_btran_sparse_routable += 1;
+                    }
+                    // …and which path it actually took. The counter above says how many COULD have
+                    // gone sparse; this says how many DID, and only the difference is a misroute.
+                    if self.core.basis_fact.sparse_btran_count() > sparse_btrans_before {
+                        self.dual.validation_btran_routed_sparse += 1;
                     }
                 }
                 // /: this same ρ = B⁻ᵀe_p is the vector HiGHS tracks as its own DSE row

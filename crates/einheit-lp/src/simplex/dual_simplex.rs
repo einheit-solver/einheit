@@ -172,6 +172,17 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_sparse_routable: u64,
+    /// **** how many validation BTRANs the router actually sent down the **sparse** path.
+    ///
+    /// [`validation_btran_sparse_routable`](Self::validation_btran_sparse_routable) counts the ones
+    /// whose result *could* have gone sparse; this counts the ones that *did*. Its own doc names the
+    /// gap it cannot close — "sparse enough to route hyper-sparse, **yet** the shared `btran_density`
+    /// EWMA **may** be forcing them dense" — and "may" is the whole unmeasured quantity. The
+    /// difference `sparse_routable − routed_sparse` is the **misroute**, and it is the number that
+    /// sizes the per-role estimator split: a routable share near 100 % buys nothing if the router
+    /// already sends them sparse. Observation only.
+    #[cfg(feature = "stats")]
+    pub(super) validation_btran_routed_sparse: u64,
     /// **DSE-affordability sensor — the τ-FTRAN's OWN result density** (`row_DSE_density` in
     /// HiGHS's vocabulary), maintained on HiGHS's symmetric EWMA (a running-average multiplier of `0.05`)
     /// rather than our asymmetric [`observe_density`] rule, because the whole point is to evaluate

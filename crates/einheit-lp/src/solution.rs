@@ -608,6 +608,13 @@ pub struct Solution {
     /// Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
+    /// **** how many validation BTRANs the router actually sent down the **sparse** path.
+    /// [`validation_btran_sparse_routable`](Self::validation_btran_sparse_routable) counts the ones
+    /// that could have; this counts the ones that did, and
+    /// `sparse_routable − routed_sparse` is the **misroute** — the only one of the three that sizes
+    /// a re-routing lever. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub validation_btran_routed_sparse: u64,
     /// **DSE-affordability sensor** — final EWMA of the τ-FTRAN's own result density (the
     /// same density HiGHS tracks for its own DSE row solve), the numerator of its own affordability ratio. Cannot be read off the shared
     /// `ftran_density`, which blends τ with the BFRT flip-fold solve. Diagnostics only.
@@ -1050,6 +1057,8 @@ impl Solution {
             validation_btran_support_sum: 0,
             #[cfg(feature = "stats")]
             validation_btran_sparse_routable: 0,
+            #[cfg(feature = "stats")]
+            validation_btran_routed_sparse: 0,
             #[cfg(feature = "stats")]
             dse_cost_tau_density: 0.0,
             #[cfg(feature = "stats")]

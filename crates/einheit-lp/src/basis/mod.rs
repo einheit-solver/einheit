@@ -553,6 +553,14 @@ pub trait Basis {
         0
     }
 
+    /// **** Cumulative count of [`btran_sparse`](Basis::btran_sparse) calls that took the sparse
+    /// reachability path. Paired with a caller-side count of a named BTRAN class, the difference
+    /// says how many calls of that class the router sent **dense** — which is not the same
+    /// question as how many of them *could* have gone sparse. Defaults to 0 (no router).
+    fn sparse_btran_count(&self) -> u64 {
+        0
+    }
+
     /// **** How many times the entering-column class's density estimator has been fed from a
     /// **dense-routed** solve. The non-vacuity observable for the observation scheme: under the
     /// shipped time-strided scheme it is `dense_routed / K_COL_OBS_STRIDE`; under the sampled
