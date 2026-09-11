@@ -1673,6 +1673,9 @@ impl<
         pricer.reset(ntot);
         // thread the opt-in column-scatter U-back-solve into the factorization (no-op for any
         // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
+        // thread the sampled col-class density observation the same way (default off — the
+        // time-strided carry ships; same scan budget either way, so `false` is byte-identical).
+        basis_fact.set_col_obs_sampled(opts.col_obs_sampled);
         basis_fact.set_u_back_colscatter(opts.u_back_colscatter);
         // thread the opt-in append Forrest-Tomlin-update scheme the same way (default off —
         // the carry's bump retriangularization ships; the scheme is the raced challenger).

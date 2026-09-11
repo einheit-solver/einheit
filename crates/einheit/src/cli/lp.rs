@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -244,6 +244,10 @@
 //!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
 //!   the triangular arithmetic → same-optimum path change), so math-gated.
 //!   `--no-ftran-col-routing` reaches the pre-flip always-dense A-arm (A-arm discipline).
+//! - `--col-obs-sampled`: feed the entering-column class's density estimator on EVERY dense-routed
+//!   solve from a strided sample of the result, instead of on every eighth solve from all of it.
+//!   Identical scan budget; what changes is that a parked class observes a sparse regime when it
+//!   turns rather than up to eight dense-routed solves later. Default off (`--no-col-obs-sampled`).
 //! - `--drift-check-alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
 //!   cross-check HiGHS runs (— compare the pivot element row-wise vs column-wise,
 //!   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
@@ -715,6 +719,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dse_abandon = defaults.dual.dse.abandon; // member 3: the DSE->Devex switch
     let mut dse_exact_on_accept = defaults.dual.dse.exact_on_accept; // exact weight into the recurrence
     let mut ftran_col_routing = defaults.ftran_col_routing; // class-routed entering-column FTRAN
+    let mut col_obs_sampled = defaults.col_obs_sampled; // sampled col-class density observation
     let mut drift_check_alpha = defaults.drift_check_alpha; // alpha cross-check drift signal
     let mut pivot_threshold_escalation = defaults.pivot_threshold_escalation; // LU τ escalation on trouble
     let mut dual_pivot_growth: Option<f64> = defaults.dual.ratio.pivot_growth; // large-alpha Harris band
@@ -1108,6 +1113,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // discipline).
             "--ftran-col-routing" => ftran_col_routing = true,
             "--no-ftran-col-routing" => ftran_col_routing = false,
+            "--col-obs-sampled" => col_obs_sampled = true,
+            "--no-col-obs-sampled" => col_obs_sampled = false,
             // alpha cross-check drift signal (the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)). The
             // off-switch is the A-arm of history (default-flip-drift-trap-16 discipline).
             // index-driven dual CHUZR (byte-identical opt-in, default off). The
@@ -2358,6 +2365,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         primal_fixed_screen,
         xfold_sparse,
         ftran_col_routing,
+        col_obs_sampled,
         drift_check_alpha,
         pivot_threshold_escalation,
         scale,
@@ -2823,6 +2831,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.col_ftran_sparse_routes={}",
             sol.col_ftran_sparse_routes
         );
+        // how often the col-class density estimator was fed from a dense-routed solve. The
+        // observation scheme's non-vacuity read: the time-strided carry feeds it
+        // `dense_routed / 8`, `--col-obs-sampled` feeds it `dense_routed`, on the same scan
+        // budget — so the ratio between the two arms is the whole of what the lever changes.
+        println!("stats.col_obs_feeds={}", sol.col_obs_feeds);
         // consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
         // have declined). `> 0` on the flipped default (both flags on) — the CLI-delivery
         // canary reads this off the no-flag binary to prove the flip reaches the timed binary; `== 0`

@@ -311,6 +311,13 @@ pub struct Solution {
     /// observable: `0` whenever the routing is off (the always-dense carry), so the routing gate's
     /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub col_ftran_sparse_routes: u64,
+    /// How many times the entering-column class's density estimator was fed from a **dense-routed**
+    /// solve, under
+    /// [`Options::col_obs_sampled`](crate::simplex::Options::col_obs_sampled)'s two schemes. The
+    /// non-vacuity observable for the observation scheme: the time-strided carry feeds it
+    /// `dense_routed / K_COL_OBS_STRIDE` times, the sampled scheme `dense_routed` times, on the
+    /// same scan budget. Diagnostics only.
+    pub col_obs_feeds: u64,
     /// **consumption-aware adjacency guard** — how many FT commits the relaxed live-nnz guard
     /// patched where the shipped `× 3`-on-arena guard would have declined, under the paired
     /// [`Options::ft_update_column_u`](crate::simplex::Options::ft_update_column_u) +
@@ -966,6 +973,7 @@ impl Solution {
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: 0,
+            col_obs_feeds: 0,
             adj_guard_relaxed_patches: 0,
             append_updates: 0,
             packed_updates: 0,

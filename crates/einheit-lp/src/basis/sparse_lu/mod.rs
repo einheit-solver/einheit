@@ -1130,6 +1130,17 @@ pub struct SparseLu {
     /// [`Basis::observe_col_result`]: crate::basis::Basis::observe_col_result
     col_obs_tick: std::cell::Cell<u64>,
 
+    /// Observe the col-class density estimator on EVERY dense-routed solve, from a strided sample
+    /// of the result, rather than on every [`K_COL_OBS_STRIDE`]-th solve from all of it. Same scan
+    /// budget (`m/K_COL_OBS_STRIDE` positions per call either way); `false` — the default — is the
+    /// carry.
+    col_obs_sampled: bool,
+
+    /// Times the col-class density estimator was actually fed from a dense-routed solve. The
+    /// non-vacuity observable for both observation schemes: under the carry it is
+    /// `dense_routed / K_COL_OBS_STRIDE`, under the sampled scheme it is `dense_routed`.
+    col_obs_feeds: std::cell::Cell<u64>,
+
     /// **FMA-count probe (feature `solve-fma-count`).** Running count of the multiply-adds the
     /// triangular solves execute — bumped `+= row.len()` per outer step (exactly the inner
     /// `acc -= val·x` operations). Reset/read around a single solve by `basis_probe` to compare the
@@ -2476,6 +2487,8 @@ impl SparseLu {
             fma_count: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
+            col_obs_sampled: false,
+            col_obs_feeds: std::cell::Cell::new(0),
             col_density: std::cell::Cell::new(0.0),
             #[cfg(feature = "btran-profile")]
             btran_profile: std::cell::RefCell::new(BtranProfile::default()),

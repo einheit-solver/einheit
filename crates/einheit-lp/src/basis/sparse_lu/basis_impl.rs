@@ -467,13 +467,39 @@ impl Basis for SparseLu {
     }
 
     fn observe_col_result(&self, result: &[f64]) {
-        // Subsampled (every `K_COL_OBS_STRIDE`-th dense-routed solve): the O(m) support count is
-        // 10–20% of a dense solve's cost, so feeding the EWMA on every call would re-create the
-        // fallback tax the core-level dense route exists to remove. The asymmetric EWMA still
-        // parks fast (one observed dense result lifts it past the ceiling) and can un-park when
-        // the regime turns sparse — just at 1/STRIDE the observation rate.
+        // The O(m) support count is 10-20% of a dense solve's cost, so the estimator cannot be fed
+        // the whole result on every call — the first ABBA measured that fallback tax at +3-11%
+        // wall on the never-firing cells. Both schemes below therefore spend the same budget,
+        // `m / K_COL_OBS_STRIDE` positions per dense-routed solve; they differ only in which
+        // direction they stride.
         let tick = self.col_obs_tick.get().wrapping_add(1);
         self.col_obs_tick.set(tick);
+
+        if self.col_obs_sampled {
+            // Stride in SPACE: every call, a `1/K_COL_OBS_STRIDE` sample of the result, with the
+            // phase rotated by the tick so consecutive observations never sample the same residue
+            // class (a basis permutation can leave structure on a fixed stride; rotating removes
+            // the aliasing at no cost).
+            let stride = super::K_COL_OBS_STRIDE as usize;
+            let phase = (tick as usize) % stride;
+            let mut seen = 0usize;
+            let mut support = 0usize;
+            for v in result.iter().skip(phase).step_by(stride) {
+                seen += 1;
+                support += usize::from(v.abs() > crate::basis::SPARSE_ZERO_TOL);
+            }
+            if seen != 0 {
+                // `seen`, not `m`: the density is estimated on what was looked at.
+                self.col_obs_feeds
+                    .set(self.col_obs_feeds.get().wrapping_add(1));
+                Self::observe_density(&self.col_density, support, seen);
+            }
+            return;
+        }
+
+        // Stride in TIME (the carry): every `K_COL_OBS_STRIDE`-th dense-routed solve, all of it.
+        // The asymmetric EWMA parks fast — one observed dense result lifts it past the ceiling —
+        // and can un-park when the regime turns sparse, but only at 1/STRIDE the observation rate.
         if !tick.is_multiple_of(super::K_COL_OBS_STRIDE) {
             return;
         }
@@ -481,7 +507,17 @@ impl Basis for SparseLu {
             .iter()
             .filter(|v| v.abs() > crate::basis::SPARSE_ZERO_TOL)
             .count();
+        self.col_obs_feeds
+            .set(self.col_obs_feeds.get().wrapping_add(1));
         Self::observe_density(&self.col_density, support, self.m);
+    }
+
+    fn set_col_obs_sampled(&mut self, on: bool) {
+        self.col_obs_sampled = on;
+    }
+
+    fn col_obs_feed_count(&self) -> u64 {
+        self.col_obs_feeds.get()
     }
 
     fn set_u_back_colscatter(&mut self, on: bool) {

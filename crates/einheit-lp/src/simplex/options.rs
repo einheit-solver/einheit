@@ -1145,6 +1145,29 @@ pub struct Options {
     /// the triangular-solve arithmetic (a same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
     /// `--no-ftran-col-routing` is the A-arm off-switch (the default-flip drift-trap discipline).
     pub ftran_col_routing: bool,
+    /// **sampled col-class density observation.** Feed the entering-column class's density
+    /// estimator on **every** dense-routed solve, from a `1/K_COL_OBS_STRIDE` strided sample of
+    /// the result, instead of on every `K_COL_OBS_STRIDE`-th solve from all of it.
+    ///
+    /// The scan budget is identical either way — `m / K_COL_OBS_STRIDE` positions per dense-routed
+    /// solve — so this re-allocates the carry's cost rather than adding one. The carry cannot
+    /// simply observe more: the full O(m) support count is 10-20% of a dense solve, and paying it
+    /// per call was measured at +3-11% wall on the never-firing cells.
+    ///
+    /// What it buys is the sticky-gate asymmetry. The class estimator rises by halving the gap to
+    /// the observation and falls by a 0.95 decay, so **one** fully dense result parks it (0 → 0.50,
+    /// past the 0.15 ceiling in one step) while returning from 1.0 takes **37 consecutive sparse
+    /// observations**. Under the time-strided carry those 37 have to be spread over 296 consecutive
+    /// dense-routed solves with no dense result among them; observing every call needs 37. Which
+    /// side of that boundary a model falls on is set by its refactorize interval, since the FTRAN
+    /// result is at its sparsest just after the eta chain is cleared.
+    /// Measured on a 105,209-row model: 21.7% of entering-column FTRAN results are sparse enough
+    /// to route sparse, and only 12.4% of pivots actually did — the gate loses about 43% of the
+    /// sparse routes that are there, and both the `x_B` fold and the DSE weight sweep inherit the
+    /// decision (756 M entries scanned to visit 9.6 M).
+    ///
+    /// Default `false`, byte-identical to the carry.
+    pub col_obs_sampled: bool,
     /// **alpha cross-check drift signal (dual spine).** When `true`, the dual loop's
     /// per-pivot drift guard is the same scalar cross-check HiGHS runs — compare the pivot
     /// element computed row-wise (`α_row = alpha[q]` from the pivot-row projection) and
@@ -1662,6 +1685,10 @@ impl Default for Options {
             // post-re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
             // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
             ftran_col_routing: true,
+            // Sampled col-class observation is OFF: the time-strided carry ships until the
+            // sampled scheme wins the gate. Same scan budget, so the arms differ only in which
+            // direction the stride runs.
+            col_obs_sampled: false,
             // / ADR 0020 (the alpha cross-check is the dual spine's drift signal): the alpha cross-check drift signal is ARMED — promoted on the
             // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `--no-drift-check-alpha`
             // reaches the pre-flip residual-sweep carry.
@@ -1833,6 +1860,7 @@ mod tests {
             costshift_dual_strip,
             primal_fixed_screen,
             ftran_col_routing,
+            col_obs_sampled,
             drift_check_alpha,
             pivot_threshold_escalation,
             debug:
@@ -2011,6 +2039,9 @@ mod tests {
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);
+        // Sampled col-class observation is not carried — it is the raced re-allocation of the
+        // time-strided observation budget.
+        assert!(!col_obs_sampled);
         // / ADR 0020 (the alpha cross-check is the dual spine's drift signal) — the alpha cross-check drift signal is armed (Sprint ship-gate
         // B/A 0.9609, all ten cells < 1).
         assert!(drift_check_alpha);

@@ -413,6 +413,22 @@ pub trait Basis {
         0
     }
 
+    /// **** Feed the entering-column class's density estimator on **every** dense-routed solve,
+    /// from a strided sample of the result, instead of on every `K_COL_OBS_STRIDE`-th solve from
+    /// the whole of it. The scan budget is identical — `m/STRIDE` positions per call either way —
+    /// so this re-allocates the same cost rather than adding one.
+    ///
+    /// It exists because striding *in time* is what makes the class gate sticky. The estimator
+    /// rises by halving the gap and falls by a 0.95 decay, so one dense result parks the class in
+    /// a single step and 37 consecutive sparse observations are needed to return — which the carry
+    /// can only collect over 296 consecutive dense-routed solves, and observing every call
+    /// collects over 37.
+    ///
+    /// Default no-op, and `false` is byte-identical to the carry.
+    fn set_col_obs_sampled(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// **** Opt into the column-scatter dense FTRAN U-back-solve (the same shape HiGHS's own FTRAN U-solve uses) instead of
     /// the shipped row dot-product. Default no-op (only [`SparseLu`] has the two forms); the driver
     /// calls it once from [`Options`](crate::simplex::Options) at construction. NOT bit-identical when
@@ -534,6 +550,14 @@ pub trait Basis {
     /// [`Solution::anchor_updates`](crate::solution::Solution). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip the store is
     /// the DEFAULT, so the polarity inverts: the assertion is `default > 0 && --no-u-anchor == 0`.
     fn anchor_update_count(&self) -> u64 {
+        0
+    }
+
+    /// **** How many times the entering-column class's density estimator has been fed from a
+    /// **dense-routed** solve. The non-vacuity observable for the observation scheme: under the
+    /// shipped time-strided scheme it is `dense_routed / K_COL_OBS_STRIDE`; under the sampled
+    /// scheme it is `dense_routed`. Defaults to 0 (no estimator).
+    fn col_obs_feed_count(&self) -> u64 {
         0
     }
 
