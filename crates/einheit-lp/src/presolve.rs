@@ -1687,8 +1687,39 @@ mod pprof {
         });
     }
 
+    thread_local! {
+        /// Set by [`note_row_consulted_layer`] whenever a candidate of the row currently being
+        /// walked consulted `layer_side_certified`; read and cleared by [`memo_dry`]. A row that
+        /// consulted the certificate cannot be memoed on a row-local key, because the certificate
+        /// reads another row (#2285).
+        static ROW_TOUCHED_LAYER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A candidate of the row being walked consulted the layer certificate.
+    pub(super) fn note_row_consulted_layer() {
+        ROW_TOUCHED_LAYER.with(|f| f.set(true));
+    }
+
+    /// Clear the per-row layer flag — called before each equality row's candidate walk.
+    pub(super) fn row_layer_flag_reset() {
+        ROW_TOUCHED_LAYER.with(|f| f.set(false));
+    }
+
     /// The row admitted no pivot at this fingerprint.
     pub(super) fn memo_dry(i: usize, fp: u64) {
+        // #2285: split the dry rows by whether a sound row-local memo could record them.
+        let touched = ROW_TOUCHED_LAYER.with(|f| f.replace(false));
+        counts(|c| {
+            if touched {
+                c.lf_rows_blocked += 1;
+            } else {
+                c.lf_rows_memoable += 1;
+            }
+        });
+        memo_dry_inner(i, fp);
+    }
+
+    fn memo_dry_inner(i: usize, fp: u64) {
         with_memo(|m| {
             if m.len() <= i {
                 m.resize(i + 1, None);
@@ -1817,6 +1848,22 @@ mod pprof {
         /// Count-cache rebuilds against reuses — the lever's own non-vacuity observable.
         pub dp_count_rebuilds: u64,
         pub dp_count_reuses: u64,
+        /// Where a candidate's implied-free decision is actually made (#2285). The memo can only
+        /// be recorded for a row none of whose candidates **consulted the layer certificate**,
+        /// because `layer_side_certified` reads another row and no row-local key can see it move.
+        /// So `lf_certified` is not a timing curiosity: it is the population the memo must refuse.
+        /// Genuinely free (`lo == -inf && hi == +inf`) — decided before anything is read.
+        pub lf_free: u64,
+        /// The layer's cheap screen refused both sides, so the certificate was never consulted.
+        pub lf_screen_only: u64,
+        /// `layer_side_certified` was consulted at least once for this candidate.
+        pub lf_certified: u64,
+        /// …and it admitted the candidate (`layer_ok`), short-circuiting the row-local test.
+        pub lf_layer_admitted: u64,
+        /// Equality-row visits none of whose candidates consulted the certificate — the rows a
+        /// sound memo may record — against the visits that did.
+        pub lf_rows_memoable: u64,
+        pub lf_rows_blocked: u64,
     }
 
     thread_local! {
@@ -1827,6 +1874,8 @@ mod pprof {
             rowlocal_rej_inf: 0, memo_visits: 0, memo_hits: 0, memo_visit_cands: 0,
             memo_hit_cands: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
             dp_count_rebuilds: 0, dp_count_reuses: 0,
+            lf_free: 0, lf_screen_only: 0, lf_certified: 0, lf_layer_admitted: 0,
+            lf_rows_memoable: 0, lf_rows_blocked: 0,
         }) };
     }
 
@@ -1909,6 +1958,8 @@ mod pprof {
                  fillscan_rows={} fillscan_nnz={} accepted={} refresh_calls={} refresh_rows={} \
                  rej_stability={} rej_implfree={} rowlocal_calls={} rowlocal_nnz={} \
                  rowlocal_rej_inf={} memo_visits={} memo_hits={} memo_visit_cands={} \
+                 lf_free={} lf_screen_only={} lf_certified={} lf_layer_admitted={} \
+                 lf_rows_memoable={} lf_rows_blocked={} \
                  memo_hit_cands={} err_cancel_drops={} err_fill_skips={} \
                  err_singleton_drops={}",
                 c.rows_scanned,
@@ -1928,6 +1979,12 @@ mod pprof {
                 c.memo_visits,
                 c.memo_hits,
                 c.memo_visit_cands,
+                c.lf_free,
+                c.lf_screen_only,
+                c.lf_certified,
+                c.lf_layer_admitted,
+                c.lf_rows_memoable,
+                c.lf_rows_blocked,
                 c.memo_hit_cands,
                 c.err_cancel_drops,
                 c.err_fill_skips,
@@ -3267,6 +3324,10 @@ fn reduce_one_substitution(
         let _fp = pprof::row_memo_fingerprint(w, i, entries);
         #[cfg(feature = "presolve-profile")]
         pprof::memo_visit(i, _fp, entries.len());
+        // #2285: the per-row "did any candidate consult the layer certificate" flag, cleared
+        // before the walk and read by `memo_dry` — a consulted row is not soundly memoable.
+        #[cfg(feature = "presolve-profile")]
+        pprof::row_layer_flag_reset();
 
         // Pick the pivot column: the stability-admissible candidate whose
         // substitution adds the fewest net nonzeros (and clears the cap).
@@ -3688,6 +3749,8 @@ fn pivot_is_implied_free(
 ) -> bool {
     let (lo_p, hi_p) = (w.col_lower[cand_j], w.col_upper[cand_j]);
     if lo_p == f64::NEG_INFINITY && hi_p == f64::INFINITY {
+        #[cfg(feature = "presolve-profile")]
+        pprof::counts(|c| c.lf_free += 1);
         return true; // genuinely free
     }
 
@@ -3708,6 +3771,13 @@ fn pivot_is_implied_free(
         // so each finite side is re-derived here from its source row's live members with their
         // model boxes, and refused when the row no longer carries it. Every admission is then an
         // equivalence of the current system, whatever later happens to the certifying row.
+        // #2285: whether the CERTIFICATE was consulted is what decides whether this row may be
+        // memoed — `layer_side_certified` reads another row, which no row-local key can see move.
+        // The screen short-circuits `&&`, so the certificate runs only when the screen passes;
+        // that is the same condition, read without changing the expression's behaviour.
+        #[cfg(feature = "presolve-profile")]
+        let consulted = (lo_p != f64::NEG_INFINITY && w.impl_col_lower[cand_j] >= lo_p - FIX_TOL)
+            || (hi_p != f64::INFINITY && w.impl_col_upper[cand_j] <= hi_p + FIX_TOL);
         let lower_implied = lo_p == f64::NEG_INFINITY
             || (w.impl_col_lower[cand_j] >= lo_p - FIX_TOL
                 && layer_side_certified(w, cand_j, w.impl_src_lower[cand_j], lo_p, true));
@@ -3715,6 +3785,18 @@ fn pivot_is_implied_free(
             || (w.impl_col_upper[cand_j] <= hi_p + FIX_TOL
                 && layer_side_certified(w, cand_j, w.impl_src_upper[cand_j], hi_p, false));
         let layer_ok = lower_implied && upper_implied;
+        #[cfg(feature = "presolve-profile")]
+        {
+            if consulted {
+                pprof::counts(|c| c.lf_certified += 1);
+                pprof::note_row_consulted_layer();
+            } else {
+                pprof::counts(|c| c.lf_screen_only += 1);
+            }
+            if layer_ok {
+                pprof::counts(|c| c.lf_layer_admitted += 1);
+            }
+        }
         #[cfg(feature = "presolve-profile")]
         if !layer_ok && std::env::var_os("EINHEIT_IMPLFREE_TRACE").is_some() && cand_a < 0.0 {
             eprintln!(
