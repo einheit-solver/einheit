@@ -1744,7 +1744,7 @@ impl Default for Options {
             // `XB_RESYNC_PERIOD` 64), so the shipped build is byte-identical to the pre-seam carry.
             xb_resync_margin: None,
             xb_resync_period: None,
-            xb_resync_adaptive: false,
+            xb_resync_adaptive: true,
             xb_adaptive_quiet_fraction: None,
             xb_adaptive_skip_cap: None,
             // // the tri-state instance-adaptive units are UNSET — each takes its
@@ -2110,9 +2110,12 @@ mod tests {
         // to the pre-seam carry.
         assert_eq!(xb_resync_margin, None);
         assert_eq!(xb_resync_period, None);
-        // the long-chain guard fires on POSITION in the eta window; firing on the drift it
-        // last replaced (`--xb-resync-adaptive`) races default-off.
-        assert!(!xb_resync_adaptive);
+        // the long-chain guard fires on the DRIFT IT LAST REPLACED, not on position in the eta
+        // window — promoted 2026-09-12 on a Tempo cross-section of 0.9017 with the forge-fitted
+        // skip cap, six of seven legs WIN against their own nulls (ADR 0091 carries the numbers).
+        // The positional arm keeps an off switch, `--no-xb-resync-adaptive`: a promotion whose
+        // predecessor cannot be re-run leaves a debt nobody can re-read.
+        assert!(xb_resync_adaptive);
         // Both None: the carry reads the compiled constants, which is what makes an unflagged
         // solve the baseline arm of the forge sweep these overrides exist for.
         assert!(xb_adaptive_quiet_fraction.is_none());

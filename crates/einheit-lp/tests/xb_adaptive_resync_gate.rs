@@ -58,12 +58,16 @@ fn solve_fixture(name: &str, adaptive: bool) -> Solution {
     sol
 }
 
-/// **ADP-1.**
+/// **ADP-1.** Promoted 2026-09-12: the cadence is the DEFAULT, and turning it off is what now
+/// needs a flag. The positional arm is still reachable (`--no-xb-resync-adaptive`) and is still
+/// the thing the measured cadence is measured against, so this case keeps both halves — it just
+/// swapped which one is the default.
 #[test]
-fn the_cadence_is_off_by_default_and_skips_nothing() {
+fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
     assert!(
-        !Options::default().xb_resync_adaptive,
-        "the long-chain guard fires on position by default; the measured cadence races default-off"
+        Options::default().xb_resync_adaptive,
+        "the long-chain guard fires on the drift it last replaced by default (Tempo 0.9017, \
+         ADR 0091); `--no-xb-resync-adaptive` is the off switch"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(
@@ -72,7 +76,20 @@ fn the_cadence_is_off_by_default_and_skips_nothing() {
     );
     assert_eq!(
         carry.xb_adaptive_skips, 0,
-        "the positional carry passes over no firing, by construction"
+        "the positional arm passes over no firing, by construction"
+    );
+    // …and the promoted default does skip, which is what makes the flip observable rather than
+    // asserted: a promotion that changed no behaviour would pass the line above and nothing else.
+    let promoted = solve_fixture("degen3.mps", true);
+    assert!(
+        promoted.xb_adaptive_skips > 0,
+        "the promoted default must actually skip firings on degen3, or the flip is cosmetic"
+    );
+    assert!(
+        promoted.xb_resyncs < carry.xb_resyncs,
+        "skipping firings must leave fewer resyncs: {} against the positional arm's {}",
+        promoted.xb_resyncs,
+        carry.xb_resyncs
     );
 }
 
