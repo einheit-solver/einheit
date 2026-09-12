@@ -1624,6 +1624,82 @@ mod pprof {
     pub(super) fn bump_pass() {
         PASSES.with(|p| p.set(p.get() + 1));
     }
+
+    thread_local! {
+        /// Per row: the fingerprint at the last visit that found NO admissible pivot. `None` once
+        /// the row yields one — a row that substituted is a different row next time.
+        static MEMO_FP: RefCell<Vec<Option<u64>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Everything `pivot_is_implied_free_rowlocal` reads for row `i`, hashed. Deliberately the
+    /// *state*, not a maintained stamp: a fingerprint cannot miss a mutation site.
+    pub(super) fn row_memo_fingerprint(
+        w: &super::Working,
+        i: usize,
+        entries: &[(usize, f64)],
+    ) -> u64 {
+        /// FNV-1a, one 64-bit word at a time. A free function rather than a closure over `h`:
+        /// a closure would hold `h` borrowed for the whole build and the hash could not be read
+        /// back at the end.
+        #[inline]
+        fn mix(h: u64, x: u64) -> u64 {
+            (h ^ x).wrapping_mul(0x0000_0100_0000_01b3)
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        h = mix(h, entries.len() as u64);
+        h = mix(h, w.row_lower[i].to_bits());
+        h = mix(h, w.row_upper[i].to_bits());
+        for &(j, a) in entries {
+            h = mix(h, j as u64);
+            h = mix(h, a.to_bits());
+            h = mix(h, w.col_lower[j].to_bits());
+            h = mix(h, w.col_upper[j].to_bits());
+        }
+        h
+    }
+
+    fn with_memo<R>(f: impl FnOnce(&mut Vec<Option<u64>>) -> R) -> R {
+        MEMO_FP.with(|m| f(&mut m.borrow_mut()))
+    }
+
+    /// One equality-row visit. Counts a HIT when this row was last found pivot-less at the same
+    /// fingerprint — i.e. the candidate walk about to run is repeating a decided answer.
+    pub(super) fn memo_visit(i: usize, fp: u64, n_cands: usize) {
+        let hit = with_memo(|m| {
+            if m.len() <= i {
+                m.resize(i + 1, None);
+            }
+            m[i] == Some(fp)
+        });
+        counts(|c| {
+            c.memo_visits += 1;
+            c.memo_visit_cands += n_cands as u64;
+            if hit {
+                c.memo_hits += 1;
+                c.memo_hit_cands += n_cands as u64;
+            }
+        });
+    }
+
+    /// The row admitted no pivot at this fingerprint.
+    pub(super) fn memo_dry(i: usize, fp: u64) {
+        with_memo(|m| {
+            if m.len() <= i {
+                m.resize(i + 1, None);
+            }
+            m[i] = Some(fp);
+        });
+    }
+
+    /// The row yielded a pivot — whatever it was, it is not that row any more.
+    pub(super) fn memo_clear(i: usize) {
+        with_memo(|m| {
+            if m.len() <= i {
+                m.resize(i + 1, None);
+            }
+            m[i] = None;
+        });
+    }
     /// One `run_default_impl` invocation started. Accumulators are NOT touched — they span the
     /// whole `presolve()` call; only the run index for the trace advances.
     pub(super) fn bump_run() {
@@ -1676,6 +1752,7 @@ mod pprof {
         PASSES.with(|p| p.set(0));
         RUNS.with(|r| r.set(0));
         COUNTS.with(|c| *c.borrow_mut() = Counts::default());
+        MEMO_FP.with(|m| m.borrow_mut().clear());
     }
 
     /// work counters for the substitution pass. Timers alone cannot separate "the pass is
@@ -1714,6 +1791,13 @@ mod pprof {
         /// Row-local rejections whose cause was a non-finite dep activity (an unbounded dep),
         /// decidable without summing anything.
         pub rowlocal_rej_inf: u64,
+        /// Memo census: equality-row visits, and how many were repeating a decided answer.
+        pub memo_visits: u64,
+        pub memo_hits: u64,
+        /// Candidate evaluations those visits carried, total and on the hits — the work a memo
+        /// would remove.
+        pub memo_visit_cands: u64,
+        pub memo_hit_cands: u64,
         /// Folded coefficients the running error bound ([`super::ERR_ZERO_FACTOR`]) dropped that
         /// the absolute [`super::FILL_TOL`] alone would have kept — the fold's differential
         /// against the carry. Zero on an instance means its presolve is byte-identical to the
@@ -1731,7 +1815,8 @@ mod pprof {
             rows_scanned: 0, eq_rows: 0, cands: 0, cands_scanned: 0, fillscan_rows: 0,
             fillscan_nnz: 0, accepted: 0, refresh_calls: 0, refresh_rows: 0,
             rej_stability: 0, rej_implfree: 0, rowlocal_calls: 0, rowlocal_nnz: 0,
-            rowlocal_rej_inf: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
+            rowlocal_rej_inf: 0, memo_visits: 0, memo_hits: 0, memo_visit_cands: 0,
+            memo_hit_cands: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
         }) };
     }
 
@@ -1813,7 +1898,8 @@ mod pprof {
                 "presolve-profile: subst rows_scanned={} eq_rows={} cands={} cands_scanned={} \
                  fillscan_rows={} fillscan_nnz={} accepted={} refresh_calls={} refresh_rows={} \
                  rej_stability={} rej_implfree={} rowlocal_calls={} rowlocal_nnz={} \
-                 rowlocal_rej_inf={} err_cancel_drops={} err_fill_skips={} \
+                 rowlocal_rej_inf={} memo_visits={} memo_hits={} memo_visit_cands={} \
+                 memo_hit_cands={} err_cancel_drops={} err_fill_skips={} \
                  err_singleton_drops={}",
                 c.rows_scanned,
                 c.eq_rows,
@@ -1829,6 +1915,10 @@ mod pprof {
                 c.rowlocal_calls,
                 c.rowlocal_nnz,
                 c.rowlocal_rej_inf,
+                c.memo_visits,
+                c.memo_hits,
+                c.memo_visit_cands,
+                c.memo_hit_cands,
                 c.err_cancel_drops,
                 c.err_fill_skips,
                 c.err_singleton_drops,
@@ -3126,6 +3216,19 @@ fn reduce_one_substitution(
         let max_abs = entries.iter().fold(0.0f64, |m, &(_, a)| m.max(a.abs()));
         let stability_floor = (SUBST_PIVOT_STABILITY * max_abs).max(PIVOT_TOL);
 
+        // **Memo census (measurement only).** `pivot_is_implied_free_rowlocal` decides essentially
+        // every candidate on the measured cells (`rowlocal_calls ≈ cands`), and it reads only row
+        // `i`: the row's live entries and coefficients, its members' boxes, and its RHS. So a row
+        // that admitted no pivot admits none again until one of those moves, and the whole
+        // candidate walk is repeatable work. This counts how often that would hold — it changes
+        // nothing, it only measures whether the memo is worth building. A FINGERPRINT rather than
+        // maintained stamps on purpose: it reads the same state the decision reads, so it cannot
+        // miss an invalidation site the way hand-placed stamps can.
+        #[cfg(feature = "presolve-profile")]
+        let _fp = pprof::row_memo_fingerprint(w, i, entries);
+        #[cfg(feature = "presolve-profile")]
+        pprof::memo_visit(i, _fp, entries.len());
+
         // Pick the pivot column: the stability-admissible candidate whose
         // substitution adds the fewest net nonzeros (and clears the cap).
         #[cfg(feature = "presolve-profile")]
@@ -3134,8 +3237,12 @@ fn reduce_one_substitution(
         #[cfg(feature = "presolve-profile")]
         pprof::add("e2-choose", _t2.elapsed());
         let Some((elim_j, elim_a, net_fill)) = chosen else {
+            #[cfg(feature = "presolve-profile")]
+            pprof::memo_dry(i, _fp);
             continue; // no admissible pivot for this row — try the next
         };
+        #[cfg(feature = "presolve-profile")]
+        pprof::memo_clear(i);
         #[cfg(feature = "presolve-profile")]
         let _t3 = std::time::Instant::now();
         // an exempt doubleton may legitimately exceed the matrix-wide cap.
