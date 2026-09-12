@@ -1479,6 +1479,16 @@ struct Working {
     /// (`dirty_row`) and every column-bound write, so a cached row activity is exactly as fresh
     /// as the model it was read from.
     act_gen: Cell<u64>,
+    /// **Row-type generation** — bumped by anything that can change a column's count of infinite
+    /// dual-row contributions: a row dropped, a row bound crossing between finite and infinite,
+    /// or a column leaving the model.
+    ///
+    /// Deliberately NOT [`Self::act_gen`]. That one moves on every accepted *bound tightening*,
+    /// which happens constantly and would invalidate this cache on every pass; the dual box reads
+    /// only the row TYPE (`y_lo ∈ {0, −∞}`, `y_hi ∈ {0, +∞}`), and bound propagation never writes
+    /// a row bound — every occurrence in `propagate_bounds` is a read. So the two generations
+    /// answer different questions and the coarser one is the wrong key here.
+    row_type_gen: Cell<u64>,
     /// Per-row activity over the members' MODEL boxes, tagged with the generation it was built
     /// at (`row_activity_model`). The certificate's O(1) read: a row is summed at most once per
     /// generation, whatever the number of columns that certify from it.
@@ -1804,6 +1814,9 @@ mod pprof {
         /// Singleton-row coefficients inside their bound that were dropped instead of fixing a
         /// column (the transported-noise case).
         pub err_singleton_drops: u64,
+        /// Count-cache rebuilds against reuses — the lever's own non-vacuity observable.
+        pub dp_count_rebuilds: u64,
+        pub dp_count_reuses: u64,
     }
 
     thread_local! {
@@ -1813,6 +1826,7 @@ mod pprof {
             rej_stability: 0, rej_implfree: 0, rowlocal_calls: 0, rowlocal_nnz: 0,
             rowlocal_rej_inf: 0, memo_visits: 0, memo_hits: 0, memo_visit_cands: 0,
             memo_hit_cands: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
+            dp_count_rebuilds: 0, dp_count_reuses: 0,
         }) };
     }
 
@@ -1918,6 +1932,12 @@ mod pprof {
                 c.err_cancel_drops,
                 c.err_fill_skips,
                 c.err_singleton_drops,
+            );
+            // The dual pin's sweep shape, separately: it answers a different question from the
+            // substitution census above and a reader should not have to count columns in one line.
+            eprintln!(
+                "presolve-profile: dualpin count_rebuilds={} count_reuses={}",
+                c.dp_count_rebuilds, c.dp_count_reuses,
             );
         });
     }
@@ -2085,6 +2105,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // Off: four empty vectors, no allocation, and `eff_lower`/`eff_upper` short-circuit to
         // the model's own bounds — the carry stays byte-identical.
         act_gen: Cell::new(1),
+        row_type_gen: Cell::new(1),
         row_act_cache: RefCell::new(vec![(0, RowActivity::default()); m]),
         fill_scan: RefCell::new(FillScanScratch {
             dep_stamp: vec![0; n],
@@ -2471,10 +2492,13 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 // Drop the column, then seat the widened bounds (the helper subtracts a *fixed*
                 // contribution, which is not what happens here, so do the bookkeeping directly).
                 w.cols[j] = None;
+                w.bump_row_type_gen();
+                w.bump_row_type_gen();
                 w.row_nnz[i] -= 1;
                 w.remove_row_col(i, j);
                 w.row_lower[i] = new_lo;
                 w.row_upper[i] = new_hi;
+                w.bump_row_type_gen();
                 // `j` is a singleton column, so row `i` is the only row its death touches.
                 w.dirty_row(i);
                 w.refresh_singletons();
@@ -3881,6 +3905,23 @@ fn pivot_is_implied_free_rowlocal(
 /// empty — and never touched — when the lever is off.
 #[derive(Default)]
 struct DualPinScratch {
+    /// **The per-column infinite-contribution counts, cached across sweeps.**
+    ///
+    /// The dual row's activity sums are provably always exactly zero — `y_lo ∈ {0, −∞}` and
+    /// `y_hi ∈ {0, +∞}` by construction, so every finite contribution is `a·0 = 0` and the whole
+    /// `O(nnz)` accumulation's only output is these two integers per column. They depend on the
+    /// row TYPE and the sign of `a`, nothing else:
+    ///
+    /// * `t_min` is infinite when `a > 0 && row_upper[i]` is finite, or `a < 0 && row_lower[i]` is;
+    /// * `t_max` is infinite when `a > 0 && row_lower[i]` is finite, or `a < 0 && row_upper[i]` is.
+    ///
+    /// Bound propagation never writes a row bound, so a whole pass of tightening cannot move them
+    /// — which is why they are keyed on [`Working::row_type_gen`] and not on the activity
+    /// generation. Stamped with the generation they were built under; rebuilt on a miss, which is
+    /// exactly the cost the carry paid unconditionally.
+    inf_min: Vec<u32>,
+    inf_max: Vec<u32>,
+    inf_gen: u64,
     /// The row dual's **model** box, from the row type alone (the same sign-restriction structure
     /// HiGHS keeps): a `≥` row's dual is non-negative, a `≤` row's non-positive, an
     /// equality's or a ranged row's unrestricted. This is the sign restriction the conversion
@@ -4014,6 +4055,47 @@ fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
         }
     }));
 
+    // **The counts, built once per row-type generation instead of per sweep.** The accumulation
+    // they replace was `O(nnz)` and produced nothing else: the sums are exactly zero by the
+    // invariant below, so only these two integers per column ever mattered. Bound propagation does
+    // not write row bounds, so the pin's two sweeps in a pass — and every sweep in a pass that
+    // reduces nothing — share one build.
+    if s.inf_gen != w.row_type_gen.get() || s.inf_min.len() != n {
+        s.inf_min.clear();
+        s.inf_max.clear();
+        s.inf_min.resize(n, 0);
+        s.inf_max.resize(n, 0);
+        for j in 0..n {
+            let Some(entries) = w.cols[j].as_ref() else {
+                continue;
+            };
+            let (mut a_min, mut a_max) = (0u32, 0u32);
+            for &(i, a) in entries {
+                if !w.row_alive[i] || a == 0.0 {
+                    continue;
+                }
+                // `t_min`/`t_max` infinite is a statement about the ROW TYPE and the sign of `a`:
+                // `y_lo[i]` is `−∞` exactly when `row_upper[i]` is finite, `y_hi[i]` is `+∞`
+                // exactly when `row_lower[i]` is finite.
+                let (lo_inf, hi_inf) = (w.row_upper[i].is_finite(), w.row_lower[i].is_finite());
+                if if a > 0.0 { lo_inf } else { hi_inf } {
+                    a_min += 1;
+                }
+                if if a > 0.0 { hi_inf } else { lo_inf } {
+                    a_max += 1;
+                }
+            }
+            s.inf_min[j] = a_min;
+            s.inf_max[j] = a_max;
+        }
+        s.inf_gen = w.row_type_gen.get();
+        #[cfg(feature = "presolve-profile")]
+        pprof::counts(|c| c.dp_count_rebuilds += 1);
+    } else {
+        #[cfg(feature = "presolve-profile")]
+        pprof::counts(|c| c.dp_count_reuses += 1);
+    }
+
     for j in 0..n {
         let Some(entries) = w.cols[j].as_ref() else {
             continue;
@@ -4069,28 +4151,35 @@ fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
         //
         // Stating this as one line ("derived bounds never feed back") is too strong and invites
         // the conclusion that no feedback exists at all. Two channels, two arguments.
-        let (mut sum_min, mut sum_max) = (0.0f64, 0.0f64);
-        let (mut n_inf_min, mut n_inf_max) = (0usize, 0usize);
-        for &(i, a) in entries {
-            if !w.row_alive[i] || a == 0.0 {
-                continue;
-            }
-            let (t_min, t_max) = if a > 0.0 {
-                (a * s.y_lo[i], a * s.y_hi[i])
-            } else {
-                (a * s.y_hi[i], a * s.y_lo[i])
-            };
-            if t_min.is_finite() {
-                sum_min += t_min;
-            } else {
-                n_inf_min += 1;
-            }
-            if t_max.is_finite() {
-                sum_max += t_max;
-            } else {
-                n_inf_max += 1;
-            }
-        }
+        // The sums are exactly `0` by the invariant below, so they are written as such rather
+        // than accumulated; the counts come from the cache built above. This is the whole of the
+        // `O(nnz)` walk this rule used to pay twice a pass.
+        let (sum_min, sum_max) = (0.0f64, 0.0f64);
+        let (n_inf_min, n_inf_max) = (s.inf_min[j] as usize, s.inf_max[j] as usize);
+        debug_assert!(
+            {
+                let (mut dm, mut dx) = (0usize, 0usize);
+                for &(i, a) in entries {
+                    if !w.row_alive[i] || a == 0.0 {
+                        continue;
+                    }
+                    let (t_min, t_max) = if a > 0.0 {
+                        (a * s.y_lo[i], a * s.y_hi[i])
+                    } else {
+                        (a * s.y_hi[i], a * s.y_lo[i])
+                    };
+                    if !t_min.is_finite() {
+                        dm += 1;
+                    }
+                    if !t_max.is_finite() {
+                        dx += 1;
+                    }
+                }
+                (dm, dx) == (n_inf_min, n_inf_max)
+            },
+            "cached infinite-contribution counts disagree with the recompute on column {j} — a \
+             row-type change went un-stamped, and the pin set would move silently"
+        );
         // **Invariant the unbounded guard depends on: these sums are always exactly ZERO** — and
         // with it, the derivation has NO floating-point accumulation path at all. Each derived
         // bound is exactly `c_j / a_rj`, one correctly-rounded division, never a running sum, so a
@@ -4157,6 +4246,10 @@ fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
 
 fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u32 {
     let m = w.row_lower.len();
+    // Split the sweep from everything after it. The fusion the dual-pin cost issue proposes moves
+    // ONLY the sweep into an existing matrix walk; if the sweep is not where the time is, the
+    // fusion buys nothing and the cost is in `side_redundant`'s per-column row reads or the two
+    // O(m) screens instead. Nobody had separated them.
     derive_row_dual_box(w, s, obj_sign);
 
     // **Screen: an EMPTY implied dual box refuses the whole sweep.** The bounds above are derived
@@ -4210,8 +4303,10 @@ fn convert_dual_pin(w: &mut Working, s: &mut DualPinScratch, obj_sign: f64) -> u
         }
         if at_lower {
             w.row_upper[i] = w.row_lower[i];
+            w.bump_row_type_gen();
         } else {
             w.row_lower[i] = w.row_upper[i];
+            w.bump_row_type_gen();
         }
         s.taken_row[i] = true;
         s.taken_wit[wit] = true;
@@ -4748,6 +4843,7 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                     w.dirty_row(r);
                 }
                 w.cols[k] = None;
+                w.bump_row_type_gen();
                 // `x_j` now stands for the combined direction `z = x_j + λ·x_k`, so every
                 // implied bound recorded against the two old variables is about something that no
                 // longer exists. Retire both; the next propagation pass re-derives against `z`.
@@ -4961,6 +5057,7 @@ fn drop_row(w: &mut Working, i: usize) {
     w.row_nnz[i] = 0;
     w.row_singleton[i] = None;
     w.dirty_row(i);
+    w.bump_row_type_gen();
     // an implied bound is a consequence of its source row; the row leaving the model
     // retires it. Every row removal in the fixpoint funnels through here, so this is the one
     // place the layer's live-source invariant needs to hold.
@@ -5143,6 +5240,15 @@ impl Working {
     /// The model changed under the certificate cache (a row mutated, a column bound moved).
     fn bump_act_gen(&self) {
         self.act_gen.set(self.act_gen.get().wrapping_add(1));
+    }
+
+    /// Invalidate the dual box's per-column infinite-contribution counts. Called from exactly the
+    /// places that can change them: a dropped row, a row bound crossing the finite/infinite line,
+    /// and a column leaving the model. Conservative by construction — a spurious bump costs a
+    /// rebuild, a missed one would silently move the pin set.
+    fn bump_row_type_gen(&self) {
+        self.row_type_gen
+            .set(self.row_type_gen.get().wrapping_add(1));
     }
 
     /// Row `k`'s activity over its live members' model boxes, from the cache when the model has
