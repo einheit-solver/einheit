@@ -3221,6 +3221,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             absorbed_columns,
             passes,
             pinned_rows,
+            forcing_rows,
             pin_fallback,
             per_side_pivots,
             dominated_columns,
@@ -3238,6 +3239,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.presolve.absorbed_columns={absorbed_columns}");
             println!("stats.presolve.passes={passes}");
             println!("stats.presolve.pinned_rows={pinned_rows}");
+            println!("stats.presolve.forcing_rows={forcing_rows}");
             println!("stats.presolve.pin_fallback={pin_fallback}");
             println!("stats.presolve.per_side_pivots={per_side_pivots}");
             println!("stats.presolve.dominated_columns={dominated_columns}");

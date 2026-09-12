@@ -388,6 +388,15 @@ pub struct PresolveResult {
     /// and stays ungated in a default release build (`instrumentation-gating`). `0` whenever the
     /// lever is off — which is the carry.
     pub pinned_rows: u32,
+    /// **** — how many rows **the forcing-row rule** fixed and dropped
+    /// (`drop_forcing_rows`, private). Ungated for the same reason as
+    /// [`pinned_rows`](Self::pinned_rows): it is the rule's **non-vacuity** observable and a gate
+    /// asserts on it. The rule reduces nothing on every model tried — eleven pinned fixtures plus
+    /// seven presolve-heavy cells, greenbea included, which is the cell it was added for — because
+    /// bound propagation runs four stages ahead and derives the same fixings. A rule that prices at
+    /// exactly zero is the change a green gate is least able to judge, so the count is exposed
+    /// rather than inferred from a reduction footprint that cannot separate it from propagation's.
+    pub forcing_rows: u32,
     /// **** — did the **pin fallback** execute? Set when a pinned reduction reached
     /// `Infeasible` and the whole reduction was therefore re-run with the pin off before anything
     /// was reported (see `run_default`, private). Ungated for the same reason as
@@ -432,6 +441,7 @@ impl PresolveResult {
             absorbed_columns: self.reductions.absorbed_columns(),
             passes: self.passes,
             pinned_rows: self.pinned_rows,
+            forcing_rows: self.forcing_rows,
             pin_fallback: self.pin_fallback,
             per_side_pivots: self.per_side_pivots,
             dominated_columns: self.dominated_columns,
@@ -452,6 +462,9 @@ pub struct PresolveStats {
     /// **** rows **the dual pin** pinned into equations — the lever's firing
     /// observable. `0` on the carry.
     pub pinned_rows: u32,
+    /// **** rows the **forcing-row rule** fixed and dropped — its firing observable.
+    /// `0` on every model measured so far.
+    pub forcing_rows: u32,
     /// **** did the pin fallback run? Without this the fallback is invisible from a shipped
     /// binary — `--stats` could report the pin firing but never whether its backstop engaged.
     pub pin_fallback: bool,
@@ -516,6 +529,7 @@ impl Presolver for IdentityPresolve {
             reductions: Reductions::identity(lp.num_cols()),
             passes: 0,
             pinned_rows: 0,
+            forcing_rows: 0,
             pin_fallback: false,
             per_side_pivots: 0,
             dominated_columns: 0,
@@ -2148,6 +2162,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut dual_scratch = DualPinScratch::default();
     let mut pin_live = PIN;
     let mut pinned_rows = 0u32;
+    let mut forcing_rows = 0u32;
     let mut dominated_columns = 0u32;
     let mut free_singletons = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
@@ -2610,6 +2625,11 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
         let _fr = drop_forcing_rows::<LAYER>(&mut w, &mut steps, &mut sweep_entries);
+        // The rule's non-vacuity observable. It fixes and drops ONE row per call and re-enters, so
+        // a firing is exactly a `true` return. Ungated: a gate asserts on it, for the reason the
+        // field's own doc gives — a rule that reduces nothing cannot be separated from propagation
+        // by a reduction footprint, so the count has to be read directly.
+        forcing_rows += u32::from(_fr);
         #[cfg(feature = "presolve-profile")]
         pprof::add("h-forcing", _t.elapsed());
         changed |= _fr;
@@ -2725,6 +2745,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         },
         passes,
         pinned_rows,
+        forcing_rows,
         pin_fallback: false,
         per_side_pivots: w.per_side_pivots.get(),
         dominated_columns,
@@ -5440,6 +5461,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         reductions: Reductions::identity(orig_num_cols),
         passes: 0,
         pinned_rows: 0,
+        forcing_rows: 0,
         pin_fallback: false,
         per_side_pivots: 0,
         dominated_columns: 0,
