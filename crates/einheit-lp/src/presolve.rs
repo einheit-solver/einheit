@@ -2129,6 +2129,20 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
     let mut subst_errs: Vec<f64> = Vec::new();
+    // The same reuse for the three sweeps that walk EVERY live row on EVERY pass — propagation
+    // (c), the dominated-constraint drop (f) and the forcing-row scan (h). Each built one fresh
+    // `Vec` per row per pass, where the substitution scan above only paid it per equality row.
+    // The buffer is shared because the three never hold it at once: each clears it on entry and
+    // none calls another.
+    //
+    // **What the reduction-footprint pin covers, and what it does not.** Driving that pin through
+    // this failure — removing one sweep's `clear()` so it reads row `i`'s entries plus every
+    // earlier row's — reddens it for (c) and for (f) and leaves it GREEN for (h). Not because (h)
+    // is safe: because the forcing-row rule reduces NOTHING on any model tried (eleven pinned
+    // fixtures plus seven presolve-heavy cells, greenbea included — making the rule a no-op leaves
+    // every footprint byte-identical), so nothing about it is under test anywhere. Propagation runs
+    // first in the pass and derives the same fixings. Treat (h)'s buffer discipline as unpinned.
+    let mut sweep_entries: Vec<(usize, f64)> = Vec::new();
     // dual-pin layer: scratch allocated once and reused across passes; untouched
     // (and, under `PIN == false`, unreachable) when the lever is off.
     let mut dual_scratch = DualPinScratch::default();
@@ -2291,12 +2305,23 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // (c) Tighten bounds by constraint propagation.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _pb = propagate_bounds::<LAYER>(&mut w, implied_width_bar);
+        let _pb = propagate_bounds::<LAYER>(&mut w, implied_width_bar, &mut sweep_entries);
+        #[cfg(feature = "presolve-profile")]
+        pprof::add("c-propagate", _t.elapsed());
         // Under the layer the pin gets a second turn AFTER propagation: the certified-redundant
         // sides that give a boxed column a dual constraint exist only once the pass has derived
         // the layer's bounds, and the top-of-pass pin ran before any of them did. The dual box
         // read here is the same derivation, one stage later; a row it pins is tight by
         // complementary slackness in the equivalent model the redundancy reading describes.
+        //
+        // It gets its OWN timer. It used to sit inside the `c-propagate` region, so a whole dual-pin
+        // sweep — six `resize`s, the row-type box build, and a walk of every column's entries —
+        // was reported as propagation. On the shipped carry this stage runs TWICE a pass and only
+        // one of them was ever attributed to it, which is enough to send a reader at the wrong
+        // stage: `a0-dual-pin` reads 0.5–1.2% of presolve while the pin's measured cost on a cell
+        // where it fires nothing is 1.2% of the whole SOLVE.
+        #[cfg(feature = "presolve-profile")]
+        let _t = std::time::Instant::now();
         if PIN && LAYER {
             let converted = convert_dual_pin(&mut w, &mut dual_scratch, obj_sign);
             pinned_rows += converted;
@@ -2305,7 +2330,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             }
         }
         #[cfg(feature = "presolve-profile")]
-        pprof::add("c-propagate", _t.elapsed());
+        pprof::add("c2-dual-pin-post", _t.elapsed());
         if _pb == BoundChange::Infeasible {
             return infeasible_after(n, pinned_rows);
         }
@@ -2526,7 +2551,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // (f) Drop dominated constraints.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _dd = drop_dominated_constraints::<LAYER>(&mut w);
+        let _dd = drop_dominated_constraints::<LAYER>(&mut w, &mut sweep_entries);
         #[cfg(feature = "presolve-profile")]
         pprof::add("f-dominated", _t.elapsed());
         changed |= _dd;
@@ -2584,7 +2609,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         //     the missing greenbea reduction). One row per pass; re-enter.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _fr = drop_forcing_rows::<LAYER>(&mut w, &mut steps);
+        let _fr = drop_forcing_rows::<LAYER>(&mut w, &mut steps, &mut sweep_entries);
         #[cfg(feature = "presolve-profile")]
         pprof::add("h-forcing", _t.elapsed());
         changed |= _fr;
@@ -2964,6 +2989,7 @@ impl RowActivity {
 fn propagate_bounds<const LAYER: bool>(
     w: &mut Working,
     implied_width_bar: Option<f64>,
+    entries_scratch: &mut Vec<(usize, f64)>,
 ) -> BoundChange {
     let m = w.row_lower.len();
     let mut any = BoundChange::Unchanged;
@@ -2971,15 +2997,19 @@ fn propagate_bounds<const LAYER: bool>(
         if !w.row_alive[i] || w.row_nnz[i] < 2 {
             continue;
         }
-        // Use the maintained row index; filter stale entries from removed columns.
-        let entries: Vec<(usize, f64)> = w.row_entries[i]
-            .iter()
-            .filter(|&&(j, _)| w.cols[j].is_some())
-            .copied()
-            .collect();
-        if entries.len() < 2 {
+        // Use the maintained row index; filter stale entries from removed columns — into the
+        // caller's reused buffer, so a pass costs no allocation however many rows are live.
+        entries_scratch.clear();
+        entries_scratch.extend(
+            w.row_entries[i]
+                .iter()
+                .filter(|&&(j, _)| w.cols[j].is_some())
+                .copied(),
+        );
+        if entries_scratch.len() < 2 {
             continue;
         }
+        let entries: &[(usize, f64)] = entries_scratch;
 
         // The row's activity interval over the members' boxes, kept as [`RowActivity`]:
         // infinite contributions are COUNTED, finite ones are summed with compensation, and a
@@ -2988,9 +3018,9 @@ fn propagate_bounds<const LAYER: bool>(
         // and fixed pilot87's PGPR09 at 0). After an accepted tightening the member's old
         // contribution is retired and its new one added as two exact products (`retighten`) —
         // never the carry's `act += a·(new − old)`, whose difference is what cancelled.
-        let mut act = RowActivity::of::<LAYER>(w, &entries);
+        let mut act = RowActivity::of::<LAYER>(w, entries);
 
-        for &(j, a) in &entries {
+        for &(j, a) in entries {
             let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             let (rest_min, rest_max) = act.residual(a, cl, cu);
             let mut imp_lo = f64::NEG_INFINITY;
@@ -4388,7 +4418,10 @@ fn fix_dominated_columns(
 
 /// Drop rows whose activity `[act_min, act_max]` (from current column bounds)
 /// lies inside `[row_lo, row_hi]`. Returns `true` if any rows were dropped.
-fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
+fn drop_dominated_constraints<const LAYER: bool>(
+    w: &mut Working,
+    entries_scratch: &mut Vec<(usize, f64)>,
+) -> bool {
     let m = w.row_lower.len();
     let mut any = false;
 
@@ -4396,11 +4429,14 @@ fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
         if !w.row_alive[i] || w.row_nnz[i] == 0 {
             continue;
         }
-        let entries: Vec<(usize, f64)> = w.row_entries[i]
-            .iter()
-            .filter(|&&(j, _)| w.cols[j].is_some())
-            .copied()
-            .collect();
+        entries_scratch.clear();
+        entries_scratch.extend(
+            w.row_entries[i]
+                .iter()
+                .filter(|&&(j, _)| w.cols[j].is_some())
+                .copied(),
+        );
+        let entries: &[(usize, f64)] = entries_scratch;
         if entries.is_empty() {
             continue;
         }
@@ -4408,7 +4444,7 @@ fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
         // reason on the EFFECTIVE box so the rule keeps the carry's reach, then seat
         // whatever it leaned on (below) — the layer only shields bounds nothing consumed.
         // Compensated sums: the same activity primitive as propagation and forcing.
-        let act = RowActivity::of::<LAYER>(w, &entries);
+        let act = RowActivity::of::<LAYER>(w, entries);
         let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
         let (min_bounded, max_bounded) = (act.inf_min == 0, act.inf_max == 0);
 
@@ -4427,7 +4463,7 @@ fn drop_dominated_constraints<const LAYER: bool>(w: &mut Working) -> bool {
             let need_min = w.row_lower[i].is_finite();
             let need_max = w.row_upper[i].is_finite();
             if LAYER && (need_min || need_max) {
-                for &(j, a) in &entries {
+                for &(j, a) in entries {
                     let (lower, upper) = if a > 0.0 {
                         (need_min, need_max)
                     } else {
@@ -4481,18 +4517,25 @@ const FORCING_TOL: f64 = 1e-9;
 /// Requires the binding-side activity to be fully **finite** — an unbounded
 /// variable on the forcing side leaves the activity interval open, so no exact
 /// match is possible and the row is skipped.
-fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
+fn drop_forcing_rows<const LAYER: bool>(
+    w: &mut Working,
+    steps: &mut Vec<Reduction>,
+    entries_scratch: &mut Vec<(usize, f64)>,
+) -> bool {
     let m = w.row_lower.len();
 
     for i in 0..m {
         if !w.row_alive[i] || w.row_nnz[i] == 0 {
             continue;
         }
-        let entries: Vec<(usize, f64)> = w.row_entries[i]
-            .iter()
-            .filter(|&&(j, _)| w.cols[j].is_some())
-            .copied()
-            .collect();
+        entries_scratch.clear();
+        entries_scratch.extend(
+            w.row_entries[i]
+                .iter()
+                .filter(|&&(j, _)| w.cols[j].is_some())
+                .copied(),
+        );
+        let entries: &[(usize, f64)] = entries_scratch;
         if entries.is_empty() {
             continue;
         }
@@ -4503,7 +4546,7 @@ fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reducti
         // deduction from any live consequence, and every column it touches is fixed (hence
         // materialized) right below. Compensated sums: a forcing test is an equality
         // test on the activity, which a naive sum of mixed magnitudes cannot be trusted with.
-        let act = RowActivity::of::<LAYER>(w, &entries);
+        let act = RowActivity::of::<LAYER>(w, entries);
         let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
         let (min_finite, max_finite) = (act.inf_min == 0, act.inf_max == 0);
 
@@ -4523,7 +4566,7 @@ fn drop_forcing_rows<const LAYER: bool>(w: &mut Working, steps: &mut Vec<Reducti
         }
 
         // Fix each variable to the bound the forcing implies, in original space.
-        for &(j, a) in &entries {
+        for &(j, a) in entries {
             // Forced at min → activity-minimizing bound; at max → maximizing bound.
             let value = if force_min {
                 if a > 0.0 {
