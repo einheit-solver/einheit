@@ -1586,11 +1586,15 @@ impl<
             // `1 - multiplied/visited` is the share a supp(ρ)-driven form would never touch.
             eprintln!(
                 "iter-profile: proj_sparse_arm={} proj_dense_arm={} proj_rho_supp_sum={} \
+                 proj_alpha_nnz_sum={} proj_alpha_ntot_sum={} proj_alpha_sparse_calls={} \
                  proj_dense_visited={} proj_dense_multiplied={} collect_sparse_arm={} \
                  collect_dense_arm={} collect_visited={}",
                 self.core.proj_sparse_arm,
                 self.core.proj_dense_arm,
                 self.core.proj_rho_supp_sum,
+                self.core.proj_alpha_nnz_sum,
+                self.core.proj_alpha_ntot_sum,
+                self.core.proj_alpha_sparse_calls,
                 self.core.proj_dense_visited,
                 self.core.proj_dense_multiplied,
                 self.dual.collect_sparse_arm.get(),

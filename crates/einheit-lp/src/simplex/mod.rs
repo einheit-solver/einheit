@@ -1947,6 +1947,12 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 proj_dense_visited: 0,
                 #[cfg(feature = "iter-profile")]
+                proj_alpha_nnz_sum: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_alpha_ntot_sum: 0,
+                #[cfg(feature = "iter-profile")]
+                proj_alpha_sparse_calls: 0,
+                #[cfg(feature = "iter-profile")]
                 proj_dense_multiplied: 0,
                 #[cfg(feature = "iter-profile")]
                 xb_asm_nanos: 0,

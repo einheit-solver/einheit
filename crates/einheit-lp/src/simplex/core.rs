@@ -221,6 +221,23 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) proj_dense_visited: u64,
     #[cfg(feature = "iter-profile")]
     pub(super) proj_dense_multiplied: u64,
+    /// **How sparse the pivot row actually is** (measurement-only, `iter-profile`) — `nnz(α)`
+    /// summed over projections, against `proj_alpha_ntot_sum` (the `ntot` each was taken over).
+    ///
+    /// The row-wise arm that runs when `ρ` is between the hyper-sparse bar and
+    /// `PRICE_COL_DENSITY` **asserts** that "the result touches most columns, so tracking them
+    /// buys the ratio test nothing", and drops the touched record on that basis. That assertion
+    /// has never been measured, and it is the hinge of the wide-form pivot question: if `α` is
+    /// sparse on a wide model, the ratio-test collect and the dual update can both run over its
+    /// support instead of over all `n`, which is 1.21 ms of support10's 2.6 ms pivot. If `α` is
+    /// genuinely dense, the sweep IS the work and the lever is per-entry cost instead.
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_alpha_nnz_sum: u64,
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_alpha_ntot_sum: u64,
+    /// Projections whose `α` was under 10% dense — the share a support-only collect could serve.
+    #[cfg(feature = "iter-profile")]
+    pub(super) proj_alpha_sparse_calls: u64,
 
     /// **x_B resync split (measurement-only, `iter-profile`).** The three parts of
     /// [`Self::recompute_basic_values`] — the `N x_N` right-hand-side assembly, the FTRAN, and the
@@ -895,6 +912,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             }
             self.proj_dense_visited += dense_visited;
             self.proj_dense_multiplied += dense_multiplied;
+            // nnz(α) — the measurement #2114's scope asks for. One O(ntot) pass, inside the
+            // `iter-profile` gate so it compiles out entirely; the arms it measures are already
+            // O(nnz(A)·density(ρ)) or O(nnz(A)), so it does not change what the profile ranks.
+            let ntot = self.ntot;
+            let nnz = alpha[..ntot].iter().filter(|v| **v != 0.0).count() as u64;
+            self.proj_alpha_nnz_sum += nnz;
+            self.proj_alpha_ntot_sum += ntot as u64;
+            if nnz * 10 < ntot as u64 {
+                self.proj_alpha_sparse_calls += 1;
+            }
         }
 
         // Debug-only bit-stability gate: the scatter must reproduce the dense column sweep
