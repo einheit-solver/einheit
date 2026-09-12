@@ -86,6 +86,12 @@ impl<
     #[inline]
     pub(super) fn small_pivot_bar(&self, q: Option<usize>, alpha: &[f64]) -> Option<f64> {
         let q = q?;
+        // The last-resort relaxation: once the dual has decided the floor is what is standing
+        // between it and an answer, every pivot is admissible for the rest of the solve
+        // (`DualSimplex::small_pivot_relaxed`). A plain `Cell` read on an already-cold path.
+        if self.dual.small_pivot_relaxed.get() {
+            return None;
+        }
         let rel = self.core.opts.dual.ratio.small_pivot_rel?;
         let pivot = alpha.iget(q).abs();
         if pivot >= SMALL_PIVOT_SCAN_BAR {

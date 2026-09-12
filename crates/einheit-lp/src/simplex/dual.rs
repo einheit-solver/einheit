@@ -2287,7 +2287,28 @@ impl<
             return None; // continue: re-pick on the fresh, un-tabooed basis
         }
         // Fresh data, infeasible, yet every infeasible row is tabooed (each gave a bogus ray AND had no
-        // entering): no honest dual move remains. Stop without a false conclusion.
+        // entering): no honest dual move remains *under the current admission rules*. Before
+        // stopping, spend the one relaxation the floor allows.
+        //
+        // The relative small-pivot floor refuses a chosen pivot below `rel · max|α_p·|`. On a row
+        // whose only eligible entries are that small, the refusal reads downstream as "no
+        // entering", which sends the row through the Farkas check, which fails, which taboos it —
+        // so a numerical safeguard can taboo every infeasible row and leave nothing to pivot on.
+        // The taboos are evidence gathered under that regime and do not survive it, so they are
+        // cleared with it.
+        //
+        // Reaching here means the alternative is stopping with no answer at all, so this cannot
+        // cost a conclusion: it either finds one or arrives back here with the latch spent. The
+        // iteration and time caps bound whatever follows.
+        if self.core.opts.dual.ratio.small_pivot_rel.is_some()
+            && !self.dual.small_pivot_relaxed.replace(true)
+        {
+            self.dual
+                .dual_taboo_rows
+                .iter_mut()
+                .for_each(|t| *t = false);
+            return None; // continue: re-pick with every pivot admissible
+        }
         Some(Status::IterationLimit)
     }
 

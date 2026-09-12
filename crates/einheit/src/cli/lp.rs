@@ -3008,6 +3008,10 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "stats.dual_small_pivot_rejects={}",
             sol.dual_small_pivot_rejects
         );
+        println!(
+            "stats.dual_small_pivot_relaxed={}",
+            sol.dual_small_pivot_relaxed
+        );
         println!("stats.hyper_cancels={}", sol.hyper_cancels);
         println!(
             "stats.hyper_triangle_dense_legs={}",

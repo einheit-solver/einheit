@@ -149,6 +149,14 @@ fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
     })
 }
 
+/// `vol1` in the **engine-isolation** view: scaling on (it is armed in the carry), presolve off.
+/// This is what `--presolve off` runs, and the pass every ABBA takes beside the decisive one.
+fn solve_scaled_only(lp: &Lp, opts: &Options) -> Solution {
+    solve_scaled(lp, &GeometricMean::default(), |m| {
+        solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
+    })
+}
+
 fn vol1() -> Lp {
     let Some(path) = find_in_cache("infeas", "vol1.mps") else {
         panic!(
@@ -185,27 +193,126 @@ fn vol1_declares_infeasible_without_the_repair_loop() {
     );
 }
 
-/// **The incident cell, floor off — the mechanism witness:** the pre-fix carry reproduces the
-/// repair loop on `vol1`. This is the red-without-the-fix run, kept reachable through the
-/// off-switch so the on-arm above can never be vacuously green.
+/// **The incident cell with presolve OFF — the floor's own give-up branch (#2307).**
+///
+/// The engine-isolation view, which is the OFF pass of every ABBA and the view the methodology
+/// prescribes for a change touching infeasibility detection. Here the floor refuses small pivots
+/// until every infeasible row reads "no entering", fails its Farkas check, and is tabooed — and
+/// the dual then has nothing left to pivot on. Before #2307 that returned
+/// `Status::IterationLimit` with `StopReason::Unattributed` at 614 pivots, against a 20,000 cap:
+/// a non-answer on a model the same solve *without* the floor proves infeasible.
+///
+/// The fix spends one last-resort relaxation in `dual_recheck_feasibility`'s give-up branch. This
+/// test is red without it. `cargo nextest run --run-ignored all -E
+/// 'test(vol1_presolve_off_declares_infeasible_through_the_relaxation)'`.
 #[test]
 #[ignore = "cache-only instance (Netlib infeas/vol1); nightly --run-ignored all"]
-fn vol1_without_the_floor_reproduces_the_repair_loop() {
+fn vol1_presolve_off_declares_infeasible_through_the_relaxation() {
     let lp = vol1();
     let opts = Options {
-        presolve: PresolveMode::On,
+        presolve: PresolveMode::Off,
+        ..options(true)
+    };
+    let sol = solve_scaled_only(&lp, &opts);
+    assert_eq!(
+        sol.status,
+        Status::Infeasible,
+        "vol1 is infeasible with presolve off too (pre-#2307 this was an UNATTRIBUTED \
+         IterationLimit at 614 pivots against a 20,000 cap)"
+    );
+    assert!(
+        sol.dual_small_pivot_relaxed,
+        "the relaxation must be what got there — otherwise this arm is green for some other \
+         reason and stops testing the give-up branch"
+    );
+    assert!(
+        sol.dual_small_pivot_rejects > 0,
+        "the floor must have fired first (rejects = {})",
+        sol.dual_small_pivot_rejects
+    );
+}
+
+/// **Non-vacuity for the arm above:** with the floor off there is nothing to relax, and `vol1`
+/// reaches the same verdict by taking the small pivots. A `true` latch here would mean the flag
+/// tracks something other than the floor.
+#[test]
+#[ignore = "cache-only instance (Netlib infeas/vol1); nightly --run-ignored all"]
+fn vol1_presolve_off_without_the_floor_needs_no_relaxation() {
+    let lp = vol1();
+    let opts = Options {
+        presolve: PresolveMode::Off,
         ..options(false)
     };
-    let sol = solve_shipped(&lp, &opts);
+    let sol = solve_scaled_only(&lp, &opts);
     assert_eq!(
         sol.status,
         Status::Infeasible,
         "vol1 is infeasible either way"
     );
+    assert!(!sol.dual_small_pivot_relaxed);
     assert_eq!(sol.dual_small_pivot_rejects, 0);
+}
+
+/// **The relaxation is not armed on a solve that concludes.** Every other `infeas` member decides
+/// under the floor without ever reaching the give-up branch, and so does an ordinary optimal
+/// solve; a latch that fires there would be a silent change to the shipped ratio test.
+#[test]
+fn the_relaxation_stays_unarmed_on_a_solve_that_concludes() {
+    let sol = solve_with_pricing(
+        &fixture(),
+        &fixture_options(true),
+        SparseLu::new(fixture().num_rows()),
+        Devex::new(),
+    );
+    assert_eq!(sol.status, Status::Infeasible);
     assert!(
-        sol.singular_repairs >= 10,
-        "the pre-fix carry's repair loop must reproduce (measured 16; got {})",
-        sol.singular_repairs
+        !sol.dual_small_pivot_relaxed,
+        "the fixture declares through the floor's own no-entering path — it must never reach the \
+         give-up branch, so the relaxation must stay unarmed"
+    );
+}
+
+/// **The incident cell, floor off — the mechanism witness:** the pre-fix carry reproduces the
+/// repair loop on `vol1`. This is the red-without-the-fix run, kept reachable through the
+/// off-switch so the on-arm above can never be vacuously green.
+///
+/// **The witness is RELATIONAL, on purpose.** It used to assert `singular_repairs >= 10` against a
+/// measured 16; on the 2026-09-12 carry the same arm produces **6**, so the bar went red while the
+/// mechanism it guards was intact — an incident count pinned instead of the mechanism, which is the
+/// failure mode a regression test is least able to survive. What this arm actually has to show is
+/// that **the floor is what removes the loop**, so it compares the two arms: off must repair, on
+/// must not. That is immune to the absolute count drifting with everything else in presolve and
+/// scaling, and still fails the moment the floor stops mattering.
+#[test]
+#[ignore = "cache-only instance (Netlib infeas/vol1); nightly --run-ignored all"]
+fn vol1_without_the_floor_reproduces_the_repair_loop() {
+    let lp = vol1();
+    let off = Options {
+        presolve: PresolveMode::On,
+        ..options(false)
+    };
+    let on = Options {
+        presolve: PresolveMode::On,
+        ..options(true)
+    };
+    let sol = solve_shipped(&lp, &off);
+    let sol_on = solve_shipped(&lp, &on);
+    assert_eq!(
+        sol.status,
+        Status::Infeasible,
+        "vol1 is infeasible either way"
+    );
+    assert_eq!(sol_on.status, Status::Infeasible);
+    assert_eq!(sol.dual_small_pivot_rejects, 0);
+    assert_eq!(
+        sol_on.singular_repairs, 0,
+        "with the floor on the repair loop is gone (repairs = {})",
+        sol_on.singular_repairs
+    );
+    assert!(
+        sol.singular_repairs > sol_on.singular_repairs,
+        "the floor must be what removes the loop: off = {} repairs, on = {}",
+        sol.singular_repairs,
+        sol_on.singular_repairs
     );
 }

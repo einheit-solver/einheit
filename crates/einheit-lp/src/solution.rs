@@ -485,6 +485,12 @@ pub struct Solution {
     /// (`vol1`), where the floor turns a singular-repair loop into the no-entering signal the
     /// Farkas-verified declaration consumes. Diagnostics only.
     pub dual_small_pivot_rejects: u64,
+    /// **The small-pivot floor's last-resort relaxation fired** — the dual reached its give-up
+    /// branch (fresh data, primal-infeasible, every infeasible row tabooed), spent its one
+    /// relaxation, and continued with every pivot admissible. `false` on every solve that
+    /// concludes normally, so a `true` here is the whole signal that the floor was standing
+    /// between the solve and its answer.
+    pub dual_small_pivot_relaxed: bool,
     /// Hyper-sparse solves the **cancel** sent to the dense sweep — the lever's firing
     /// observable (`0` whenever the cancel is disarmed, which is the carry).
     pub hyper_cancels: u64,
@@ -1015,6 +1021,7 @@ impl Solution {
             dual_recompute_shifts: 0,
             dual_recompute_perturbations: 0,
             dual_small_pivot_rejects: 0,
+            dual_small_pivot_relaxed: false,
             hyper_cancels: 0,
             hyper_triangle_dense_legs: 0,
             dual_strip_rounds: 0,

@@ -2327,6 +2327,7 @@ impl<
                 dual_d_valid: false,
                 small_pivot_rejects: std::cell::Cell::new(0),
                 pivot_floor: std::cell::Cell::new(0.0),
+                small_pivot_relaxed: std::cell::Cell::new(false),
                 crossing_cap_clamps: std::cell::Cell::new(0),
                 crossing_cap_wide_ties: std::cell::Cell::new(0),
                 absorbed_crossings: 0,

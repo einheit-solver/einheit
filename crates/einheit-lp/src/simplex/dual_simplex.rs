@@ -930,4 +930,17 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) first_recompute_iters: u64,
     #[cfg(feature = "stats")]
     pub(super) first_recompute_seen: bool,
+    /// **The small-pivot floor's last-resort relaxation.** Latched once, and only from
+    /// [`dual_recheck_feasibility`](Solver::dual_recheck_feasibility)'s give-up branch: the dual
+    /// has fresh data, is primal-infeasible, and every infeasible row is tabooed because its ray
+    /// failed its proof. The floor is a numerical safeguard, and refusing a small pivot there
+    /// turns "take this tiny pivot" into "no entering ⇒ bogus ray ⇒ taboo"; on `vol1` with
+    /// presolve off that tabooed every infeasible row and returned an UNATTRIBUTED non-answer at
+    /// 614 iterations, where the same solve without the floor proves Infeasible in 720.
+    ///
+    /// Once latched, [`small_pivot_bar`](Solver::small_pivot_bar) admits every pivot for the rest
+    /// of the solve. Reaching the latch means the alternative was stopping with no answer, so it
+    /// can only turn a non-answer into an answer or into the same stop one pass later; the
+    /// iteration and time caps bound whatever follows. Declared LAST with the cold fields above.
+    pub(super) small_pivot_relaxed: std::cell::Cell<bool>,
 }
