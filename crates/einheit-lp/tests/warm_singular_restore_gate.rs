@@ -16,10 +16,13 @@
 //!   construction; the stateless entry and the handle both return `Optimal` at the cold optimum,
 //!   `warm_restart_abandoned` set, `singular_repairs` zero (the repair never ran).
 //! * **WSR-2** ([`a_large_singular_restore_solves_inside_a_short_cap`]): the bound — the same
-//!   shape at 4 000 rows under a 1 s cap. The exact repair does not finish a 4 000-row
-//!   elimination inside a second, so the unfixed entry returns `IterationLimit` /
-//!   `SingularBasis` at zero iterations when the cap expires; the fixed entry solves in
-//!   milliseconds.
+//!   shape at 4 000 rows under a cap. The exact repair is `O(m³)` and does not finish a 4 000-row
+//!   elimination inside it, so the unfixed entry returns `IterationLimit` / `SingularBasis` at
+//!   zero iterations when the cap expires; the fixed entry solves in milliseconds. The
+//!   **mechanism** is asserted before the wall, and the cap is ten seconds rather than one: this
+//!   case used to assert the wall first at 1 s, and failed at 1.001 s on a documentation-only diff
+//!   while the box was benchmarking underneath CI — a red that read like a regression and was
+//!   load.
 //! * **WSR-3** ([`a_healthy_restore_never_abandons`]): the non-vacuity complement — a parent
 //!   basis that factors is not abandoned, so the observable is a fact about the restore.
 
@@ -142,8 +145,15 @@ fn a_duplicated_column_basis_is_abandoned_and_the_node_still_solves() {
 fn a_large_singular_restore_solves_inside_a_short_cap() {
     let m = 4001;
     let lp = cyclic_cover_with_duplicate(m);
+    // The cap is what this case adds over WSR-1 — the unfixed entry spends whatever cap it is
+    // given inside the rank-completion repair — but the cap is not the OBSERVABLE. That repair is
+    // an exact elimination, `O(m³)`, so at `m = 4001` it is ~6.4·10¹⁰ operations and ten seconds
+    // discriminates exactly as one second does. One second did not: CI runs on a pool that shares
+    // the machine with the benchmark queue, and this case failed at **1.001 s against a 1.000 s
+    // cap** on a documentation-only diff while a seventeen-cell ABBA held the box, having passed
+    // on the same branch an hour earlier.
     let opts = Options {
-        time_limit: Some(1.0),
+        time_limit: Some(10.0),
         ..dual_opts()
     };
     let statement = singular_statement(m);
@@ -154,22 +164,42 @@ fn a_large_singular_restore_solves_inside_a_short_cap() {
     let t0 = std::time::Instant::now();
     let re = reoptimize(&lp, &warm, &opts);
     let wall = t0.elapsed().as_secs_f64();
+
+    // **The mechanism first, because no box load can move it.** The unfixed entry abandons
+    // nothing, runs the repair, and reports zero iterations when the cap expires; all three of
+    // these are false there and true here. Asserting the wall first — which is what this case used
+    // to do — meant a loaded box produced a failure that read like a regression.
+    assert!(
+        re.warm_restart_abandoned,
+        "the restored basis is singular by construction, so the restore must abandon it \
+         (wall {wall:.3} s, {} iterations)",
+        re.iters
+    );
+    assert_eq!(
+        re.singular_repairs, 0,
+        "abandoning means the exact rank-completion repair never runs; {} of them did",
+        re.singular_repairs
+    );
+    assert!(
+        re.iters > 0,
+        "the fallback solves from B = −I, so it pivots — zero iterations is the stall this case \
+         exists to catch"
+    );
+
+    // Then the bound. A failure HERE and not above is the box, not the solver.
     assert_eq!(
         (re.status, re.stop_reason),
         (Status::Optimal, StopReason::Concluded),
-        "a singular restore on {m} rows must fall back and solve inside a 1 s cap, not stall in \
-         the exact repair until the cap expires (wall {wall:.3} s, {} iterations)",
-        re.iters
+        "the fallback did fire ({} iterations, repair not run) but did not finish inside the \
+         {:.0} s cap (wall {wall:.3} s) — read this as the box, not as a regression; the stall \
+         this case catches shows up in the assertions above",
+        re.iters,
+        opts.time_limit.unwrap_or(f64::INFINITY)
     );
     assert!(
         (re.objective - m as f64 / 2.0).abs() < 1e-6,
         "objective {}",
         re.objective
-    );
-    assert!(re.warm_restart_abandoned);
-    assert!(
-        re.iters > 0,
-        "the fallback solves from B = −I, so it pivots"
     );
 }
 
