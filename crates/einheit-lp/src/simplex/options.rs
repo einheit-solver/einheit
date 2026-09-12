@@ -1368,7 +1368,7 @@ pub struct Options {
     /// is why the carry pin below cannot see it.)
     pub xb_adaptive_quiet_fraction: Option<f64>,
     /// **The doubling backoff's ceiling** for the adaptive cadence — `None` takes the compiled
-    /// `XB_ADAPTIVE_SKIP_CAP` (`64`). Read only when
+    /// `XB_ADAPTIVE_SKIP_CAP` (`1024`). Read only when
     /// [`xb_resync_adaptive`](Self::xb_resync_adaptive) is armed.
     ///
     /// This is the cadence constant proper: it trades recompute cost against how stale the

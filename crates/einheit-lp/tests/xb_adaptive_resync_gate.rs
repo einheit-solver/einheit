@@ -141,7 +141,7 @@ fn an_absent_override_is_the_compiled_constant() {
     );
     let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 must parse");
     let implicit = solve(&lp, &opts(true));
-    let explicit = solve(&lp, &opts_tuned(Some(1.0 / 64.0), Some(64)));
+    let explicit = solve(&lp, &opts_tuned(Some(1.0 / 64.0), Some(1024)));
 
     assert_eq!(
         (implicit.xb_resyncs, implicit.xb_adaptive_skips),
@@ -183,12 +183,13 @@ fn the_overrides_actually_reach_the_cadence() {
         armed.xb_adaptive_skips
     );
 
-    // The cap bounds the doubling run, so a cap of 1 must leave more firings standing than 64 does.
+    // The cap bounds the doubling run, so a cap of 1 must leave more firings standing than the
+    // compiled 1024 does.
     let tight_cap = solve(&lp, &opts_tuned(None, Some(1)));
     assert!(
         tight_cap.xb_resyncs > armed.xb_resyncs,
-        "a skip cap of 1 must fire more often than the compiled 64: {} against {} — the cap is not \
-         reaching the cadence",
+        "a skip cap of 1 must fire more often than the compiled 1024: {} against {} — the cap is \
+         not reaching the cadence",
         tight_cap.xb_resyncs,
         armed.xb_resyncs
     );

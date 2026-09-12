@@ -255,8 +255,8 @@ const XB_RESYNC_PERIOD: u64 = 64;
 /// **Adaptive long-chain cadence — the largest run of firings the guard will skip**
 /// ([`Options::xb_resync_adaptive`]). The guard doubles its skip run after every firing that
 /// replaced a quiet drift and drops it to zero after one that did not, so this caps how far a
-/// quiet model can back off: at `64` a model whose drift never wakes the guard settles at roughly
-/// one firing in sixty-five.
+/// quiet model can back off: at `1024` a model whose drift never wakes the guard settles at
+/// roughly one firing in a thousand.
 ///
 /// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a
 /// skipped firing leaves the refactorize-time recompute at the end of the eta chain untouched, so
@@ -264,7 +264,21 @@ const XB_RESYNC_PERIOD: u64 = 64;
 /// optimum on 39 Tempo cells, 150 greenbea configurations and nine ill-conditioned Netlib models
 /// (2026-09-10). The adaptive form is strictly tighter than that arm: it still fires on every
 /// pivot of the window once a measurement says the drift is not quiet.
-const XB_ADAPTIVE_SKIP_CAP: u32 = 64;
+///
+/// **Fitted on forge, 2026-09-12**, at the band the cadence's wins actually sit in (`climb`) rather
+/// than the default one — a cadence constant's optimum is a function of solve length. The first
+/// grid ran `1 … 1024` and was monotone to its own ceiling, which locates no optimum; extending it
+/// found the turn. Against an in-run identity null of 0.11% (three spellings of the same
+/// configuration), the response is flat over `[1024, 4096]` and worse on both sides — 16384 and
+/// 10^6 by 0.19% and 0.26%, and the previous value `64` by 0.5–0.65%, five times the null.
+///
+/// `1024` over the equally-good `4096` on two tie-breaks that are arguments rather than
+/// measurements: it sits on the plateau in both sweeps where `4096` has one reading, and a smaller
+/// cap bounds how stale a decision can get — the risk a single-band corpus is least able to see.
+/// Confirmed on the held-out stream at `climb`: **8 of 9 instances** favour it over `64`, aggregate
+/// 0.63%. The `haul` rung does not separate the two (three instances of one family, signs mixed) —
+/// it confirms the cadence itself, at 0.83 against the carry.
+const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 
 /// **What counts as a quiet drift**, as a fraction of [`Options::feasibility_tol`]: a firing that
 /// replaced less than this much error is evidence the guard is not doing work on this model, and
