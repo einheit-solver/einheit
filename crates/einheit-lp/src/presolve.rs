@@ -379,8 +379,8 @@ pub struct PresolveResult {
     /// The reversible reduction log mapping the reduced model back to the input.
     pub reductions: Reductions,
     /// **** — how many outer fixpoint passes the reduction took. The node-leg drip's tell
-    /// (binkar10_1's root measured 201 passes under the one-forcing-row-per-pass carry) and the
-    /// forcing-drain gate's engagement observable. `0` for the identity/infeasible paths.
+    /// (binkar10_1's root measured 201 passes when a rule that reduced one row per pass drove the
+    /// fixpoint). `0` for the identity/infeasible paths.
     pub passes: u32,
     /// **** — how many rows **the dual pin** pinned into equations
     /// (`convert_dual_pin`, private). This is the lever's **non-vacuity** observable and the
@@ -388,15 +388,6 @@ pub struct PresolveResult {
     /// and stays ungated in a default release build (`instrumentation-gating`). `0` whenever the
     /// lever is off — which is the carry.
     pub pinned_rows: u32,
-    /// **** — how many rows **the forcing-row rule** fixed and dropped
-    /// (`drop_forcing_rows`, private). Ungated for the same reason as
-    /// [`pinned_rows`](Self::pinned_rows): it is the rule's **non-vacuity** observable and a gate
-    /// asserts on it. The rule reduces nothing on every model tried — eleven pinned fixtures plus
-    /// seven presolve-heavy cells, greenbea included, which is the cell it was added for — because
-    /// bound propagation runs four stages ahead and derives the same fixings. A rule that prices at
-    /// exactly zero is the change a green gate is least able to judge, so the count is exposed
-    /// rather than inferred from a reduction footprint that cannot separate it from propagation's.
-    pub forcing_rows: u32,
     /// **** — did the **pin fallback** execute? Set when a pinned reduction reached
     /// `Infeasible` and the whole reduction was therefore re-run with the pin off before anything
     /// was reported (see `run_default`, private). Ungated for the same reason as
@@ -441,7 +432,6 @@ impl PresolveResult {
             absorbed_columns: self.reductions.absorbed_columns(),
             passes: self.passes,
             pinned_rows: self.pinned_rows,
-            forcing_rows: self.forcing_rows,
             pin_fallback: self.pin_fallback,
             per_side_pivots: self.per_side_pivots,
             dominated_columns: self.dominated_columns,
@@ -462,9 +452,6 @@ pub struct PresolveStats {
     /// **** rows **the dual pin** pinned into equations — the lever's firing
     /// observable. `0` on the carry.
     pub pinned_rows: u32,
-    /// **** rows the **forcing-row rule** fixed and dropped — its firing observable.
-    /// `0` on every model measured so far.
-    pub forcing_rows: u32,
     /// **** did the pin fallback run? Without this the fallback is invisible from a shipped
     /// binary — `--stats` could report the pin firing but never whether its backstop engaged.
     pub pin_fallback: bool,
@@ -529,7 +516,6 @@ impl Presolver for IdentityPresolve {
             reductions: Reductions::identity(lp.num_cols()),
             passes: 0,
             pinned_rows: 0,
-            forcing_rows: 0,
             pin_fallback: false,
             per_side_pivots: 0,
             dominated_columns: 0,
@@ -556,10 +542,6 @@ impl Presolver for IdentityPresolve {
 ///    substitution is skipped. The step is logged for postsolve.
 /// 6. **Dominated constraints** — rows whose full activity interval lies inside
 ///    `[row_lo, row_hi]` are always satisfied and dropped.
-/// 7. **Forcing rows** (HiGHS rule 6) — a row whose activity interval just touches
-///    one of its bounds (`act_min == row_hi` or `act_max == row_lo`) is satisfiable
-///    only at a single point: every variable is fixed to the bound the forcing
-///    implies, then the row drops. Each fix is a logged `Reduction::Fixed`.
 ///
 /// All removals are logged reversibly; bound tightening needs no log entry.
 ///
@@ -628,7 +610,7 @@ pub struct DefaultPresolve {
     /// greenbea the shipped presolve manufactures 3339 boxed columns (raw model: 290) whose
     /// decisive far-bound seats inject ~10× HiGHS's entire phase-2 entry load
     /// (`greenbea-injection-probe-1121`). Suppressing at DERIVATION time keeps every downstream
-    /// consumer (dominated/forcing rows, implied-free pivots, activity bounds) consistent by
+    /// consumer (the dominated-constraint drop, implied-free pivots, activity bounds) consistent by
     /// construction — the bound simply never exists, so nothing can have used it. Singleton-row
     /// folds are NOT affected (those are real constraints, not implications). `None` (default) is
     /// the byte-identical carry.
@@ -2143,26 +2125,25 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     // for every live equality row on every drain call and was a top allocator source.
     let mut subst_entries: Vec<(usize, f64)> = Vec::new();
     let mut subst_errs: Vec<f64> = Vec::new();
-    // The same reuse for the three sweeps that walk EVERY live row on EVERY pass — propagation
-    // (c), the dominated-constraint drop (f) and the forcing-row scan (h). Each built one fresh
-    // `Vec` per row per pass, where the substitution scan above only paid it per equality row.
-    // The buffer is shared because the three never hold it at once: each clears it on entry and
-    // none calls another.
+    // The same reuse for the two sweeps that walk EVERY live row on EVERY pass — propagation (c)
+    // and the dominated-constraint drop (f). Each built one fresh `Vec` per row per pass, where
+    // the substitution scan above only paid it per equality row. The buffer is shared because the
+    // two never hold it at once: each clears it on entry and neither calls the other.
     //
-    // **What the reduction-footprint pin covers, and what it does not.** Driving that pin through
-    // this failure — removing one sweep's `clear()` so it reads row `i`'s entries plus every
-    // earlier row's — reddens it for (c) and for (f) and leaves it GREEN for (h). Not because (h)
-    // is safe: because the forcing-row rule reduces NOTHING on any model tried (eleven pinned
-    // fixtures plus seven presolve-heavy cells, greenbea included — making the rule a no-op leaves
-    // every footprint byte-identical), so nothing about it is under test anywhere. Propagation runs
-    // first in the pass and derives the same fixings. Treat (h)'s buffer discipline as unpinned.
+    // **Both users are pinned.** Driving the reduction-footprint pin through this failure —
+    // removing one sweep's `clear()` so it reads row `i`'s entries plus every earlier row's —
+    // reddens it for (c) and for (f). A third user, the forcing-row scan (h), was the one shape
+    // the pin could NOT see, because the rule's reductions are made anyway and disabling it left
+    // every footprint byte-identical; it is gone (ADR 0092 (the forcing-row rule is removed as
+    // redundant: its reductions are made anyway at an unchanged pass count)), which is also what
+    // removed the unpinned discipline. Adding a third user here re-opens that question: check the
+    // pin can see it before trusting it.
     let mut sweep_entries: Vec<(usize, f64)> = Vec::new();
     // dual-pin layer: scratch allocated once and reused across passes; untouched
     // (and, under `PIN == false`, unreachable) when the lever is off.
     let mut dual_scratch = DualPinScratch::default();
     let mut pin_live = PIN;
     let mut pinned_rows = 0u32;
-    let mut forcing_rows = 0u32;
     let mut dominated_columns = 0u32;
     let mut free_singletons = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
@@ -2619,22 +2600,6 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g2-dupcols"));
-        // (h) Forcing rows — a row whose activity is pinned to one bound forces
-        //     every variable to a bound; fix them and drop the row (HiGHS rule 6,
-        //     the missing greenbea reduction). One row per pass; re-enter.
-        #[cfg(feature = "presolve-profile")]
-        let _t = std::time::Instant::now();
-        let _fr = drop_forcing_rows::<LAYER>(&mut w, &mut steps, &mut sweep_entries);
-        // The rule's non-vacuity observable. It fixes and drops ONE row per call and re-enters, so
-        // a firing is exactly a `true` return. Ungated: a gate asserts on it, for the reason the
-        // field's own doc gives — a rule that reduces nothing cannot be separated from propagation
-        // by a reduction footprint, so the count has to be read directly.
-        forcing_rows += u32::from(_fr);
-        #[cfg(feature = "presolve-profile")]
-        pprof::add("h-forcing", _t.elapsed());
-        changed |= _fr;
-        #[cfg(feature = "presolve-profile")]
-        xstar_probe::check(&w, &format!("p{passes} h-forcing"));
 
         // (i) dominated columns — fixed at the bound their reduced cost's sign favours over the
         // implied row-dual box. Last in the pass on purpose: the substitutions above transfer a
@@ -2664,11 +2629,11 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         xstar_probe::check(&w, &format!("p{passes} i-dominated"));
 
         // probe: per-pass equality census. `manufactured` = live rows that are equalities
-        // now but were not at input — the only writers that can shrink a row's bound gap are the
-        // (g) parallel-row bound intersection and (h) forcing effects (fixed-column RHS shifts
-        // move both bounds equally). Substitution (e) runs BEFORE (g)/(h) in a pass, so a row
-        // manufactured in pass p is reachable by (e) in pass p+1 iff the fixpoint continues —
-        // the pass index printed here answers reachability directly.
+        // now but were not at input — the writers that can shrink a row's bound gap are the (g)
+        // parallel-row bound intersection, the dual pin, and fixed-column RHS shifts (they move
+        // both bounds equally). Substitution (e) runs BEFORE (g) in a pass, so a row manufactured
+        // in pass p is reachable by (e) in pass p+1 iff the fixpoint continues — the pass index
+        // printed here answers reachability directly.
         #[cfg(feature = "stats")]
         {
             let mut live_eq = 0usize;
@@ -2745,7 +2710,6 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         },
         passes,
         pinned_rows,
-        forcing_rows,
         pin_fallback: false,
         per_side_pivots: w.per_side_pivots.get(),
         dominated_columns,
@@ -4464,7 +4428,7 @@ fn drop_dominated_constraints<const LAYER: bool>(
 
         // reason on the EFFECTIVE box so the rule keeps the carry's reach, then seat
         // whatever it leaned on (below) — the layer only shields bounds nothing consumed.
-        // Compensated sums: the same activity primitive as propagation and forcing.
+        // Compensated sums: the same activity primitive as propagation and the dominated drop.
         let act = RowActivity::of::<LAYER>(w, entries);
         let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
         let (min_bounded, max_bounded) = (act.inf_min == 0, act.inf_max == 0);
@@ -4498,123 +4462,6 @@ fn drop_dominated_constraints<const LAYER: bool>(
         }
     }
     any
-}
-
-/// Tolerance for matching a row's activity interval against its bound in the
-/// **forcing-row** test. A row forces its variables only when the activity bound
-/// it can reach *exactly* meets the row bound (within this slack); a looser match
-/// would fix variables the constraint does not actually pin. Sized like `FIX_TOL`
-/// but scaled by the bound magnitude at the call site to stay relative.
-const FORCING_TOL: f64 = 1e-9;
-
-/// Drop the **first** row whose activity is **forced** to one bound, fixing every
-/// variable in it to the bound the forcing implies. Returns `true` if a row forced,
-/// `false` if none. (A forcing fix never proves infeasibility: the exact
-/// activity/bound match means the forced point is feasible for this row.)
-///
-/// Like [`reduce_one_substitution`], this acts on **one** row per call and lets
-/// the fixpoint loop re-enter: fixing a row's columns folds their activity into
-/// every *other* row's bounds, so a second forcing row's activity interval would
-/// be stale if processed against a pre-fold snapshot in the same sweep.
-///
-/// For a row `lo ≤ Σ aⱼ·xⱼ ≤ hi` with activity interval `[act_min, act_max]`
-/// computed from the *current* column boxes (the standard **forcing-row** presolve
-/// reduction HiGHS runs too, the
-/// missing greenbea reduction at −308 rows,
-/// `2026-06-28-highs-presolve-rule-attribution (**which HiGHS rules drive ganges/greenbea**: `presolve_rule_off`-bitmask ablation attributes the reduction. The **Aggregator** (free/implied-free column substitution via an equality row) is the single lever on **both** (ganges −224 rows, greenbea −547), and with **Doubleton-equation** + **Free-col-substitution** it forms an interacting cluster that is **77 %** of ganges's row reduction. Ranked order: Aggregator → Doubleton → Free-col (the substitution cluster `DefaultPresolve` lacks) → Forcing-row (greenbea-only, cheap) → Parallel.)`):
-///
-/// - **Forced at the activity minimum** (`act_min ≈ hi`, and `act_min` is finite):
-///   the row's upper bound is reachable *only* when every variable sits at its
-///   activity-minimizing bound (`lower` if `aⱼ > 0`, `upper` if `aⱼ < 0`). Any
-///   other value pushes the activity above `hi`. So every `xⱼ` is **fixed** there.
-/// - **Forced at the activity maximum** (`act_max ≈ lo`, and `act_max` is finite):
-///   symmetric — every `xⱼ` fixed at its activity-maximizing bound.
-///
-/// Each fixed variable is logged as a [`Reduction::Fixed`] and folded out
-/// with [`remove_fixed_column`] (its activity moves into the other rows' bounds,
-/// exactly as a `lower == upper` column); the now-empty forcing row drops. The
-/// fix is **reversible**: postsolve pins each column to the recorded bound value.
-///
-/// Requires the binding-side activity to be fully **finite** — an unbounded
-/// variable on the forcing side leaves the activity interval open, so no exact
-/// match is possible and the row is skipped.
-fn drop_forcing_rows<const LAYER: bool>(
-    w: &mut Working,
-    steps: &mut Vec<Reduction>,
-    entries_scratch: &mut Vec<(usize, f64)>,
-) -> bool {
-    let m = w.row_lower.len();
-
-    for i in 0..m {
-        if !w.row_alive[i] || w.row_nnz[i] == 0 {
-            continue;
-        }
-        entries_scratch.clear();
-        entries_scratch.extend(
-            w.row_entries[i]
-                .iter()
-                .filter(|&&(j, _)| w.cols[j].is_some())
-                .copied(),
-        );
-        let entries: &[(usize, f64)] = entries_scratch;
-        if entries.is_empty() {
-            continue;
-        }
-
-        // Activity interval [act_min, act_max] from current column boxes, tracking
-        // whether each end is finite (an open end can never force).
-        // the EFFECTIVE box, as in the dominated rule — a forcing argument is a valid
-        // deduction from any live consequence, and every column it touches is fixed (hence
-        // materialized) right below. Compensated sums: a forcing test is an equality
-        // test on the activity, which a naive sum of mixed magnitudes cannot be trusted with.
-        let act = RowActivity::of::<LAYER>(w, entries);
-        let (act_min, act_max) = (act.fin_min.value(), act.fin_max.value());
-        let (min_finite, max_finite) = (act.inf_min == 0, act.inf_max == 0);
-
-        let (lo, hi) = (w.row_lower[i], w.row_upper[i]);
-        // Forced at the minimum: activity can only meet `hi` at the low end.
-        let force_min =
-            min_finite && hi.is_finite() && (act_min - hi).abs() <= FORCING_TOL * (1.0 + hi.abs());
-        // Forced at the maximum: activity can only meet `lo` at the high end.
-        let force_max =
-            max_finite && lo.is_finite() && (act_max - lo).abs() <= FORCING_TOL * (1.0 + lo.abs());
-
-        // A row forced at *both* ends (act_min == hi == lo == act_max) is a fully
-        // pinned equality at a single point — handled by `force_min` below; either
-        // branch fixes the same values. Pick `force_min` first.
-        if !force_min && !force_max {
-            continue;
-        }
-
-        // Fix each variable to the bound the forcing implies, in original space.
-        for &(j, a) in entries {
-            // Forced at min → activity-minimizing bound; at max → maximizing bound.
-            let value = if force_min {
-                if a > 0.0 {
-                    w.eff_lower::<LAYER>(j)
-                } else {
-                    w.eff_upper::<LAYER>(j)
-                }
-            } else if a > 0.0 {
-                w.eff_upper::<LAYER>(j)
-            } else {
-                w.eff_lower::<LAYER>(j)
-            };
-            debug_assert!(value.is_finite(), "forcing-row fixed to a non-finite bound");
-            // Pin the box to the forced value so the fold is exact, then remove.
-            w.col_lower[j] = value;
-            w.col_upper[j] = value;
-            w.bump_act_gen();
-            w.obj_offset += w.col_obj[j] * value;
-            remove_fixed_column(w, j, value);
-            steps.push(Reduction::Fixed { orig_col: j, value });
-        }
-        // The forcing row is now empty (all its columns gone) — drop it.
-        drop_row(w, i);
-        return true;
-    }
-
-    false
 }
 
 /// Tolerance for dependent-equation comparisons — coefficient proportionality and
@@ -5461,7 +5308,6 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         reductions: Reductions::identity(orig_num_cols),
         passes: 0,
         pinned_rows: 0,
-        forcing_rows: 0,
         pin_fallback: false,
         per_side_pivots: 0,
         dominated_columns: 0,
