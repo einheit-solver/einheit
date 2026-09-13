@@ -117,7 +117,42 @@ impl<
     /// `τ` is no longer being formed for its numerator to describe.
     #[inline]
     pub(super) fn dse_cost_sensor_live(&self) -> bool {
-        cfg!(feature = "stats") || (self.dual.dse_abandon_armed && !self.dual.dse_abandoned)
+        cfg!(feature = "stats")
+            || (self.dual.dse_abandon_armed && !self.dual.dse_abandoned)
+            || (self.dual.reopt_tau_guard_armed && !self.dual.reopt_tau_guard_tripped)
+    }
+
+    /// **The warm child's τ-cost guard** (`Options::reopt_tau_guard`) — asked once per pivot on a
+    /// child the handle dispatched on its parent's inherited steepest-edge weights, at the same
+    /// point the abandonment switch is asked.
+    ///
+    /// The criterion is the abandonment switch's: an evaluated pivot is costly on the field's ratio
+    /// term or our absolute term ([`dse_cost_observe_iteration`](Self::dse_cost_observe_iteration)),
+    /// and the guard trips once more than [`DSE_ABANDON_COSTLY_FRACTION`] of the evaluated pivots
+    /// have been costly. What differs is the precondition. The switch waits `0.1·(n+m)` pivots
+    /// because a cold solve's densities take that long to mean anything; a warm child starts on a
+    /// basis whose τ density is a property of the vertex it inherited, visible from its first
+    /// pivots, and the guard exists to price that *before* the child has spent a dense solve on
+    /// every pivot of a long re-solve. So it waits only for the sensor to settle —
+    /// [`reopt_tau_guard_min_pivots`](DualSimplex::reopt_tau_guard_min_pivots) evaluated pivots.
+    ///
+    /// The delivery is not the switch's either. Entering a reference-framework pricer mid-solve
+    /// was measured and refused (a framework frozen against a basis another rule chose churns);
+    /// the guard instead stops the child, and the handle re-enters the same node from the
+    /// parent's basis on a fresh Devex framework — the sound shape ADR 0085 uses in the other
+    /// direction. The pivots spent before the trip are the discovery's price, bounded by the
+    /// settle plus however long the fraction takes to clear the bar.
+    pub(super) fn reopt_tau_guard_check(&mut self) {
+        let eval = self.dual.dse_cost_eval_iters;
+        if eval < self.dual.reopt_tau_guard_min_pivots.max(1) {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let costly_fraction = self.dual.dse_abandon_costly_iters as f64 / eval as f64;
+        if costly_fraction <= DSE_ABANDON_COSTLY_FRACTION {
+            return;
+        }
+        self.dual.reopt_tau_guard_tripped = true;
     }
 
     /// **** the same symmetric EWMA HiGHS uses for its own result-density tracking, at
@@ -151,16 +186,18 @@ impl<
     /// ratio scoring fastxgemm at 3.5 against a bar of 1000 while dropping DSE there wins 2.02×,
     /// because a ratio asks "is this disproportionate?" and can never ask "is this expensive?".
     ///
-    /// **Our denominator is a SUBSET of HiGHS's.** Theirs is the max of the pivotal-row, entering-column,
-    /// and PRICE-row densities it tracks for itself; we omit the PRICE-row term,
-    /// whose result is indexed over columns rather than rows and so is not comparable to the other
-    /// two without a separate convention. A smaller denominator makes the ratio LARGER, so the ratio
-    /// term is an **upper bound** on HiGHS's — it can over-report "costly", never under-report it.
+    /// **The denominator is HiGHS's whole one**: the max of the pivotal-row, entering-column and
+    /// PRICE-row densities. The PRICE term was omitted until the warm child's τ-cost guard read
+    /// the two-term ratio on `neos-4413714-turia` — a wide-row model whose ρ and entering column
+    /// are hyper-sparse while every projection touches hundreds of columns — and declared a τ
+    /// solve costly that priced the whole dive at a third of Devex's wall. HiGHS compares the
+    /// three densities directly, each over its own vector's length, and so does this.
     pub(super) fn dse_cost_observe_iteration(&mut self) {
         let denom = self
             .dual
             .dse_cost_ep_density
-            .max(self.dual.dse_cost_aq_density);
+            .max(self.dual.dse_cost_aq_density)
+            .max(self.dual.dse_cost_ap_density);
         if denom <= 0.0 {
             return; // not yet seeded — HiGHS also skips the test when its denominator is 0
         }

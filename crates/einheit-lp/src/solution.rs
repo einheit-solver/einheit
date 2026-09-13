@@ -62,6 +62,13 @@ pub enum StopReason {
     /// bound-flip post-handoff loop gave up early so the cost-shift fallback could have a fair
     /// budget.
     EarlyAbandon,
+    /// **A warm child's steepest-edge τ solve measured too costly** (`Options::reopt_tau_guard`):
+    /// the persistent handle's child, priced on the parent's inherited steepest-edge weights, read
+    /// its `τ = B⁻¹ρ` FTRAN as unaffordable by the field's own criterion sustained over its first
+    /// pivots, and stopped so the handle could re-enter the same node on a fresh Devex
+    /// framework. A decision, not a failure — the handle reports it as
+    /// `Solution::reopt_tau_abort` on the re-entry it then returns.
+    TauCostAbort,
     /// **The returned point failed the final feasibility audit**: a loop concluded
     /// `Optimal`, but the point it hands back violates a column bound or a row of the model at the
     /// engine tolerance — a numerical failure the solve did not see (dano3mip: the dual carry
@@ -87,6 +94,7 @@ impl StopReason {
             StopReason::TimeLimit => "time_limit",
             StopReason::SingularBasis => "singular_basis",
             StopReason::EarlyAbandon => "early_abandon",
+            StopReason::TauCostAbort => "tau_cost_abort",
             StopReason::InfeasiblePoint => "infeasible_point",
             StopReason::Unattributed => "unattributed",
         }
@@ -101,6 +109,9 @@ impl StopReason {
             StopReason::TimeLimit => "time limit reached",
             StopReason::SingularBasis => "unrepairable singular basis — a numerical failure",
             StopReason::EarlyAbandon => "internal early-abandon budget ",
+            StopReason::TauCostAbort => {
+                "warm child's steepest-edge τ solve measured too costly — re-entered on Devex"
+            }
             StopReason::InfeasiblePoint => {
                 "returned point failed the feasibility audit — a numerical failure, not an optimum"
             }
@@ -461,6 +472,12 @@ pub struct Solution {
     /// steepest-edge weights — the solve reported here is the re-entry, `k` the pivots discarded
     /// before it. `None` on every other solve.
     pub reopt_budget_abort: Option<u64>,
+    /// **The warm child's τ-cost abort** (`Options::reopt_tau_guard`): `Some(k)` when this child
+    /// first ran on the parent's inherited steepest-edge weights, measured its `τ = B⁻¹ρ` solve
+    /// unaffordable over its first pivots, and was re-entered on the same node from the parent's
+    /// basis on a fresh Devex framework — the solve reported here is the re-entry, `k` the pivots
+    /// discarded before it. `None` on every other solve.
+    pub reopt_tau_abort: Option<u64>,
     /// **dual-infeasibility repairs in the dual loop.** `dual_entering_cost_shifts`: pivots
     /// whose entering variable was wrong-signed and took a zero dual step with a cost shift (the
     /// same handling HiGHS applies to its own dual update); `dual_recompute_flips` / `dual_recompute_shifts`: boxed nonbasics flipped and
@@ -634,6 +651,10 @@ pub struct Solution {
     /// denominator term. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_aq_density: f64,
+    /// **** final EWMA of the PRICE row's density (the same density HiGHS tracks for its own
+    /// pivot row) — the third denominator term. Diagnostics only.
+    #[cfg(feature = "stats")]
+    pub dse_cost_ap_density: f64,
     /// **** iterations whose affordability ratio cleared HiGHS's own bar (`> 1000` with τ density
     /// `> 0.01`). HiGHS switches DSE→Devex once this exceeds 5% of the iterations, after at least
     /// `0.1·(n+m)` of them — so `dse_cost_costly_iters / dse_cost_eval_iters` is the "would the field
@@ -1016,6 +1037,7 @@ impl Solution {
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
             reopt_budget_abort: None,
+            reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
@@ -1072,6 +1094,8 @@ impl Solution {
             dse_cost_ep_density: 0.0,
             #[cfg(feature = "stats")]
             dse_cost_aq_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_ap_density: 0.0,
             #[cfg(feature = "stats")]
             dse_cost_costly_iters: 0,
             #[cfg(feature = "stats")]

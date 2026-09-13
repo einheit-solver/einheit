@@ -55,17 +55,27 @@ pub enum Driver {
 
 /// A warm child's pricer on the persistent handle ([`Options::reopt_edge_weight`]).
 ///
-/// Steepest-edge's marginal cost is one FTRAN per pivot, `τ = B⁻¹ρ`; on a tall, slack-heavy
-/// basis τ is dense and that solve costs a dense sweep per pivot (neos-1122047's child: 0.54 ms
-/// of a 1.45 ms pivot). Devex needs no τ. A child re-solve is a new solve entered from pivot 0 on
-/// the parent's final basis — not the mid-solve switch a reference-framework pricer cannot take —
-/// so the child may pick its pricer, and the shipped rule is the field's: every child on Devex
-/// (ADR 0081: a warm child re-solved on the handle prices on Devex).
+/// The shipped rule is the field's (ADR 0093: a warm child inherits its parent's steepest-edge
+/// weights): HiGHS keeps its dual steepest-edge weights across a bound change, so its warm
+/// children price on the parent's exact norms. On the handle's own basis the persisted weights
+/// carry over untouched; on a restored entry — the dive's first child on a fresh handle, or a
+/// backtrack — they are re-established exactly for that basis with one recompute before the
+/// first pivot, which is what "inherit" means where the handle never saw the parent's solve.
+/// Measured on the fourteen Tempo node seats the inherited weights halve the pivot count of the
+/// class (turia 1,072 pivots against Devex's 14,230) and read 0.634 against Devex on wall.
+///
+/// A child re-solve is a new solve entered from pivot 0 on the parent's final basis — not the
+/// mid-solve switch a reference-framework pricer cannot take — so the child may pick its pricer:
+/// `Devex` is the off-switch, ADR 0081's arm, which wins where steepest-edge's `τ = B⁻¹ρ` solve
+/// is dense on a tall basis *and* Devex's path is no longer (neos-1122047's child, 2.3× cheaper
+/// at the same path) and loses everywhere the inherited weights shorten the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptEdgeWeight {
-    /// The off-switch: the parent's pricer, on the persisted weights.
+    /// The default: the parent's steepest-edge weights — carried on the handle's own basis,
+    /// re-established exactly on a restored entry (ADR 0093).
     Inherit,
-    /// The default: every warm child on a fresh Devex framework.
+    /// The off-switch: every warm child on a fresh Devex framework (ADR 0081's arm; ADR 0085's
+    /// pivot budget rides it).
     Devex,
     /// Devex when the parent's τ density read at or above the dense bar with enough rows to
     /// matter; steepest-edge on the persisted weights otherwise.
@@ -492,6 +502,17 @@ pub const DUAL_SMALL_PIVOT_REL: f64 = 1e-9;
 /// with, and is what this constant holds until the forge sweep replaces it.
 pub const REOPT_PIVOT_BUDGET_RATIO: f64 = 1.0;
 
+/// The default [`Options::reopt_tau_guard_min_pivots`]: how many evaluated pivots the warm
+/// child's τ-cost guard lets the per-role density sensor settle for before reading it. The
+/// sensor is the abandonment switch's `0.05` EWMA, so 32 samples carry it past 80% of the way
+/// from its seed to the child's true reading; a smaller settle reads the warm-up, a larger one
+/// spends more dense τ solves proving what the first dozen already showed. **Provisional and
+/// unfitted**: the forge corpus has no dive in the dense-τ regime the guard exists for (no baked
+/// child reaches `τ·m` above the absolute bar), so the value is the sensor's own settle time
+/// rather than a fit — the same standing as `PRICE_COL_DENSITY`. Fitting belongs on the forge
+/// (ADR 0025), never on the suites.
+pub const REOPT_TAU_GUARD_MIN_PIVOTS: u64 = 32;
+
 impl Default for DualRatioConfig {
     fn default() -> Self {
         // The carry: BFRT armed; the large-alpha band off (exact smallest-ratio test); the
@@ -771,11 +792,12 @@ pub struct Options {
     /// is the lever. **Ignored by the primal driver** (ADR 0002 (Pluggable strategies), behind the dual's own seam).
     pub edge_weight: EdgeWeightMode,
     /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
-    /// Defaults to [`ReoptEdgeWeight::Devex`] — every child on a fresh Devex framework, the
-    /// field's rule (ADR 0081: a warm child re-solved on the handle prices on Devex). `Inherit`
-    /// is the off-switch that runs the parent's pricer on the persisted weights; `Auto` starts a
-    /// child on Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ`
-    /// solve dense (a refused race arm, kept for the read). Selected by `--reopt-edge-weight`.
+    /// Defaults to [`ReoptEdgeWeight::Inherit`] — the parent's steepest-edge weights, the field's
+    /// rule (ADR 0093: a warm child inherits its parent's steepest-edge weights, re-established
+    /// exactly on a restored entry). `Devex` is the off-switch — ADR 0081's fresh Devex framework
+    /// on every child; `Auto` starts a child on Devex only when the parent's τ-density sensor read
+    /// steepest-edge's `τ = B⁻¹ρ` solve dense (a refused race arm, kept for the read). Selected by
+    /// `--reopt-edge-weight`.
     pub reopt_edge_weight: ReoptEdgeWeight,
     /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
     /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
@@ -801,6 +823,34 @@ pub struct Options {
     ///
     /// Selected by `--reopt-pivot-budget-ratio`.
     pub reopt_pivot_budget_ratio: f64,
+    /// **The warm child's τ-cost guard** on the persistent handle. A child priced on its parent's
+    /// inherited steepest-edge weights ([`ReoptEdgeWeight::Inherit`]) watches what its `τ = B⁻¹ρ`
+    /// solve costs — the abandonment switch's per-role density sensor and criterion, the field's
+    /// own affordability test — and once the criterion has held on more than the switch's
+    /// fraction of the pivots evaluated after [`reopt_tau_guard_min_pivots`](Self::reopt_tau_guard_min_pivots),
+    /// the child stops ([`StopReason::TauCostAbort`](crate::StopReason::TauCostAbort)) and the
+    /// handle re-enters the same node from the parent's basis on a fresh Devex framework, pricing
+    /// every later child of the dive on Devex. This is what makes inheriting the weights safe
+    /// where steepest-edge's extra solve is dense (a tall, slack-heavy basis — neos-1122047's
+    /// child: 0.54 ms of a 1.45 ms pivot) without giving up the inherited weights everywhere
+    /// else. `Solution::reopt_tau_abort` records the abort and the pivots it discarded. Read only
+    /// on a steepest-edge child the handle has not latched; selected by `--reopt-tau-guard`.
+    ///
+    /// **Off by default — a race arm, not the carry.** Measured per node on the fourteen Tempo
+    /// node seats and the eight cells ADR 0081 was decided on, no density criterion separates the
+    /// dive it exists for from the dives inheritance wins: `neos-1122047`'s long child reads
+    /// τ 0.34 on a 57k-row basis and the field's ratio term does not clear its bar there
+    /// (74 against 1000, the PRICE row in the denominator), while the absolute term fires on
+    /// every large dive that inheritance wins by 2–5× (`rmatr200-p5` τ 0.45, `sorrell3`
+    /// 0.25, `neos-4300652-rahue` 0.50) and the ratio term fires on `neos-4300652-rahue`'s and
+    /// `istanbul-no-cutoff`'s children. What separates them is the path Devex would take, which
+    /// no sensor reads before the fact. The 2.3× on `neos-1122047` is the τ FTRAN's own per-entry
+    /// cost on a 57k-row basis — a kernel debt, filed — not a pricer decision.
+    pub reopt_tau_guard: bool,
+    /// **The τ-cost guard's settle**: evaluated pivots the guard waits for before it reads the
+    /// costly fraction. Defaults to [`REOPT_TAU_GUARD_MIN_PIVOTS`]. Read only when
+    /// [`reopt_tau_guard`](Self::reopt_tau_guard) is on.
+    pub reopt_tau_guard_min_pivots: u64,
     /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
     /// [`DualPhase1Mode::CostShift`] (the spine); [`DualPhase1Mode::BoundFlip`] is the structural
     /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
@@ -1593,9 +1643,11 @@ impl Default for Options {
             time_limit: None,
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
-            reopt_edge_weight: ReoptEdgeWeight::Devex,
+            reopt_edge_weight: ReoptEdgeWeight::Inherit,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
+            reopt_tau_guard: false,
+            reopt_tau_guard_min_pivots: REOPT_TAU_GUARD_MIN_PIVOTS,
             dual_phase1: DualPhase1Mode::BoundFlip,
             // Adaptive (max(ntot, 5000) abandon window) is the default — promoted on the Sprint
             // cross-section ABBA (within-run B/A wall SGM 0.8556, the win entirely csched007's 2.26×,
@@ -1820,6 +1872,8 @@ mod tests {
             reopt_edge_weight,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
+            reopt_tau_guard,
+            reopt_tau_guard_min_pivots,
             dual_phase1,
             phase1_strategy,
             dual:
@@ -1919,16 +1973,22 @@ mod tests {
         // Coarse structural selectors — the dual+DSE+bound-flip+Adaptive carry.
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
-        // the warm child's pricer — a fresh Devex framework on every child (ADR 0081: a warm
-        // child re-solved on the handle prices on Devex, the field's rule); `inherit` is the
-        // off-switch that runs the parent's pricer on the persisted weights.
-        assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Devex);
+        // the warm child's pricer — the parent's steepest-edge weights, re-established exactly
+        // on a restored entry (ADR 0093, the field's rule); `devex` is the off-switch, ADR 0081's
+        // fresh Devex framework on every child.
+        assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Inherit);
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);
         // the budget's size, as a fraction of the root's own pivot count; 1.0 is the ADR 0085
         // shipped meaning of `--reopt-pivot-budget on`.
         assert_eq!(reopt_pivot_budget_ratio, REOPT_PIVOT_BUDGET_RATIO);
+        // the warm child's τ-cost guard — off: measured on the 22 dives, no density criterion
+        // separates the one cell it exists for (neos-1122047, Devex 2.3× cheaper at the same
+        // path) from the cells inherited steepest-edge wins by 2–5× with the same τ densities;
+        // it stays a race arm behind `--reopt-tau-guard on`. Its settle is the sensor's own.
+        assert!(!reopt_tau_guard);
+        assert_eq!(reopt_tau_guard_min_pivots, REOPT_TAU_GUARD_MIN_PIVOTS);
         assert_eq!(dual_phase1, DualPhase1Mode::BoundFlip);
         assert_eq!(phase1_strategy, Phase1Strategy::Adaptive);
         // Dual DSE pricer tuning — smart-refresh + sustain armed; sweep seams `None` =

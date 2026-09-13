@@ -409,7 +409,7 @@ pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
     PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, REOPT_PIVOT_BUDGET_RATIO,
-    ReoptEdgeWeight,
+    REOPT_TAU_GUARD_MIN_PIVOTS, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -2097,6 +2097,7 @@ impl<
                 dse_cost_tau_density: tau_density,
                 dse_cost_ep_density: 0.0,
                 dse_cost_aq_density: 0.0,
+                dse_cost_ap_density: 0.0,
                 dse_cost_costly_iters: 0,
                 dse_cost_eval_iters: 0,
                 dse_cost_measure_max: 0.0,
@@ -2107,6 +2108,10 @@ impl<
                 dse_abandoned: false,
                 dse_abandon_iter: 0,
                 dse_abandon_costly_iters: 0,
+                // armed by the warm entry alone (`warm_run_persist`), never at construction.
+                reopt_tau_guard_armed: false,
+                reopt_tau_guard_min_pivots: opts.reopt_tau_guard_min_pivots,
+                reopt_tau_guard_tripped: false,
                 #[cfg(feature = "stats")]
                 chuzr_sweep_calls: 0,
                 #[cfg(feature = "stats")]

@@ -356,6 +356,7 @@ impl<
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
             reopt_budget_abort: None,
+            reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,
             dual_recompute_shifts: 0,
@@ -412,6 +413,8 @@ impl<
             dse_cost_ep_density: 0.0,
             #[cfg(feature = "stats")]
             dse_cost_aq_density: 0.0,
+            #[cfg(feature = "stats")]
+            dse_cost_ap_density: 0.0,
             #[cfg(feature = "stats")]
             dse_cost_costly_iters: 0,
             #[cfg(feature = "stats")]
@@ -529,6 +532,7 @@ impl<
             absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
             reopt_pricer: None,
             reopt_budget_abort: None,
+            reopt_tau_abort: None,
             dual_entering_cost_shifts: self.dual.entering_cost_shifts,
             dual_recompute_flips: self.dual.recompute_dual_flips,
             dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -585,6 +589,8 @@ impl<
             dse_cost_ep_density: self.dual.dse_cost_ep_density,
             #[cfg(feature = "stats")]
             dse_cost_aq_density: self.dual.dse_cost_aq_density,
+            #[cfg(feature = "stats")]
+            dse_cost_ap_density: self.dual.dse_cost_ap_density,
             #[cfg(feature = "stats")]
             dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
             #[cfg(feature = "stats")]
@@ -1410,6 +1416,11 @@ impl<
         if self.core.singular_basis {
             return StopReason::SingularBasis;
         }
+        // The warm child's τ-cost guard stopped the loop on purpose: a decision the handle acts
+        // on, read before the caps because it is what ended the solve.
+        if self.dual.reopt_tau_guard_tripped {
+            return StopReason::TauCostAbort;
+        }
         if self
             .core
             .deadline
@@ -1870,6 +1881,7 @@ impl<
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
                     reopt_pricer: None,
                     reopt_budget_abort: None,
+                    reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -1926,6 +1938,8 @@ impl<
                     dse_cost_ep_density: self.dual.dse_cost_ep_density,
                     #[cfg(feature = "stats")]
                     dse_cost_aq_density: self.dual.dse_cost_aq_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_ap_density: self.dual.dse_cost_ap_density,
                     #[cfg(feature = "stats")]
                     dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
                     #[cfg(feature = "stats")]
@@ -2044,6 +2058,7 @@ impl<
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
                     reopt_pricer: None,
                     reopt_budget_abort: None,
+                    reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
                     dual_recompute_flips: self.dual.recompute_dual_flips,
                     dual_recompute_shifts: self.dual.recompute_dual_shifts,
@@ -2100,6 +2115,8 @@ impl<
                     dse_cost_ep_density: self.dual.dse_cost_ep_density,
                     #[cfg(feature = "stats")]
                     dse_cost_aq_density: self.dual.dse_cost_aq_density,
+                    #[cfg(feature = "stats")]
+                    dse_cost_ap_density: self.dual.dse_cost_ap_density,
                     #[cfg(feature = "stats")]
                     dse_cost_costly_iters: self.dual.dse_cost_costly_iters,
                     #[cfg(feature = "stats")]

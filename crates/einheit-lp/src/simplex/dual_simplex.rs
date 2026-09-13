@@ -208,6 +208,13 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **** the entering-column FTRAN's result density (the same density HiGHS tracks for its own column) — the other
     /// denominator term, also work the iteration performs anyway.
     pub(super) dse_cost_aq_density: f64,
+    /// **** the PRICE row's result density — `α = ρᵀ[A | −I]` over `ntot` — the third
+    /// denominator term of HiGHS's affordability measure (its `row_ap_density`), and work the
+    /// iteration performs anyway. Read off the projection's touched set where it is tracked, and
+    /// as the whole row where the projection ran untracked (ρ at or above 12.5% dense — where
+    /// the ratio term could not fire regardless). Same EWMA rule as
+    /// [`dse_cost_tau_density`](Self::dse_cost_tau_density).
+    pub(super) dse_cost_ap_density: f64,
     /// **** iterations whose costly-DSE measure cleared **HiGHS's** bar — the numerator of the
     /// "would HiGHS's own switch to Devex pricing have fired?" test. Deliberately kept to HiGHS's ratio-only criterion so
     /// it stays comparable with the 2026-08-11 sensor readings; our own criterion, which carries an
@@ -244,6 +251,23 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// absolute term (see the `dse` module's constants). The numerator of the sustained-fraction
     /// guard, against [`dse_cost_eval_iters`](Self::dse_cost_eval_iters).
     pub(super) dse_abandon_costly_iters: u64,
+    /// **The warm child's τ-cost guard — the arm** (`Options::reopt_tau_guard`). `true` only on
+    /// a child the persistent handle dispatched on its parent's inherited steepest-edge weights:
+    /// the per-role density sensor above is then load-bearing input exactly as under
+    /// [`dse_abandon_armed`](Self::dse_abandon_armed), and the guard may trip. Never `true` on a
+    /// cold solve, a Devex child, or a child the handle has latched. Set once at warm entry.
+    pub(super) reopt_tau_guard_armed: bool,
+    /// **The warm child's τ-cost guard — the settle.** Evaluated pivots the guard waits for
+    /// before it reads the costly fraction (`Options::reopt_tau_guard_min_pivots`): the sensor's
+    /// EWMAs start from the parent's τ reading and zero for the two denominator terms, so a
+    /// fraction taken off the first few samples describes the warm-up, not the child.
+    pub(super) reopt_tau_guard_min_pivots: u64,
+    /// **The warm child's τ-cost guard — the trip.** Set by
+    /// [`reopt_tau_guard_check`](Solver::reopt_tau_guard_check) once the criterion has been
+    /// sustained; the dual loop exits at its next top with [`Status::IterationLimit`] and the
+    /// driver reports [`StopReason::TauCostAbort`], which the handle reads as its cue to
+    /// re-enter the node on Devex. One-way, like the abandonment latch.
+    pub(super) reopt_tau_guard_tripped: bool,
     /// **CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
     /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
     /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`

@@ -148,6 +148,10 @@ struct PySolution {
     /// before the node was re-entered on steepest-edge; `None` when no abort happened.
     #[pyo3(get)]
     budget_abort: Option<u64>,
+    /// The warm child's τ-cost abort: the pivots the aborted steepest-edge child discarded
+    /// before the node was re-entered on Devex; `None` when no abort happened.
+    #[pyo3(get)]
+    tau_abort: Option<u64>,
 }
 
 /// Validate a caller-supplied wall deadline in seconds.
@@ -482,6 +486,7 @@ fn solve(
         stop_reason: sol.stop_reason.as_str().to_owned(),
         pricer: None,
         budget_abort: None,
+        tau_abort: None,
     })
 }
 
@@ -575,6 +580,7 @@ fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution 
             .to_owned()
         }),
         budget_abort: sol.reopt_budget_abort,
+        tau_abort: sol.reopt_tau_abort,
     }
 }
 

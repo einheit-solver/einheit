@@ -1504,6 +1504,12 @@ impl<
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize
             }
+            // The warm child's τ-cost guard tripped on the previous pivot: stop here, on a
+            // completed pivot, and let the handle re-enter the node on Devex
+            // (`StopReason::TauCostAbort`).
+            if DP::USES_STEEPEST_EDGE && self.dual.reopt_tau_guard_tripped {
+                return Status::IterationLimit;
+            }
             if self.hit_resource_limit() {
                 return Status::IterationLimit;
             }
@@ -1587,6 +1593,20 @@ impl<
             self.dual
                 .ip_project_nanos
                 .set(self.dual.ip_project_nanos.get() + ip_t.elapsed().as_nanos() as u64);
+            // /: the PRICE row's density is the third denominator term of the affordability
+            // measure (HiGHS's `row_ap_density`). The tracked projection already holds its touched
+            // set, an O(1) read; an untracked projection counts as the whole row — there ρ was at
+            // least 12.5% dense, so the ratio term could not clear its bar in any case, and no
+            // O(ntot) scan is spent confirming it.
+            if self.dse_cost_sensor_live() {
+                let support = if self.core.alpha_dense {
+                    self.core.ntot
+                } else {
+                    self.core.alpha_touched.len()
+                };
+                self.dual.dse_cost_ap_density =
+                    Self::dse_cost_ewma(self.dual.dse_cost_ap_density, support, self.core.ntot);
+            }
 
             // DSE: form the DSE column `τ = B⁻¹ρ` (one extra FTRAN — DSE's whole marginal cost over
             // Dantzig) from the live `ρ`, before the entering-column FTRAN guard can refactorize.
@@ -1987,6 +2007,14 @@ impl<
                 if DP::USES_STEEPEST_EDGE && self.dual.dse_abandon_armed && !self.dual.dse_abandoned
                 {
                     self.dse_abandon_check();
+                }
+                // The warm child's τ-cost guard, asked at the same point for the same reason. It
+                // never switches the pricer here: it trips, and the loop exits at its next top.
+                if DP::USES_STEEPEST_EDGE
+                    && self.dual.reopt_tau_guard_armed
+                    && !self.dual.reopt_tau_guard_tripped
+                {
+                    self.reopt_tau_guard_check();
                 }
             }
             // A pivot changed the basis and added an eta: the factors are no longer fresh, and any

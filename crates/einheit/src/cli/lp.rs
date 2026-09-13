@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -336,10 +336,20 @@
 //!   the forge-fitted constant). `1.0` is one whole root — what ADR 0085 shipped `on` with;
 //!   `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
 //!   second node. Read only when `--reopt-pivot-budget on`.
+//! - `--reopt-tau-guard on|off`: with `--dive` on the handle, a child priced on its parent's
+//!   inherited steepest-edge weights (`--reopt-edge-weight inherit`) watches what its `τ = B⁻¹ρ`
+//!   solve costs — the abandonment switch's own affordability criterion — and once that has held
+//!   on more than 5 % of the pivots evaluated after the sensor's settle, the child is aborted and
+//!   re-entered on the same node from the parent's basis on a fresh Devex framework; the handle
+//!   prices every later child on Devex. `dive.node.K.tau_abort=<pivots discarded>` on the child it
+//!   fired on; `dive.tau_aborts` sums them. **Off by default** — a race arm: measured per node on
+//!   twenty-two dives, no density criterion separates the one dive it exists for from the dives
+//!   inherited steepest-edge wins by 2–5× at the same τ densities. Inert on a Devex child.
 //! - `--reopt-edge-weight inherit|devex|auto`: the pricer a warm child re-solved on the handle
-//!   runs (default `devex`, ADR 0081: a warm child re-solved on the handle prices on Devex — a
-//!   fresh Devex framework on every child, the field's rule). `inherit` is the off-switch: its
-//!   parent's pricer on the persisted weights. `auto` (a refused race arm, kept for the read)
+//!   runs (default `inherit`, ADR 0093: a warm child inherits its parent's steepest-edge weights
+//!   — carried on the handle's own basis, re-established exactly by one recompute on a restored
+//!   entry, the field's rule). `devex` is the off-switch: ADR 0081's fresh Devex framework on
+//!   every child, which ADR 0085's pivot budget rides. `auto` (a refused race arm, kept for the read)
 //!   picks Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ` solve
 //!   dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's own bar). A child
 //!   is a new solve entered from pivot 0, so this is not the mid-solve switch a reference
@@ -439,6 +449,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--reopt-edge-weight",
     "--reopt-pivot-budget",
     "--reopt-pivot-budget-ratio",
+    "--reopt-tau-guard",
     "--dual-absorb-gate",
     "--dual-perturb-multiplier",
     "--pricer",
@@ -804,10 +815,13 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `--dive PATH`: a warm-start dive replayed after the root solve (see the module doc).
     let mut dive_path: Option<String> = None;
     let mut reopt_handle = true;
-    let mut reopt_edge_weight = defaults.reopt_edge_weight; // the warm child's pricer (ADR 0081)
+    let mut reopt_edge_weight = defaults.reopt_edge_weight; // the warm child's pricer (ADR 0093)
     let mut reopt_pivot_budget = defaults.reopt_pivot_budget; // the Devex child's pivot budget
     // how much of the root's pivot count that budget is (the forge-fitted default).
     let mut reopt_pivot_budget_ratio = defaults.reopt_pivot_budget_ratio;
+    // the τ-cost guard on an inheriting steepest-edge child (re-entered on Devex when its τ
+    // solve measures unaffordable).
+    let mut reopt_tau_guard = defaults.reopt_tau_guard;
     // doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
     // (HiGHS rule-9 parity). Applies on every path incl. the-gate REVERT (degen3's path).
     // Default off = the byte-identical carry.
@@ -1586,6 +1600,20 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 }
             }
+            "--reopt-tau-guard" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --reopt-tau-guard needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                reopt_tau_guard = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!("einheit lp: unknown --reopt-tau-guard '{other}' (on|off)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--reopt-edge-weight" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --reopt-edge-weight needs a value (inherit|devex|auto)");
@@ -2222,7 +2250,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     }
     let Some(path) = path else {
         eprintln!(
-            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--stats] [--fingerprint] [--solution]"
+            "usage: einheit lp <instance.mps|instance.lp> [--mps-format free|fixed|auto] [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]"
         );
         return ExitCode::FAILURE;
     };
@@ -2349,6 +2377,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         reopt_edge_weight,
         reopt_pivot_budget,
         reopt_pivot_budget_ratio,
+        reopt_tau_guard,
         dual_phase1,
         phase1_strategy,
         // Pluggability Phase 1: the dual tuning levers nest into the dual driver's strategy
@@ -3083,6 +3112,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             println!("stats.dse_cost_tau_density={}", sol.dse_cost_tau_density);
             println!("stats.dse_cost_ep_density={}", sol.dse_cost_ep_density);
             println!("stats.dse_cost_aq_density={}", sol.dse_cost_aq_density);
+            println!("stats.dse_cost_ap_density={}", sol.dse_cost_ap_density);
             println!("stats.dse_cost_costly_iters={}", sol.dse_cost_costly_iters);
             println!("stats.dse_cost_eval_iters={}", sol.dse_cost_eval_iters);
             println!("stats.dse_cost_measure_max={}", sol.dse_cost_measure_max);
@@ -3339,6 +3369,7 @@ fn run_dive(
     let mut resolves = 0usize;
     let (mut iters, mut refactorizes, mut wall) = (0u64, 0u64, 0.0f64);
     let mut budget_aborts = 0u64;
+    let mut tau_aborts = 0u64;
     // the entry-time perturbation, summed over the re-solves: how many perturbed, and how many
     // the near-optimal gate turned down (`--dual-perturb-warm-entry` drives the second to zero).
     let (mut warm_entry_perturbed, mut warm_entry_declined) = (0u64, 0u64);
@@ -3381,6 +3412,13 @@ fn run_dive(
                     "dive.node.{id}.degenerate_dual_pivots={}",
                     sol.degenerate_dual_pivots
                 );
+                // The child's own affordability sensor at its end — what the τ-cost guard read,
+                // per node, so a trip (or its absence) can be attributed to the densities that
+                // produced it rather than inferred from the wall.
+                println!("dive.node.{id}.tau_density={}", sol.dse_cost_tau_density);
+                println!("dive.node.{id}.ep_density={}", sol.dse_cost_ep_density);
+                println!("dive.node.{id}.aq_density={}", sol.dse_cost_aq_density);
+                println!("dive.node.{id}.ap_density={}", sol.dse_cost_ap_density);
             }
             if let Some(pricer) = sol.reopt_pricer {
                 let name = match pricer {
@@ -3395,6 +3433,13 @@ fn run_dive(
                 // discarded pivots are pooled into the totals — they were spent.
                 println!("dive.node.{id}.budget_abort={wasted}");
                 budget_aborts += 1;
+                iters += wasted;
+            }
+            if let Some(wasted) = sol.reopt_tau_abort {
+                // the steepest-edge child measured its τ solve unaffordable and was re-entered
+                // on Devex: the discarded pivots are pooled the same way — they were spent.
+                println!("dive.node.{id}.tau_abort={wasted}");
+                tau_aborts += 1;
                 iters += wasted;
             }
             println!("dive.node.{id}.refactorizes={}", sol.refactorizes);
@@ -3417,6 +3462,7 @@ fn run_dive(
     println!("dive.resolves={resolves}");
     println!("dive.resolve_iters={iters}");
     println!("dive.budget_aborts={budget_aborts}");
+    println!("dive.tau_aborts={tau_aborts}");
     println!("dive.perturb_warm_entry_applied={warm_entry_perturbed}");
     println!("dive.perturb_warm_entry_declined={warm_entry_declined}");
     println!("dive.resolve_refactorizes={refactorizes}");
