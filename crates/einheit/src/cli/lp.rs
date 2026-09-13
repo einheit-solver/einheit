@@ -309,6 +309,7 @@
 //!   dive.node.1.status=Optimal         per node: Optimal | Infeasible | Unbounded | Iteration limit
 //!   dive.node.1.objective=-30.0        only when Optimal
 //!   dive.node.1.iters=17
+//!   dive.node.1.degenerate_dual_pivots=4   feature `stats`: the CHILD's own zero-dual-step pivots
 //!   dive.node.1.refactorizes=1
 //!   dive.node.1.wall_secs=0.000412     the re-solve alone, on the solver's own clock
 //!   dive.resolves=10                   nodes actually re-solved
@@ -3370,6 +3371,17 @@ fn run_dive(
                 println!("dive.node.{id}.objective={:.12}", sol.objective);
             }
             println!("dive.node.{id}.iters={}", sol.iters);
+            #[cfg(feature = "stats")]
+            {
+                // The CHILD's own degeneracy, not the root's. `stats.degenerate_dual_pivots` above
+                // reports the cold root and is unchanged by a dive, so without this line the warm
+                // path's degeneracy cannot be read at all — the question every warm-node lever is
+                // reasoned from. Each re-solve builds its own dual state, so this is per node.
+                println!(
+                    "dive.node.{id}.degenerate_dual_pivots={}",
+                    sol.degenerate_dual_pivots
+                );
+            }
             if let Some(pricer) = sol.reopt_pricer {
                 let name = match pricer {
                     simplex::EdgeWeightMode::DualDantzig => "dantzig",
