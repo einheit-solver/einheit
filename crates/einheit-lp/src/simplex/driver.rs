@@ -323,6 +323,7 @@ impl<
             xb_pp_drift_buckets: [0; 6],
             xfold_sparse_folds: 0,
             xb_periodic_resyncs: 0,
+            xb_periodic_skips: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -499,6 +500,7 @@ impl<
             xb_pp_drift_buckets: self.core.xb_pp_drift_buckets,
             xfold_sparse_folds: self.core.xb_sparse_folds,
             xb_periodic_resyncs: self.core.xb_periodic_resyncs,
+            xb_periodic_skips: self.core.xb_periodic_skips,
             singular_repairs: self.core.singular_repairs,
             other_refactorizes: self.core.other_refactorizes,
             col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -1178,10 +1180,22 @@ impl<
                 } else if periodic_resync_due {
                     #[cfg(feature = "iter-profile")]
                     let ptail_pp_t = std::time::Instant::now();
-                    self.core.xb_periodic_resyncs += 1;
-                    self.core.recompute_basic_values();
-                    #[cfg(feature = "stats")]
-                    self.core.record_xb_drift(false);
+                    if self.core.opts.xb_periodic_adaptive && self.core.xb_pp_skips_left > 0 {
+                        // The adaptive periodic cadence: the last periodic firing showed the
+                        // drift it replaced was quiet, so this period is passed over. The
+                        // refactorize that ends the eta chain still recomputes `x_B`, which is
+                        // what bounds a skip's exposure — exactly as for the long-chain run.
+                        self.core.xb_pp_skips_left -= 1;
+                        self.core.xb_periodic_skips += 1;
+                    } else {
+                        self.core.xb_periodic_resyncs += 1;
+                        self.core.recompute_basic_values();
+                        if self.core.opts.xb_periodic_adaptive {
+                            self.core.note_periodic_drift();
+                        }
+                        #[cfg(feature = "stats")]
+                        self.core.record_xb_drift(false);
+                    }
                     #[cfg(feature = "iter-profile")]
                     self.dual.ip_ptail_periodic_nanos.set(
                         self.dual.ip_ptail_periodic_nanos.get()
@@ -1848,6 +1862,7 @@ impl<
                     xb_pp_drift_buckets: self.core.xb_pp_drift_buckets,
                     xfold_sparse_folds: self.core.xb_sparse_folds,
                     xb_periodic_resyncs: self.core.xb_periodic_resyncs,
+                    xb_periodic_skips: self.core.xb_periodic_skips,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),
@@ -2025,6 +2040,7 @@ impl<
                     xb_pp_drift_buckets: self.core.xb_pp_drift_buckets,
                     xfold_sparse_folds: self.core.xb_sparse_folds,
                     xb_periodic_resyncs: self.core.xb_periodic_resyncs,
+                    xb_periodic_skips: self.core.xb_periodic_skips,
                     singular_repairs: self.core.singular_repairs,
                     other_refactorizes: self.core.other_refactorizes,
                     col_ftran_sparse_routes: self.core.basis_fact.sparse_col_ftran_count(),

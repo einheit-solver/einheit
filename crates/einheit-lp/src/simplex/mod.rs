@@ -1983,6 +1983,9 @@ impl<
                 xb_lc_skip_run: 0,
                 xb_lc_skips_left: 0,
                 xb_adaptive_skips: 0,
+                xb_pp_skip_run: 0,
+                xb_pp_skips_left: 0,
+                xb_periodic_skips: 0,
                 xb_last_drift: 0.0,
                 #[cfg(feature = "stats")]
                 xb_lc_drift_max: 0.0,

@@ -1425,6 +1425,32 @@ pub struct Options {
     /// *decision* may get, so its optimum is a function of solve length and it has to be fitted at
     /// the operating point the lever's wins actually sit at (`climb` and `haul`).
     pub xb_adaptive_skip_cap: Option<u32>,
+    /// **The periodic `x_B` resync fires on the drift it last replaced** — ADR 0091's rule applied
+    /// to the second trigger. The carry recomputes the basic values from scratch every
+    /// `XB_RESYNC_PERIOD` (64) pivots on a short chain, whatever the model, and that cadence is
+    /// the last unconditional resync: on `stormg2-125` every one of its 1,015 periodic firings
+    /// replaces an error below `2.4e-11` (four orders under [`feasibility_tol`](Self::feasibility_tol)),
+    /// while on `greenbeb` 33 of 86 replace more than `1e-7` and the solve takes 3.8× the pivots
+    /// without the refresh (the 2026-09-09 ill-conditioned read, the reason the cadence's
+    /// retirement was reverted).
+    ///
+    /// Armed, the periodic trigger keeps its own skip run, decided by the same rule and the same
+    /// two constants as the long-chain one ([`xb_adaptive_quiet_fraction`](Self::xb_adaptive_quiet_fraction),
+    /// [`xb_adaptive_skip_cap`](Self::xb_adaptive_skip_cap)): a firing that replaced a quiet drift
+    /// doubles the run of periodic opportunities passed over, one that did not collapses it to
+    /// zero. The two runs are independent — the long-chain cadence under
+    /// [`xb_resync_adaptive`](Self::xb_resync_adaptive) is untouched by this flag — because a
+    /// periodic opportunity comes every 64 pivots and a long-chain one every pivot of the window,
+    /// so one shared run would let the frequent trigger decide for the rare one.
+    ///
+    /// **What a skip risks, exactly:** the exposure of `xb_resync_period = 0` — the refactorize at
+    /// the end of every eta chain still recomputes `x_B`, so no skip run outlives a chain — and
+    /// strictly tighter than that arm, because one non-quiet measurement puts the refresh back on
+    /// every period. The 2026-09-09 read priced `period = 0` at Tempo 0.9234 and refused it on
+    /// greenbeb's pivot count; this is the form of the cadence that keeps greenbeb's refresh.
+    ///
+    /// Default-off race arm until the ship-gate reads it.
+    pub xb_periodic_adaptive: bool,
     /// **— the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
     /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the kernel) should run
     /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
@@ -1799,6 +1825,7 @@ impl Default for Options {
             xb_resync_adaptive: true,
             xb_adaptive_quiet_fraction: None,
             xb_adaptive_skip_cap: None,
+            xb_periodic_adaptive: false,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -1957,6 +1984,7 @@ mod tests {
             xb_resync_adaptive,
             xb_adaptive_quiet_fraction,
             xb_adaptive_skip_cap,
+            xb_periodic_adaptive,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -2180,6 +2208,9 @@ mod tests {
         // solve the baseline arm of the forge sweep these overrides exist for.
         assert!(xb_adaptive_quiet_fraction.is_none());
         assert!(xb_adaptive_skip_cap.is_none());
+        // The periodic trigger's drift-gated form is a race arm until its Tempo ship-gate reads it;
+        // the carry's periodic refresh is unconditional (every `XB_RESYNC_PERIOD` pivots).
+        assert!(!xb_periodic_adaptive);
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());

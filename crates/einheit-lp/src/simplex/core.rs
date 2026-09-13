@@ -339,6 +339,16 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// firing observable, and `0` under the positional carry by construction. Surfaced on
     /// [`Solution::xb_adaptive_skips`]. Diagnostics only.
     pub(super) xb_adaptive_skips: u64,
+    /// **Adaptive periodic cadence state** ([`Options::xb_periodic_adaptive`]) — the same pair as
+    /// the long-chain one above, kept apart because the two triggers fire at different rates and
+    /// one shared run would let the every-64 trigger decide for the every-pivot one. Both stay `0`
+    /// when the flag is off, and neither is read there.
+    pub(super) xb_pp_skip_run: u32,
+    pub(super) xb_pp_skips_left: u32,
+    /// How many periodic firing opportunities the adaptive periodic cadence **passed over** — its
+    /// firing observable, `0` under the carry by construction. Surfaced on
+    /// [`Solution::xb_periodic_skips`]. Diagnostics only.
+    pub(super) xb_periodic_skips: u64,
     /// **Drift measured at the last [`recompute_basic_values`](Self::recompute_basic_values)**:
     /// `max_i |x_B_maintained[i] − x_B_recomputed[i]|` over the `m` basic rows,
     /// taken **before** the recompute overwrites the maintained vector. This is the quantity every
@@ -531,10 +541,11 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             self.xb_ftran_nanos += xb_f.elapsed().as_nanos() as u64;
         }
         // How far the maintained vector had drifted from the value a from-scratch solve produces,
-        // read before the overwrite erases it. The adaptive cadence decides on it and the `stats`
-        // census buckets it; with neither reader the loop does not run — the gate is on the scan,
-        // not on the store.
-        if self.opts.xb_resync_adaptive || cfg!(feature = "stats") {
+        // read before the overwrite erases it. The two adaptive cadences decide on it and the
+        // `stats` census buckets it; with no reader the loop does not run — the gate is on the
+        // scan, not on the store.
+        if self.opts.xb_resync_adaptive || self.opts.xb_periodic_adaptive || cfg!(feature = "stats")
+        {
             let mut d = 0.0f64;
             for i in 0..self.m {
                 d = d.max((self.x[self.basis[i]] - self.out_buf[i]).abs());
@@ -560,6 +571,24 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// nowhere near either population it separates (the quiet models replace `1.3e-11` and below,
     /// the loud ones `1e-4` and above).
     pub(super) fn note_adaptive_drift(&mut self) {
+        self.xb_lc_skip_run = self.next_skip_run(self.xb_lc_skip_run);
+        self.xb_lc_skips_left = self.xb_lc_skip_run;
+    }
+
+    /// The same rule for the periodic trigger ([`Options::xb_periodic_adaptive`]), on its own run:
+    /// a periodic firing that replaced a quiet drift doubles the run of periodic opportunities the
+    /// cadence passes over, one that did not collapses it. Independent of the long-chain run above
+    /// — the two triggers fire at different rates, and the flags are separate so each cadence can
+    /// be measured against the carry on its own.
+    pub(super) fn note_periodic_drift(&mut self) {
+        self.xb_pp_skip_run = self.next_skip_run(self.xb_pp_skip_run);
+        self.xb_pp_skips_left = self.xb_pp_skip_run;
+    }
+
+    /// The skip-run rule both adaptive cadences share, applied to `run` on the drift the last
+    /// recompute replaced ([`xb_last_drift`](Self::xb_last_drift)): quiet doubles (plus one) up to
+    /// the cap, loud resets to zero.
+    fn next_skip_run(&self, run: u32) -> u32 {
         // Both take the compiled constant unless overridden: the values are fitted on the forge
         // (ADR 0025) and the override exists so a sweep can vary them per solve rather than per
         // binary, exactly as `refactor_clock` does.
@@ -572,13 +601,12 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             .xb_adaptive_skip_cap
             .unwrap_or(XB_ADAPTIVE_SKIP_CAP);
         if self.xb_last_drift < self.opts.feasibility_tol * quiet {
-            self.xb_lc_skip_run = (self.xb_lc_skip_run * 2 + 1).min(cap);
+            (run * 2 + 1).min(cap)
         } else {
-            // One loud firing puts the guard back on every pivot of the window. That is what makes
-            // the armed cadence strictly tighter than `xb_resync_margin = 0` rather than a gamble.
-            self.xb_lc_skip_run = 0;
+            // One loud firing puts the guard back on every opportunity. That is what makes an
+            // armed cadence strictly tighter than the mechanism-off arm rather than a gamble.
+            0
         }
-        self.xb_lc_skips_left = self.xb_lc_skip_run;
     }
 
     /// Bucket [`xb_last_drift`](Self::xb_last_drift) into a resync guard's own census

@@ -294,6 +294,12 @@ pub struct Solution {
     /// `--xb-resync-period` sweep seam's non-vacuity observable: an arm that claims to change the
     /// cadence must move this counter. Diagnostics only.
     pub xb_periodic_resyncs: u64,
+    /// **Adaptive periodic cadence — periodic firing opportunities passed over**
+    /// (`Options::xb_periodic_adaptive`). `0` under the carry by construction, so the pair with
+    /// [`xb_periodic_resyncs`](Self::xb_periodic_resyncs) is the lever's firing observable: armed,
+    /// their sum is the number of periods the unconditional cadence would have resynced on.
+    /// Diagnostics only.
+    pub xb_periodic_skips: u64,
     /// **basis repairs** — how many mid-solve singular refactorizes were *repaired* by
     /// rank-completion with logicals instead of aborting with `IterationLimit`. Each repair
     /// substitutes the logical `−eᵣ` for every dependent basic column (the deterministic set from
@@ -1004,6 +1010,7 @@ impl Solution {
             xb_pp_drift_buckets: [0; 6],
             xfold_sparse_folds: 0,
             xb_periodic_resyncs: 0,
+            xb_periodic_skips: 0,
             singular_repairs: 0,
             other_refactorizes: 0,
             col_ftran_sparse_routes: 0,
