@@ -803,6 +803,43 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// **** resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
     /// apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
     pub(super) chuzr_set_enabled: bool,
+    /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`]), resolved once at
+    /// construction with the dual driver. Yields to an explicitly armed candidate set (the
+    /// slipstream member keeps its pins); otherwise the shape the choice runs on.
+    pub(super) chuzr_list_enabled: bool,
+    /// The list proper: row indices whose merit reached [`chuzr_cutoff`](Self::chuzr_cutoff) at
+    /// the last rebuild or at a later touch. Unordered; compacted in place by the scan.
+    pub(super) chuzr_list: Vec<u32>,
+    /// Per-row state for the list: `CHUZR_IN_LIST` (a member) and `CHUZR_DIRTY` (touched since
+    /// the last choice, queued on [`chuzr_dirty`](Self::chuzr_dirty)). Length `m` when armed.
+    pub(super) chuzr_list_mark: Vec<u8>,
+    /// The rows [`chuzr_note_row`](Solver::chuzr_note_row) saw since the last choice — drained
+    /// against the cutoff before the next scan. Bounded by `m` (the mark dedupes).
+    pub(super) chuzr_dirty: Vec<u32>,
+    /// The merit below which a row is not on the list. `0.0` when every infeasible row is (fewer
+    /// than the sparse threshold were infeasible at the rebuild).
+    pub(super) chuzr_cutoff: f64,
+    /// The last rebuild found more than a fifth of the rows at or above the cutoff: the sweep
+    /// runs until the next rebuild.
+    pub(super) chuzr_list_dense: bool,
+    /// Running density of the entering column's support (the fold's touched share of `m`, the
+    /// field's 0.05 running average), read at a rebuild: dense columns make the list's
+    /// `O(touched)` maintenance an `O(m)` pass with a queue on top, so the sweep runs instead.
+    pub(super) chuzr_col_density: f64,
+    /// Bumped at every **wholesale** rewrite of a merit-side input other than `x_B` — an exact
+    /// DSE recompute, a Devex framework reset, a unit reset, a positive-edge partition refresh —
+    /// the list's second staleness signal beside `xb_epoch`. A per-pivot weight update queues its
+    /// rows through `chuzr_touch_row` instead.
+    pub(super) chuzr_weights_epoch: u64,
+    /// The [`chuzr_weights_epoch`](Self::chuzr_weights_epoch) the list was built against.
+    pub(super) chuzr_list_weights_epoch: u64,
+    /// How many choices the list arm made (guard-only: `0` off the arm). Surfaced on
+    /// [`Solution::chuzr_list_scans`].
+    pub(super) chuzr_list_scans: u64,
+    /// How many times the list was rebuilt from all rows, and how many of those set a positive
+    /// cutoff (the mechanism proper, as opposed to the exact-infeasible-set fallback).
+    pub(super) chuzr_list_rebuilds: u64,
+    pub(super) chuzr_list_cutoff_rebuilds: u64,
     /// **** how many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
     /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
     pub(super) chuzr_set_scans: u64,
@@ -967,4 +1004,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// can only turn a non-answer into an answer or into the same stop one pass later; the
     /// iteration and time caps bound whatever follows. Declared LAST with the cold fields above.
     pub(super) small_pivot_relaxed: std::cell::Cell<bool>,
+}
+
+impl<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> DualSimplex<DP, DR, H> {
+    /// Every edge weight was just rewritten wholesale — an exact recompute, a framework reset, a
+    /// unit reset. The merit-cutoff CHUZR list reads this beside `xb_epoch` and rebuilds at its
+    /// next choice. Nothing else reads it; a bump on an unarmed solve costs one add.
+    #[inline]
+    pub(super) fn note_weights_rewritten(&mut self) {
+        self.chuzr_weights_epoch = self.chuzr_weights_epoch.wrapping_add(1);
+    }
 }

@@ -1296,6 +1296,8 @@ impl<
                 // the maintained sweep's fused fold — the same update with each row's
                 // signed gap re-derived in the same pass (see `apply_step`).
                 let feas = self.core.opts.feasibility_tol;
+                // The merit-cutoff list queues the touched rows inline (see `apply_step`).
+                let queue = self.dual.chuzr_list_enabled && !self.dual.chuzr_list_dense;
                 for (i, &c) in col_bfrt.iter().enumerate() {
                     let b = self.core.basis.iget(i);
                     let xv = self.core.x.iget(b) - c;
@@ -1307,6 +1309,14 @@ impl<
                         feas,
                     );
                     self.dual.chuzr_viol.iset(i, gap);
+                    if queue
+                        && c != 0.0
+                        && self.dual.chuzr_list_mark.iget(i) & super::dual::CHUZR_DIRTY == 0
+                    {
+                        let mark = self.dual.chuzr_list_mark.iget(i) | super::dual::CHUZR_DIRTY;
+                        self.dual.chuzr_list_mark.iset(i, mark);
+                        self.dual.chuzr_dirty.push(i as u32);
+                    }
                 }
             } else {
                 for (i, &c) in col_bfrt.iter().enumerate() {

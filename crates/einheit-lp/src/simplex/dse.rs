@@ -360,6 +360,9 @@ impl<
                     + alpha_i * kai * self.dual.dse_tau.values.iget(i)
                     + gamma_new * alpha_i * alpha_i;
                 self.dual.dse_weight.iset(i, w.max(DSE_MIN_WEIGHT));
+                if self.dual.chuzr_list_enabled {
+                    self.chuzr_touch_row(i);
+                }
             }
             // A support that MISSED a nonzero would silently skip a weight update and corrupt
             // pricing — cheap to rule out where it costs nothing.
@@ -382,7 +385,8 @@ impl<
             return;
         }
 
-        let tau = &self.dual.dse_tau.values; // dense-readable, 0 off τ's support
+        // `dse_tau.values` is dense-readable (0 off τ's support); read per row rather than
+        // through a borrow held across the loop, which the list arm's touch below would collide with.
         for (i, &alpha_i) in col.iter().enumerate() {
             if alpha_i == 0.0 || i == p {
                 continue; // p is set below; skip dead rows (hyper-sparse-friendly)
@@ -398,9 +402,12 @@ impl<
             // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already present),
             // which recomputes the leaving-row weight exactly and re-chooses — not a per-row clamp.
             let w = self.dual.dse_weight.iget(i)
-                + alpha_i * kai * tau.iget(i)
+                + alpha_i * kai * self.dual.dse_tau.values.iget(i)
                 + gamma_new * alpha_i * alpha_i;
             self.dual.dse_weight.iset(i, w.max(DSE_MIN_WEIGHT));
+            if self.dual.chuzr_list_enabled {
+                self.chuzr_touch_row(i);
+            }
         }
         // The new row-p weight is the new-basis norm γ_new (NOT exact_wp — that was the old basis).
         self.dual.dse_weight.iset(p, gamma_new.max(DSE_MIN_WEIGHT));
@@ -430,6 +437,9 @@ impl<
         if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
             return false;
         }
+        // Every weight is about to be rewritten: the merit-cutoff CHUZR list, if armed, rebuilds
+        // at its next choice (a per-pivot update only touches rows the fold also notes).
+        self.dual.note_weights_rewritten();
         // when the batched routing is armed, refresh every exact weight through one blocked
         // B⁻ᵀ row-norms pass (the factor streamed once per tile) instead of the m sequential
         // single-RHS BTRANs below. The kernel writes the raw ‖ρ‖²; apply the floor here, matching
@@ -523,6 +533,10 @@ impl<
         if self.dual.positive_edge_compatible.is_empty() {
             return; // not armed
         }
+        // Every row's compatibility is about to be rewritten — a merit-side input of the
+        // leaving-row choice, so the merit-cutoff CHUZR list (whose membership admits the
+        // compatible band below its cutoff) rebuilds at its next choice.
+        self.dual.note_weights_rewritten();
         // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ,
         // reusing the owned `positive_edge_agg` scratch (— cleared, not reallocated each refresh).
         let mut agg = std::mem::take(&mut self.dual.positive_edge_agg);

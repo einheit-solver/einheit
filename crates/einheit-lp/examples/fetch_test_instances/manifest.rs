@@ -115,6 +115,17 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         used_by: "dual_small_pivot_gate.rs (vol1_declares_infeasible_without_the_repair_loop)",
     },
     // --- Meszaros: still emps-packed after gunzip, hence emps.rs ------------------------------
+    // The smallest cell on which the merit-cutoff CHUZR list diverged from the sweep before its
+    // weight-touch fix (3,146 → 3,154 pivots): a degenerate pivot moves no basic value, so the
+    // fold notes nothing, while the edge-weight update still changes the touched rows' merits.
+    InstanceSpec {
+        name: "scagr7-2r-432",
+        dest: "meszaros/stochlp/scagr7-2r-432.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/stochlp/scagr7-2r-432.gz",
+        sha256: "274d1b071488c335768c3987a8ddd7323cc8774d452ee50b81e0c6f363b45bd4",
+        transform: Transform::GunzipEmps,
+        used_by: "chuzr_cutoff_list_gate.rs (MCL-5, the degenerate-pivot weight touch)",
+    },
     InstanceSpec {
         name: "dano3mip",
         dest: "meszaros/misc/dano3mip.mps",

@@ -11,6 +11,24 @@ use crate::unchecked::IndexUnchecked;
 /// A maintained-sweep argmax: the winning `(row, score)`, or `None` when no row scored.
 type ScanBest = Option<(usize, f64)>;
 
+/// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — the same values
+/// as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025).
+/// The list goes sparse only when at least `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are
+/// infeasible — below that the exact infeasible set is short enough to scan whole — and then keeps
+/// the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)` rows by merit. A list longer than
+/// `CHUZR_LIST_DENSE_FRACTION · m` is not worth maintaining: the sweep runs until the next rebuild.
+const CHUZR_LIST_MIN_INFEAS: usize = 500;
+const CHUZR_LIST_MIN_KEEP: usize = 500;
+const CHUZR_LIST_DENSE_FRACTION: f64 = 0.2;
+/// The list is maintained only while the entering columns are sparse — the field's `0.05` on the
+/// running density of the column's support. Dense columns touch most rows on every pivot, so
+/// the `O(touched)` maintenance becomes an `O(m)` pass with a queue on top of the sweep's cost;
+/// the sweep runs instead until a rebuild finds the columns sparse again.
+const CHUZR_LIST_MAX_COL_DENSITY: f64 = 0.05;
+/// Per-row marks for the list: a member, and a row touched since the last choice.
+pub(super) const CHUZR_IN_LIST: u8 = 1;
+pub(super) const CHUZR_DIRTY: u8 = 2;
+
 /// A basic row's **signed bound gap** in the CHUZR sweep's exact expressions: `lo − x` when the
 /// row is below its lower bound past `feas` (the sweep's priority), else `hi − x` when above its
 /// upper bound past `feas`, else `0.0`. The one expression every writer of the violation cache
@@ -2399,6 +2417,97 @@ impl<
         // the sweep's exact predicate on the same floats in ascending order (non-members would
         // `continue` in the sweep), so the candidate sequence — and the strict-`>` argmax pick —
         // is the same. Default off (`Options::chuzr_set`); the sweep below is the carry.
+        // the merit-cutoff list (HiGHS's shape on large models): a short list of the rows
+        // whose merit reaches a cutoff, maintained `O(touched)`, rebuilt from all rows when it
+        // runs out. Byte-identical to the sweep by the invariant `chuzr_list_scan` states; the
+        // debug build re-derives the sweep's pick beside every list pick. Default off
+        // (`Options::chuzr_cutoff_list`).
+        if self.dual.chuzr_list_enabled {
+            let pe_psi = if self.dual.positive_edge_compatible.is_empty() {
+                None
+            } else {
+                let psi = self
+                    .core
+                    .opts
+                    .dual
+                    .positive_edge
+                    .psi
+                    .unwrap_or(POSITIVE_EDGE_DEFAULT_PSI);
+                (psi < 1.0).then_some(psi)
+            };
+            if self.dual.chuzr_set_epoch != self.core.xb_epoch
+                || self.dual.chuzr_list_weights_epoch != self.dual.chuzr_weights_epoch
+            {
+                self.chuzr_list_rebuild(pe_psi);
+            }
+            if !self.dual_bland_active() {
+                let dse = !self.dual.dse_weight.is_empty();
+                if let Some((best, comp)) = self.chuzr_list_scan(dse, pe_psi) {
+                    self.dual.chuzr_list_scans += 1;
+                    #[cfg(debug_assertions)]
+                    {
+                        // The differential: the sweep's own pick over every row, on the same
+                        // cache and weights, must be the list's — row and score.
+                        let viol = &self.dual.chuzr_viol[..self.core.m];
+                        let (sb, sc) = match (dse, pe_psi.is_some()) {
+                            (true, true) => Self::maintained_scan::<true, true>(
+                                viol,
+                                &self.dual.dse_weight[..self.core.m],
+                                &self.dual.positive_edge_compatible[..self.core.m],
+                            ),
+                            (true, false) => Self::maintained_scan::<true, false>(
+                                viol,
+                                &self.dual.dse_weight[..self.core.m],
+                                &[],
+                            ),
+                            (false, true) => Self::maintained_scan::<false, true>(
+                                viol,
+                                &[],
+                                &self.dual.positive_edge_compatible[..self.core.m],
+                            ),
+                            (false, false) => Self::maintained_scan::<false, false>(viol, &[], &[]),
+                        };
+                        debug_assert_eq!(
+                            best.map(|(i, s)| (i, s.to_bits())),
+                            sb.map(|(i, s)| (i, s.to_bits())),
+                            "merit-cutoff list: the list's argmax diverged from the sweep's (cutoff {})",
+                            self.dual.chuzr_cutoff
+                        );
+                        // The compatible argmax is compared through the decision it feeds: the
+                        // list holds the compatible rows down to `psi · cutoff`, so its
+                        // compatible best is the sweep's whenever the sweep's clears `psi · best`
+                        // — and when it does not, neither is picked and the two may differ.
+                        let decide = |b: ScanBest, c: ScanBest| -> Option<usize> {
+                            match (pe_psi, c) {
+                                (Some(psi), Some((ci, cs)))
+                                    if cs >= psi * b.map_or(0.0, |(_, s)| s) =>
+                                {
+                                    Some(ci)
+                                }
+                                _ => b.map(|(i, _)| i),
+                            }
+                        };
+                        debug_assert_eq!(
+                            decide(best, comp),
+                            decide(sb, sc),
+                            "merit-cutoff list: the list's pick diverged from the sweep's (cutoff {}, \
+                             list comp {:?}, sweep comp {:?})",
+                            self.dual.chuzr_cutoff,
+                            comp,
+                            sc
+                        );
+                    }
+                    return self.chuzr_finish(best, comp, pe_psi);
+                }
+            }
+            // Dense for this rebuild, or Bland: the maintained sweep (the epoch it shares with
+            // the list is stamped by the rebuild above, and its Bland case is the gather sweep).
+            if self.dual.chuzr_sweep_maintained {
+                self.dual.chuzr_maintained_scans += 1;
+                return self.dual_choose_leaving_maintained();
+            }
+            return self.dual_choose_leaving_sweep();
+        }
         if self.dual.chuzr_set_enabled {
             if self.dual.chuzr_set_epoch != self.core.xb_epoch {
                 self.chuzr_set_rebuild();
@@ -2518,6 +2627,20 @@ impl<
             ),
             (false, false) => Self::maintained_scan::<false, false>(viol, &[], &[]),
         };
+        self.chuzr_finish(best, comp, pe_psi)
+    }
+
+    /// The maintained shapes' shared tail: a masked winner falls back to the per-row-checked
+    /// sweep (the carry's semantics exactly), the positive-edge preference chooses between the
+    /// compatible best and the base best, and the sweep's `(row, side, Δ)` triple is derived from
+    /// the cached gap — the sign is the side, `|d|` the violation, `d` the snap delta, bit-for-bit
+    /// the gather sweep's.
+    fn chuzr_finish(
+        &mut self,
+        best: ScanBest,
+        comp: ScanBest,
+        pe_psi: Option<f64>,
+    ) -> Option<(usize, NonbasicAt, f64, bool)> {
         let masked = |i: usize| self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i);
         if best.is_some_and(|(i, _)| masked(i)) || comp.is_some_and(|(i, _)| masked(i)) {
             // A masked winner: the argmax over the unmasked rows is not this one — take the
@@ -2525,8 +2648,7 @@ impl<
             self.dual.chuzr_taboo_rescans += 1;
             return self.dual_choose_leaving_sweep();
         }
-        // The sweep's triple from the cached gap: the sign is the side, `|d|` the violation,
-        // `d` the snap delta — bit-for-bit the gather sweep's `(viol, at, delta)`.
+        let viol = &self.dual.chuzr_viol[..self.core.m];
         let triple = |i: usize| {
             let d = viol[i];
             if d > 0.0 {
@@ -2626,6 +2748,211 @@ impl<
                 self.dual.chuzr_bits[i >> 6] |= 1u64 << (i & 63);
             }
         }
+        // The list arm queues the row once; the next choice re-checks it against the cutoff
+        // with whatever value and weight it has by then (a weight update touches the same rows).
+        // In dense mode the sweep chooses and the queue is not read, so nothing is queued.
+        if self.dual.chuzr_list_enabled
+            && !self.dual.chuzr_list_dense
+            && self.dual.chuzr_list_mark[i] & CHUZR_DIRTY == 0
+        {
+            self.dual.chuzr_list_mark[i] |= CHUZR_DIRTY;
+            self.dual.chuzr_dirty.push(i as u32);
+        }
+    }
+
+    /// **The merit-cutoff list's column-density observation**: the fold's touched share of `m`,
+    /// folded into the field's 0.05 running average that the rebuild reads
+    /// ([`CHUZR_LIST_MAX_COL_DENSITY`]).
+    #[inline]
+    pub(super) fn chuzr_observe_column(&mut self, touched: usize) {
+        self.dual.chuzr_col_density =
+            Self::dse_cost_ewma(self.dual.chuzr_col_density, touched, self.core.m);
+    }
+
+    /// **The merit-cutoff list's weight touch.** A per-pivot edge-weight update changes a row's
+    /// merit without moving its value — and on a degenerate pivot (`t == 0`) the fold notes
+    /// nothing, so the value-side note above cannot be relied on to queue it. The weight update
+    /// loops call this for every row they write; the next choice re-checks the row against the
+    /// cutoff. No gap recompute (the value did not move), one mark, one push.
+    #[inline]
+    pub(super) fn chuzr_touch_row(&mut self, i: usize) {
+        if self.dual.chuzr_set_epoch != self.core.xb_epoch || self.dual.chuzr_list_dense {
+            return;
+        }
+        if self.dual.chuzr_list_mark[i] & CHUZR_DIRTY == 0 {
+            self.dual.chuzr_list_mark[i] |= CHUZR_DIRTY;
+            self.dual.chuzr_dirty.push(i as u32);
+        }
+    }
+
+    /// **The merit-cutoff list's rebuild** ([`Options::chuzr_cutoff_list`]): one pass over all
+    /// rows refreshing the violation cache, then the list of rows whose merit reaches the cutoff
+    /// — the top `max(500, 0.1%)` of the infeasible rows by merit when enough are infeasible,
+    /// every infeasible row (cutoff `0.0`) otherwise. Stamps both epochs. One sweep's cost, paid
+    /// on a wholesale `x_B` or weight rewrite and when the list runs out.
+    fn chuzr_list_rebuild(&mut self, pe_psi: Option<f64>) {
+        self.dual.chuzr_list_rebuilds += 1;
+        self.dual.chuzr_set_epoch = self.core.xb_epoch;
+        self.dual.chuzr_list_weights_epoch = self.dual.chuzr_weights_epoch;
+        let m = self.core.m;
+        let feas = self.core.opts.feasibility_tol;
+        let dse = !self.dual.dse_weight.is_empty();
+        self.dual.chuzr_list_mark[..m].fill(0);
+        self.dual.chuzr_dirty.clear();
+        let mut list = std::mem::take(&mut self.dual.chuzr_list);
+        list.clear();
+        // Refresh every gap (the note's own expression) and collect the infeasible rows with
+        // their merits — the sweep's arithmetic on the same floats.
+        let mut merits: Vec<f64> = Vec::with_capacity(list.capacity());
+        for i in 0..m {
+            let b = self.core.basis[i];
+            let d = chuzr_gap(self.core.x[b], self.core.lo[b], self.core.hi[b], feas);
+            self.dual.chuzr_viol[i] = d;
+            if d != 0.0 {
+                list.push(i as u32);
+                merits.push(if dse {
+                    d * d / self.dual.dse_weight[i]
+                } else {
+                    d.abs()
+                });
+            }
+        }
+        let n_inf = list.len();
+        let mut cutoff = 0.0_f64;
+        let sparse_columns = self.dual.chuzr_col_density < CHUZR_LIST_MAX_COL_DENSITY;
+        if sparse_columns && n_inf > CHUZR_LIST_MIN_INFEAS.max(m / 100) {
+            // The k-th largest merit is the cutoff; everything at or above it stays. Exact — no
+            // slack on either side — so the list is precisely the rows the invariant names.
+            let keep = CHUZR_LIST_MIN_KEEP.max(n_inf / 1000).min(n_inf);
+            let mut order: Vec<(f64, u32)> =
+                merits.iter().copied().zip(list.iter().copied()).collect();
+            order.select_nth_unstable_by(keep - 1, |a, b| b.0.total_cmp(&a.0));
+            cutoff = order[keep - 1].0;
+            list.clear();
+            // Under positive edge a compatible row is picked whenever its merit clears
+            // `psi · best`, so the compatible rows down to `psi · cutoff` are members too.
+            let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
+            for &(merit, row) in &order {
+                if merit >= cutoff
+                    || (merit >= band && self.dual.positive_edge_compatible.iget(row as usize))
+                {
+                    list.push(row);
+                }
+            }
+            self.dual.chuzr_list_cutoff_rebuilds += 1;
+        }
+        self.dual.chuzr_cutoff = cutoff;
+        // Dense mode — the sweep until the next rebuild, and no queue maintenance meanwhile —
+        // when the columns are dense or the list is a fifth of the rows.
+        self.dual.chuzr_list_dense =
+            !sparse_columns || list.len() as f64 > CHUZR_LIST_DENSE_FRACTION * m as f64;
+        for &row in &list {
+            self.dual.chuzr_list_mark[row as usize] |= CHUZR_IN_LIST;
+        }
+        self.dual.chuzr_list = list;
+    }
+
+    /// **The merit-cutoff list's choice.** Drains the rows touched since the last choice against
+    /// the cutoff, scans the list (compacting members that fell below it), and — when no member
+    /// reaches the cutoff any more — rebuilds and scans once more. Returns the sweep's
+    /// `(best, comp)` pair over the whole row set, by the invariant that every row at or above the
+    /// cutoff is a member: a member at or above it beats every non-member, and ties go to the
+    /// lowest index as the ascending sweep's strict `>` does. `None` when the list arm is dense
+    /// for this rebuild (the caller runs the sweep).
+    fn chuzr_list_scan(&mut self, dse: bool, pe_psi: Option<f64>) -> Option<(ScanBest, ScanBest)> {
+        if self.dual.chuzr_list_dense {
+            return None;
+        }
+        let pe = pe_psi.is_some();
+        for _round in 0..2 {
+            let cutoff = self.dual.chuzr_cutoff;
+            // The compatible band below the cutoff (positive edge), `cutoff` itself otherwise.
+            let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
+            // 1. The touched rows: a non-member whose merit now reaches the cutoff joins.
+            let mut dirty = std::mem::take(&mut self.dual.chuzr_dirty);
+            for &iu in &dirty {
+                let i = iu as usize;
+                let mark = self.dual.chuzr_list_mark.iget(i) & !CHUZR_DIRTY;
+                self.dual.chuzr_list_mark.iset(i, mark);
+                if mark & CHUZR_IN_LIST == 0 {
+                    let d = self.dual.chuzr_viol.iget(i);
+                    if d != 0.0 {
+                        let score = if dse {
+                            d * d / self.dual.dse_weight.iget(i)
+                        } else {
+                            d.abs()
+                        };
+                        if score >= cutoff
+                            || (pe && score >= band && self.dual.positive_edge_compatible.iget(i))
+                        {
+                            self.dual.chuzr_list.push(iu);
+                            self.dual.chuzr_list_mark.iset(i, mark | CHUZR_IN_LIST);
+                        }
+                    }
+                }
+            }
+            dirty.clear();
+            self.dual.chuzr_dirty = dirty;
+            // 2. The list: score every member; a member below the cutoff (a healed row scores
+            // `0.0`) leaves. Ties break to the lowest index — the ascending sweep's rule.
+            let mut list = std::mem::take(&mut self.dual.chuzr_list);
+            let mut best: ScanBest = None;
+            let mut best_score = 0.0_f64;
+            let mut comp: ScanBest = None;
+            let mut comp_score = 0.0_f64;
+            let mut kept = 0usize;
+            for k in 0..list.len() {
+                let iu = list.iget(k);
+                let i = iu as usize;
+                let d = self.dual.chuzr_viol.iget(i);
+                let score = if dse {
+                    d * d / self.dual.dse_weight.iget(i)
+                } else {
+                    d.abs()
+                };
+                let compat = pe && self.dual.positive_edge_compatible.iget(i);
+                if d == 0.0 || (score < cutoff && !(compat && score >= band)) {
+                    let mark = self.dual.chuzr_list_mark.iget(i) & !CHUZR_IN_LIST;
+                    self.dual.chuzr_list_mark.iset(i, mark);
+                    continue;
+                }
+                list.iset(kept, iu);
+                kept += 1;
+                if score > best_score || (score == best_score && best.is_some_and(|(bi, _)| i < bi))
+                {
+                    best_score = score;
+                    best = Some((i, score));
+                }
+                if compat {
+                    // The sweep gates by `score × 1.0` for a compatible row — bitwise `score`.
+                    let gated = score;
+                    if gated > comp_score
+                        || (gated == comp_score && comp.is_some_and(|(ci, _)| i < ci))
+                    {
+                        comp_score = gated;
+                        comp = Some((i, gated));
+                    }
+                }
+            }
+            list.truncate(kept);
+            self.dual.chuzr_list = list;
+            // 3. A member at or above the cutoff is the global argmax. Otherwise the answer is
+            // outside the list — or there is none — and only a rebuild can tell.
+            if best.is_some() && best_score >= cutoff {
+                return Some((best, comp));
+            }
+            self.chuzr_list_rebuild(pe_psi);
+            if self.dual.chuzr_list_dense {
+                return None;
+            }
+            if self.dual.chuzr_list.is_empty() {
+                // No infeasible row at all.
+                return Some((None, None));
+            }
+        }
+        // Not reached: a rebuilt list's best is at or above its own cutoff. The sweep is the
+        // safe answer if it ever were.
+        None
     }
 
     /// **** the set-arm CHUZR body: scan the candidate set ascending, compacting healed

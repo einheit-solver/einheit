@@ -127,6 +127,7 @@ impl<
                 .iset(j, matches!(self.core.status[j], VarStatus::Basic));
         }
         self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+        self.dual.note_weights_rewritten();
         self.dual.devex_framework_iters = 0;
     }
 
@@ -243,6 +244,9 @@ impl<
                 let candidate = new_pivotal * alpha_i * alpha_i;
                 if candidate > self.dual.dse_weight.iget(i) {
                     self.dual.dse_weight.iset(i, candidate);
+                    if self.dual.chuzr_list_enabled {
+                        self.chuzr_touch_row(i);
+                    }
                 }
             }
             self.core.col_support = support;
@@ -251,6 +255,9 @@ impl<
                 let candidate = new_pivotal * alpha_i * alpha_i;
                 if candidate > self.dual.dse_weight.iget(i) {
                     self.dual.dse_weight.iset(i, candidate);
+                    if self.dual.chuzr_list_enabled {
+                        self.chuzr_touch_row(i);
+                    }
                 }
             }
         }

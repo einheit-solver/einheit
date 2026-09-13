@@ -540,6 +540,7 @@ impl<
             // Persisted weights belong to the basis the handle left on; on a restore they are
             // reset to unit, which is what the stateless entry starts from.
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+            self.dual.note_weights_rewritten();
         }
 
         // 3. Fresh LU over the restored basis — recipe step 1's second half. A restored basis
@@ -574,6 +575,7 @@ impl<
         let exact_dse = entry.exact_dse_on_entry || (entry.exact_dse_on_restore && !same_basis);
         if exact_dse && DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty() {
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+            self.dual.note_weights_rewritten();
             if self.recompute_dse_weights() {
                 self.dual.dse_recomputes += 1;
                 self.dual.last_dse_recompute_iter = self.core.iters;

@@ -336,6 +336,9 @@ impl<
             shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
             chuzr_set_scans: self.dual.chuzr_set_scans,
             chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+            chuzr_list_scans: self.dual.chuzr_list_scans,
+            chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+            chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
             chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: 0,
             dse_recomputes: 0,
@@ -513,6 +516,9 @@ impl<
             shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
             chuzr_set_scans: self.dual.chuzr_set_scans,
             chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+            chuzr_list_scans: self.dual.chuzr_list_scans,
+            chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+            chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
             chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: self.dual.dse_rechooses,
             dse_recomputes: self.dual.dse_recomputes,
@@ -921,6 +927,7 @@ impl<
         // a safe restart elsewhere); the lazy CHUZR write-back re-tightens them as the dual proceeds.
         if !self.dual.dse_weight.is_empty() {
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
+            self.dual.note_weights_rewritten();
         }
         // a Devex framework describes a basis too, and this is the one place the basis moves
         // without a pivot. Clearing the reference set is the "rebuild me" request — the next Devex
@@ -999,6 +1006,20 @@ impl<
                     let i = iu as usize;
                     self.core.x[self.core.basis[i]] -= dir * col[i] * t;
                 }
+                // The list arm's maintenance rides the same support: a row off it holds an
+                // exact `0.0` in the column, so its value — and its gap — did not move. The
+                // dense note pass below is the sweep's and the set's; this one is `O(touched)`.
+                if self.dual.chuzr_list_enabled {
+                    self.chuzr_observe_column(support.len());
+                    if t != 0.0 && !self.dual.chuzr_list_dense {
+                        for &iu in &support {
+                            self.chuzr_note_row(iu as usize);
+                        }
+                    }
+                    // In dense mode the sweep chooses off `chuzr_viol`, which the dense note
+                    // pass below keeps current; off it the notes above did the same work.
+                    gaps_fused = !self.dual.chuzr_list_dense;
+                }
                 self.core.col_support = support;
                 self.core.xb_sparse_folds += 1;
             } else if self.dual.chuzr_gap_fused {
@@ -1008,6 +1029,11 @@ impl<
                 // leaves untouched re-derives its unchanged gap — the same expression on the
                 // same floats — so the cache stays exact without a second walk of the column.
                 let feas = self.core.opts.feasibility_tol;
+                // The merit-cutoff list queues every touched row inline (one mark byte, one
+                // push) while it is maintaining a list; in dense mode the sweep chooses and
+                // nothing is queued, so the fold costs exactly the carry's.
+                let queue = self.dual.chuzr_list_enabled && !self.dual.chuzr_list_dense;
+                let mut touched = 0usize;
                 for (i, &ci) in col.iter().enumerate() {
                     let b = self.core.basis.iget(i);
                     let xv = self.core.x.iget(b) - dir * ci * t;
@@ -1019,11 +1045,28 @@ impl<
                         feas,
                     );
                     self.dual.chuzr_viol.iset(i, gap);
+                    touched += usize::from(ci != 0.0);
+                    if queue
+                        && ci != 0.0
+                        && self.dual.chuzr_list_mark.iget(i) & super::dual::CHUZR_DIRTY == 0
+                    {
+                        let mark = self.dual.chuzr_list_mark.iget(i) | super::dual::CHUZR_DIRTY;
+                        self.dual.chuzr_list_mark.iset(i, mark);
+                        self.dual.chuzr_dirty.push(i as u32);
+                    }
+                }
+                if self.dual.chuzr_list_enabled {
+                    // The dense route's column, counted as it was folded.
+                    self.chuzr_observe_column(touched);
                 }
                 gaps_fused = true;
             } else {
                 for (i, &ci) in col.iter().enumerate() {
                     self.core.x[self.core.basis[i]] -= dir * ci * t;
+                }
+                if self.dual.chuzr_list_enabled {
+                    // The dense route: the column is treated as full for the density average.
+                    self.chuzr_observe_column(self.core.m);
                 }
             }
             #[cfg(feature = "iter-profile")]
@@ -1875,6 +1918,9 @@ impl<
                     shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
                     chuzr_set_scans: self.dual.chuzr_set_scans,
                     chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+                    chuzr_list_scans: self.dual.chuzr_list_scans,
+                    chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+                    chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
                     chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,
@@ -2053,6 +2099,9 @@ impl<
                     shift_elim_entries: self.core.basis_fact.shift_elim_entry_count(),
                     chuzr_set_scans: self.dual.chuzr_set_scans,
                     chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
+                    chuzr_list_scans: self.dual.chuzr_list_scans,
+                    chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+                    chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
                     chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,
                     dse_recomputes: self.dual.dse_recomputes,

@@ -1046,6 +1046,29 @@ pub struct Options {
     /// O(m − |set|) scan savings on wall. **Default `false`** (opt-in, measure-first) until the
     /// Sprint ABBA verifies. Dual-only; the primal driver never reads it.
     pub chuzr_set: bool,
+    /// **the merit-cutoff CHUZR list.** The same approach as HiGHS's leaving-row choice on large
+    /// models: instead of scoring all `m` rows every pivot (the maintained sweep) or walking every
+    /// infeasible row (the candidate set of [`chuzr_set`](Self::chuzr_set)), keep a **short list
+    /// of the rows whose merit `viol²/wᵢ` reaches a cutoff** — the top `max(500, 0.1%)` of the
+    /// infeasible rows at the last rebuild — and scan only that. A row whose value or weight a
+    /// pivot touches is re-checked against the cutoff as it changes (`O(touched)` per pivot,
+    /// riding the fold's own support); when no member reaches the cutoff any more, or after a
+    /// wholesale `x_B` or weight rewrite, the list is rebuilt from all rows at one sweep's cost.
+    /// Fewer than `max(500, 1%)` infeasible rows keeps the cutoff at zero (the list is then the
+    /// exact infeasible set); a list longer than a fifth of `m` runs the sweep until the next
+    /// rebuild.
+    ///
+    /// **Byte-identical to the sweep.** Every row with merit at or above the cutoff is in the
+    /// list (the rebuild puts it there; a touched row is re-checked before the next choice; an
+    /// untouched row's merit cannot change), so a member at or above the cutoff is the global
+    /// strict-`>` argmax, and ties fall to the lowest index exactly as the ascending sweep's do.
+    /// The debug build re-derives the sweep's pick beside every list pick.
+    ///
+    /// **Default `true`** — ADR 0094 (the dual leaving-row choice reads a merit-cutoff list):
+    /// promoted 2026-09-13 on a Tempo cross-section of 0.9586 presolve-on at identical pivot
+    /// paths on 39/39 cells. `--no-chuzr-cutoff-list` reaches the maintained sweep it replaced; an explicit
+    /// [`chuzr_set`](Self::chuzr_set) wins over it. Dual-only.
+    pub chuzr_cutoff_list: bool,
     /// **the full-scan CHUZR sweep's shape** — see [`ChuzrSweep`]. Read only when the dual
     /// leaving-row choice walks all `m` rows (the candidate set of [`chuzr_set`](Self::chuzr_set)
     /// is not engaged); the two arms are byte-identical, so the flip question was wall alone.
@@ -1752,6 +1775,7 @@ impl Default for Options {
             ft_shift_rides_elim: true,
             // index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
+            chuzr_cutoff_list: true,
             // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
             // — the full-scan sweep reads the maintained gap array beside the weight. Byte-identical
             // to the gather sweep; Tempo B/A 0.9722 with every leg under 1.00.
@@ -1953,6 +1977,7 @@ mod tests {
             u_anchor,
             ft_shift_rides_elim,
             chuzr_set,
+            chuzr_cutoff_list,
             chuzr_sweep,
             phase1_stall_budget,
             phase1_seat_resync,
@@ -2111,6 +2136,9 @@ mod tests {
         // routed-out solve is the pre-flip carry exactly while both stay off. Flipping either
         // member's default would silently turn the route's carry branch into a second lever.
         assert!(!chuzr_set); // index-driven CHUZR — engaged only by the route or an explicit pin
+        // the merit-cutoff list is the leaving-row choice — promoted 2026-09-13 on a Tempo
+        // cross-section of 0.9586 at identical pivot paths (ADR 0094 carries the numbers).
+        assert!(chuzr_cutoff_list);
         // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
         // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
         assert_eq!(chuzr_sweep, ChuzrSweep::Maintained);

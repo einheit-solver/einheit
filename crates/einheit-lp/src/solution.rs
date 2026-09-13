@@ -381,6 +381,14 @@ pub struct Solution {
     /// candidate set took), so the gate's non-vacuity arm can assert `on > 0 && off == 0`.
     /// Diagnostics only.
     pub chuzr_maintained_scans: u64,
+    /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`](crate::simplex::Options::chuzr_cutoff_list)):
+    /// how many leaving-row choices the list arm made, how many times it rebuilt the list from
+    /// all rows, and how many of those rebuilds set a positive cutoff (the mechanism proper —
+    /// the exact-infeasible-set fallback below the sparse threshold is not it). Guard-only
+    /// observables, `0` off the arm. Diagnostics only.
+    pub chuzr_list_scans: u64,
+    pub chuzr_list_rebuilds: u64,
+    pub chuzr_list_cutoff_rebuilds: u64,
     /// **maintained dual CHUZR sweep — hoisted taboo rescans.** How many of those scans found
     /// their winning row masked (taboo or cycle-taboo) and fell back to the per-row-checked scan.
     /// `0` off the arm; the gate's taboo case asserts it moved. Diagnostics only.
@@ -1023,6 +1031,9 @@ impl Solution {
             shift_elim_entries: 0,
             chuzr_set_scans: 0,
             chuzr_maintained_scans: 0,
+            chuzr_list_scans: 0,
+            chuzr_list_rebuilds: 0,
+            chuzr_list_cutoff_rebuilds: 0,
             chuzr_taboo_rescans: 0,
             dse_rechooses: 0,
             dse_recomputes: 0,

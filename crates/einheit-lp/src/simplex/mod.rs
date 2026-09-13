@@ -1788,8 +1788,13 @@ impl<
         // arm turns the touch sites on. Resolved once so the hot sites test one bool.
         let chuzr_sweep_maintained =
             opts.driver == Driver::Dual && opts.chuzr_sweep == ChuzrSweep::Maintained;
-        let chuzr_viol_enabled =
-            (opts.driver == Driver::Dual && opts.chuzr_set) || chuzr_sweep_maintained;
+        // An explicitly armed candidate set (the slipstream member) wins over the merit-cutoff
+        // list, so the set's pins and its race arm keep their meaning under the list's default;
+        // both ride the cache.
+        let chuzr_set_enabled = opts.driver == Driver::Dual && opts.chuzr_set;
+        let chuzr_list_enabled =
+            opts.driver == Driver::Dual && opts.chuzr_cutoff_list && !chuzr_set_enabled;
+        let chuzr_viol_enabled = chuzr_set_enabled || chuzr_sweep_maintained || chuzr_list_enabled;
 
         // Internal cost: minimize. Flip sign for a maximization model.
         let sign = match lp.sense {
@@ -2297,12 +2302,30 @@ impl<
                     Vec::new()
                 },
                 chuzr_set_epoch: u64::MAX,
-                chuzr_set_enabled: opts.driver == Driver::Dual && opts.chuzr_set,
+                chuzr_set_enabled,
+                chuzr_list_enabled,
+                chuzr_list: Vec::new(),
+                chuzr_list_mark: if chuzr_list_enabled {
+                    vec![0u8; m]
+                } else {
+                    Vec::new()
+                },
+                chuzr_dirty: Vec::new(),
+                chuzr_cutoff: 0.0,
+                chuzr_list_dense: false,
+                chuzr_col_density: 0.0,
+                chuzr_weights_epoch: 0,
+                chuzr_list_weights_epoch: u64::MAX,
+                chuzr_list_scans: 0,
+                chuzr_list_rebuilds: 0,
+                chuzr_list_cutoff_rebuilds: 0,
                 chuzr_set_scans: 0,
                 chuzr_viol_enabled,
                 chuzr_sweep_maintained,
-                chuzr_gap_fused: chuzr_sweep_maintained
-                    && !(opts.driver == Driver::Dual && opts.chuzr_set),
+                // The fused dense folds serve the maintained sweep and the list arm (which queues
+                // its rows inline there); the set arm needs every touched row to pass through
+                // `chuzr_note_row`.
+                chuzr_gap_fused: chuzr_sweep_maintained && !chuzr_set_enabled,
                 chuzr_maintained_scans: 0,
                 chuzr_taboo_rescans: 0,
                 // visited-basis taboo: dual-only anti-cycling state. The hash is seeded from the
