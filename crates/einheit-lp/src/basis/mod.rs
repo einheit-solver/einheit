@@ -444,6 +444,12 @@ pub trait Basis {
         0
     }
 
+    /// Solve legs the packed sparse kernels ordered by the mark-walk emit (`0` without the
+    /// seam or with it disarmed, which is the carry).
+    fn solve_mark_walk_emits(&self) -> u64 {
+        0
+    }
+
     fn eta_budget(&self) -> usize {
         usize::MAX
     }

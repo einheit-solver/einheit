@@ -43,6 +43,7 @@
 //!
 //! [`Basis::arm_pivot_row_stash`]: crate::basis::Basis::arm_pivot_row_stash
 
+use super::solve::MARK_WALK_MIN_NODES;
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
@@ -577,6 +578,41 @@ impl SparseLu {
         }
     }
 
+    /// The reached steps of an L leg in ascending step order — the sort, or the mark-walk emit
+    /// under [`solve_mark_walk`](Self::solve_mark_walk); the same sequence either way.
+    #[inline]
+    fn pk_order_steps(&self, reach: &mut Reach) {
+        if self.solve_mark_walk.get() {
+            if reach.topo.len() >= MARK_WALK_MIN_NODES {
+                self.solve_mark_walk_emits
+                    .set(self.solve_mark_walk_emits.get() + 1);
+            }
+            Self::emit_ascending(reach, self.m, |k| k, |k| k);
+        } else {
+            reach.topo.sort_unstable();
+        }
+    }
+
+    /// The reached rows of a U leg in ascending sequence position — the sort, or the mark-walk
+    /// emit over the live sequence under [`solve_mark_walk`](Self::solve_mark_walk).
+    #[inline]
+    fn pk_order_positions(&self, reach: &mut Reach) {
+        if self.solve_mark_walk.get() {
+            if reach.topo.len() >= MARK_WALK_MIN_NODES {
+                self.solve_mark_walk_emits
+                    .set(self.solve_mark_walk_emits.get() + 1);
+            }
+            Self::emit_ascending(
+                reach,
+                self.ap_seq_rows.len(),
+                |r| self.ap_row_pos[r] as usize,
+                |pos| self.ap_seq_rows[pos] as usize,
+            );
+        } else {
+            reach.topo.sort_unstable_by_key(|&r| self.ap_row_pos[r]);
+        }
+    }
+
     /// Hyper-sparse packed FTRAN LU core (the [`lu_ftran_sparse`](Self::lu_ftran_sparse)
     /// contract, cancel budget included): step-space seeds pre-scattered into `out`,
     /// reachability + sequence-order numeric passes, support returned. Returns `false` on a
@@ -594,24 +630,52 @@ impl SparseLu {
         if !self.spike_stash_armed.get() {
             self.spike_stash_valid.set(false);
         }
+        #[cfg(feature = "ftran-profile")]
+        self.pk_f_calls.set(self.pk_f_calls.get() + 1);
+        #[cfg(feature = "ftran-profile")]
+        let mut pk_t = std::time::Instant::now();
         let mut reach = self.reach.borrow_mut();
-        let l_ok = Self::reach_dfs_budget(
-            &mut reach,
-            rhs_steps.iter().copied(),
-            |k, push| {
-                for &step in self.l_cols.row_idx(k) {
-                    push(step as usize);
-                }
-            },
-            budget,
-        );
+        let l_ok = if self.solve_reach_in_place.get() {
+            Self::reach_dfs_slices(
+                &mut reach,
+                rhs_steps.iter().copied(),
+                |k| self.l_cols.row_idx(k),
+                budget,
+            )
+        } else {
+            Self::reach_dfs_budget(
+                &mut reach,
+                rhs_steps.iter().copied(),
+                |k, push| {
+                    for &step in self.l_cols.row_idx(k) {
+                        push(step as usize);
+                    }
+                },
+                budget,
+            )
+        };
         if !l_ok {
             for &k in rhs_steps {
                 out[k] = 0.0;
             }
             return false;
         }
-        reach.topo.sort_unstable();
+        #[cfg(feature = "ftran-profile")]
+        self.pk_f_l_nodes
+            .set(self.pk_f_l_nodes.get() + reach.topo.len() as u64);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_l_reach.set(self.pk_f_l_reach.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
+        self.pk_order_steps(&mut reach);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_l_sort.set(self.pk_f_l_sort.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         for idx in 0..reach.topo.len() {
             let k = reach.topo[idx];
             let yk = out[k];
@@ -625,6 +689,12 @@ impl SparseLu {
         let mut l_support = self.solve_support_buf.borrow_mut();
         l_support.clear();
         l_support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_l_num.set(self.pk_f_l_num.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // The eta file forward, membership accumulating (the carry's block; one frame).
         if !self.ft_etas.is_empty() {
             reach.begin();
@@ -652,6 +722,12 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_eta.set(self.pk_f_eta.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // Sparse spike stash: the pair list over the L/eta support.
         if self.spike_stash_armed.get() {
             self.spike_stash_armed.set(false);
@@ -666,6 +742,12 @@ impl SparseLu {
             self.spike_stash_is_sparse.set(true);
             self.spike_stash_valid.set(true);
         }
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_stash.set(self.pk_f_stash.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // Per-triangle routing: a dense L support takes the dense U sweep (the dense arm's own
         // loop; `out` is zero off `l_support`, its entry state).
         if let Some(frac) = self.hyper_triangle.get()
@@ -673,6 +755,8 @@ impl SparseLu {
         {
             self.hyper_triangle_dense_legs
                 .set(self.hyper_triangle_dense_legs.get() + 1);
+            #[cfg(feature = "ftran-profile")]
+            self.pk_f_dense_legs.set(self.pk_f_dense_legs.get() + 1);
             let cols = &self.pk_cols;
             for pos in (0..self.ap_seq_rows.len()).rev() {
                 let r = self.ap_seq_rows[pos];
@@ -698,23 +782,47 @@ impl SparseLu {
         // column (pivot row → the column's off-pivot rows), so row `r`'s children are its live
         // column's entries.
         let cols = &self.pk_cols;
-        let u_ok = Self::reach_dfs_budget(
-            &mut reach,
-            l_support.iter().copied(),
-            |r, push| {
-                for &j in cols.col_idx(self.ap_row_pos[r] as usize) {
-                    push(j as usize);
-                }
-            },
-            budget,
-        );
+        let u_ok = if self.solve_reach_in_place.get() {
+            Self::reach_dfs_slices(
+                &mut reach,
+                l_support.iter().copied(),
+                |r| cols.col_idx(self.ap_row_pos[r] as usize),
+                budget,
+            )
+        } else {
+            Self::reach_dfs_budget(
+                &mut reach,
+                l_support.iter().copied(),
+                |r, push| {
+                    for &j in cols.col_idx(self.ap_row_pos[r] as usize) {
+                        push(j as usize);
+                    }
+                },
+                budget,
+            )
+        };
         if !u_ok {
             for &k in l_support.iter() {
                 out[k] = 0.0;
             }
             return false;
         }
-        reach.topo.sort_unstable_by_key(|&r| self.ap_row_pos[r]);
+        #[cfg(feature = "ftran-profile")]
+        self.pk_f_u_nodes
+            .set(self.pk_f_u_nodes.get() + reach.topo.len() as u64);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_u_reach.set(self.pk_f_u_reach.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
+        self.pk_order_positions(&mut reach);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_u_sort.set(self.pk_f_u_sort.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         for idx in (0..reach.topo.len()).rev() {
             let r = reach.topo[idx];
             let pos = self.ap_row_pos[r] as usize;
@@ -727,8 +835,20 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_u_num.set(self.pk_f_u_num.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         support.clear();
         support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_f_out.set(self.pk_f_out.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         true
     }
 
@@ -743,19 +863,32 @@ impl SparseLu {
     ) -> bool {
         self.spike_stash_armed.set(false);
         self.spike_stash_valid.set(false);
+        #[cfg(feature = "ftran-profile")]
+        self.pk_b_calls.set(self.pk_b_calls.get() + 1);
+        #[cfg(feature = "ftran-profile")]
+        let mut pk_t = std::time::Instant::now();
         let mut reach = self.reach.borrow_mut();
         // `Uᵀ` forward solve over the reached set, ascending sequence order: fill propagates
         // along a row view (pivot row → the later columns containing it).
-        let u_ok = Self::reach_dfs_budget(
-            &mut reach,
-            rhs_steps.iter().copied(),
-            |k, push| {
-                for &c in self.u_rows.row_idx(k) {
-                    push(c as usize);
-                }
-            },
-            budget,
-        );
+        let u_ok = if self.solve_reach_in_place.get() {
+            Self::reach_dfs_slices(
+                &mut reach,
+                rhs_steps.iter().copied(),
+                |k| self.u_rows.row_idx(k),
+                budget,
+            )
+        } else {
+            Self::reach_dfs_budget(
+                &mut reach,
+                rhs_steps.iter().copied(),
+                |k, push| {
+                    for &c in self.u_rows.row_idx(k) {
+                        push(c as usize);
+                    }
+                },
+                budget,
+            )
+        };
         if !u_ok {
             // The arm survives a cancel: the dense fallback the caller runs captures instead.
             for &b in rhs_steps {
@@ -763,7 +896,22 @@ impl SparseLu {
             }
             return false;
         }
-        reach.topo.sort_unstable_by_key(|&r| self.ap_row_pos[r]);
+        #[cfg(feature = "ftran-profile")]
+        self.pk_b_u_nodes
+            .set(self.pk_b_u_nodes.get() + reach.topo.len() as u64);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_u_reach.set(self.pk_b_u_reach.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
+        self.pk_order_positions(&mut reach);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_u_sort.set(self.pk_b_u_sort.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         for idx in 0..reach.topo.len() {
             let r = reach.topo[idx];
             let pos = self.ap_row_pos[r] as usize;
@@ -779,9 +927,21 @@ impl SparseLu {
         let mut u_support = self.solve_support_buf.borrow_mut();
         u_support.clear();
         u_support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_u_num.set(self.pk_b_u_num.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // An unarmed BTRAN retires the pivotal-row stash; an armed one refreshes it.
         self.pk_rho_seed.set(PK_NONE);
         self.pk_capture_rho(out, u_support.iter().copied());
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_rho.set(self.pk_b_rho.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // The etas reversed + transposed, membership accumulating.
         if !self.ft_etas.is_empty() {
             reach.begin();
@@ -808,12 +968,20 @@ impl SparseLu {
                 }
             }
         }
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_eta.set(self.pk_b_eta.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         // `Lᵀ` back-solve: per-triangle routing, else reachability over the L column view.
         if let Some(frac) = self.hyper_triangle.get()
             && u_support.len() as f64 > frac * self.m as f64
         {
             self.hyper_triangle_dense_legs
                 .set(self.hyper_triangle_dense_legs.get() + 1);
+            #[cfg(feature = "ftran-profile")]
+            self.pk_b_dense_legs.set(self.pk_b_dense_legs.get() + 1);
             for k in (0..self.m).rev() {
                 let mut acc = out[k];
                 let (ix, vx) = self.l_cols.row(k);
@@ -826,23 +994,47 @@ impl SparseLu {
             support.extend((0..self.m).filter(|&k| out[k] != 0.0));
             return true;
         }
-        let l_ok = Self::reach_dfs_budget(
-            &mut reach,
-            u_support.iter().copied(),
-            |s, push| {
-                for &k in &self.l_col_adj[s] {
-                    push(k);
-                }
-            },
-            budget,
-        );
+        let l_ok = if self.solve_reach_in_place.get() {
+            Self::reach_dfs_slices(
+                &mut reach,
+                u_support.iter().copied(),
+                |s| self.l_col_adj[s].as_slice(),
+                budget,
+            )
+        } else {
+            Self::reach_dfs_budget(
+                &mut reach,
+                u_support.iter().copied(),
+                |s, push| {
+                    for &k in &self.l_col_adj[s] {
+                        push(k);
+                    }
+                },
+                budget,
+            )
+        };
         if !l_ok {
             for &b in u_support.iter() {
                 out[b] = 0.0;
             }
             return false;
         }
-        reach.topo.sort_unstable();
+        #[cfg(feature = "ftran-profile")]
+        self.pk_b_l_nodes
+            .set(self.pk_b_l_nodes.get() + reach.topo.len() as u64);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_l_reach.set(self.pk_b_l_reach.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
+        self.pk_order_steps(&mut reach);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_l_sort.set(self.pk_b_l_sort.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         for idx in (0..reach.topo.len()).rev() {
             let k = reach.topo[idx];
             let mut acc = out[k];
@@ -852,8 +1044,20 @@ impl SparseLu {
             }
             out[k] = acc;
         }
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_l_num.set(self.pk_b_l_num.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         support.clear();
         support.extend_from_slice(&reach.topo);
+        #[cfg(feature = "ftran-profile")]
+        {
+            let dt = pk_t.elapsed().as_nanos() as u64;
+            self.pk_b_out.set(self.pk_b_out.get() + dt);
+            pk_t = std::time::Instant::now();
+        }
         true
     }
 

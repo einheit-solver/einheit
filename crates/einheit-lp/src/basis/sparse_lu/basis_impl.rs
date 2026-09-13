@@ -16,6 +16,10 @@ impl Basis for SparseLu {
         self.hyper_triangle_dense_legs.get()
     }
 
+    fn solve_mark_walk_emits(&self) -> u64 {
+        self.solve_mark_walk_emits.get()
+    }
+
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the

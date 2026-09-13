@@ -1353,6 +1353,63 @@ pub struct SparseLu {
     /// FT gather+etas · the lazy adjacency rebuild (count + nanos, on-demand site only —
     /// refactorize-time rebuilds are amortized and not counted here) · U reach DFS · U
     /// sort+numeric. Dumped at `Drop` with the other `ftran-profile` lines.
+    /// **The packed sparse solves' per-leg split** (feature `ftran-profile`): the live hyper-sparse
+    /// kernels (`pk_lu_ftran_sparse` / `pk_lu_btran_sparse`, the packed FT scheme) timed leg by
+    /// leg — reach DFS, the sort of the reached set, the numeric pass, the eta walk, the stash,
+    /// the support hand-over — plus the reached-node counts, so a per-call constant can be
+    /// attributed to a leg rather than to the call. Nanoseconds and counts; dumped at `Drop`.
+    #[cfg(feature = "ftran-profile")]
+    pk_f_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_l_reach: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_l_sort: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_l_num: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_eta: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_stash: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_u_reach: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_u_sort: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_u_num: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_out: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_l_nodes: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_u_nodes: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_f_dense_legs: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_u_reach: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_u_sort: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_u_num: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_rho: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_eta: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_l_reach: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_l_sort: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_l_num: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_out: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_u_nodes: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_l_nodes: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    pk_b_dense_legs: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     sp_calls: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
@@ -1438,6 +1495,27 @@ pub struct SparseLu {
     hyper_triangle: std::cell::Cell<Option<f64>>,
     /// Second legs the per-triangle routing sent dense — the lever's firing observable.
     hyper_triangle_dense_legs: std::cell::Cell<u64>,
+    /// **seam — the packed sparse solves order their reached set by a mark-walk** instead of a
+    /// sort: each reached key (a step for an L leg, a sequence position for a U leg) is marked in
+    /// a two-level bitset and the set words are walked upward, which emits exactly the sequence
+    /// `sort_unstable_by_key` would — keys are unique — at `O(reached + keys / 4096)` against
+    /// the sort's `O(n log n)`. Byte-identical: the numeric passes run in the same order.
+    /// **Default `true`** — ADR 0095 (the packed sparse solves order their reached set by a
+    /// mark-walk and reach in place): promoted 2026-09-14 on a Tempo cross-section of 0.9855
+    /// at identical pivot paths on 39/39 cells. `--no-solve-mark-walk` /
+    /// [`set_solve_mark_walk`](Self::set_solve_mark_walk) reaches the sort.
+    solve_mark_walk: std::cell::Cell<bool>,
+    /// **seam — the packed sparse solves' reach DFS walks each node's packed run in place**
+    /// through a cursor instead of copying the run into a scratch buffer per frame. The reached
+    /// set is identical (same children, same order), and its finish order feeds the same sort
+    /// or mark-walk. **Default `true`** — ADR 0095 (the packed sparse solves order their reached
+    /// set by a mark-walk and reach in place), promoted with the mark-walk.
+    /// `--no-solve-reach-in-place` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
+    /// reaches the copying pass.
+    solve_reach_in_place: std::cell::Cell<bool>,
+    /// Legs the mark-walk ordered (a reached set of at least `MARK_WALK_MIN_NODES` under
+    /// [`solve_mark_walk`](Self::solve_mark_walk)) — the seam's firing observable, `0` disarmed.
+    solve_mark_walk_emits: std::cell::Cell<u64>,
     /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
     /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
     /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
@@ -1825,6 +1903,46 @@ impl Drop for SparseLu {
             // sp_calls for per-call). `adj_rebuild` is the lazy on-demand `u_col_adj` rebuild —
             // the suspected dominant leg (O(nnz U) + m inner-Vec churn, once per (update,
             // sparse-call) window).
+            // the packed sparse kernels' per-leg split (the live hyper-sparse route under the
+            // packed FT scheme; `sp_*` above is the older reach kernel's).
+            if self.pk_f_calls.get() > 0 {
+                eprintln!(
+                    "ftran-profile: pk_ftran calls={} l_reach={} l_sort={} l_num={} eta={} stash={} \
+                     u_reach={} u_sort={} u_num={} out={} l_nodes={} u_nodes={} dense_legs={}",
+                    self.pk_f_calls.get(),
+                    self.pk_f_l_reach.get(),
+                    self.pk_f_l_sort.get(),
+                    self.pk_f_l_num.get(),
+                    self.pk_f_eta.get(),
+                    self.pk_f_stash.get(),
+                    self.pk_f_u_reach.get(),
+                    self.pk_f_u_sort.get(),
+                    self.pk_f_u_num.get(),
+                    self.pk_f_out.get(),
+                    self.pk_f_l_nodes.get(),
+                    self.pk_f_u_nodes.get(),
+                    self.pk_f_dense_legs.get(),
+                );
+            }
+            if self.pk_b_calls.get() > 0 {
+                eprintln!(
+                    "ftran-profile: pk_btran calls={} u_reach={} u_sort={} u_num={} rho={} eta={} \
+                     l_reach={} l_sort={} l_num={} out={} u_nodes={} l_nodes={} dense_legs={}",
+                    self.pk_b_calls.get(),
+                    self.pk_b_u_reach.get(),
+                    self.pk_b_u_sort.get(),
+                    self.pk_b_u_num.get(),
+                    self.pk_b_rho.get(),
+                    self.pk_b_eta.get(),
+                    self.pk_b_l_reach.get(),
+                    self.pk_b_l_sort.get(),
+                    self.pk_b_l_num.get(),
+                    self.pk_b_out.get(),
+                    self.pk_b_u_nodes.get(),
+                    self.pk_b_l_nodes.get(),
+                    self.pk_b_dense_legs.get(),
+                );
+            }
             let spc = self.sp_calls.get();
             if spc > 0 {
                 eprintln!(
@@ -2298,6 +2416,11 @@ struct Reach {
     /// a forward solve, descending for a back solve) — see [`SparseLu::lu_ftran_sparse`] /
     /// [`SparseLu::lu_btran_sparse`].
     topo: Vec<usize>,
+    /// Two-level bitset scratch for the mark-walk emit ([`SparseLu::emit_ascending`]): `bits`
+    /// holds one bit per key, `top` one bit per word of `bits`. Zero between calls — the walk
+    /// clears every word it reads — and grown, never shrunk, to the largest key space seen.
+    bits: Vec<u64>,
+    top: Vec<u64>,
 }
 
 impl Reach {
@@ -2308,6 +2431,8 @@ impl Reach {
             stack: Vec::new(),
             child_buf: Vec::with_capacity(m),
             topo: Vec::with_capacity(m),
+            bits: vec![0; m.div_ceil(64)],
+            top: vec![0; m.div_ceil(64).div_ceil(64)],
         }
     }
 
@@ -2575,6 +2700,58 @@ impl SparseLu {
             #[cfg(feature = "ftran-profile")]
             tau_share_nanos: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
+            pk_f_calls: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_l_reach: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_l_sort: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_l_num: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_eta: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_stash: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_u_reach: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_u_sort: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_u_num: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_out: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_l_nodes: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_u_nodes: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_f_dense_legs: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_calls: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_u_reach: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_u_sort: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_u_num: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_rho: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_eta: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_l_reach: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_l_sort: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_l_num: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_out: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_u_nodes: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_l_nodes: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            pk_b_dense_legs: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
             sp_calls: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_l_reach_nanos: std::cell::Cell::new(0),
@@ -2637,6 +2814,12 @@ impl SparseLu {
             hyper_cancels: std::cell::Cell::new(0),
             hyper_triangle: std::cell::Cell::new(None),
             hyper_triangle_dense_legs: std::cell::Cell::new(0),
+            // ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach
+            // in place): promoted 2026-09-14 on a Tempo cross-section of 0.9855 at identical
+            // pivot paths on 39/39 cells.
+            solve_mark_walk: std::cell::Cell::new(true),
+            solve_reach_in_place: std::cell::Cell::new(true),
+            solve_mark_walk_emits: std::cell::Cell::new(0),
             recip_pivots: std::cell::Cell::new(false),
             inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
@@ -2734,6 +2917,17 @@ impl SparseLu {
     #[must_use]
     pub fn hyper_triangle(&self) -> Option<f64> {
         self.hyper_triangle.get()
+    }
+
+    /// Arm or disarm the mark-walk ordering of the packed sparse solves' reached set — see the
+    /// field's doc.
+    pub fn set_solve_mark_walk(&self, on: bool) {
+        self.solve_mark_walk.set(on);
+    }
+
+    /// Arm or disarm the in-place reach DFS of the packed sparse solves — see the field's doc.
+    pub fn set_solve_reach_in_place(&self, on: bool) {
+        self.solve_reach_in_place.set(on);
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.

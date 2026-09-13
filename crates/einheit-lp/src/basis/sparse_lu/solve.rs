@@ -11,6 +11,31 @@
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
+/// A packed run's entry type as a node index — the row views and the packed column store hold
+/// `u32`, the L column adjacency `usize`.
+pub(super) trait RunIdx: Copy {
+    fn idx(self) -> usize;
+}
+
+impl RunIdx for u32 {
+    #[inline]
+    fn idx(self) -> usize {
+        self as usize
+    }
+}
+
+impl RunIdx for usize {
+    #[inline]
+    fn idx(self) -> usize {
+        self
+    }
+}
+
+/// Below this many reached nodes [`SparseLu::emit_ascending`] keeps the sort: its small-input
+/// path and the walk both cost tens of nanoseconds there, and the sort has no scratch to grow.
+/// A machine cost crossover, not a solver parameter — the order emitted is the same either way.
+pub(super) const MARK_WALK_MIN_NODES: usize = 32;
+
 /// **hot-path bounds-check elision (ADR 0004 (Hot-path zero-overhead policy)).** Read `solution[i]` with the bounds check
 /// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
 /// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
@@ -829,6 +854,131 @@ impl SparseLu {
         });
     }
 
+    /// [`reach_dfs_budget`](Self::reach_dfs_budget) over runs walked **in place**: `children`
+    /// returns each node's run as a slice and the frame keeps a cursor into it, so no child list
+    /// is copied. The reached set and the order the children are examined in are identical to
+    /// the copying pass; `topo` is the finish order, the same input the sort or the mark-walk
+    /// then orders. Same budget contract.
+    pub(super) fn reach_dfs_slices<'c, C: RunIdx + 'c>(
+        reach: &mut Reach,
+        seeds: impl Iterator<Item = usize>,
+        children: impl Fn(usize) -> &'c [C],
+        budget: usize,
+    ) -> bool {
+        reach.begin();
+        for s in seeds {
+            if reach.seen(s) {
+                continue;
+            }
+            reach.mark(s);
+            reach.stack.push(Frame {
+                node: s,
+                base: 0,
+                cursor: 0,
+            });
+            if reach.topo.len() + reach.stack.len() > budget {
+                return false;
+            }
+            while !reach.stack.is_empty() {
+                let top = reach.stack.len() - 1;
+                let node = reach.stack[top].node;
+                let run = children(node);
+                let mut cur = reach.stack[top].cursor;
+                let mut next: Option<usize> = None;
+                while cur < run.len() {
+                    let c = run.iget(cur).idx();
+                    cur += 1;
+                    if !reach.seen(c) {
+                        next = Some(c);
+                        break;
+                    }
+                }
+                reach.stack[top].cursor = cur;
+                match next {
+                    Some(c) => {
+                        reach.mark(c);
+                        reach.stack.push(Frame {
+                            node: c,
+                            base: 0,
+                            cursor: 0,
+                        });
+                        if reach.topo.len() + reach.stack.len() > budget {
+                            return false;
+                        }
+                    }
+                    None => {
+                        reach.stack.pop();
+                        reach.topo.push(node);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Rewrites `reach.topo` — the DFS's finish order — into ascending `key` order, the sequence
+    /// `sort_unstable_by_key(key)` produces. Every reached node's key is marked in the two-level
+    /// bitset ([`Reach::bits`] / [`Reach::top`]) and the set words are walked upward, the walk
+    /// clearing as it goes so the scratch is zero on exit; `unkey` maps a key back to its node.
+    /// Keys are unique per node (a step, or a live sequence position), so the walk emits exactly
+    /// the sorted sequence with no tie to break. `O(n + keys / 4096)` for `n` reached nodes,
+    /// touching only the words that hold a key, against the sort's `O(n log n)`; below
+    /// [`MARK_WALK_MIN_NODES`] the sort is kept.
+    pub(super) fn emit_ascending(
+        reach: &mut Reach,
+        keys: usize,
+        key: impl Fn(usize) -> usize,
+        unkey: impl Fn(usize) -> usize,
+    ) {
+        let n = reach.topo.len();
+        if n < MARK_WALK_MIN_NODES {
+            reach.topo.sort_unstable_by_key(|&node| key(node));
+            return;
+        }
+        let words = keys.div_ceil(64);
+        let tops = words.div_ceil(64);
+        if reach.bits.len() < words {
+            reach.bits.resize(words, 0);
+        }
+        if reach.top.len() < tops {
+            reach.top.resize(tops, 0);
+        }
+        for &node in &reach.topo {
+            let k = key(node);
+            *reach.bits.iget_mut(k >> 6) |= 1u64 << (k & 63);
+            *reach.top.iget_mut(k >> 12) |= 1u64 << ((k >> 6) & 63);
+        }
+        reach.topo.clear();
+        for t in 0..tops {
+            let mut tw = reach.top.iget(t);
+            if tw == 0 {
+                continue;
+            }
+            reach.top.iset(t, 0);
+            while tw != 0 {
+                let w = (t << 6) + tw.trailing_zeros() as usize;
+                tw &= tw - 1;
+                let mut x = reach.bits.iget(w);
+                reach.bits.iset(w, 0);
+                let base = w << 6;
+                while x != 0 {
+                    let b = x.trailing_zeros() as usize;
+                    x &= x - 1;
+                    reach.topo.push(unkey(base + b));
+                }
+            }
+        }
+        debug_assert_eq!(
+            reach.topo.len(),
+            n,
+            "the mark-walk emit lost or duplicated a node"
+        );
+        debug_assert!(
+            reach.topo.windows(2).all(|w| key(w[0]) < key(w[1])),
+            "the mark-walk emit is not the ascending key order"
+        );
+    }
+
     /// Sparse `(L U) z = rhs` (FTRAN's LU part), writing the step-indexed solution into `out` (length
     /// `m`) and returning the support (the reachable steps). `out` must be zero on entry at every
     /// position this returns; the caller zeroes only what it later reads. The seed support `rhs_steps`
@@ -1331,5 +1481,132 @@ impl SparseLu {
         support.clear();
         support.extend_from_slice(&reach.topo);
         true
+    }
+}
+
+#[cfg(test)]
+mod seam_tests {
+    //! The two solve-kernel seams pinned at the mechanism: the mark-walk emit is the sorted
+    //! order for every reached-set size and key map, and the in-place reach is the copying
+    //! reach's set, in its finish order, with its cancel verdicts.
+    use super::*;
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn shuffled(&mut self, n: usize) -> Vec<usize> {
+            let mut v: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                let j = self.below(i + 1);
+                v.swap(i, j);
+            }
+            v
+        }
+    }
+
+    #[test]
+    fn the_mark_walk_emits_the_sorted_order_for_every_size_and_key_map() {
+        let keys = 5000;
+        let mut rng = Lcg(7);
+        // node → key is a permutation of the key space; `inv` maps a key back to its node.
+        let perm = rng.shuffled(keys);
+        let mut inv = vec![0usize; keys];
+        for (node, &k) in perm.iter().enumerate() {
+            inv[k] = node;
+        }
+        let mut reach = Reach::new(keys);
+        for &n in &[0usize, 1, 2, 31, 32, 33, 63, 64, 65, 100, 1000, 4999, 5000] {
+            for identity in [true, false] {
+                let mut nodes = rng.shuffled(keys);
+                nodes.truncate(n);
+                reach.begin();
+                reach.topo.extend_from_slice(&nodes);
+                let mut expect = nodes.clone();
+                if identity {
+                    expect.sort_unstable();
+                    SparseLu::emit_ascending(&mut reach, keys, |k| k, |k| k);
+                } else {
+                    expect.sort_unstable_by_key(|&node| perm[node]);
+                    SparseLu::emit_ascending(&mut reach, keys, |node| perm[node], |k| inv[k]);
+                }
+                assert_eq!(reach.topo, expect, "n={n} identity={identity}");
+                assert!(
+                    reach.bits.iter().all(|&w| w == 0) && reach.top.iter().all(|&w| w == 0),
+                    "the walk left its scratch dirty at n={n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_in_place_reach_is_the_copying_reach_set_order_and_cancel() {
+        let m = 3000;
+        let mut rng = Lcg(11);
+        // A random strictly-triangular structure: node `i`'s run names larger nodes only.
+        let adj: Vec<Vec<u32>> = (0..m)
+            .map(|i| {
+                let degree = rng.below(5);
+                let mut run: Vec<u32> = (0..degree)
+                    .map(|_| (i + 1 + rng.below(m - i)) as u32)
+                    .filter(|&c| (c as usize) < m)
+                    .collect();
+                run.sort_unstable();
+                run.dedup();
+                run
+            })
+            .collect();
+        let mut copying = Reach::new(m);
+        let mut in_place = Reach::new(m);
+        let mut cancelled = 0usize;
+        for trial in 0..60 {
+            let seeds: Vec<usize> = (0..1 + rng.below(6)).map(|_| rng.below(m)).collect();
+            for budget in [usize::MAX, 4, 32, 256] {
+                let ok_a = SparseLu::reach_dfs_budget(
+                    &mut copying,
+                    seeds.iter().copied(),
+                    |k, push| {
+                        for &c in &adj[k] {
+                            push(c as usize);
+                        }
+                    },
+                    budget,
+                );
+                let ok_b = SparseLu::reach_dfs_slices(
+                    &mut in_place,
+                    seeds.iter().copied(),
+                    |k| adj[k].as_slice(),
+                    budget,
+                );
+                assert_eq!(
+                    ok_a, ok_b,
+                    "trial {trial} budget {budget}: the cancel verdicts differ"
+                );
+                if ok_a {
+                    assert_eq!(
+                        copying.topo, in_place.topo,
+                        "trial {trial} budget {budget}: the finish orders differ"
+                    );
+                    assert!(!copying.topo.is_empty());
+                } else {
+                    cancelled += 1;
+                }
+            }
+        }
+        assert!(
+            cancelled > 0,
+            "no trial cancelled — the budget path was never compared"
+        );
     }
 }
