@@ -227,6 +227,13 @@
 //!   infeasible at the true costs and its crossing is left to the recompute's flip. The bound is
 //!   the tolerance the crossings are already judged by — no new constant.
 //!   `stats.absorb_bounded_deferred` counts the crossings left to the recompute.
+//! - `--no-dual-absorb-collect-sparse`: the carry's absorption walks — the whole touched support
+//!   on every sparse-α pass, the whole support again on a zero dual step. The default (ADR 0101)
+//!   has the sparse update collect the absorption's candidates as it writes them, and on a zero
+//!   dual step walks a standing-candidate list (the recompute's candidates, the flipped columns,
+//!   the leaving variables) against the row. Byte-identical; `stats.absorb_sparse_candidate_walks`
+//!   and `stats.absorb_standing_walks` count the passes it served. `--dual-absorb-collect-sparse`
+//!   is the explicit on.
 //! - `--no-dual-absorb-crossings`: the pre-promotion carry — a boxed candidate's sign crossing
 //!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080)
 //!   absorbs it at the pass: after each dual update, a boxed nonbasic in the pivot row's support
@@ -706,6 +713,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dual_absorb_gate = defaults.dual.absorb_gate; // race arm: absorb only after a flip storm
     let mut dual_absorb_once = defaults.dual.absorb_once; // race arm: absorb each column once per recompute interval
     let mut dual_absorb_bounded = defaults.dual.absorb_bounded; // race arm: absorb within the tolerance per column
+    let mut dual_absorb_collect_sparse = defaults.dual.absorb_collect_sparse; // ADR 0101: the absorption walks only what can have crossed (default on)
     let mut dual_perturb_scope = defaults.dual.perturb_scope; // which costs the perturbation touches
     let mut bound_flip_ratio = defaults.dual.ratio.bound_flip;
     // movability screen: refuse ratio-test candidacy to fixed nonbasics. Default-off.
@@ -1059,6 +1067,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             "--no-dual-absorb-crossings" => dual_absorb_crossings = false,
             "--dual-absorb-once" => dual_absorb_once = true,
             "--dual-absorb-bounded" => dual_absorb_bounded = true,
+            "--dual-absorb-collect-sparse" => dual_absorb_collect_sparse = true,
+            "--no-dual-absorb-collect-sparse" => dual_absorb_collect_sparse = false,
             "--dual-absorb-gate" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --dual-absorb-gate needs a value (always|storm)");
@@ -2468,6 +2478,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             absorb_gate: dual_absorb_gate,
             absorb_once: dual_absorb_once,
             absorb_bounded: dual_absorb_bounded,
+            absorb_collect_sparse: dual_absorb_collect_sparse,
         },
         u_back_colscatter,
         ft_scheme_append,
@@ -3094,6 +3105,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         );
         println!("stats.dualized={}", u8::from(sol.dualized));
         println!("stats.absorbed_crossings={}", sol.absorbed_crossings); // --dual-perturb-scope all: basic costs perturbed
+        println!(
+            "stats.absorb_sparse_candidate_walks={}",
+            sol.absorb_sparse_candidate_walks
+        ); // --dual-absorb-collect-sparse
+        println!("stats.absorb_standing_walks={}", sol.absorb_standing_walks); // --dual-absorb-collect-sparse
         // the pivot a recompute read the flip storm at (`--dual-absorb-gate storm` arms there;
         // under `always` and the off switch it is a diagnostic), or `never`.
         println!(

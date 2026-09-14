@@ -357,6 +357,8 @@ impl<
             bfrt_g1_absorb_skips: 0,
             crossing_cap_wide_ties: 0,
             absorbed_crossings: 0,
+            absorb_sparse_candidate_walks: 0,
+            absorb_standing_walks: 0,
             absorb_armed_at: None,
             absorb_once_deferred: 0,
             absorb_bounded_deferred: 0,
@@ -542,6 +544,8 @@ impl<
             bfrt_g1_absorb_skips: self.dual.bfrt_g1_absorb_skips.get(),
             crossing_cap_wide_ties: self.dual.crossing_cap_wide_ties.get(),
             absorbed_crossings: self.dual.absorbed_crossings,
+            absorb_sparse_candidate_walks: self.dual.absorb_sparse_candidate_walks,
+            absorb_standing_walks: self.dual.absorb_standing_walks,
             absorb_armed_at: self.dual.absorb_armed_at,
             absorb_once_deferred: self.dual.absorb_once_deferred,
             absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
@@ -1652,6 +1656,13 @@ impl<
             // `ftran-profile`, so the leg table did not close over the DSE lane.
             line("dse_recompute", self.dual.dse_recompute_nanos);
             line("upd_duals", self.dual.ip_upd_duals_nanos.get());
+            eprintln!(
+                "iter-profile: absorb_full_walks={} absorb_full_walk_entries={} absorb_full_walk_absorbed={} absorbed_total={}",
+                self.dual.ip_absorb_full_walks.get(),
+                self.dual.ip_absorb_full_walk_entries.get(),
+                self.dual.ip_absorb_full_walk_absorbed.get(),
+                self.dual.absorbed_crossings
+            );
             line("dse_update", self.dual.ip_dse_nanos.get());
             // resync split: the three parts of `recompute_basic_values`, plus what its
             // assembly actually walked. `cols_deref / (calls * ntot)` says whether the assembly
@@ -1965,6 +1976,8 @@ impl<
                     bfrt_g1_absorb_skips: self.dual.bfrt_g1_absorb_skips.get(),
                     crossing_cap_wide_ties: self.dual.crossing_cap_wide_ties.get(),
                     absorbed_crossings: self.dual.absorbed_crossings,
+                    absorb_sparse_candidate_walks: self.dual.absorb_sparse_candidate_walks,
+                    absorb_standing_walks: self.dual.absorb_standing_walks,
                     absorb_armed_at: self.dual.absorb_armed_at,
                     absorb_once_deferred: self.dual.absorb_once_deferred,
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
@@ -2151,6 +2164,8 @@ impl<
                     bfrt_g1_absorb_skips: self.dual.bfrt_g1_absorb_skips.get(),
                     crossing_cap_wide_ties: self.dual.crossing_cap_wide_ties.get(),
                     absorbed_crossings: self.dual.absorbed_crossings,
+                    absorb_sparse_candidate_walks: self.dual.absorb_sparse_candidate_walks,
+                    absorb_standing_walks: self.dual.absorb_standing_walks,
                     absorb_armed_at: self.dual.absorb_armed_at,
                     absorb_once_deferred: self.dual.absorb_once_deferred,
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,

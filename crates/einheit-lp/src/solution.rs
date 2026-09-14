@@ -472,6 +472,14 @@ pub struct Solution {
     pub crossing_cap_wide_ties: u64,
     /// `--dual-absorb-crossings`: sign crossings shifted back to zero at the pass. `0` off.
     pub absorbed_crossings: u64,
+    /// **The sparse candidate collection's firing observable** (`--dual-absorb-collect-sparse`):
+    /// absorption passes that walked the update's collected candidates instead of the touched
+    /// support. `0` under the carry.
+    pub absorb_sparse_candidate_walks: u64,
+    /// **The standing-candidate walk's firing observable** (`--dual-absorb-collect-sparse`):
+    /// absorption passes on a zero dual step that walked the standing candidates instead of the
+    /// support. `0` under the carry.
+    pub absorb_standing_walks: u64,
     /// The pivot at which a from-scratch recompute read the flip storm (it flipped more boxed
     /// columns than the pivots since the previous recompute); `None` when no recompute did.
     /// Read on every dual solve — under `--dual-absorb-gate storm` it is the pivot the
@@ -1068,6 +1076,8 @@ impl Solution {
             bfrt_g1_absorb_skips: 0,
             crossing_cap_wide_ties: 0,
             absorbed_crossings: 0,
+            absorb_sparse_candidate_walks: 0,
+            absorb_standing_walks: 0,
             absorb_armed_at: None,
             absorb_once_deferred: 0,
             absorb_bounded_deferred: 0,

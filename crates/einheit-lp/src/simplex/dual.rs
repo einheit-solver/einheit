@@ -1675,6 +1675,12 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
                 let pivot_only = !self.apply_bound_flips(&flips);
+                if self.absorb_standing_active() {
+                    // a flipped column's sign condition changed under an unchanged reduced cost
+                    for &(j, _) in &flips {
+                        self.absorb_standing_push(j);
+                    }
+                }
                 #[cfg(feature = "iter-profile")]
                 self.dual
                     .ip_flip_nanos
@@ -3626,11 +3632,43 @@ impl<
         let cost = std::mem::take(&mut self.core.cost);
         let y = self.core.btran(&cost);
         let mut d = std::mem::take(&mut self.dual.dual_d);
-        for (k, dk) in d.iter_mut().enumerate() {
-            *dk = match self.core.status[k] {
-                VarStatus::Basic => 0.0,
-                VarStatus::Nonbasic(_) => self.reduced_cost(k, &cost, &y),
-            };
+        if self.absorb_standing_active() {
+            // `absorb_collect_sparse`: the from-scratch reduced costs may leave crossings inside
+            // the tolerance standing (the correction after this repairs only what lies beyond
+            // it), and the per-pivot update re-tests a column only when its row touches it —
+            // so the zero-step absorption walks a standing-candidate list, rebuilt here from
+            // every nonbasic candidate on the value just computed, in this same loop.
+            let opt = self.core.opts.optimality_tol;
+            let ntot = self.core.ntot;
+            if self.dual.absorb_standing_mark.len() != ntot {
+                self.dual.absorb_standing_mark = vec![0; ntot];
+            }
+            let mut standing = std::mem::take(&mut self.dual.absorb_standing);
+            for &j in &standing {
+                self.dual.absorb_standing_mark[j as usize] = 0;
+            }
+            standing.clear();
+            for (k, dk) in d.iter_mut().enumerate() {
+                *dk = match self.core.status[k] {
+                    VarStatus::Basic => 0.0,
+                    VarStatus::Nonbasic(_) => {
+                        let v = self.reduced_cost(k, &cost, &y);
+                        if crossing_candidate(v, opt) {
+                            standing.push(k as u32);
+                            self.dual.absorb_standing_mark[k] = 1;
+                        }
+                        v
+                    }
+                };
+            }
+            self.dual.absorb_standing = standing;
+        } else {
+            for (k, dk) in d.iter_mut().enumerate() {
+                *dk = match self.core.status[k] {
+                    VarStatus::Basic => 0.0,
+                    VarStatus::Nonbasic(_) => self.reduced_cost(k, &cost, &y),
+                };
+            }
         }
         self.dual.dual_d = d;
         // probe: GLOP's `dual_residual_error` — `max |c_k - a_k^T y|` over the BASIC variables at
@@ -3725,6 +3763,51 @@ impl<
     /// tolerance nothing is touched here (that stays the recompute's repair). The entering `q`
     /// (now basic) and the leaving variable (its reduced cost is `-delta`, right-signed by the
     /// ratio test) are skipped; fixed columns carry no sign condition.
+    /// `absorb_collect_sparse`'s standing-candidate machinery is live only under the carry's
+    /// absorption arms: every pass absorbing (`AbsorbGate::Always`), no deferral (`absorb_once`,
+    /// `absorb_bounded` off) — under a deferral arm a deferred crossing's re-encounter is what
+    /// the arm counts, and under a gate a non-absorbing pass leaves candidates nobody collected.
+    /// Put `j` on the standing-candidate list unless it is there already (the mark keeps the
+    /// list a set). Sized on first use — the recompute's rebuild runs before any push.
+    #[inline]
+    fn absorb_standing_push(&mut self, j: usize) {
+        if self.dual.absorb_standing_mark.len() != self.core.ntot {
+            self.dual.absorb_standing_mark = vec![0; self.core.ntot];
+        }
+        if self.dual.absorb_standing_mark[j] == 0 {
+            self.dual.absorb_standing_mark[j] = 1;
+            self.dual.absorb_standing.push(j as u32);
+        }
+    }
+
+    /// The absorption's own predicate on one column, for the differential net: what
+    /// `dual_absorb_crossings`'s closure absorbs under the carry's arms (no deferral).
+    #[cfg(debug_assertions)]
+    fn absorb_would_fire(&self, j: usize, q: usize, leaving_var: usize) -> bool {
+        if j == q || j == leaving_var {
+            return false;
+        }
+        let VarStatus::Nonbasic(at) = self.core.status[j] else {
+            return false;
+        };
+        if self.core.lo[j] == self.core.hi[j]
+            || !(self.core.lo[j].is_finite() && self.core.hi[j].is_finite())
+        {
+            return false;
+        }
+        crossed(self.dual.dual_d[j], at, self.core.opts.optimality_tol)
+    }
+
+    #[inline]
+    fn absorb_standing_active(&self) -> bool {
+        let o = &self.core.opts.dual;
+        o.absorb_collect_sparse
+            && o.absorb_crossings
+            && o.absorb_gate == AbsorbGate::Always
+            && !o.absorb_once
+            && !o.absorb_bounded
+    }
+
     fn dual_absorb_crossings(&mut self, q: usize, leaving_var: usize) {
         let opt = self.core.opts.optimality_tol;
         let once = self.core.opts.dual.absorb_once;
@@ -3738,7 +3821,7 @@ impl<
             self.dual.absorbed_shift = vec![0.0; self.core.ntot];
         }
         let alpha = std::mem::take(&mut self.core.alpha_buf);
-        let mut absorbed = 0u64;
+        let absorbed = std::cell::Cell::new(0u64);
         let mut deferred = 0u64;
         let mut bounded_deferred = 0u64;
         let mut absorb = |this: &mut Self, j: usize| {
@@ -3783,10 +3866,77 @@ impl<
                 }
                 this.record_cost_shift(j, -dj);
                 this.dual.dual_d[j] = 0.0;
-                absorbed += 1;
+                absorbed.set(absorbed.get() + 1);
             }
         };
-        if self.core.alpha_dense {
+        #[cfg(feature = "iter-profile")]
+        let mut ip_full_walk_entries = 0u64;
+        if self.absorb_standing_active() && self.dual.absorb_zero_step {
+            // `absorb_collect_sparse`, a zero dual step: no reduced cost moved, so the only
+            // columns this pass can absorb are standing candidates the row touches — the list
+            // holds every column whose crossing the per-pivot update has not re-tested since
+            // it arose (the recompute's candidates, the flipped columns, the leaving
+            // variables), and the row buffer is zero off its support in both α routes.
+            // the differential net (debug builds): every column the carry's support walk would
+            // absorb must be on the list — checked before the walk, by the predicate, so a miss
+            // names its column.
+            #[cfg(debug_assertions)]
+            {
+                let touched = std::mem::take(&mut self.core.alpha_touched);
+                let support: Vec<usize> = if self.core.alpha_dense {
+                    (0..self.core.ntot).filter(|&j| alpha[j] != 0.0).collect()
+                } else {
+                    touched.iter().map(|&j| j as usize).collect()
+                };
+                for &j in &support {
+                    if self.absorb_would_fire(j, q, leaving_var) {
+                        assert!(
+                            self.dual.absorb_standing_mark[j] != 0,
+                            "standing-candidate list missed column {j}: d={:e} alpha={:e} status={:?} \
+                             lo={} hi={} dense={} iter={}",
+                            self.dual.dual_d[j],
+                            alpha[j],
+                            self.core.status[j],
+                            self.core.lo[j],
+                            self.core.hi[j],
+                            self.core.alpha_dense,
+                            self.core.iters
+                        );
+                    }
+                }
+                self.core.alpha_touched = touched;
+            }
+            let mut standing = std::mem::take(&mut self.dual.absorb_standing);
+            if self.core.alpha_dense {
+                for &j in &standing {
+                    if alpha[j as usize] != 0.0 {
+                        absorb(self, j as usize);
+                    }
+                }
+            } else {
+                // the touched support against the list's mark: the carry visits every touched
+                // column, a cancelled `α_j = 0` included
+                let touched = std::mem::take(&mut self.core.alpha_touched);
+                for &j in &touched {
+                    if self.dual.absorb_standing_mark[j as usize] != 0 {
+                        absorb(self, j as usize);
+                    }
+                }
+                self.core.alpha_touched = touched;
+            }
+            let opt = self.core.opts.optimality_tol;
+            let d = &self.dual.dual_d;
+            let mark = &mut self.dual.absorb_standing_mark;
+            standing.retain(|&j| {
+                let keep = crossing_candidate(d[j as usize], opt);
+                if !keep {
+                    mark[j as usize] = 0;
+                }
+                keep
+            });
+            self.dual.absorb_standing = standing;
+            self.dual.absorb_standing_walks += 1;
+        } else if self.core.alpha_dense {
             if self.dual.absorb_candidates_valid {
                 let candidates = std::mem::take(&mut self.dual.absorb_candidates);
                 for &j in &candidates {
@@ -3800,18 +3950,49 @@ impl<
                 // re-walking keeps those deferral counts exactly what the unfused pass reported.
                 for (j, &aj) in alpha.iter().enumerate() {
                     if aj != 0.0 {
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            ip_full_walk_entries += 1;
+                        }
                         absorb(self, j);
                     }
                 }
             }
+        } else if self.dual.absorb_candidates_valid {
+            // `absorb_collect_sparse`: the update collected the touched columns whose fresh
+            // reduced cost is a `crossing_candidate` — a superset of `crossed`, in touched order
+            // — so the survivors are the only columns this pass could absorb.
+            let candidates = std::mem::take(&mut self.dual.absorb_candidates);
+            for &j in &candidates {
+                absorb(self, j as usize);
+            }
+            self.dual.absorb_candidates = candidates;
+            self.dual.absorb_sparse_candidate_walks += 1;
         } else {
             let touched = std::mem::take(&mut self.core.alpha_touched);
+            #[cfg(feature = "iter-profile")]
+            {
+                ip_full_walk_entries += touched.len() as u64;
+            }
             for &j in &touched {
                 absorb(self, j as usize);
             }
             self.core.alpha_touched = touched;
         }
-        self.dual.absorbed_crossings += absorbed;
+        #[cfg(feature = "iter-profile")]
+        if ip_full_walk_entries > 0 || !self.dual.absorb_candidates_valid {
+            // a full walk (no candidates collected: a zero dual step, or the sparse carry path)
+            self.dual
+                .ip_absorb_full_walks
+                .set(self.dual.ip_absorb_full_walks.get() + 1);
+            self.dual
+                .ip_absorb_full_walk_entries
+                .set(self.dual.ip_absorb_full_walk_entries.get() + ip_full_walk_entries);
+            self.dual
+                .ip_absorb_full_walk_absorbed
+                .set(self.dual.ip_absorb_full_walk_absorbed.get() + absorbed.get());
+        }
+        self.dual.absorbed_crossings += absorbed.get();
         self.dual.absorb_once_deferred += deferred;
         self.dual.absorb_bounded_deferred += bounded_deferred;
         self.core.alpha_buf = alpha;
@@ -3853,6 +4034,19 @@ impl<
                         }
                     }
                 }
+            } else if collect_crossings && self.core.opts.dual.absorb_collect_sparse {
+                // `absorb_collect_sparse`: the same fused candidate test as the dense path, on
+                // the value just written, over the touched support in its own order — the
+                // absorption then walks the survivors instead of the support.
+                let opt = self.core.opts.optimality_tol;
+                for &j in &self.core.alpha_touched {
+                    let dj = &mut self.dual.dual_d[j as usize];
+                    *dj -= delta * alpha[j as usize];
+                    if crossing_candidate(*dj, opt) {
+                        candidates.push(j);
+                    }
+                }
+                self.dual.absorb_candidates_valid = true;
             } else {
                 for &j in &self.core.alpha_touched {
                     self.dual.dual_d[j as usize] -= delta * alpha[j as usize];
@@ -3862,6 +4056,14 @@ impl<
         // Exact pivotal values, independent of the loop above (which may have touched both).
         self.dual.dual_d[q] = 0.0;
         self.dual.dual_d[leaving_var] = -delta;
+        self.dual.absorb_zero_step = delta == 0.0;
+        if self.absorb_standing_active()
+            && crossing_candidate(-delta, self.core.opts.optimality_tol)
+        {
+            // the leaving variable is skipped by this pass's absorption and re-tested only when
+            // a later row touches it
+            self.absorb_standing_push(leaving_var);
+        }
         self.dual.absorb_candidates = candidates;
         self.core.alpha_buf = alpha;
     }

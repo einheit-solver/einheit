@@ -703,6 +703,20 @@ pub struct DualConfig {
     /// tolerance the crossings are already judged by, so no new constant. A race arm, default
     /// off; observable `Solution::absorb_bounded_deferred`.
     pub absorb_bounded: bool,
+    /// **The absorption walks only what can have crossed** (ADR 0101, the default): on the
+    /// sparse-α path the reduced-cost update tests the value it just wrote — the same
+    /// `crossing_candidate` superset the dense path already uses — and the absorption walks the
+    /// survivors instead of the touched support; on a **zero dual step**, when no reduced cost
+    /// moved, the absorption walks a standing-candidate list — every nonbasic candidate at the
+    /// last from-scratch recompute, each pivot's flipped columns and its leaving variable, kept a
+    /// set by a one-byte mark and pruned on every walk — against the row, instead of re-walking
+    /// the support to absorb the crossings the recompute left inside the tolerance. Live under
+    /// the carry's absorption arms only (every pass absorbing, no deferral). Byte-identical by
+    /// construction; debug builds check every column the support walk would absorb against the
+    /// list before the walk. Observables: `Solution::absorb_sparse_candidate_walks`,
+    /// `Solution::absorb_standing_walks`. `false` reaches the carry's support walks
+    /// (`--no-dual-absorb-collect-sparse`).
+    pub absorb_collect_sparse: bool,
 }
 
 impl Default for DualConfig {
@@ -722,6 +736,8 @@ impl Default for DualConfig {
             absorb_gate: AbsorbGate::Always,
             absorb_once: false,
             absorb_bounded: false,
+            // ADR 0101: the absorption walks only what can have crossed.
+            absorb_collect_sparse: true,
         }
     }
 }
@@ -1996,6 +2012,7 @@ mod tests {
                     absorb_gate,
                     absorb_once,
                     absorb_bounded,
+                    absorb_collect_sparse,
                 },
             u_back_colscatter,
             ft_scheme_append,
@@ -2139,6 +2156,9 @@ mod tests {
         // absorb-once — a default-off race arm (`--dual-absorb-once`)
         assert!(!absorb_once);
         assert!(!absorb_bounded);
+        // ADR 0101: the absorption walks only what can have crossed;
+        // `--no-dual-absorb-collect-sparse` reaches the carry's support walks.
+        assert!(absorb_collect_sparse);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.

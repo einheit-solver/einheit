@@ -389,6 +389,14 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_pivot_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_upd_duals_nanos: std::cell::Cell<u64>,
+    /// absorption passes that walked the whole support (no candidates collected), the entries
+    /// they visited, and what they absorbed — sizes the zero-step skip.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_absorb_full_walks: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_absorb_full_walk_entries: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_absorb_full_walk_absorbed: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_dse_nanos: std::cell::Cell<u64>,
     /// **** — the [`ip_pivot_nanos`](Self::ip_pivot_nanos) sub-split: the dense O(m) `x_B`
@@ -998,6 +1006,9 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) bfrt_g1_absorb_skips: std::cell::Cell<u64>,
     pub(super) crossing_cap_wide_ties: std::cell::Cell<u64>,
     pub(super) absorbed_crossings: u64,
+    /// Absorption passes that walked the sparse update's collected candidates instead of the
+    /// whole touched support ([`DualConfig::absorb_collect_sparse`]).
+    pub(super) absorb_sparse_candidate_walks: u64,
     /// The absorption's storm gate (`AbsorbGate::AfterStorm`): latched once a recompute has
     /// flipped more boxed columns than the pivots since the previous recompute, and the pivot
     /// it latched at. Algorithm state — the pass reads it — so never gated out.
@@ -1024,6 +1035,21 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// returns early on a zero dual step and then collects nothing.
     pub(super) absorb_candidates: Vec<u32>,
     pub(super) absorb_candidates_valid: bool,
+    /// `absorb_collect_sparse`: the update's last dual step was zero — no reduced cost moved, so
+    /// the absorption walks the standing candidates instead of the support.
+    pub(super) absorb_zero_step: bool,
+    /// `absorb_collect_sparse`: the columns whose reduced cost may be a standing crossing the
+    /// per-pivot update has not re-tested — every nonbasic candidate at the last from-scratch
+    /// recompute, plus each pivot's flipped columns and its leaving variable; pruned to the
+    /// still-candidates on every walk.
+    pub(super) absorb_standing: Vec<u32>,
+    /// `absorb_collect_sparse`: one byte a column, `1` while the column is on
+    /// [`absorb_standing`](Self::absorb_standing) — the list is a set, and the sparse zero-step
+    /// walk tests the touched support against it.
+    pub(super) absorb_standing_mark: Vec<u8>,
+    /// Absorption passes on a zero dual step that walked the standing candidates instead of the
+    /// support ([`DualConfig::absorb_collect_sparse`]).
+    pub(super) absorb_standing_walks: u64,
     /// Measurement (feature `stats`): the first from-scratch recompute's flips and the pivots
     /// that produced them — what an earlier storm signature would have to read.
     #[cfg(feature = "stats")]

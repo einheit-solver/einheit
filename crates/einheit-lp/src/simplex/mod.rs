@@ -2201,6 +2201,12 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 ip_upd_duals_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
+                ip_absorb_full_walks: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_absorb_full_walk_entries: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_absorb_full_walk_absorbed: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
                 ip_dse_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 ip_xfold_nanos: std::cell::Cell::new(0),
@@ -2249,6 +2255,9 @@ impl<
                 absorbed_in_interval: Vec::new(),
                 absorb_candidates: Vec::new(),
                 absorb_candidates_valid: false,
+                absorb_zero_step: false,
+                absorb_standing: Vec::new(),
+                absorb_standing_mark: Vec::new(),
                 absorb_once_deferred: 0,
                 absorbed_shift: Vec::new(),
                 absorb_bounded_deferred: 0,
@@ -2391,6 +2400,8 @@ impl<
                 bfrt_g1_absorb_skips: std::cell::Cell::new(0),
                 crossing_cap_wide_ties: std::cell::Cell::new(0),
                 absorbed_crossings: 0,
+                absorb_sparse_candidate_walks: 0,
+                absorb_standing_walks: 0,
             },
         }
     }
