@@ -940,11 +940,21 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             }
             self.proj_dense_visited += dense_visited;
             self.proj_dense_multiplied += dense_multiplied;
-            // nnz(α) — the measurement #2114's scope asks for. One O(ntot) pass, inside the
-            // `iter-profile` gate so it compiles out entirely; the arms it measures are already
-            // O(nnz(A)·density(ρ)) or O(nnz(A)), so it does not change what the profile ranks.
+            // nnz(α) — the measurement #2114's scope asks for. Counted over the touched list in
+            // the sparse arms (every nonzero is a touched position; a touched position that
+            // cancelled to zero is not counted), and by a scan only in the dense arm, which is
+            // O(ntot) itself. The earlier form scanned `ntot` on every call and booked ~25 µs a
+            // pivot to `project` on stormg2-125 (181k columns, 48 nonzeros in α), inflating the
+            // ranked term seven-fold; the profile's `project` is the arithmetic again.
             let ntot = self.ntot;
-            let nnz = alpha[..ntot].iter().filter(|v| **v != 0.0).count() as u64;
+            let nnz = if self.alpha_dense {
+                alpha[..ntot].iter().filter(|v| **v != 0.0).count() as u64
+            } else {
+                self.alpha_touched
+                    .iter()
+                    .filter(|&&j| alpha[j as usize] != 0.0)
+                    .count() as u64
+            };
             self.proj_alpha_nnz_sum += nnz;
             self.proj_alpha_ntot_sum += ntot as u64;
             if nnz * 10 < ntot as u64 {

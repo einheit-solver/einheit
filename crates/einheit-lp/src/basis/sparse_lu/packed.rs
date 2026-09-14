@@ -394,6 +394,10 @@ impl SparseLu {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
             return;
         }
+        if self.dense_solve_lean.get() {
+            self.pk_lu_ftran_lean(rhs, out);
+            return;
+        }
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         #[cfg(feature = "ftran-profile")]
@@ -489,6 +493,107 @@ impl SparseLu {
 
     /// Dense packed BTRAN: solve `Bᵀ y = rhs`, writing the original-row-indexed result into
     /// `out`. Captures `ρ̂` after the `Uᵀ` leg when armed.
+    /// The lean dense FTRAN (`SparseLu::set_dense_solve_lean`): the same passes as
+    /// [`pk_lu_ftran`](Self::pk_lu_ftran) — seed through `piv_row`, the `L` forward pass, the FT
+    /// etas, the `U` back pass — with every arithmetic operation in the same order, and three
+    /// things left out. The accumulator is the work buffer, seeded from `rhs`; the `L` pass walks
+    /// `l_nonempty` (the steps whose `L` column holds an entry) instead of testing every row; and
+    /// the `U` pass writes each result once, into the caller's `out` at `piv_col[r]` — the
+    /// accumulator's entry at `r` is never read again inside the pass (a column's entries are the
+    /// rows above it, read at their own positions), and every live row's position is visited
+    /// exactly once, so `out` is written whole and the final copy has nothing left to do.
+    pub(super) fn pk_lu_ftran_lean(&self, rhs: &[f64], out: &mut [f64]) {
+        let m = self.m;
+        debug_assert!(rhs.len() >= m, "pk_lu_ftran_lean: rhs shorter than m");
+        debug_assert!(out.len() >= m, "pk_lu_ftran_lean: out shorter than m");
+        if !self.factorized {
+            out[..m].iter_mut().for_each(|o| *o = 0.0);
+            return;
+        }
+        self.dense_solve_lean_solves
+            .set(self.dense_solve_lean_solves.get() + 1);
+        #[cfg(feature = "ftran-profile")]
+        let solve_t0 = std::time::Instant::now();
+        #[cfg(feature = "ftran-profile")]
+        let seed_t0 = std::time::Instant::now();
+        let mut acc = self.work.borrow_mut();
+        for k in 0..m {
+            // SAFETY: `k < m`; `piv_row[k] ∈ 0..m` by construction; lengths pinned at entry.
+            acc.iset(k, rhs.iget(self.piv_row.iget(k)));
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.seed_nanos
+            .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let l_t0 = std::time::Instant::now();
+        for &ku in &self.l_nonempty {
+            let k = ku as usize;
+            let yk = acc.iget(k);
+            if yk != 0.0 {
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    *acc.iget_mut(step as usize) -= mult * yk;
+                }
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.l_leg_nanos
+            .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
+        #[cfg(feature = "ftran-profile")]
+        let e_t0 = std::time::Instant::now();
+        for e in 0..self.ft_etas.len() {
+            let target = self.ft_etas.target.iget(e) as usize;
+            let mut a = acc.iget(target);
+            let (ix, vx) = self.ft_etas.mults.row(e);
+            for (&src, &f) in ix.iter().zip(vx) {
+                a -= f * acc.iget(src as usize);
+            }
+            acc.iset(target, a);
+        }
+        #[cfg(feature = "ftran-profile")]
+        self.ft_eta_nanos
+            .set(self.ft_eta_nanos.get() + e_t0.elapsed().as_nanos() as u64);
+        if self.spike_stash_armed.get() {
+            self.spike_stash_armed.set(false);
+            let mut st = self.spike_stash.borrow_mut();
+            st.clear();
+            st.extend_from_slice(&acc[..m]);
+            self.spike_stash_is_sparse.set(false);
+            self.spike_stash_valid.set(true);
+        } else {
+            self.spike_stash_valid.set(false);
+        }
+        #[cfg(feature = "ftran-profile")]
+        let u_t0 = std::time::Instant::now();
+        let cols = &self.pk_cols;
+        for pos in (0..self.ap_seq_rows.len()).rev() {
+            let r = self.ap_seq_rows.iget(pos);
+            if r == AP_TOMBSTONE {
+                continue;
+            }
+            let r = r as usize;
+            let x = acc.iget(r);
+            if x != 0.0 {
+                let x = x / self.ap_seq_pivots.iget(pos);
+                out.iset(self.piv_col.iget(r), x);
+                let (ix, vx) = cols.col(pos);
+                for (&j, &v) in ix.iter().zip(vx) {
+                    *acc.iget_mut(j as usize) -= v * x;
+                }
+            } else {
+                out.iset(self.piv_col.iget(r), 0.0);
+            }
+        }
+        #[cfg(feature = "ftran-profile")]
+        {
+            drop(acc);
+            self.u_leg_nanos
+                .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
+            self.dense_solve_nanos
+                .set(self.dense_solve_nanos.get() + solve_t0.elapsed().as_nanos() as u64);
+        }
+    }
+
     pub(super) fn pk_lu_btran(&self, rhs: &[f64], out: &mut [f64]) {
         // any solve other than the armed dense FTRAN retires the spike stash.
         self.spike_stash_armed.set(false);

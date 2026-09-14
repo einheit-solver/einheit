@@ -537,6 +537,9 @@ pub struct Solution {
     /// Inversions the bump kernel's single-pass build ran (`SparseLu::set_invert_single_pass`)
     /// — the seam's firing observable (`0` disarmed).
     pub invert_single_pass_inverts: u64,
+    /// **The lean dense FTRAN's firing observable** (`--dense-solve-lean`): dense FTRANs the lean
+    /// path ran. `0` under the carry.
+    pub dense_solve_lean_solves: u64,
     /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
     /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
@@ -1076,6 +1079,7 @@ impl Solution {
             hyper_triangle_dense_legs: 0,
             solve_mark_walk_emits: 0,
             invert_single_pass_inverts: 0,
+            dense_solve_lean_solves: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
             dual_strip_reshifts: 0,

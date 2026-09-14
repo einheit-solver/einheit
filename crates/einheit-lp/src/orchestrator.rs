@@ -70,6 +70,13 @@ pub trait SolveOrchestrator {
         basis.ftran_sparse(rhs, out);
     }
 
+    /// Hyper-sparse FTRAN whose consumer reads the result densely — see
+    /// [`Basis::ftran_sparse_dense_ok`]. Serial pass-through by default.
+    #[inline]
+    fn ftran_sparse_dense_ok<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+        basis.ftran_sparse_dense_ok(rhs, out);
+    }
+
     /// Class-routed entering-column FTRAN — the `col_aq` solve class, routed on its own
     /// result-density estimate by a class-aware [`Basis`]. Serial pass-through by default.
     #[inline]

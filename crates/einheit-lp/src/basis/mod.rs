@@ -58,6 +58,14 @@ pub struct SparseVec {
     /// The support: the positions of `values` a producer wrote into. `u32` (halves footprint vs
     /// `usize`, streams better, aligns with the `u32` CSC column store; `m` never exceeds `u32`).
     pub index: Vec<u32>,
+    /// **Dense-marked**: a producer that wrote `values` whole (a dense solve) and whose consumer
+    /// reads `values` densely may mark the vector dense instead of listing its support — `index`
+    /// stays empty, `dense_support` carries the count, and [`clear`](Self::clear) zeroes
+    /// `values` whole. Every other reader of `index` must go through
+    /// [`support_len`](Self::support_len) or [`is_dense`](Self::is_dense).
+    pub dense: bool,
+    /// The support's size while dense-marked (`0` otherwise).
+    pub dense_support: usize,
 }
 
 impl SparseVec {
@@ -67,7 +75,34 @@ impl SparseVec {
         Self {
             values: vec![0.0; m],
             index: Vec::new(),
+            dense: false,
+            dense_support: 0,
         }
+    }
+
+    /// Whether the vector is dense-marked (its support is a count, not a list).
+    #[must_use]
+    pub fn is_dense(&self) -> bool {
+        self.dense
+    }
+
+    /// The support's size — the listed positions, or the dense-marked count.
+    #[must_use]
+    pub fn support_len(&self) -> usize {
+        if self.dense {
+            self.dense_support
+        } else {
+            self.index.len()
+        }
+    }
+
+    /// Mark the vector dense with `support` nonzeros: `values` holds the whole result and
+    /// `index` lists nothing. The caller has already zeroed every entry under the sparse
+    /// zero tolerance, exactly as a listing pass would have left them.
+    pub(crate) fn mark_dense(&mut self, support: usize) {
+        debug_assert!(self.index.is_empty());
+        self.dense = true;
+        self.dense_support = support;
     }
 
     /// Length `m` (the dense dimension), regardless of how many entries are in the support.
@@ -93,6 +128,12 @@ impl SparseVec {
     /// support. `O(nnz)`, never `O(m)` — the invariant that keeps the hyper-sparse win (zeroing all
     /// `m` entries every solve would dominate the `O(nnz)` solve itself).
     pub fn clear(&mut self) {
+        if self.dense {
+            self.values.fill(0.0);
+            self.dense = false;
+            self.dense_support = 0;
+            return;
+        }
         for &i in &self.index {
             self.values[i as usize] = 0.0;
         }
@@ -106,7 +147,7 @@ impl SparseVec {
         if self.values.is_empty() {
             0.0
         } else {
-            self.index.len() as f64 / self.values.len() as f64
+            self.support_len() as f64 / self.values.len() as f64
         }
     }
 
@@ -123,6 +164,7 @@ impl SparseVec {
     #[inline]
     pub(crate) fn push(&mut self, i: usize, v: f64) {
         debug_assert!(i < self.values.len());
+        debug_assert!(!self.dense, "push into a dense-marked vector");
         self.values[i] = v;
         self.index.push(i as u32);
     }
@@ -326,6 +368,13 @@ pub trait Basis {
         self.ftran_sparse(rhs, out);
     }
 
+    /// Hyper-sparse FTRAN for a consumer that reads `out.values` densely and needs the support
+    /// only as a count (the DSE weight update's τ): a basis may mark a dense result dense
+    /// (`SparseVec::mark_dense`) instead of listing it. Pass-through by default.
+    fn ftran_sparse_dense_ok(&self, rhs: &SparseVec, out: &mut SparseVec) {
+        self.ftran_sparse(rhs, out);
+    }
+
     /// Hyper-sparse BTRAN: solve `Bᵀ y = rhs` for a (typically sparse) `rhs`, writing `y` into `out`
     /// in dual form. Same contract and default-impl shape as [`ftran_sparse`](Basis::ftran_sparse).
     fn btran_sparse(&self, rhs: &SparseVec, out: &mut SparseVec) {
@@ -460,6 +509,12 @@ pub trait Basis {
     /// Inversions the single-pass build ran (`0` without the seam or with it disarmed, which is
     /// the carry).
     fn invert_single_pass_inverts(&self) -> u64 {
+        0
+    }
+
+    /// Dense FTRANs the lean dense path ran (`0` without the seam or with it disarmed, which is
+    /// the carry).
+    fn dense_solve_lean_solves(&self) -> u64 {
         0
     }
 

@@ -88,7 +88,7 @@ impl<
         if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
             return;
         }
-        self.core.orchestrator.ftran_sparse(
+        self.core.orchestrator.ftran_sparse_dense_ok(
             &self.core.basis_fact,
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
@@ -98,7 +98,7 @@ impl<
         // Always live: the τ EWMA is a decision input — the persistent handle's
         // `ReoptEdgeWeight::Auto` reads the parent's final value to pick the child's pricer — so
         // it is algorithm-essential state, one division per pivot, not instrumentation.
-        let support = self.dual.dse_tau.index.len();
+        let support = self.dual.dse_tau.support_len();
         self.dual.dse_cost_tau_density =
             Self::dse_cost_ewma(self.dual.dse_cost_tau_density, support, self.core.m);
     }

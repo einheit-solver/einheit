@@ -17,8 +17,13 @@ impl SparseLu {
     pub(super) fn build_transpose_adj(&mut self) {
         let m = self.m;
         self.l_col_adj = vec![Vec::new(); m];
+        self.l_nonempty.clear();
         for k in 0..m {
-            for &s in self.l_cols.row_idx(k) {
+            let row = self.l_cols.row_idx(k);
+            if !row.is_empty() {
+                self.l_nonempty.push(k as u32);
+            }
+            for &s in row {
                 self.l_col_adj[s as usize].push(k);
             }
         }

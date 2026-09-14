@@ -1587,6 +1587,23 @@ pub struct SparseLu {
     /// identical pivot paths on 39/39 cells. `--no-invert-col-repair` /
     /// [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
     invert_col_repair: std::cell::Cell<bool>,
+    /// **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`
+    /// forward pass visits the rows that hold entries (`l_nonempty`, built once per
+    /// factorization — the FT update never changes `L`), and the `U` back pass writes each result
+    /// once, straight into the caller's output at `piv_col[r]`, instead of into the accumulator
+    /// (never read again at `r`) and a work buffer copied out at the end. Every arithmetic
+    /// operation stays in its order, so the result is the carry's bits. **Default `true`** —
+    /// ADR 0099 (the dense FTRAN touches only what carries a value): promoted 2026-09-14 on a
+    /// Tempo cross-section of 0.9889 at identical pivot paths on 39/39 cells.
+    /// `--no-dense-solve-lean` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) reaches
+    /// the carry's two-store form with its final copy and the listing fallback.
+    dense_solve_lean: std::cell::Cell<bool>,
+    /// Dense FTRANs the lean path ran (the seam's firing observable; `0` under the carry).
+    dense_solve_lean_solves: std::cell::Cell<u64>,
+    /// The steps `k` whose `L` column holds at least one entry, ascending — the lean dense
+    /// FTRAN's `L` pass walks these instead of `0..m`. Rebuilt with the transpose adjacency
+    /// after every factorization.
+    l_nonempty: Vec<u32>,
     /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
     /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
     /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
@@ -2900,6 +2917,11 @@ impl SparseLu {
             // adjacency): promoted 2026-09-14 on a Tempo cross-section of 0.9945 at identical
             // pivot paths on 39/39 cells.
             invert_col_repair: std::cell::Cell::new(true),
+            // ADR 0099 (the dense FTRAN touches only what carries a value): promoted 2026-09-14
+            // on a Tempo cross-section of 0.9889 at identical pivot paths on 39/39 cells.
+            dense_solve_lean: std::cell::Cell::new(true),
+            dense_solve_lean_solves: std::cell::Cell::new(0),
+            l_nonempty: Vec::new(),
             recip_pivots: std::cell::Cell::new(false),
             inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
@@ -3023,6 +3045,17 @@ impl SparseLu {
     /// Arm or disarm the elimination's column-wise statistics repair — see the field's doc.
     pub fn set_invert_col_repair(&self, on: bool) {
         self.invert_col_repair.set(on);
+    }
+
+    /// Arm or disarm the lean dense FTRAN — see the field's doc.
+    pub fn set_dense_solve_lean(&self, on: bool) {
+        self.dense_solve_lean.set(on);
+    }
+
+    /// Dense FTRANs the lean path ran — see [`set_dense_solve_lean`](Self::set_dense_solve_lean).
+    #[must_use]
+    pub fn dense_solve_lean_solves(&self) -> u64 {
+        self.dense_solve_lean_solves.get()
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.
