@@ -235,6 +235,12 @@ struct FlatRows {
     relocations: u64,
 }
 
+impl Default for FlatRows {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FlatRows {
     fn new() -> Self {
         Self {
@@ -462,6 +468,31 @@ impl FlatRows {
     /// the payload arena is sized to `Σ lens` and zero-initialized. The flat-CSC INVERT builds
     /// its active submatrix this way, so a row's entries land in the column-ascending order the
     /// scatter visits them (byte-identical to the incumbent's `Vec<Vec>` build).
+    /// [`with_row_lens`](Self::with_row_lens) **in place**: the same descriptors, over arenas
+    /// that keep their capacity across builds. The payload is sized, never zeroed — every slot
+    /// in `[off, off + len)` is written by `append_entry` before it is read, and nothing reads
+    /// past `len` — so a re-build costs the descriptor pass and no allocation once the arenas
+    /// have grown to the largest build seen.
+    fn reset_with_row_lens(&mut self, lens: &[usize]) {
+        let total: usize = lens.iter().sum();
+        self.idx.resize(total, 0);
+        self.val.resize(total, 0.0);
+        self.off.clear();
+        self.len.clear();
+        self.cap.clear();
+        let mut acc = 0u32;
+        for &l in lens {
+            self.off.push(acc);
+            self.len.push(0);
+            self.cap.push(l as u32);
+            acc += l as u32;
+        }
+        #[cfg(feature = "iter-profile")]
+        {
+            self.relocations = 0;
+        }
+    }
+
     fn with_row_lens(lens: &[usize]) -> Self {
         let m = lens.len();
         let total: usize = lens.iter().sum();
@@ -529,6 +560,7 @@ impl FlatRows {
 /// **Arena invariant** (unchecked pass), mirroring [`FlatRows`]: for every list `k`,
 /// `len[k] <= cap[k]` and `off[k] + cap[k] <= idx.len()`; every constructor and mutator preserves
 /// it, so the accessors index the arena unchecked in release (the pattern).
+#[derive(Default)]
 struct FlatLists {
     idx: Vec<u32>,
     off: Vec<u32>,
@@ -537,6 +569,23 @@ struct FlatLists {
 }
 
 impl FlatLists {
+    /// [`with_lens`](Self::with_lens) **in place**: the arena keeps its capacity across builds
+    /// and is sized, never zeroed — a list's slots are written by `push` before they are read.
+    fn reset_with_lens(&mut self, lens: &[usize], slack: usize) {
+        self.off.clear();
+        self.cap.clear();
+        self.len.clear();
+        let mut acc = 0u32;
+        for &l in lens {
+            self.off.push(acc);
+            let c = l + slack;
+            self.cap.push(c as u32);
+            self.len.push(0);
+            acc += c as u32;
+        }
+        self.idx.resize(acc as usize, 0);
+    }
+
     /// `lens.len()` **empty** lists, list `k` reserving `lens[k]` slots at a contiguous offset — so a
     /// count-then-scatter build fills every list with [`push`](Self::push) at **zero relocation**.
     /// Sizing this correctly is the whole point: from zero capacity the *first* push to each of the
@@ -1516,6 +1565,21 @@ pub struct SparseLu {
     /// Legs the mark-walk ordered (a reached set of at least `MARK_WALK_MIN_NODES` under
     /// [`solve_mark_walk`](Self::solve_mark_walk)) — the seam's firing observable, `0` disarmed.
     solve_mark_walk_emits: std::cell::Cell<u64>,
+    /// **seam — the inversion's single-pass build** (the bump kernel's; see its doc): the
+    /// flat build reads the basis columns' stored runs, the peel finds a column singleton's
+    /// row by the xor of its live rows and reads the column store as its adjacency. Handed to
+    /// the kernel on every refactorize. **Default `true`** — ADR 0096 (the inversion builds its
+    /// working set in one pass and keeps it across inverts): promoted 2026-09-14 on a Tempo
+    /// cross-section of 0.9964 at identical pivot paths on 39/39 cells.
+    /// `--no-invert-single-pass` / [`set_invert_single_pass`](Self::set_invert_single_pass)
+    /// reaches the callback build.
+    invert_single_pass: std::cell::Cell<bool>,
+    /// **seam — the inversion's working set persists across inverts** (the bump kernel's; see
+    /// its doc): sized in place instead of allocated, first-touched and freed per call.
+    /// **Default `true`** — ADR 0096 (the inversion builds its working set in one pass and keeps
+    /// it across inverts), promoted with the single-pass build. `--no-invert-persist` /
+    /// [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
+    invert_persist: std::cell::Cell<bool>,
     /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
     /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
     /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
@@ -2820,6 +2884,11 @@ impl SparseLu {
             solve_mark_walk: std::cell::Cell::new(true),
             solve_reach_in_place: std::cell::Cell::new(true),
             solve_mark_walk_emits: std::cell::Cell::new(0),
+            // ADR 0096 (the inversion builds its working set in one pass and keeps it across
+            // inverts): promoted 2026-09-14 on a Tempo cross-section of 0.9964 at identical pivot
+            // paths on 39/39 cells.
+            invert_single_pass: std::cell::Cell::new(true),
+            invert_persist: std::cell::Cell::new(true),
             recip_pivots: std::cell::Cell::new(false),
             inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
@@ -2928,6 +2997,16 @@ impl SparseLu {
     /// Arm or disarm the in-place reach DFS of the packed sparse solves — see the field's doc.
     pub fn set_solve_reach_in_place(&self, on: bool) {
         self.solve_reach_in_place.set(on);
+    }
+
+    /// Arm or disarm the inversion's single-pass build — see the field's doc.
+    pub fn set_invert_single_pass(&self, on: bool) {
+        self.invert_single_pass.set(on);
+    }
+
+    /// Arm or disarm the inversion's persistent working set — see the field's doc.
+    pub fn set_invert_persist(&self, on: bool) {
+        self.invert_persist.set(on);
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.

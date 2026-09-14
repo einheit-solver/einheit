@@ -83,7 +83,7 @@ pub(super) fn select_invert_kernel() -> Box<dyn InvertKernel + Send> {
     match FactorizeBackend::from_env() {
         FactorizeBackend::Markowitz => Box::new(MarkowitzInvert),
         FactorizeBackend::FlatCsc => Box::new(FlatCscInvert::new()),
-        FactorizeBackend::Bump => Box::new(BumpInvert),
+        FactorizeBackend::Bump => Box::new(BumpInvert::default()),
     }
 }
 
@@ -96,7 +96,7 @@ pub(super) fn kernel_by_name(name: &str) -> Option<Box<dyn InvertKernel + Send>>
     } else if name.eq_ignore_ascii_case("flat_csc") || name.eq_ignore_ascii_case("flatcsc") {
         Some(Box::new(FlatCscInvert::new()))
     } else if name.eq_ignore_ascii_case("bump") {
-        Some(Box::new(BumpInvert))
+        Some(Box::new(BumpInvert::default()))
     } else {
         None
     }

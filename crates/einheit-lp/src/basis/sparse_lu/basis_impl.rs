@@ -20,6 +20,10 @@ impl Basis for SparseLu {
         self.solve_mark_walk_emits.get()
     }
 
+    fn invert_single_pass_inverts(&self) -> u64 {
+        self.kernel.single_pass_inverts()
+    }
+
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the

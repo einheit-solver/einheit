@@ -2592,6 +2592,10 @@ impl BasisColumns for BasisView<'_> {
             f(row as usize, val);
         }
     }
+
+    fn column_slices(&self, i: usize) -> Option<(&[u32], &[f64])> {
+        Some(self.cols.col(self.basis[i]))
+    }
 }
 
 #[cfg(test)]

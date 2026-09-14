@@ -108,6 +108,21 @@ pub(super) mod invert_profile {
 
     /// Phase B — the triangular peel, worklist builds included.
     pub(super) static PEEL_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The flat build's three passes, a strict partition of `setup` minus its allocations: the
+    /// count pass over the basis columns, the scatter into the row arena, the column→rows
+    /// adjacency build.
+    pub(super) static SETUP_COUNT_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static SETUP_SCATTER_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static SETUP_ADJ_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// The peel's anatomy: pivots taken as column singletons and as row singletons, the
+    /// adjacency entries walked to find a column singleton's live row, the pivot-row entries
+    /// retired on a column singleton, and the rows visited to drop a row singleton's column.
+    pub(super) static PEEL_COL_SINGLETONS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEEL_ROW_SINGLETONS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEEL_FIND_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEEL_STALE_POPS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEEL_ROW_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PEEL_DROP_ROWS: AtomicU64 = AtomicU64::new(0);
     /// Phase C's initialization: the bump adjacency, `ColStats`, row links, scan marks and the
     /// build pass over the live rows — everything before `markowitz_eliminate_flat`.
     pub(super) static BUMPINIT_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -329,7 +344,7 @@ pub(super) mod invert_profile {
     }
 
     /// Every accumulator, in print order: `(label, nanos)`.
-    pub(in super::super) fn snapshot() -> [(&'static str, u64); 22] {
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 31] {
         [
             ("calls", CALLS.load(Ordering::Relaxed)),
             ("steps", STEPS.load(Ordering::Relaxed)),
@@ -343,6 +358,18 @@ pub(super) mod invert_profile {
             ("hoist_scalar", hoist_scalar_nanos()),
             ("hoist_arena", hoist_arena_nanos()),
             ("peel", PEEL_NANOS.load(Ordering::Relaxed)),
+            ("setup_count", SETUP_COUNT_NANOS.load(Ordering::Relaxed)),
+            ("setup_scatter", SETUP_SCATTER_NANOS.load(Ordering::Relaxed)),
+            ("setup_adj", SETUP_ADJ_NANOS.load(Ordering::Relaxed)),
+            ("peel_col", PEEL_COL_SINGLETONS.load(Ordering::Relaxed)),
+            ("peel_row", PEEL_ROW_SINGLETONS.load(Ordering::Relaxed)),
+            (
+                "peel_find_entries",
+                PEEL_FIND_ENTRIES.load(Ordering::Relaxed),
+            ),
+            ("peel_stale_pops", PEEL_STALE_POPS.load(Ordering::Relaxed)),
+            ("peel_row_entries", PEEL_ROW_ENTRIES.load(Ordering::Relaxed)),
+            ("peel_drop_rows", PEEL_DROP_ROWS.load(Ordering::Relaxed)),
             ("bumpinit", BUMPINIT_NANOS.load(Ordering::Relaxed)),
             ("elim", ELIM_NANOS.load(Ordering::Relaxed)),
             ("remap", REMAP_NANOS.load(Ordering::Relaxed)),
@@ -487,6 +514,12 @@ struct CountLinks {
     key: Vec<usize>,
 }
 
+impl Default for CountLinks {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl CountLinks {
     fn new(m: usize) -> Self {
         Self {
@@ -494,6 +527,16 @@ impl CountLinks {
             next: vec![NO_LINK; m],
             prev: vec![NO_LINK; m],
             key: vec![NO_LINK; m],
+        }
+    }
+
+    /// [`new`](Self::new) in place: every link unlinked, the buffers keeping their capacity.
+    fn reset(&mut self, m: usize) {
+        self.head.clear();
+        self.head.resize(m + 1, NO_LINK);
+        for v in [&mut self.next, &mut self.prev, &mut self.key] {
+            v.clear();
+            v.resize(m, NO_LINK);
         }
     }
 
@@ -569,6 +612,12 @@ struct ColStats {
     links: CountLinks,
 }
 
+impl Default for ColStats {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl ColStats {
     fn new(m: usize) -> Self {
         Self {
@@ -579,6 +628,21 @@ impl ColStats {
             dirty_cols: Vec::new(),
             links: CountLinks::new(m),
         }
+    }
+
+    /// [`new`](Self::new) in place: every column empty and clean, the buffers keeping their
+    /// capacity.
+    fn reset(&mut self, m: usize) {
+        self.cnt.clear();
+        self.cnt.resize(m, 0);
+        self.max.clear();
+        self.max.resize(m, 0.0);
+        self.max_cnt.clear();
+        self.max_cnt.resize(m, 0);
+        self.dirty.clear();
+        self.dirty.resize(m, false);
+        self.dirty_cols.clear();
+        self.links.reset(m);
     }
 
     /// Account a live entry `(j, v)` appearing — initial build or elimination fill (`v != 0.0`).
@@ -774,11 +838,27 @@ struct ScanMarks {
     epoch: u32,
 }
 
+impl Default for ScanMarks {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl ScanMarks {
     fn new(m: usize) -> Self {
         Self {
             seen: vec![0; m],
             epoch: 0,
+        }
+    }
+
+    /// [`new`](Self::new) in place. A mark from an earlier scan is stale by the epoch rule, so
+    /// a buffer already of size `m` is kept as it is; a resized one starts its epochs over.
+    fn reset(&mut self, m: usize) {
+        if self.seen.len() != m {
+            self.seen.clear();
+            self.seen.resize(m, 0);
+            self.epoch = 0;
         }
     }
 
@@ -1016,6 +1096,19 @@ pub(super) struct FactorArrays<'a> {
 /// The shipped default is [`MarkowitzInvert`]; the flat-CSC INVERT plugs in default-off,
 /// byte-identical by the The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry)..
 pub(super) trait InvertKernel {
+    /// Arm or disarm the **single-pass build** seam (the flat build reads the basis columns'
+    /// stored runs and the peel finds a column singleton's row by the xor of its live rows,
+    /// with no column adjacency) — see [`BumpInvert`]. A no-op on a kernel without the seam.
+    fn set_single_pass(&mut self, _on: bool) {}
+    /// Arm or disarm the **persistent working set** seam (the inversion's buffers re-sized in
+    /// place across inverts instead of allocated per call) — see [`BumpInvert`]. A no-op on a
+    /// kernel without the seam.
+    fn set_persist(&mut self, _on: bool) {}
+    /// Inversions the single-pass build ran — the seam's firing observable (`0` disarmed, or
+    /// on a kernel without it).
+    fn single_pass_inverts(&self) -> u64 {
+        0
+    }
     /// Factor `cols` (the `m` basis columns) into the pre-cleared `out`, using the Markowitz
     /// `search_limit` (`None` = exact bucketed — the shipped carry). Returns `false` on a **singular**
     /// basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the
@@ -1334,12 +1427,90 @@ impl InvertKernel for MarkowitzInvert {
 /// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove,
 /// and the bump phase runs the ONE proven flat elimination loop ([`markowitz_eliminate_flat`],
 /// shared with `flat_csc_invert`) over the remainder.
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) struct BumpInvert;
+/// Size a scratch vector to `m` entries of `fill`: **in place** under `persist` (the buffer
+/// keeps its capacity across inverts and is re-filled — an `O(m)` write, no allocation once it
+/// has grown to the largest `m` seen), or as the carry's fresh allocation otherwise.
+#[inline]
+fn scratch_vec<T: Copy>(v: &mut Vec<T>, m: usize, fill: T, persist: bool) {
+    if persist {
+        v.clear();
+        v.resize(m, fill);
+    } else {
+        *v = vec![fill; m];
+    }
+}
+
+/// [`BumpInvert`]'s working set — every buffer an inversion builds, owned by the kernel so that
+/// under the persist seam it is re-sized in place instead of allocated, first-touched and freed
+/// per invert. Without the seam each site allocates it afresh exactly as the carry did.
+#[derive(Default)]
+struct BumpScratch {
+    /// Nonzeros per row and per column of the basis (the column count is the peel's live count).
+    row_len: Vec<usize>,
+    col_len: Vec<usize>,
+    /// Single-pass seam: the xor of each column's live row ids; whether its stored run ascends.
+    col_xor: Vec<u32>,
+    col_sorted: Vec<bool>,
+    /// The flat CSR active submatrix.
+    rows: FlatRows,
+    /// The peel's column→rows adjacency (empty under the single-pass seam).
+    col_rows: FlatLists,
+    row_live: Vec<bool>,
+    /// The peel's singleton worklists and its per-pivot output scratch.
+    col_q: Vec<usize>,
+    row_q: Vec<usize>,
+    l_scratch: Vec<(usize, f64)>,
+    u_offdiag_scratch: Vec<(usize, f64)>,
+    /// The row ids of a row singleton's column, sorted, when the store's run does not ascend.
+    sort_scratch: Vec<u32>,
+    /// The bump's structures for the Markowitz kernel.
+    bump_col_len: Vec<usize>,
+    bump_col_rows: FlatLists,
+    stats: ColStats,
+    row_links: CountLinks,
+    marks: ScanMarks,
+}
+
+#[derive(Default)]
+pub(super) struct BumpInvert {
+    /// **seam — the single-pass build.** The flat build reads each basis column's stored
+    /// `(rows, values)` run ([`BasisColumns::column_slices`]) instead of visiting it through the
+    /// per-entry callback, keeps beside each column's live count the **xor of its live row ids**
+    /// — a column whose count reaches 1 names its sole live row in `O(1)` — and reads the
+    /// column store itself as the row-singleton adjacency, so the column→rows arena and its
+    /// build pass are not made. The peel's pivot sequence is the carry's exactly (the same
+    /// worklists, the same pops, the rows of a row singleton's column visited ascending — the
+    /// store's order where it ascends, sorted into `sort_scratch` where it does not), so `L`,
+    /// `U` and every solve are byte-identical. The default since ADR 0096 (the inversion builds
+    /// its working set in one pass and keeps it across inverts), handed down by the
+    /// factorization on every refactorize; inert on a source without stored runs.
+    single_pass: bool,
+    /// Inversions the seam ran.
+    single_pass_inverts: u64,
+    /// **seam — the working set persists across inverts.** Every buffer the inversion builds
+    /// is sized in place from [`scratch`](Self::scratch) instead of allocated, first-touched
+    /// and freed per call; the values are the same bits, written before they are read. The
+    /// default since ADR 0096 (the inversion builds its working set in one pass and keeps it
+    /// across inverts), handed down by the factorization on every refactorize.
+    persist: bool,
+    scratch: BumpScratch,
+}
 
 impl InvertKernel for BumpInvert {
     fn name(&self) -> &'static str {
         "bump"
+    }
+
+    fn set_single_pass(&mut self, on: bool) {
+        self.single_pass = on;
+    }
+
+    fn set_persist(&mut self, on: bool) {
+        self.persist = on;
+    }
+
+    fn single_pass_inverts(&self) -> u64 {
+        self.single_pass_inverts
     }
 
     fn invert(
@@ -1361,71 +1532,207 @@ impl InvertKernel for BumpInvert {
         #[cfg(feature = "stats")]
         crate::canary::record_bump_invert();
 
+        // The single-pass seam engages only where the source hands out stored runs.
+        let single = self.single_pass && m > 0 && cols.column_slices(0).is_some();
+        if single {
+            self.single_pass_inverts += 1;
+        }
+        let persist = self.persist;
+        if !persist {
+            // A working set left by an earlier armed invert is released here; the carry's own
+            // buffers are allocated fresh below and freed at the end of the invert.
+            self.scratch = BumpScratch::default();
+        }
+        // The working set lives on the stack for the duration of the invert — the buffers'
+        // headers beside the loop state, as the carry's locals were — and goes back into the
+        // kernel on every exit.
+        let mut sc = std::mem::take(&mut self.scratch);
+        let ok = Self::invert_with(&mut sc, single, persist, m, cols, search_limit, tau, out);
+        self.scratch = sc;
+        ok
+    }
+}
+
+impl BumpInvert {
+    /// [`invert`](InvertKernel::invert)'s body over a working set `sc` the caller owns.
+    #[allow(clippy::too_many_arguments)]
+    fn invert_with(
+        sc: &mut BumpScratch,
+        single: bool,
+        persist: bool,
+        m: usize,
+        cols: &dyn BasisColumns,
+        search_limit: Option<usize>,
+        tau: f64,
+        out: &mut FactorArrays<'_>,
+    ) -> bool {
+        // The buffers are plain locals for the duration of the invert — the carry's shape,
+        // which lets the hot loops keep their headers in registers — and go back into the
+        // working set at the end (an early return on a singular basis drops them; the next
+        // invert re-grows them).
+        let BumpScratch {
+            mut row_len,
+            mut col_len,
+            mut col_xor,
+            mut col_sorted,
+            mut rows,
+            mut col_rows,
+            mut row_live,
+            mut col_q,
+            mut row_q,
+            mut l_scratch,
+            mut u_offdiag_scratch,
+            mut sort_scratch,
+            mut bump_col_len,
+            mut bump_col_rows,
+            mut stats,
+            mut row_links,
+            mut marks,
+        } = std::mem::take(sc);
         // --- Phase A: the flat CSR active submatrix (two passes: count, then scatter) ---
         // The `flat_csc_invert` build verbatim: one contiguous arena, rows filled in
         // column-ascending order at zero relocation. `col_len` doubles as the peel's live count
         // per column (a killed or absent column reads 0, so no separate liveness array).
-        let (mut rows, col_rows, mut row_live, mut col_count) = invert_phase!(SETUP_NANOS, {
-            let (mut row_len, mut col_len) = invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, {
-                (vec![0usize; m], vec![0usize; m])
+        invert_phase!(SETUP_NANOS, {
+            invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, {
+                scratch_vec(&mut row_len, m, 0usize, persist);
+                scratch_vec(&mut col_len, m, 0usize, persist);
             });
             hoist_probe!(usize_pair, m);
-            for (j, cl) in col_len.iter_mut().enumerate() {
-                cols.column(j, &mut |i, v| {
-                    if v != 0.0 {
-                        row_len[i] += 1;
-                        *cl += 1;
-                    }
-                });
+            // Under the seam: the xor of each column's live row ids, and whether the
+            // column's nonzero rows ascend in the store (the row-singleton walk needs them
+            // ascending — the carry's adjacency order).
+            if single {
+                scratch_vec(&mut col_xor, m, 0u32, persist);
+                scratch_vec(&mut col_sorted, m, true, persist);
             }
-            let mut rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
-                FlatRows::with_row_lens(&row_len)
-            });
-            hoist_probe!(arena_rows, &row_len);
-            for j in 0..m {
-                cols.column(j, &mut |i, v| {
-                    if v != 0.0 {
-                        rows.append_entry(i, j, v);
+            invert_phase!(SETUP_COUNT_NANOS, {
+                if single {
+                    for j in 0..m {
+                        let (ix, vx) = cols
+                            .column_slices(j)
+                            .expect("a source with stored runs hands out every column");
+                        let mut cl = 0usize;
+                        let mut x = 0u32;
+                        let mut prev: i64 = -1;
+                        let mut sorted = true;
+                        for (&iu, &v) in ix.iter().zip(vx) {
+                            if v != 0.0 {
+                                row_len[iu as usize] += 1;
+                                cl += 1;
+                                x ^= iu;
+                                sorted &= i64::from(iu) > prev;
+                                prev = i64::from(iu);
+                            }
+                        }
+                        col_len[j] = cl;
+                        col_xor[j] = x;
+                        col_sorted[j] = sorted;
                     }
-                });
-            }
-            // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no fill, so
-            // nothing is pushed after this build) and validated on read, entries going stale as rows
-            // die.
-            let mut col_rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
-                FlatLists::with_lens(&col_len, 0)
-            });
-            hoist_probe!(arena_lists, &col_len, 0);
-            for i in 0..m {
-                for &ju in rows.row_idx(i) {
-                    col_rows.push(ju as usize, i as u32);
+                } else {
+                    for (j, cl) in col_len.iter_mut().enumerate() {
+                        cols.column(j, &mut |i, v| {
+                            if v != 0.0 {
+                                row_len[i] += 1;
+                                *cl += 1;
+                            }
+                        });
+                    }
                 }
+            });
+            invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                if persist {
+                    rows.reset_with_row_lens(row_len.as_slice());
+                } else {
+                    rows = FlatRows::with_row_lens(row_len.as_slice());
+                }
+            });
+            hoist_probe!(arena_rows, row_len.as_slice());
+            invert_phase!(SETUP_SCATTER_NANOS, {
+                if single {
+                    for j in 0..m {
+                        let (ix, vx) = cols
+                            .column_slices(j)
+                            .expect("a source with stored runs hands out every column");
+                        for (&iu, &v) in ix.iter().zip(vx) {
+                            if v != 0.0 {
+                                rows.append_entry(iu as usize, j, v);
+                            }
+                        }
+                    }
+                } else {
+                    for j in 0..m {
+                        cols.column(j, &mut |i, v| {
+                            if v != 0.0 {
+                                rows.append_entry(i, j, v);
+                            }
+                        });
+                    }
+                }
+            });
+            // The peel's column→rows adjacency: exact-sized (slack 0 — the peel creates no
+            // fill, so nothing is pushed after this build) and validated on read, entries
+            // going stale as rows die. Under the seam the column store is the adjacency and
+            // this arena is empty.
+            if single {
+                if persist {
+                    col_rows.reset_with_lens(&[], 0);
+                } else {
+                    col_rows = FlatLists::with_lens(&[], 0);
+                }
+            } else {
+                invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                    if persist {
+                        col_rows.reset_with_lens(col_len.as_slice(), 0);
+                    } else {
+                        col_rows = FlatLists::with_lens(col_len.as_slice(), 0);
+                    }
+                });
+                hoist_probe!(arena_lists, col_len.as_slice(), 0);
+                invert_phase!(SETUP_ADJ_NANOS, {
+                    for i in 0..m {
+                        for &ju in rows.row_idx(i) {
+                            col_rows.push(ju as usize, i as u32);
+                        }
+                    }
+                });
             }
-            let row_live = invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, { vec![true; m] });
+            invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, {
+                scratch_vec(&mut row_live, m, true, persist);
+            });
             hoist_probe!(bools, m);
-            (rows, col_rows, row_live, col_len)
         });
+        let mut col_count = col_len;
 
         // ================= Phase B — the triangular PEEL =================
         // Worklists of singleton candidates; stale entries are re-validated on pop (counts move
         // while queued). Every peeled pivot is arithmetic-free: a column singleton has no other
         // row to eliminate from; a row singleton's pivot row has no off-pivot columns to spread.
         let peeled = invert_phase!(PEEL_NANOS, {
-            let (mut col_q, mut row_q) = invert_phase2!(ALLOC_NANOS, ALLOC_SCAN_NANOS, {
-                (
-                    (0..m)
-                        .filter(|&j| col_count[j] == 1)
-                        .collect::<Vec<usize>>(),
-                    (0..m)
-                        .filter(|&i| rows.row_len(i) == 1)
-                        .collect::<Vec<usize>>(),
-                )
+            invert_phase2!(ALLOC_NANOS, ALLOC_SCAN_NANOS, {
+                if persist {
+                    col_q.clear();
+                    row_q.clear();
+                } else {
+                    col_q = Vec::new();
+                    row_q = Vec::new();
+                }
+                col_q.extend((0..m).filter(|&j| col_count[j] == 1));
+                row_q.extend((0..m).filter(|&i| rows.row_len(i) == 1));
             });
             let mut peeled = 0usize;
+            #[cfg(feature = "iter-profile")]
+            let (mut pf_col, mut pf_row, mut pf_find, mut pf_stale, mut pf_rowent, mut pf_drop) =
+                (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             // Reused per-pivot scratch (the alloc discipline: zero steady-state allocation in the
             // pivot loops; `push_row` copies out of these).
-            let mut l_scratch: Vec<(usize, f64)> = Vec::new();
-            let mut u_offdiag_scratch: Vec<(usize, f64)> = Vec::new();
+            if persist {
+                l_scratch.clear();
+                u_offdiag_scratch.clear();
+            } else {
+                l_scratch = Vec::new();
+                u_offdiag_scratch = Vec::new();
+            }
 
             // Unchecked-index precondition: every id below — worklist pops, adjacency entries,
             // row payload columns — is a row/col id `< m` by construction (the build scattered only
@@ -1435,26 +1742,45 @@ impl InvertKernel for BumpInvert {
                 let mut found: Option<(usize, usize, f64, bool)> = None; // (pr, pc, pval, is_col_singleton)
                 while let Some(j) = col_q.pop() {
                     if col_count.iget(j) != 1 {
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            pf_stale += 1;
+                        }
                         continue; // stale
                     }
-                    // The sole live row holding j, via the validated adjacency; if every listed row
-                    // is dead (fully stale), the count still promises a live entry — scan for it.
-                    let hit = col_rows
-                        .list(j)
-                        .iter()
-                        .find_map(|&iu| {
-                            let i = iu as usize;
-                            (row_live.iget(i))
-                                .then(|| rows.get(i, j).map(|v| (i, v)))
-                                .flatten()
-                        })
-                        .or_else(|| {
-                            (0..m).find_map(|i| {
+                    // The sole live row holding j: under the seam the xor of the live rows'
+                    // ids IS that row (one live entry, one id); otherwise via the validated
+                    // adjacency, and if every listed row is dead (fully stale), the count still
+                    // promises a live entry — scan for it.
+                    let hit = if single {
+                        let i = col_xor.iget(j) as usize;
+                        debug_assert!(
+                            i < m && row_live.iget(i),
+                            "column {j}: its live count is 1 but the xor names a dead row {i}"
+                        );
+                        rows.get(i, j).map(|v| (i, v))
+                    } else {
+                        col_rows
+                            .list(j)
+                            .iter()
+                            .find_map(|&iu| {
+                                let i = iu as usize;
+                                #[cfg(feature = "iter-profile")]
+                                {
+                                    pf_find += 1;
+                                }
                                 (row_live.iget(i))
                                     .then(|| rows.get(i, j).map(|v| (i, v)))
                                     .flatten()
                             })
-                        });
+                            .or_else(|| {
+                                (0..m).find_map(|i| {
+                                    (row_live.iget(i))
+                                        .then(|| rows.get(i, j).map(|v| (i, v)))
+                                        .flatten()
+                                })
+                            })
+                    };
                     if let Some((pr, pval)) = hit {
                         found = Some((pr, j, pval, true));
                         break;
@@ -1463,6 +1789,10 @@ impl InvertKernel for BumpInvert {
                 if found.is_none() {
                     while let Some(i) = row_q.pop() {
                         if !row_live.iget(i) || rows.row_len(i) != 1 {
+                            #[cfg(feature = "iter-profile")]
+                            {
+                                pf_stale += 1;
+                            }
                             continue; // stale
                         }
                         let (ix, vx) = rows.row(i);
@@ -1489,6 +1819,11 @@ impl InvertKernel for BumpInvert {
                     // join the worklist. The row's arena payload is abandoned in place (the arena is
                     // freed wholesale at drop), never rewritten or copied back.
                     let (ix, vx) = rows.row(pr);
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        pf_col += 1;
+                        pf_rowent += ix.len() as u64;
+                    }
                     for (&cu, &v) in ix.iter().zip(vx) {
                         let c = cu as usize;
                         if c == pc {
@@ -1497,6 +1832,11 @@ impl InvertKernel for BumpInvert {
                         u_offdiag_scratch.push((c, v));
                         let cc = col_count.iget(c) - 1;
                         col_count.iset(c, cc);
+                        if single {
+                            // Row `pr` leaves column `c`'s live set.
+                            let x = col_xor.iget(c) ^ pr as u32;
+                            col_xor.iset(c, x);
+                        }
                         if cc == 1 {
                             col_q.push(c);
                         }
@@ -1505,7 +1845,36 @@ impl InvertKernel for BumpInvert {
                     // Row singleton: the pivot row has no off-pivot columns, so eliminating pc from
                     // the other rows is a pure entry DROP (mult recorded, no arithmetic elsewhere) —
                     // a swap-remove inside each row's arena slot, no reallocation.
-                    for &iu in col_rows.list(pc) {
+                    // The rows holding `pc`, ascending: the column store's run under the seam
+                    // (sorted into the scratch where the store's order does not ascend; its
+                    // explicit zeros fail the position search below like a stale entry), the
+                    // adjacency otherwise.
+                    let run: &[u32] = if single {
+                        let (cix, cvx) = cols
+                            .column_slices(pc)
+                            .expect("a source with stored runs hands out every column");
+                        if col_sorted.iget(pc) {
+                            cix
+                        } else {
+                            sort_scratch.clear();
+                            sort_scratch.extend(
+                                cix.iter()
+                                    .zip(cvx)
+                                    .filter(|&(_, &v)| v != 0.0)
+                                    .map(|(&iu, _)| iu),
+                            );
+                            sort_scratch.sort_unstable();
+                            &sort_scratch
+                        }
+                    } else {
+                        col_rows.list(pc)
+                    };
+                    #[cfg(feature = "iter-profile")]
+                    {
+                        pf_row += 1;
+                        pf_drop += run.len() as u64;
+                    }
+                    for &iu in run {
                         let i = iu as usize;
                         if !row_live.iget(i) || i == pr {
                             continue;
@@ -1544,6 +1913,15 @@ impl InvertKernel for BumpInvert {
                 out.u_rows.push_row(&u_offdiag_scratch);
                 out.l_cols.push_row(l_col);
             }
+            #[cfg(feature = "iter-profile")]
+            {
+                invert_profile::add(&invert_profile::PEEL_COL_SINGLETONS, pf_col);
+                invert_profile::add(&invert_profile::PEEL_ROW_SINGLETONS, pf_row);
+                invert_profile::add(&invert_profile::PEEL_FIND_ENTRIES, pf_find);
+                invert_profile::add(&invert_profile::PEEL_STALE_POPS, pf_stale);
+                invert_profile::add(&invert_profile::PEEL_ROW_ENTRIES, pf_rowent);
+                invert_profile::add(&invert_profile::PEEL_DROP_ROWS, pf_drop);
+            }
             peeled
         });
 
@@ -1553,43 +1931,61 @@ impl InvertKernel for BumpInvert {
         // arena, and the row buckets never see the peeled majority. The bump adjacency is
         // rebuilt (the peel's lists carry dead ids), exact-sized from a count pass.
         if peeled < m {
-            let (mut bump_col_rows, mut stats, mut row_links, mut marks) =
-                invert_phase!(BUMPINIT_NANOS, {
-                    let mut bump_col_len =
-                        invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, { vec![0usize; m] });
-                    hoist_probe!(usize_one, m);
-                    for (i, &live) in row_live.iter().enumerate() {
-                        if live {
-                            for &ju in rows.row_idx(i) {
-                                bump_col_len[ju as usize] += 1;
-                            }
-                        }
-                    }
-                    // 2 slots of slack per column so the first couple of fill entries land in place.
-                    let mut bump_col_rows = invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
-                        FlatLists::with_lens(&bump_col_len, 2)
-                    });
-                    hoist_probe!(arena_lists, &bump_col_len, 2);
-                    let mut stats =
-                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { ColStats::new(m) });
-                    let mut row_links =
-                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { CountLinks::new(m) });
-                    for (i, &live) in row_live.iter().enumerate() {
-                        if !live {
-                            continue;
-                        }
-                        let (ix, vx) = rows.row(i);
-                        for (&ju, &v) in ix.iter().zip(vx) {
-                            let j = ju as usize;
-                            stats.insert(j, v);
-                            bump_col_rows.push(j, i as u32);
-                        }
-                        row_links.link(i, rows.row_len(i));
-                    }
-                    let marks =
-                        invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, { ScanMarks::new(m) });
-                    (bump_col_rows, stats, row_links, marks)
+            invert_phase!(BUMPINIT_NANOS, {
+                invert_phase2!(ALLOC_NANOS, ALLOC_SCALAR_NANOS, {
+                    scratch_vec(&mut bump_col_len, m, 0usize, persist);
                 });
+                hoist_probe!(usize_one, m);
+                for (i, &live) in row_live.iter().enumerate() {
+                    if live {
+                        for &ju in rows.row_idx(i) {
+                            bump_col_len[ju as usize] += 1;
+                        }
+                    }
+                }
+                // 2 slots of slack per column so the first couple of fill entries land in place.
+                invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
+                    if persist {
+                        bump_col_rows.reset_with_lens(bump_col_len.as_slice(), 2);
+                    } else {
+                        bump_col_rows = FlatLists::with_lens(bump_col_len.as_slice(), 2);
+                    }
+                });
+                hoist_probe!(arena_lists, bump_col_len.as_slice(), 2);
+                invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, {
+                    if persist {
+                        stats.reset(m);
+                    } else {
+                        stats = ColStats::new(m);
+                    }
+                });
+                invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, {
+                    if persist {
+                        row_links.reset(m);
+                    } else {
+                        row_links = CountLinks::new(m);
+                    }
+                });
+                for (i, &live) in row_live.iter().enumerate() {
+                    if !live {
+                        continue;
+                    }
+                    let (ix, vx) = rows.row(i);
+                    for (&ju, &v) in ix.iter().zip(vx) {
+                        let j = ju as usize;
+                        stats.insert(j, v);
+                        bump_col_rows.push(j, i as u32);
+                    }
+                    row_links.link(i, rows.row_len(i));
+                }
+                invert_phase2!(ALLOC_NANOS, ALLOC_STRUCT_NANOS, {
+                    if persist {
+                        marks.reset(m);
+                    } else {
+                        marks = ScanMarks::new(m);
+                    }
+                });
+            });
             let eliminated = invert_phase!(ELIM_NANOS, {
                 markowitz_eliminate_flat(
                     m,
@@ -1617,6 +2013,29 @@ impl InvertKernel for BumpInvert {
             invert_profile::add(&invert_profile::STEPS, m as u64);
             invert_profile::add(&invert_profile::PEELED, peeled as u64);
         }
+        if persist {
+            *sc = BumpScratch {
+                row_len,
+                col_len: col_count,
+                col_xor,
+                col_sorted,
+                rows,
+                col_rows,
+                row_live,
+                col_q,
+                row_q,
+                l_scratch,
+                u_offdiag_scratch,
+                sort_scratch,
+                bump_col_len,
+                bump_col_rows,
+                stats,
+                row_links,
+                marks,
+            };
+        }
+        // Otherwise the buffers drop here, at the end of the invert, exactly where the carry
+        // freed its locals — the allocator sees the same sequence of frees and allocations.
         true
     }
 }
@@ -2250,6 +2669,8 @@ impl SparseLu {
             u_rows: &mut self.u_rows,
             diag: &mut self.diag,
         };
+        self.kernel.set_single_pass(self.invert_single_pass.get());
+        self.kernel.set_persist(self.invert_persist.get());
         if !self
             .kernel
             .invert(m, cols, search_limit, self.pivot_threshold.get(), &mut out)
@@ -2583,6 +3004,193 @@ mod bump_tests {
         b
     }
 
+    /// A column store with the runs [`BasisColumns::column_slices`] hands out — what the
+    /// driver's view gives the kernel — built from a [`Dense`] basis; `scramble` reverses every
+    /// other column's run so the single-pass seam's unsorted path is exercised too.
+    struct Csc {
+        m: usize,
+        ptr: Vec<usize>,
+        idx: Vec<u32>,
+        val: Vec<f64>,
+    }
+    impl Csc {
+        fn from_dense(b: &Dense, scramble: bool) -> Self {
+            let (mut ptr, mut idx, mut val) = (vec![0usize], Vec::new(), Vec::new());
+            for j in 0..b.m {
+                let start = idx.len();
+                for i in 0..b.m {
+                    let v = b.at(i, j);
+                    if v != 0.0 {
+                        idx.push(i as u32);
+                        val.push(v);
+                    }
+                }
+                if scramble && j % 2 == 1 {
+                    idx[start..].reverse();
+                    val[start..].reverse();
+                }
+                ptr.push(idx.len());
+            }
+            Self {
+                m: b.m,
+                ptr,
+                idx,
+                val,
+            }
+        }
+    }
+    impl BasisColumns for Csc {
+        fn len(&self) -> usize {
+            self.m
+        }
+        fn column(&self, j: usize, f: &mut dyn FnMut(usize, f64)) {
+            for k in self.ptr[j]..self.ptr[j + 1] {
+                f(self.idx[k] as usize, self.val[k]);
+            }
+        }
+        fn column_slices(&self, j: usize) -> Option<(&[u32], &[f64])> {
+            let (a, b) = (self.ptr[j], self.ptr[j + 1]);
+            Some((&self.idx[a..b], &self.val[a..b]))
+        }
+    }
+
+    /// Run a kernel over any column source and return the filled factor buffers.
+    #[allow(clippy::type_complexity)]
+    fn run_on(
+        kernel: &mut dyn InvertKernel,
+        cols: &dyn BasisColumns,
+    ) -> Option<(Vec<usize>, Vec<usize>, FlatRows, FlatRows, Vec<f64>)> {
+        let m = cols.len();
+        let (mut piv_row, mut piv_col) = (Vec::new(), Vec::new());
+        let (mut row_step, mut col_step) = (vec![0usize; m], vec![0usize; m]);
+        let mut l_cols = FlatRows::new();
+        let mut u_rows = FlatRows::new();
+        let mut diag = Vec::new();
+        let ok = kernel.invert(
+            m,
+            cols,
+            None,
+            PIVOT_THRESHOLD,
+            &mut FactorArrays {
+                piv_row: &mut piv_row,
+                piv_col: &mut piv_col,
+                row_step: &mut row_step,
+                col_step: &mut col_step,
+                l_cols: &mut l_cols,
+                u_rows: &mut u_rows,
+                diag: &mut diag,
+            },
+        );
+        ok.then_some((piv_row, piv_col, l_cols, u_rows, diag))
+    }
+
+    /// Two factor outputs are the same bits: pivot sequence, every row of `L` and `U` (indices
+    /// and values), every diagonal.
+    fn assert_same_bits(
+        what: &str,
+        a: &(Vec<usize>, Vec<usize>, FlatRows, FlatRows, Vec<f64>),
+        b: &(Vec<usize>, Vec<usize>, FlatRows, FlatRows, Vec<f64>),
+    ) {
+        assert_eq!(a.0, b.0, "{what}: the pivot rows differ");
+        assert_eq!(a.1, b.1, "{what}: the pivot columns differ");
+        assert_eq!(a.4.len(), b.4.len(), "{what}: the step counts differ");
+        for k in 0..a.4.len() {
+            assert_eq!(
+                a.4[k].to_bits(),
+                b.4[k].to_bits(),
+                "{what}: diag {k} differs"
+            );
+            let (li, lv) = a.2.row(k);
+            let (mi, mv) = b.2.row(k);
+            assert_eq!(li, mi, "{what}: L column {k}'s indices differ");
+            assert!(
+                lv.iter().zip(mv).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{what}: L column {k}'s values differ"
+            );
+            let (ui, uv) = a.3.row(k);
+            let (wi, wv) = b.3.row(k);
+            assert_eq!(ui, wi, "{what}: U row {k}'s indices differ");
+            assert!(
+                uv.iter().zip(wv).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{what}: U row {k}'s values differ"
+            );
+        }
+    }
+
+    /// The two inversion seams — the single-pass build and the persistent working set — give
+    /// the carry's bits on random bases, sorted and scrambled column runs, over repeated
+    /// inverts on one kernel (the persist seam reusing what the last invert left), and are
+    /// inert on a source without stored runs.
+    #[test]
+    fn the_inversion_seams_are_bit_identical_to_the_carry() {
+        let mut rng = Rng(0x5eed_1234_9abc_def1);
+        let mut carry = BumpInvert::default();
+        let mut single = BumpInvert::default();
+        single.set_single_pass(true);
+        let mut persist = BumpInvert::default();
+        persist.set_persist(true);
+        let mut both = BumpInvert::default();
+        both.set_single_pass(true);
+        both.set_persist(true);
+        let mut singles_ran = 0u64;
+        for trial in 0..24 {
+            let m = 8 + (trial % 5) * 23;
+            let b = random_basis(&mut rng, m);
+            for scramble in [false, true] {
+                let csc = Csc::from_dense(&b, scramble);
+                let what = format!("trial {trial} m={m} scramble={scramble}");
+                let reference = run_on(&mut carry, &csc).expect("the carry factors");
+                assert_reconstructs(&b, &reference);
+                let s = run_on(&mut single, &csc).expect("single-pass factors");
+                assert_same_bits(&format!("{what} single-pass"), &reference, &s);
+                let p = run_on(&mut persist, &csc).expect("persist factors");
+                assert_same_bits(&format!("{what} persist"), &reference, &p);
+                let t = run_on(&mut both, &csc).expect("both seams factor");
+                assert_same_bits(&format!("{what} both"), &reference, &t);
+                // The dense source has no stored runs: the single-pass seam must stay inert
+                // there and still give the same bits.
+                let d = run_on(&mut both, &b).expect("both seams factor the dense source");
+                assert_same_bits(&format!("{what} dense source"), &reference, &d);
+            }
+            singles_ran = single.single_pass_inverts();
+        }
+        assert_eq!(
+            singles_ran, 48,
+            "the single-pass build ran on every stored-run source"
+        );
+        assert_eq!(
+            both.single_pass_inverts(),
+            48,
+            "…and not on the dense source"
+        );
+    }
+
+    /// A row singleton whose column's stored run does not ascend takes the sorted path and
+    /// still pivots in the carry's order.
+    #[test]
+    fn a_scrambled_row_singleton_column_is_walked_ascending() {
+        // Rows 0..3 hold column 0 (a row singleton once column 4's singleton peels nothing);
+        // row 0 is a pure row singleton on column 0, so column 0's rows are dropped in order.
+        let m = 6;
+        let mut b = Dense::zeros(m);
+        for i in 0..m {
+            b.set(i, i, 5.0);
+        }
+        for i in 1..5 {
+            b.set(i, 0, 1.0 + i as f64);
+        }
+        b.set(0, 5, 0.0); // an explicit zero the run carries and the build must skip
+        let csc = Csc::from_dense(&b, true);
+        let mut carry = BumpInvert::default();
+        let mut both = BumpInvert::default();
+        both.set_single_pass(true);
+        both.set_persist(true);
+        let reference = run_on(&mut carry, &csc).expect("the carry factors");
+        assert_reconstructs(&b, &reference);
+        let t = run_on(&mut both, &csc).expect("both seams factor");
+        assert_same_bits("scrambled row-singleton column", &reference, &t);
+    }
+
     /// Run a kernel and return the filled factor buffers.
     #[allow(clippy::type_complexity)]
     fn run(
@@ -2658,7 +3266,8 @@ mod bump_tests {
         for _ in 0..60 {
             let m = 2 + rng.below(22) as usize;
             let b = random_basis(&mut rng, m);
-            let bump = run(&mut BumpInvert, &b).expect("bump must factor a nonsingular basis");
+            let bump =
+                run(&mut BumpInvert::default(), &b).expect("bump must factor a nonsingular basis");
             assert_reconstructs(&b, &bump);
             let inc = run(&mut MarkowitzInvert, &b).expect("incumbent must factor it too");
             assert_reconstructs(&b, &inc);
@@ -2684,7 +3293,7 @@ mod bump_tests {
                     }
                 }
             }
-            let out = run(&mut BumpInvert, &b).expect("triangular basis is nonsingular");
+            let out = run(&mut BumpInvert::default(), &b).expect("triangular basis is nonsingular");
             assert_reconstructs(&b, &out);
             let total_l: usize = (0..m).map(|k| out.2.row(k).0.len()).sum();
             assert_eq!(
@@ -2717,7 +3326,7 @@ mod bump_tests {
                     b.set(i, j, if i == j { 7.0 } else { rng.coeff() });
                 }
             }
-            let out = run(&mut BumpInvert, &b).expect("bordered basis is nonsingular");
+            let out = run(&mut BumpInvert::default(), &b).expect("bordered basis is nonsingular");
             assert_reconstructs(&b, &out);
         }
     }
@@ -2730,7 +3339,7 @@ mod bump_tests {
             b.set(i, 5, 0.0);
         }
         assert!(
-            run(&mut BumpInvert, &b).is_none(),
+            run(&mut BumpInvert::default(), &b).is_none(),
             "bump must report singular"
         );
         assert!(

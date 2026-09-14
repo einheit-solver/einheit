@@ -202,6 +202,13 @@ pub trait BasisColumns {
     }
     /// Visit the nonzeros `(row, value)` of the column basic in position `i`.
     fn column(&self, i: usize, f: &mut dyn FnMut(usize, f64));
+    /// The column basic in position `i` as its stored `(rows, values)` runs, when the source
+    /// holds them contiguously — the same entries [`column`](Self::column) visits, in the same
+    /// order, explicit zeros included. `None` (the default) when the source has no such runs,
+    /// and the consumer falls back to the callback.
+    fn column_slices(&self, _i: usize) -> Option<(&[u32], &[f64])> {
+        None
+    }
 }
 
 /// The basis-factorization strategy (ADR 0002 (Pluggable strategies)): FTRAN / BTRAN against a maintained factorization
@@ -447,6 +454,12 @@ pub trait Basis {
     /// Solve legs the packed sparse kernels ordered by the mark-walk emit (`0` without the
     /// seam or with it disarmed, which is the carry).
     fn solve_mark_walk_emits(&self) -> u64 {
+        0
+    }
+
+    /// Inversions the single-pass build ran (`0` without the seam or with it disarmed, which is
+    /// the carry).
+    fn invert_single_pass_inverts(&self) -> u64 {
         0
     }
 
