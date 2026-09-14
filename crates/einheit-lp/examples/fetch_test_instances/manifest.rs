@@ -126,6 +126,19 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::GunzipEmps,
         used_by: "chuzr_cutoff_list_gate.rs (MCL-5, the degenerate-pivot weight touch)",
     },
+    // scsd8-2r-432 (Mészáros stochastic set; presolve on: 1,927 pivots). The lean
+    // merit-cutoff list's gate MLL-5 pins the tie hole a release-build scan found: rows tied
+    // at the cutoff that are compatible under positive edge must stay reachable — the lean
+    // list's first build kept the lowest-index tied rows only and took 1,916 pivots here
+    // against the list's 1,927 (atlanta-ip, sorrell3 and bab2 moved likewise).
+    InstanceSpec {
+        name: "scsd8-2r-432",
+        dest: "meszaros/stochlp/scsd8-2r-432.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/stochlp/scsd8-2r-432.gz",
+        sha256: "9d8c9414d1f6fa3a132ba90dc52f5451cdefc6c169ddbd15d67da6bfaec0199f",
+        transform: Transform::GunzipEmps,
+        used_by: "chuzr_list_lean_gate.rs (MLL-5, the tied compatible rows at the cutoff)",
+    },
     InstanceSpec {
         name: "dano3mip",
         dest: "meszaros/misc/dano3mip.mps",

@@ -2157,6 +2157,30 @@ impl<
                 #[cfg(feature = "iter-profile")]
                 ip_project_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
+                ip_chuzr_choose_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_rebuild_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_dirty_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_scan_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_maint_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_vbtran_nanos: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_rechoices: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_dirty_drained: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_list_scanned: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_rb_above: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_rb_tied: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
+                ip_chuzr_rb_band: std::cell::Cell::new(0),
+                #[cfg(feature = "iter-profile")]
                 ip_collect_nanos: std::cell::Cell::new(0),
                 #[cfg(feature = "iter-profile")]
                 collect_sparse_arm: std::cell::Cell::new(0),
@@ -2305,6 +2329,9 @@ impl<
                 chuzr_set_enabled,
                 chuzr_list_enabled,
                 chuzr_list: Vec::new(),
+                chuzr_reserve: Vec::new(),
+                chuzr_tied: Vec::new(),
+                chuzr_order: Vec::new(),
                 chuzr_list_mark: if chuzr_list_enabled {
                     vec![0u8; m]
                 } else {
@@ -2318,6 +2345,7 @@ impl<
                 chuzr_list_weights_epoch: u64::MAX,
                 chuzr_list_scans: 0,
                 chuzr_list_rebuilds: 0,
+                chuzr_list_refreshes: 0,
                 chuzr_list_cutoff_rebuilds: 0,
                 chuzr_set_scans: 0,
                 chuzr_viol_enabled,

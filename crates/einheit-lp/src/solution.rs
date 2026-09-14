@@ -388,6 +388,9 @@ pub struct Solution {
     /// observables, `0` off the arm. Diagnostics only.
     pub chuzr_list_scans: u64,
     pub chuzr_list_rebuilds: u64,
+    /// Lean list (`Options::chuzr_list_lean`): epoch changes served by a refresh under the
+    /// current cutoff instead of a re-selection — the seam's firing observable (`0` off).
+    pub chuzr_list_refreshes: u64,
     pub chuzr_list_cutoff_rebuilds: u64,
     /// **maintained dual CHUZR sweep — hoisted taboo rescans.** How many of those scans found
     /// their winning row masked (taboo or cycle-taboo) and fell back to the per-row-checked scan.
@@ -1039,6 +1042,7 @@ impl Solution {
             chuzr_maintained_scans: 0,
             chuzr_list_scans: 0,
             chuzr_list_rebuilds: 0,
+            chuzr_list_refreshes: 0,
             chuzr_list_cutoff_rebuilds: 0,
             chuzr_taboo_rescans: 0,
             dse_rechooses: 0,

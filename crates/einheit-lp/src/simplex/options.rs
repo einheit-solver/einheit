@@ -1069,6 +1069,19 @@ pub struct Options {
     /// paths on 39/39 cells. `--no-chuzr-cutoff-list` reaches the maintained sweep it replaced; an explicit
     /// [`chuzr_set`](Self::chuzr_set) wins over it. Dual-only.
     pub chuzr_cutoff_list: bool,
+    /// **the lean merit-cutoff list** — three byte-identical changes to how the list is kept:
+    /// an `x_B` epoch **refreshes** the list under its current cutoff (the gap sweep and the
+    /// refill, no re-selection) and falls back to the full rebuild only when nothing reaches
+    /// it; rows **tied at the cutoff** are kept lowest-index first up to the keep, never all
+    /// (the sweep's tie rule is the lowest index, a touched excluded row re-enters through the
+    /// dirty queue, an exhausted list rebuilds); and the positive-edge **band's** compatible rows
+    /// are held in a reserve sorted by merit that the scan walks only as far as `psi` times the
+    /// list's best. **Default `true`** — ADR 0097 (the merit-cutoff list refreshes at an epoch,
+    /// keeps its ties by index and its band in a reserve): promoted 2026-09-14 on a Tempo
+    /// cross-section of 0.9924 at identical pivot paths on 39/39 cells. `--no-chuzr-list-lean`
+    /// reaches the list as ADR 0094 shipped it; read only with
+    /// [`chuzr_cutoff_list`](Self::chuzr_cutoff_list). Dual-only.
+    pub chuzr_list_lean: bool,
     /// **the full-scan CHUZR sweep's shape** — see [`ChuzrSweep`]. Read only when the dual
     /// leaving-row choice walks all `m` rows (the candidate set of [`chuzr_set`](Self::chuzr_set)
     /// is not engaged); the two arms are byte-identical, so the flip question was wall alone.
@@ -1776,6 +1789,10 @@ impl Default for Options {
             // index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
             chuzr_cutoff_list: true,
+            // ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and
+            // its band in a reserve): promoted 2026-09-14 on a Tempo cross-section of 0.9924 at
+            // identical pivot paths on 39/39 cells.
+            chuzr_list_lean: true,
             // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
             // — the full-scan sweep reads the maintained gap array beside the weight. Byte-identical
             // to the gather sweep; Tempo B/A 0.9722 with every leg under 1.00.
@@ -1978,6 +1995,7 @@ mod tests {
             ft_shift_rides_elim,
             chuzr_set,
             chuzr_cutoff_list,
+            chuzr_list_lean,
             chuzr_sweep,
             phase1_stall_budget,
             phase1_seat_resync,
@@ -2139,6 +2157,9 @@ mod tests {
         // the merit-cutoff list is the leaving-row choice — promoted 2026-09-13 on a Tempo
         // cross-section of 0.9586 at identical pivot paths (ADR 0094 carries the numbers).
         assert!(chuzr_cutoff_list);
+        // the lean list is how the merit-cutoff list is kept — promoted 2026-09-14 on a Tempo
+        // cross-section of 0.9924 at identical pivot paths (ADR 0097 carries the numbers).
+        assert!(chuzr_list_lean);
         // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
         // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
         assert_eq!(chuzr_sweep, ChuzrSweep::Maintained);

@@ -335,6 +335,35 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_chuzr_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_project_nanos: std::cell::Cell<u64>,
+    /// The leaving-row choice's legs (`iter-profile`): the choice itself, the list rebuilds,
+    /// the dirty-queue drain, the list scan, the maintained-sweep fallback and the validation
+    /// BTRAN, plus the rechoices, the dirty entries drained and the list entries scanned.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_choose_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_rebuild_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_dirty_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_scan_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_maint_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_vbtran_nanos: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_rechoices: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_dirty_drained: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_list_scanned: std::cell::Cell<u64>,
+    /// At each cutoff rebuild: the rows strictly above the cutoff, the rows tied at it, and
+    /// the compatible rows admitted by the positive-edge band below it.
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_rb_above: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_rb_tied: std::cell::Cell<u64>,
+    #[cfg(feature = "iter-profile")]
+    pub(super) ip_chuzr_rb_band: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_collect_nanos: std::cell::Cell<u64>,
     /// **decomposition probe (measurement-only).** Which arm the BFRT's breakpoint collect
@@ -816,6 +845,13 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// The rows [`chuzr_note_row`](Solver::chuzr_note_row) saw since the last choice — drained
     /// against the cutoff before the next scan. Bounded by `m` (the mark dedupes).
     pub(super) chuzr_dirty: Vec<u32>,
+    /// Lean list ([`Options::chuzr_list_lean`]): the positive-edge band's compatible rows as
+    /// `(merit, row)`, merit descending, walked by the scan only while the stored merit reaches
+    /// `psi` times the list's best; the rows tied at the cutoff (a rebuild's scratch); and the
+    /// infeasible rows' `(merit, row)` pairs a refresh sweeps (kept for capacity).
+    pub(super) chuzr_reserve: Vec<(f64, u32)>,
+    pub(super) chuzr_tied: Vec<u32>,
+    pub(super) chuzr_order: Vec<(f64, u32)>,
     /// The merit below which a row is not on the list. `0.0` when every infeasible row is (fewer
     /// than the sparse threshold were infeasible at the rebuild).
     pub(super) chuzr_cutoff: f64,
@@ -840,6 +876,8 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// cutoff (the mechanism proper, as opposed to the exact-infeasible-set fallback).
     pub(super) chuzr_list_rebuilds: u64,
     pub(super) chuzr_list_cutoff_rebuilds: u64,
+    /// Lean list: epoch changes served by a refresh under the current cutoff.
+    pub(super) chuzr_list_refreshes: u64,
     /// **** how many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
     /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
     pub(super) chuzr_set_scans: u64,

@@ -338,6 +338,7 @@ impl<
             chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
             chuzr_list_scans: self.dual.chuzr_list_scans,
             chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+            chuzr_list_refreshes: self.dual.chuzr_list_refreshes,
             chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
             chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: 0,
@@ -520,6 +521,7 @@ impl<
             chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
             chuzr_list_scans: self.dual.chuzr_list_scans,
             chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+            chuzr_list_refreshes: self.dual.chuzr_list_refreshes,
             chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
             chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
             dse_rechooses: self.dual.dse_rechooses,
@@ -1613,6 +1615,22 @@ impl<
                 );
             };
             line("chuzr", self.dual.ip_chuzr_nanos.get());
+            line("chuzr_choose", self.dual.ip_chuzr_choose_nanos.get());
+            line("chuzr_rebuild", self.dual.ip_chuzr_rebuild_nanos.get());
+            line("chuzr_dirty", self.dual.ip_chuzr_dirty_nanos.get());
+            line("chuzr_scan", self.dual.ip_chuzr_scan_nanos.get());
+            line("chuzr_maint", self.dual.ip_chuzr_maint_nanos.get());
+            line("chuzr_vbtran", self.dual.ip_chuzr_vbtran_nanos.get());
+            eprintln!(
+                "iter-profile: chuzr_rechoices={} chuzr_dirty_drained={} chuzr_list_scanned={} \
+                 chuzr_rb_above={} chuzr_rb_tied={} chuzr_rb_band={}",
+                self.dual.ip_chuzr_rechoices.get(),
+                self.dual.ip_chuzr_dirty_drained.get(),
+                self.dual.ip_chuzr_list_scanned.get(),
+                self.dual.ip_chuzr_rb_above.get(),
+                self.dual.ip_chuzr_rb_tied.get(),
+                self.dual.ip_chuzr_rb_band.get()
+            );
             line("project", self.dual.ip_project_nanos.get());
             line("tau_ftran", self.dual.tau_ftran_nanos);
             line("bfrt_collect", self.dual.ip_collect_nanos.get());
@@ -1924,6 +1942,7 @@ impl<
                     chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
                     chuzr_list_scans: self.dual.chuzr_list_scans,
                     chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+                    chuzr_list_refreshes: self.dual.chuzr_list_refreshes,
                     chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
                     chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,
@@ -2107,6 +2126,7 @@ impl<
                     chuzr_maintained_scans: self.dual.chuzr_maintained_scans,
                     chuzr_list_scans: self.dual.chuzr_list_scans,
                     chuzr_list_rebuilds: self.dual.chuzr_list_rebuilds,
+                    chuzr_list_refreshes: self.dual.chuzr_list_refreshes,
                     chuzr_list_cutoff_rebuilds: self.dual.chuzr_list_cutoff_rebuilds,
                     chuzr_taboo_rescans: self.dual.chuzr_taboo_rescans,
                     dse_rechooses: self.dual.dse_rechooses,

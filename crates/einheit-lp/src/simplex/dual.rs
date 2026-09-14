@@ -2438,7 +2438,20 @@ impl<
             if self.dual.chuzr_set_epoch != self.core.xb_epoch
                 || self.dual.chuzr_list_weights_epoch != self.dual.chuzr_weights_epoch
             {
-                self.chuzr_list_rebuild(pe_psi);
+                #[cfg(feature = "iter-profile")]
+                let ipr_t0 = std::time::Instant::now();
+                if self.core.opts.chuzr_list_lean
+                    && self.dual.chuzr_cutoff > 0.0
+                    && !self.dual.chuzr_list_dense
+                {
+                    self.chuzr_list_refresh(pe_psi);
+                } else {
+                    self.chuzr_list_rebuild(pe_psi);
+                }
+                #[cfg(feature = "iter-profile")]
+                self.dual.ip_chuzr_rebuild_nanos.set(
+                    self.dual.ip_chuzr_rebuild_nanos.get() + ipr_t0.elapsed().as_nanos() as u64,
+                );
             }
             if !self.dual_bland_active() {
                 let dse = !self.dual.dse_weight.is_empty();
@@ -2504,7 +2517,14 @@ impl<
             // the list is stamped by the rebuild above, and its Bland case is the gather sweep).
             if self.dual.chuzr_sweep_maintained {
                 self.dual.chuzr_maintained_scans += 1;
-                return self.dual_choose_leaving_maintained();
+                #[cfg(feature = "iter-profile")]
+                let ipm_t0 = std::time::Instant::now();
+                let picked = self.dual_choose_leaving_maintained();
+                #[cfg(feature = "iter-profile")]
+                self.dual
+                    .ip_chuzr_maint_nanos
+                    .set(self.dual.ip_chuzr_maint_nanos.get() + ipm_t0.elapsed().as_nanos() as u64);
+                return picked;
             }
             return self.dual_choose_leaving_sweep();
         }
@@ -2570,7 +2590,14 @@ impl<
                     );
                 }
             }
-            return self.dual_choose_leaving_maintained();
+            #[cfg(feature = "iter-profile")]
+            let ipm_t0 = std::time::Instant::now();
+            let picked = self.dual_choose_leaving_maintained();
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_maint_nanos
+                .set(self.dual.ip_chuzr_maint_nanos.get() + ipm_t0.elapsed().as_nanos() as u64);
+            return picked;
         }
         self.dual_choose_leaving_sweep()
     }
@@ -2832,12 +2859,40 @@ impl<
             // Under positive edge a compatible row is picked whenever its merit clears
             // `psi · best`, so the compatible rows down to `psi · cutoff` are members too.
             let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
-            for &(merit, row) in &order {
-                if merit >= cutoff
-                    || (merit >= band && self.dual.positive_edge_compatible.iget(row as usize))
-                {
-                    list.push(row);
+            #[cfg(feature = "iter-profile")]
+            let (mut rb_above, mut rb_tied, mut rb_band) = (0u64, 0u64, 0u64);
+            if self.core.opts.chuzr_list_lean {
+                self.chuzr_lean_refill(&order, cutoff, band, keep, &mut list);
+            } else {
+                for &(merit, row) in &order {
+                    if merit >= cutoff
+                        || (merit >= band && self.dual.positive_edge_compatible.iget(row as usize))
+                    {
+                        list.push(row);
+                        #[cfg(feature = "iter-profile")]
+                        {
+                            if merit > cutoff {
+                                rb_above += 1;
+                            } else if merit == cutoff {
+                                rb_tied += 1;
+                            } else {
+                                rb_band += 1;
+                            }
+                        }
+                    }
                 }
+            }
+            #[cfg(feature = "iter-profile")]
+            {
+                self.dual
+                    .ip_chuzr_rb_above
+                    .set(self.dual.ip_chuzr_rb_above.get() + rb_above);
+                self.dual
+                    .ip_chuzr_rb_tied
+                    .set(self.dual.ip_chuzr_rb_tied.get() + rb_tied);
+                self.dual
+                    .ip_chuzr_rb_band
+                    .set(self.dual.ip_chuzr_rb_band.get() + rb_band);
             }
             self.dual.chuzr_list_cutoff_rebuilds += 1;
         }
@@ -2859,6 +2914,100 @@ impl<
     /// cutoff is a member: a member at or above it beats every non-member, and ties go to the
     /// lowest index as the ascending sweep's strict `>` does. `None` when the list arm is dense
     /// for this rebuild (the caller runs the sweep).
+    /// Lean list — the refill shared by the rebuild and the refresh: every row above the cutoff
+    /// joins the list; the rows tied at it join lowest-index first up to `keep` (the sweep's tie
+    /// rule picks the lowest index; a touched excluded row re-enters through the dirty queue; a
+    /// list that runs out rebuilds); the positive-edge band's compatible rows below the cutoff go
+    /// to the reserve, merit descending and index ascending within a merit, which the scan walks
+    /// only as far as `psi` times the list's best.
+    fn chuzr_lean_refill(
+        &mut self,
+        order: &[(f64, u32)],
+        cutoff: f64,
+        band: f64,
+        keep: usize,
+        list: &mut Vec<u32>,
+    ) {
+        let mut tied = std::mem::take(&mut self.dual.chuzr_tied);
+        let mut reserve = std::mem::take(&mut self.dual.chuzr_reserve);
+        tied.clear();
+        reserve.clear();
+        for &(merit, row) in order {
+            if merit > cutoff {
+                list.push(row);
+            } else if merit == cutoff {
+                tied.push(row);
+            } else if merit >= band && self.dual.positive_edge_compatible.iget(row as usize) {
+                reserve.push((merit, row));
+            }
+        }
+        // The tied rows lowest-index first up to the keep; the excluded tied rows that are
+        // compatible go to the reserve at the cutoff, since the positive-edge pick is the
+        // lowest-index compatible row at the top compatible merit, which need not be among the
+        // lowest indices overall.
+        tied.sort_unstable();
+        let take_n = keep.saturating_sub(list.len()).max(1).min(tied.len());
+        list.extend_from_slice(&tied[..take_n]);
+        for &row in &tied[take_n..] {
+            if self.dual.positive_edge_compatible.iget(row as usize) {
+                reserve.push((cutoff, row));
+            }
+        }
+        reserve.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.dual.chuzr_tied = tied;
+        self.dual.chuzr_reserve = reserve;
+    }
+
+    /// Lean list — an `x_B` or weight epoch served under the **current cutoff**: the gap sweep
+    /// and the refill, no re-selection. Exact for any cutoff at or below the current best merit
+    /// (every row at or above it is a member); a list that comes out empty falls back to the full
+    /// rebuild, which re-selects.
+    fn chuzr_list_refresh(&mut self, pe_psi: Option<f64>) {
+        self.dual.chuzr_list_refreshes += 1;
+        self.dual.chuzr_set_epoch = self.core.xb_epoch;
+        self.dual.chuzr_list_weights_epoch = self.dual.chuzr_weights_epoch;
+        let m = self.core.m;
+        let feas = self.core.opts.feasibility_tol;
+        let dse = !self.dual.dse_weight.is_empty();
+        self.dual.chuzr_list_mark[..m].fill(0);
+        self.dual.chuzr_dirty.clear();
+        let mut order = std::mem::take(&mut self.dual.chuzr_order);
+        order.clear();
+        for i in 0..m {
+            let b = self.core.basis[i];
+            let d = chuzr_gap(self.core.x[b], self.core.lo[b], self.core.hi[b], feas);
+            self.dual.chuzr_viol[i] = d;
+            if d != 0.0 {
+                let merit = if dse {
+                    d * d / self.dual.dse_weight[i]
+                } else {
+                    d.abs()
+                };
+                order.push((merit, i as u32));
+            }
+        }
+        let n_inf = order.len();
+        let cutoff = self.dual.chuzr_cutoff;
+        let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
+        let keep = CHUZR_LIST_MIN_KEEP.max(n_inf / 1000).min(n_inf);
+        let mut list = std::mem::take(&mut self.dual.chuzr_list);
+        list.clear();
+        self.chuzr_lean_refill(&order, cutoff, band, keep, &mut list);
+        self.dual.chuzr_order = order;
+        if list.is_empty() {
+            self.dual.chuzr_list = list;
+            self.chuzr_list_rebuild(pe_psi);
+            return;
+        }
+        let sparse_columns = self.dual.chuzr_col_density < CHUZR_LIST_MAX_COL_DENSITY;
+        self.dual.chuzr_list_dense =
+            !sparse_columns || list.len() as f64 > CHUZR_LIST_DENSE_FRACTION * m as f64;
+        for &row in &list {
+            self.dual.chuzr_list_mark[row as usize] |= CHUZR_IN_LIST;
+        }
+        self.dual.chuzr_list = list;
+    }
+
     fn chuzr_list_scan(&mut self, dse: bool, pe_psi: Option<f64>) -> Option<(ScanBest, ScanBest)> {
         if self.dual.chuzr_list_dense {
             return None;
@@ -2869,7 +3018,13 @@ impl<
             // The compatible band below the cutoff (positive edge), `cutoff` itself otherwise.
             let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
             // 1. The touched rows: a non-member whose merit now reaches the cutoff joins.
+            #[cfg(feature = "iter-profile")]
+            let ipd_t0 = std::time::Instant::now();
             let mut dirty = std::mem::take(&mut self.dual.chuzr_dirty);
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_dirty_drained
+                .set(self.dual.ip_chuzr_dirty_drained.get() + dirty.len() as u64);
             for &iu in &dirty {
                 let i = iu as usize;
                 let mark = self.dual.chuzr_list_mark.iget(i) & !CHUZR_DIRTY;
@@ -2893,9 +3048,19 @@ impl<
             }
             dirty.clear();
             self.dual.chuzr_dirty = dirty;
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_dirty_nanos
+                .set(self.dual.ip_chuzr_dirty_nanos.get() + ipd_t0.elapsed().as_nanos() as u64);
+            #[cfg(feature = "iter-profile")]
+            let ips_t0 = std::time::Instant::now();
             // 2. The list: score every member; a member below the cutoff (a healed row scores
             // `0.0`) leaves. Ties break to the lowest index — the ascending sweep's rule.
             let mut list = std::mem::take(&mut self.dual.chuzr_list);
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_list_scanned
+                .set(self.dual.ip_chuzr_list_scanned.get() + list.len() as u64);
             let mut best: ScanBest = None;
             let mut best_score = 0.0_f64;
             let mut comp: ScanBest = None;
@@ -2936,12 +3101,59 @@ impl<
             }
             list.truncate(kept);
             self.dual.chuzr_list = list;
+            // Lean list: the band's reserve, walked only while the stored merit reaches
+            // `psi × best` — every compatible row that could clear `psi · best` is either in the
+            // list (touched) or in this prefix (untouched, its stored merit exact). A touched row
+            // that dropped below the band sits stale in the reserve and fails the recomputed
+            // score; one that re-entered carries the in-list mark and is skipped here.
+            if self.core.opts.chuzr_list_lean && pe && best.is_some() && best_score >= cutoff {
+                let thresh = pe_psi.unwrap_or(1.0) * best_score;
+                let reserve = std::mem::take(&mut self.dual.chuzr_reserve);
+                for &(stored, iu) in &reserve {
+                    if stored < thresh {
+                        break;
+                    }
+                    let i = iu as usize;
+                    if self.dual.chuzr_list_mark.iget(i) & CHUZR_IN_LIST != 0 {
+                        continue;
+                    }
+                    let d = self.dual.chuzr_viol.iget(i);
+                    if d == 0.0 {
+                        continue;
+                    }
+                    let score = if dse {
+                        d * d / self.dual.dse_weight.iget(i)
+                    } else {
+                        d.abs()
+                    };
+                    if score < band {
+                        continue;
+                    }
+                    if score > comp_score
+                        || (score == comp_score && comp.is_some_and(|(ci, _)| i < ci))
+                    {
+                        comp_score = score;
+                        comp = Some((i, score));
+                    }
+                }
+                self.dual.chuzr_reserve = reserve;
+            }
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_scan_nanos
+                .set(self.dual.ip_chuzr_scan_nanos.get() + ips_t0.elapsed().as_nanos() as u64);
             // 3. A member at or above the cutoff is the global argmax. Otherwise the answer is
             // outside the list — or there is none — and only a rebuild can tell.
             if best.is_some() && best_score >= cutoff {
                 return Some((best, comp));
             }
+            #[cfg(feature = "iter-profile")]
+            let ipr_t0 = std::time::Instant::now();
             self.chuzr_list_rebuild(pe_psi);
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_rebuild_nanos
+                .set(self.dual.ip_chuzr_rebuild_nanos.get() + ipr_t0.elapsed().as_nanos() as u64);
             if self.dual.chuzr_list_dense {
                 return None;
             }
@@ -3238,7 +3450,19 @@ impl<
             // reads + the counter compile out of a default release build entirely.
             #[cfg(feature = "stats")]
             let chuzr_t0 = std::time::Instant::now();
+            #[cfg(feature = "iter-profile")]
+            let ipc_t0 = std::time::Instant::now();
+            #[cfg(feature = "iter-profile")]
+            if rechoices > 0 {
+                self.dual
+                    .ip_chuzr_rechoices
+                    .set(self.dual.ip_chuzr_rechoices.get() + 1);
+            }
             let chosen = self.dual_choose_leaving();
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_choose_nanos
+                .set(self.dual.ip_chuzr_choose_nanos.get() + ipc_t0.elapsed().as_nanos() as u64);
             #[cfg(feature = "stats")]
             {
                 self.dual.chuzr_sweep_calls += 1;
@@ -3246,13 +3470,17 @@ impl<
             }
             let (p, at, delta, pe_overrode) = chosen?;
             // BTRAN the candidate's e_p → ρ in `rho_buf`; rho_sq = exact ‖B⁻ᵀe_p‖².
-            #[cfg(feature = "ftran-profile")]
+            #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             let vbtran_t0 = std::time::Instant::now();
             // Snapshot the factorization's sparse-BTRAN counter so the block below can tell which
             // path THIS call took. Gated: a default release build reads nothing here.
             #[cfg(feature = "stats")]
             let sparse_btrans_before = self.core.basis_fact.sparse_btran_count();
             let exact = self.core.btran_leaving_row(p);
+            #[cfg(feature = "iter-profile")]
+            self.dual
+                .ip_chuzr_vbtran_nanos
+                .set(self.dual.ip_chuzr_vbtran_nanos.get() + vbtran_t0.elapsed().as_nanos() as u64);
             #[cfg(feature = "ftran-profile")]
             {
                 self.dual.validation_btran_nanos += vbtran_t0.elapsed().as_nanos() as u64;
