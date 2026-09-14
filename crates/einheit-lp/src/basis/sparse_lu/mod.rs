@@ -1580,6 +1580,13 @@ pub struct SparseLu {
     /// it across inverts), promoted with the single-pass build. `--no-invert-persist` /
     /// [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
     invert_persist: std::cell::Cell<bool>,
+    /// **seam — the elimination's column-statistics repair walks the dirty columns' adjacency**
+    /// (the bump kernel's; see its doc) instead of every row flag and every live row per dirty
+    /// step. **Default `true`** — ADR 0098 (the elimination's column-statistics repair walks
+    /// the dirty columns' adjacency): promoted 2026-09-14 on a Tempo cross-section of 0.9945 at
+    /// identical pivot paths on 39/39 cells. `--no-invert-col-repair` /
+    /// [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
+    invert_col_repair: std::cell::Cell<bool>,
     /// **Reciprocal pivots.** When set, every triangular solve finalizes a U pivot as
     /// `acc * inv_diag[i]` instead of `acc / diag[i]`. The back-solve's rows chain through memory
     /// (row `i` gathers the value row `i+1` just finalized), so the divide's latency sits on the
@@ -2889,6 +2896,10 @@ impl SparseLu {
             // paths on 39/39 cells.
             invert_single_pass: std::cell::Cell::new(true),
             invert_persist: std::cell::Cell::new(true),
+            // ADR 0098 (the elimination's column-statistics repair walks the dirty columns'
+            // adjacency): promoted 2026-09-14 on a Tempo cross-section of 0.9945 at identical
+            // pivot paths on 39/39 cells.
+            invert_col_repair: std::cell::Cell::new(true),
             recip_pivots: std::cell::Cell::new(false),
             inv_diag: std::cell::RefCell::new(Vec::new()),
             dse_recompute_batched: std::cell::Cell::new(true),
@@ -3007,6 +3018,11 @@ impl SparseLu {
     /// Arm or disarm the inversion's persistent working set — see the field's doc.
     pub fn set_invert_persist(&self, on: bool) {
         self.invert_persist.set(on);
+    }
+
+    /// Arm or disarm the elimination's column-wise statistics repair — see the field's doc.
+    pub fn set_invert_col_repair(&self, on: bool) {
+        self.invert_col_repair.set(on);
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.

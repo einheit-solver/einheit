@@ -179,6 +179,21 @@ pub(super) mod invert_profile {
     /// rather than comparable to it. Secondary to the counters, and its distortion is checked by
     /// re-reading `elim` ns per bump step against the un-timed figure.
     pub(super) static SEARCH_NANOS: AtomicU64 = AtomicU64::new(0);
+    /// A bump step's legs beside the search: the pivot row's gather and the pivot column's
+    /// walk, the loop over the rows to eliminate, the column-statistics repair, the tail
+    /// (dense reset, unlink, pivot-row removals, the factor pushes); and the counts — rows
+    /// eliminated, entries scanned in them, fill entries created, repairs run, columns repaired,
+    /// live rows the repairs walked.
+    pub(super) static ELIM_GATHER_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_ROWS_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_REPAIR_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_TAIL_NANOS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_ROWS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_FILL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_REPAIRS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_REPAIR_COLS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_REPAIR_ROWS: AtomicU64 = AtomicU64::new(0);
 
     /// The counterfactual's total, or `0` when `hoist-probe` is not built — so the printed row
     /// set does not change shape with the feature, and a `0` reads as "not measured".
@@ -344,7 +359,7 @@ pub(super) mod invert_profile {
     }
 
     /// Every accumulator, in print order: `(label, nanos)`.
-    pub(in super::super) fn snapshot() -> [(&'static str, u64); 31] {
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 41] {
         [
             ("calls", CALLS.load(Ordering::Relaxed)),
             ("steps", STEPS.load(Ordering::Relaxed)),
@@ -383,6 +398,16 @@ pub(super) mod invert_profile {
             ("search_cands", SEARCH_CANDS.load(Ordering::Relaxed)),
             ("search_entries", SEARCH_ENTRIES.load(Ordering::Relaxed)),
             ("search_nopivot", SEARCH_NOPIVOT.load(Ordering::Relaxed)),
+            ("elim_gather", ELIM_GATHER_NANOS.load(Ordering::Relaxed)),
+            ("elim_rows_nanos", ELIM_ROWS_NANOS.load(Ordering::Relaxed)),
+            ("elim_repair", ELIM_REPAIR_NANOS.load(Ordering::Relaxed)),
+            ("elim_tail", ELIM_TAIL_NANOS.load(Ordering::Relaxed)),
+            ("elim_rows", ELIM_ROWS.load(Ordering::Relaxed)),
+            ("elim_entries", ELIM_ENTRIES.load(Ordering::Relaxed)),
+            ("elim_fill", ELIM_FILL.load(Ordering::Relaxed)),
+            ("elim_repairs", ELIM_REPAIRS.load(Ordering::Relaxed)),
+            ("elim_repair_cols", ELIM_REPAIR_COLS.load(Ordering::Relaxed)),
+            ("elim_repair_rows", ELIM_REPAIR_ROWS.load(Ordering::Relaxed)),
         ]
     }
 }
@@ -758,6 +783,51 @@ impl ColStats {
     /// Same rows, same order (rows `0..m`, each in stored column order), same float compares — so the
     /// repaired `max`/`max_cnt` are bit-identical to [`repair`](Self::repair)'s (the byte-identity
     /// contract's Inv 5). Skipped outright when nothing is dirty.
+    /// [`repair_flat`](Self::repair_flat) over the **dirty columns' own adjacency**: each dirty
+    /// column's max and its count are recomputed from the live rows its `col_rows` list names,
+    /// deduplicated by an epoch mark (a dropped-and-refilled entry is listed twice), with
+    /// `rows.get` as the presence check the search itself uses — the same set of live entries
+    /// the row walk visits, so the same max and the same count, at the cost of the dirty
+    /// columns' lists instead of every row flag and every live row.
+    fn repair_flat_cols(
+        &mut self,
+        rows: &FlatRows,
+        row_live: &[bool],
+        col_rows: &FlatLists,
+        marks: &mut ScanMarks,
+    ) {
+        if self.dirty_cols.is_empty() {
+            return;
+        }
+        let mut dirty_cols = std::mem::take(&mut self.dirty_cols);
+        for &j in &dirty_cols {
+            let epoch = marks.begin();
+            let mut max = 0.0_f64;
+            let mut max_cnt = 0usize;
+            for &iu in col_rows.list(j) {
+                let i = iu as usize;
+                if !row_live.iget(i) || marks.seen.iget(i) == epoch {
+                    continue;
+                }
+                marks.seen.iset(i, epoch);
+                if let Some(v) = rows.get(i, j) {
+                    let mag = v.abs();
+                    if mag > max {
+                        max = mag;
+                        max_cnt = 1;
+                    } else if mag == max {
+                        max_cnt += 1;
+                    }
+                }
+            }
+            self.max[j] = max;
+            self.max_cnt[j] = max_cnt;
+            self.dirty[j] = false;
+        }
+        dirty_cols.clear();
+        self.dirty_cols = dirty_cols;
+    }
+
     fn repair_flat(&mut self, rows: &FlatRows, row_live: &[bool]) {
         if self.dirty_cols.is_empty() {
             return;
@@ -1104,6 +1174,9 @@ pub(super) trait InvertKernel {
     /// place across inverts instead of allocated per call) — see [`BumpInvert`]. A no-op on a
     /// kernel without the seam.
     fn set_persist(&mut self, _on: bool) {}
+    /// Arm or disarm the **column-wise statistics repair** seam in the bump's elimination —
+    /// see [`BumpInvert`]. A no-op on a kernel without the seam.
+    fn set_col_repair(&mut self, _on: bool) {}
     /// Inversions the single-pass build ran — the seam's firing observable (`0` disarmed, or
     /// on a kernel without it).
     fn single_pass_inverts(&self) -> u64 {
@@ -1493,6 +1566,11 @@ pub(super) struct BumpInvert {
     /// default since ADR 0096 (the inversion builds its working set in one pass and keeps it
     /// across inverts), handed down by the factorization on every refactorize.
     persist: bool,
+    /// **seam — the column-statistics repair walks the dirty columns' adjacency**
+    /// ([`ColStats::repair_flat_cols`]) instead of every row flag and every live row per dirty
+    /// step. Byte-identical: the same max and count from the same live entries. Default `false`
+    /// until the ABBA verifies.
+    col_repair: bool,
     scratch: BumpScratch,
 }
 
@@ -1507,6 +1585,10 @@ impl InvertKernel for BumpInvert {
 
     fn set_persist(&mut self, on: bool) {
         self.persist = on;
+    }
+
+    fn set_col_repair(&mut self, on: bool) {
+        self.col_repair = on;
     }
 
     fn single_pass_inverts(&self) -> u64 {
@@ -1547,7 +1629,18 @@ impl InvertKernel for BumpInvert {
         // headers beside the loop state, as the carry's locals were — and goes back into the
         // kernel on every exit.
         let mut sc = std::mem::take(&mut self.scratch);
-        let ok = Self::invert_with(&mut sc, single, persist, m, cols, search_limit, tau, out);
+        let col_repair = self.col_repair;
+        let ok = Self::invert_with(
+            &mut sc,
+            single,
+            persist,
+            col_repair,
+            m,
+            cols,
+            search_limit,
+            tau,
+            out,
+        );
         self.scratch = sc;
         ok
     }
@@ -1560,6 +1653,7 @@ impl BumpInvert {
         sc: &mut BumpScratch,
         single: bool,
         persist: bool,
+        col_repair: bool,
         m: usize,
         cols: &dyn BasisColumns,
         search_limit: Option<usize>,
@@ -1998,6 +2092,7 @@ impl BumpInvert {
                     &mut marks,
                     search_limit,
                     tau,
+                    col_repair,
                     out,
                 )
             });
@@ -2321,6 +2416,7 @@ pub(super) fn flat_csc_invert(
         &mut marks,
         search_limit,
         tau,
+        false,
         out,
     ) {
         return false;
@@ -2359,6 +2455,7 @@ fn markowitz_eliminate_flat(
     marks: &mut ScanMarks,
     search_limit: Option<usize>,
     tau: f64,
+    col_repair: bool,
     out: &mut FactorArrays<'_>,
 ) -> bool {
     // Unchecked-index precondition: every row/col id this loop touches is `< m` by
@@ -2475,6 +2572,8 @@ fn markowitz_eliminate_flat(
         // --- the pivot row becomes a U row; spread it (minus the pivot col) into `dense` ---
         // Copy pr's arena slice out; pr is never rewritten this step (the elimination skips i == pr),
         // so no "park the buffer back" dance is needed — the flat arena is freed wholesale at drop.
+        #[cfg(feature = "iter-profile")]
+        let eg_t0 = std::time::Instant::now();
         u_row.clear();
         {
             let (ix, vx) = rows.row(pr);
@@ -2503,6 +2602,17 @@ fn markowitz_eliminate_flat(
         }
         elim.sort_unstable_by_key(|&(i, _)| i);
         elim.dedup_by_key(|&mut (i, _)| i);
+        #[cfg(feature = "iter-profile")]
+        let er_t0 = {
+            invert_profile::add(
+                &invert_profile::ELIM_GATHER_NANOS,
+                eg_t0.elapsed().as_nanos() as u64,
+            );
+            invert_profile::add(&invert_profile::ELIM_ROWS, elim.len() as u64);
+            std::time::Instant::now()
+        };
+        #[cfg(feature = "iter-profile")]
+        let (mut pf_entries, mut pf_fill) = (0u64, 0u64);
         l_col.clear();
         for &(i, a_ipc) in &elim {
             let mult = a_ipc / pval;
@@ -2529,6 +2639,10 @@ fn markowitz_eliminate_flat(
             new_row.clear();
             {
                 let (ix, vx) = rows.row(i);
+                #[cfg(feature = "iter-profile")]
+                {
+                    pf_entries += ix.len() as u64;
+                }
                 for (&jj, &v) in ix.iter().zip(vx) {
                     let j = jj as usize;
                     if j == pc {
@@ -2555,6 +2669,10 @@ fn markowitz_eliminate_flat(
                             new_row.push((j, nv));
                             stats.insert(j, nv);
                             col_rows.push(j, i as u32);
+                            #[cfg(feature = "iter-profile")]
+                            {
+                                pf_fill += 1;
+                            }
                         }
                     }
                 }
@@ -2568,6 +2686,16 @@ fn markowitz_eliminate_flat(
         }
 
         // Clear the dense buffer.
+        #[cfg(feature = "iter-profile")]
+        let et_t0 = {
+            invert_profile::add(
+                &invert_profile::ELIM_ROWS_NANOS,
+                er_t0.elapsed().as_nanos() as u64,
+            );
+            invert_profile::add(&invert_profile::ELIM_ENTRIES, pf_entries);
+            invert_profile::add(&invert_profile::ELIM_FILL, pf_fill);
+            std::time::Instant::now()
+        };
         for &j in &touched {
             dense.iset(j, 0.0);
         }
@@ -2581,7 +2709,29 @@ fn markowitz_eliminate_flat(
             }
         }
         stats.kill_col(pc);
-        stats.repair_flat(rows, row_live);
+        #[cfg(feature = "iter-profile")]
+        let rp_t0 = {
+            if !stats.dirty_cols.is_empty() {
+                invert_profile::add(&invert_profile::ELIM_REPAIRS, 1);
+                invert_profile::add(
+                    &invert_profile::ELIM_REPAIR_COLS,
+                    stats.dirty_cols.len() as u64,
+                );
+                // The live rows a row-walk repair visits: everything not yet pivoted.
+                invert_profile::add(&invert_profile::ELIM_REPAIR_ROWS, (m - step) as u64);
+            }
+            std::time::Instant::now()
+        };
+        if col_repair {
+            stats.repair_flat_cols(rows, row_live, col_rows, marks);
+        } else {
+            stats.repair_flat(rows, row_live);
+        }
+        #[cfg(feature = "iter-profile")]
+        invert_profile::add(
+            &invert_profile::ELIM_REPAIR_NANOS,
+            rp_t0.elapsed().as_nanos() as u64,
+        );
         out.piv_row.push(pr);
         out.piv_col.push(pc);
         out.row_step.iset(pr, step);
@@ -2596,6 +2746,11 @@ fn markowitz_eliminate_flat(
         }
         out.u_rows.push_row(&u_off);
         out.l_cols.push_row(&l_col);
+        #[cfg(feature = "iter-profile")]
+        invert_profile::add(
+            &invert_profile::ELIM_TAIL_NANOS,
+            et_t0.elapsed().as_nanos() as u64 - rp_t0.elapsed().as_nanos() as u64,
+        );
     }
     #[cfg(feature = "iter-profile")]
     if density_on {
@@ -2671,6 +2826,7 @@ impl SparseLu {
         };
         self.kernel.set_single_pass(self.invert_single_pass.get());
         self.kernel.set_persist(self.invert_persist.get());
+        self.kernel.set_col_repair(self.invert_col_repair.get());
         if !self
             .kernel
             .invert(m, cols, search_limit, self.pivot_threshold.get(), &mut out)
@@ -3163,6 +3319,41 @@ mod bump_tests {
             48,
             "…and not on the dense source"
         );
+    }
+
+    /// The column-wise statistics repair gives the carry's bits: the same pivot sequence,
+    /// `L`, `U` and diagonal on random bases — dense enough for fill, drops and refills — with
+    /// the debug build's per-step consistency assertion (a fresh `ColStats` against the
+    /// maintained one) running on every step of both arms.
+    #[test]
+    fn the_column_wise_repair_is_bit_identical_to_the_row_walk() {
+        let mut rng = Rng(0x0c0f_fee5_1234_abcd);
+        let mut carry = BumpInvert::default();
+        let mut lever = BumpInvert::default();
+        lever.set_col_repair(true);
+        for trial in 0..30 {
+            let m = 12 + (trial % 6) * 21;
+            let mut b = random_basis(&mut rng, m);
+            // A denser off-diagonal band so the bump is wide and the elimination fills, drops
+            // and refills entries — the cases the repair's dedup and presence check exist for.
+            for i in 0..m {
+                for _ in 0..3 {
+                    let j = rng.below(m as u64) as usize;
+                    if j != i {
+                        b.set(i, j, rng.coeff());
+                    }
+                }
+            }
+            let csc = Csc::from_dense(&b, false);
+            let reference = run_on(&mut carry, &csc).expect("the carry factors");
+            assert_reconstructs(&b, &reference);
+            let l = run_on(&mut lever, &csc).expect("the column-wise repair factors");
+            assert_same_bits(
+                &format!("trial {trial} m={m} column-wise repair"),
+                &reference,
+                &l,
+            );
+        }
     }
 
     /// A row singleton whose column's stored run does not ascend takes the sorted path and
