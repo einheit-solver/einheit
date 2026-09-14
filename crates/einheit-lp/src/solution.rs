@@ -463,6 +463,10 @@ pub struct Solution {
     /// ratio test budgeted below a full tolerance because they had already crossed their sign.
     /// `0` by construction with the cap off; the same-optimum gate's non-vacuity arm.
     pub crossing_cap_clamps: u64,
+    /// **The pre-heap absorption stop's firing observable** (`--bfrt-g1-absorb-skip`): BFRT calls
+    /// whose first group's absorption was decided before the heap (predicted in every build;
+    /// skipped in release). `0` under the carry.
+    pub bfrt_g1_absorb_skips: u64,
     /// `--dual-crossing-cap`: the BFRT collects whose tie was wide enough for the cap to run its
     /// budgeted pass (`CROSSING_CAP_TIE_WIDTH` or more breakpoints in the tie band). `0` off.
     pub crossing_cap_wide_ties: u64,
@@ -1061,6 +1065,7 @@ impl Solution {
             perturb_basic_applied: 0,
             perturb_nonbasic_applied: 0,
             crossing_cap_clamps: 0,
+            bfrt_g1_absorb_skips: 0,
             crossing_cap_wide_ties: 0,
             absorbed_crossings: 0,
             absorb_armed_at: None,

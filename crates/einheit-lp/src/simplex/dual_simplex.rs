@@ -993,6 +993,9 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// tolerance because they had already crossed their sign (`DualRatioConfig::crossing_cap`).
     /// `0` by construction with the cap off. A `Cell` because the ratio test runs on `&self`.
     pub(super) crossing_cap_clamps: std::cell::Cell<u64>,
+    /// BFRT calls whose first-group absorption stop was decided before the heap
+    /// ([`DualRatioConfig::g1_absorb_skip`]).
+    pub(super) bfrt_g1_absorb_skips: std::cell::Cell<u64>,
     pub(super) crossing_cap_wide_ties: std::cell::Cell<u64>,
     pub(super) absorbed_crossings: u64,
     /// The absorption's storm gate (`AbsorbGate::AfterStorm`): latched once a recompute has

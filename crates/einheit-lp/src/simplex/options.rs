@@ -491,6 +491,18 @@ pub struct DualRatioConfig {
     /// recompute-time repair hundreds of boxed columns to flip per refactorize — the storm that
     /// makes `neos-957323`'s child 225× the field's path. Same-optimum path change, math-gated.
     pub crossing_cap: bool,
+    /// **The first group's absorption stop, before the heap** (ADR 0100, the default): the
+    /// walk-skip pre-check already decides a first-group stop from the unsorted
+    /// breakpoints when the group holds a non-boxed member. With this on it also decides the
+    /// absorption stop — the group all boxed and its `Σ |α|·width`, summed in array order,
+    /// covering the leaving variable's step by a `1e-8` margin (a bound on the reordering error
+    /// against the walk's sorted-order sum, two orders above it) — and skips the heapify and the
+    /// walk exactly as the non-boxed skip does: `consumed` is the same band count, no flip is
+    /// taken, the entering is the deferred standard pick. A sum inside the margin runs the walk.
+    /// Byte-identical by construction; debug builds run the walk and assert the prediction.
+    /// Observable: `Solution::bfrt_g1_absorb_skips`. `false` reaches the carry's walk
+    /// (`--no-bfrt-g1-absorb-skip`).
+    pub g1_absorb_skip: bool,
 }
 
 /// The default [`DualRatioConfig::small_pivot_rel`]: the dual ratio test's relative pivot-growth floor.
@@ -523,6 +535,8 @@ impl Default for DualRatioConfig {
             movability_screen: true,
             small_pivot_rel: Some(DUAL_SMALL_PIVOT_REL),
             crossing_cap: false,
+            // ADR 0100: the first group's absorption stop is decided before the heap is built.
+            g1_absorb_skip: true,
         }
     }
 }
@@ -1965,6 +1979,7 @@ mod tests {
                             movability_screen,
                             small_pivot_rel,
                             crossing_cap,
+                            g1_absorb_skip,
                         },
                     positive_edge:
                         PositiveEdgeConfig {
@@ -2087,6 +2102,9 @@ mod tests {
         // the crossing cap — a default-off race arm (`--dual-crossing-cap`); the carry lets a
         // passed candidate cross by a full tolerance per pivot.
         assert!(!crossing_cap);
+        // ADR 0100: the first group's absorption stop is decided before the heap is built;
+        // `--no-bfrt-g1-absorb-skip` reaches the carry's walk.
+        assert!(g1_absorb_skip);
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers
         // (Sprint 0.9099, Cruise 0.9452, every cell obj_ok); the first lever in the factor-1.3
         // campaign to move the COUNT lane (greenbea 3326 → 2611 iterations). Ships with a known,

@@ -154,6 +154,7 @@ fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
                     movability_screen: false,
                     small_pivot_rel: DualRatioConfig::default().small_pivot_rel,
                     crossing_cap: false,
+                    g1_absorb_skip: false,
                 },
                 ..DualConfig::default()
             },

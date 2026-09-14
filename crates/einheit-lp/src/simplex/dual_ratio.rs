@@ -17,6 +17,13 @@ use super::*;
 /// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
 /// wall cost.
 const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
+/// The pre-heap absorption stop's coverage margin ([`DualRatioConfig::g1_absorb_skip`]): the
+/// first group's `Σ |α|·width` summed in array order must cover `total_delta` by this relative
+/// amount before the stop is decided without the walk, so the walk's own sorted-order sum —
+/// which differs from it by at most the reordering error, under `k·ε` ≈ `1e-11` at a hundred
+/// thousand non-negative terms — covers it too. Not fitted: a bound on rounding, two orders of
+/// magnitude above it. A sum inside the margin (the exact ties of a 0/1 model) runs the walk.
+const K_BFRT_G1_ABSORB_MARGIN: f64 = 1e-8;
 
 /// **** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
 /// the regime after a phase change).
@@ -771,13 +778,41 @@ impl<
             }
         }
         let g1_skip = !cfg!(debug_assertions) && g1_nonboxed;
-        // walk-skip probe (feature `stats`): a skipped call is a first-group non-boxed
-        // stop — the walk's own stop-site counter never runs for it.
+        // **The first group's absorption stop, before the heap** (`g1_absorb_skip`, default
+        // off): with every member boxed, the walk stops at this group iff the group's
+        // `Σ |α|·width` (summed in sorted order, from zero absorbed) covers `total_delta`; the
+        // same sum in array order decides it whenever it covers by the margin, since the two
+        // differ by at most the reordering error. A decided stop takes no flips and its
+        // entering is discarded for the deferred standard pick, exactly as the non-boxed skip —
+        // so the heapify and the walk are skipped the same way, `consumed` the same band count.
+        // Predicted in every build (the observable); skipped in release only, so debug builds
+        // run the walk and assert the prediction below.
+        let g1_absorb_pred = self.core.opts.dual.ratio.g1_absorb_skip && !g1_nonboxed && {
+            let mut absorb = 0.0_f64;
+            for &(j, r, ap) in &breakpoints {
+                if r <= g1_bound {
+                    absorb += ap * self.box_width(j);
+                }
+            }
+            absorb >= total_delta * (1.0 + K_BFRT_G1_ABSORB_MARGIN)
+        };
+        if g1_absorb_pred {
+            self.dual
+                .bfrt_g1_absorb_skips
+                .set(self.dual.bfrt_g1_absorb_skips.get() + 1);
+        }
+        let g1_skip = g1_skip || (!cfg!(debug_assertions) && g1_absorb_pred);
+        // walk-skip probe (feature `stats`): a skipped call is a first-group stop — by its
+        // non-boxed member, or by absorption decided before the heap — the walk's own
+        // stop-site counter never runs for it.
         #[cfg(feature = "stats")]
         if g1_skip {
-            self.dual
-                .bfrt_g1_nonboxed
-                .set(self.dual.bfrt_g1_nonboxed.get() + 1);
+            let cnt = if g1_nonboxed {
+                &self.dual.bfrt_g1_nonboxed
+            } else {
+                &self.dual.bfrt_g1_absorb
+            };
+            cnt.set(cnt.get() + 1);
         }
         let use_heap = self.dual.bfrt_frac_ewma.get() <= K_BFRT_HEAP_FRAC_MAX;
         // The heap arm's debug reference = the sort arm itself (the retired carry order).
@@ -967,6 +1002,17 @@ impl<
             assert!(
                 flips.is_empty() && consumed == g1_end,
                 "walk-skip prediction diverged: flips={} consumed={consumed} band={g1_end}",
+                flips.len()
+            );
+        }
+        // the pre-heap absorption stop's differential net: a predicted first-group absorption
+        // stop must be exactly what the walk did — stopped at the first group, no flips, the
+        // consumed prefix the pre-check's band count.
+        #[cfg(debug_assertions)]
+        if g1_absorb_pred {
+            assert!(
+                flips.is_empty() && consumed == g1_end && stop_group == Some((0, g1_end)),
+                "pre-heap absorption stop diverged: flips={} consumed={consumed} band={g1_end} stop={stop_group:?}",
                 flips.len()
             );
         }
