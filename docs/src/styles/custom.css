@@ -254,12 +254,6 @@ header.header {
   font-weight: 600;
 }
 
-.site-title {
-  font-family: var(--ein-cond);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
 /* Sidebar: condensed group labels, mono leaves — the nav reads as a parts list. */
 .sidebar-content summary,
 .sidebar-content > ul > li > span {
@@ -430,12 +424,20 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   padding-top: 0;
 }
 
+/*
+ * The name, at hero scale — so it takes the brand voice below, not a weight of
+ * its own. It misses that rule by construction: the element Starlight emits as
+ * the page's `<h1>einheit</h1>` is hidden so this can stand in its place, and
+ * this is a `<p>`, which neither `.site-title` nor the heading selector reaches.
+ * Set at 600 it read visibly lighter than the same word in the header two inches
+ * above it.
+ */
 .spy-wordmark {
-  font-family: var(--ein-cond);
-  font-weight: 600;
+  font-family: var(--ein-brand);
+  font-weight: 900;
   font-size: clamp(3.2rem, 8vw, 5rem);
   line-height: 0.92;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   margin: 0;
   color: var(--sl-color-white);
 }
