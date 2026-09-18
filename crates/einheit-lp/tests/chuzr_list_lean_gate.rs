@@ -28,11 +28,16 @@
 //!   which need not be among the lowest indices overall — the excluded tied compatible rows now
 //!   go to the reserve at the cutoff. Before the fix the lean list took 1,916 pivots here against
 //!   the list's 1,927, and atlanta-ip, sorrell3 and bab2 moved likewise.
+//! * **MLL-6** ([`the_tied_overflow_reads_no_compatibility_without_positive_edge`]): with
+//!   positive edge off, a rebuild whose tied rows overflow the keep must not read the
+//!   compatibility array — it is empty then, and the read was an out-of-bounds access (a debug
+//!   panic, undefined behaviour in release). The model is built in code: a thousand rows all
+//!   violated by the same amount at the slack basis, so every infeasible row ties at the cutoff.
 
 mod common;
 
 use common::{find_in_cache, fixture};
-use einheit_lp::model::Lp;
+use einheit_lp::model::{Lp, Sense};
 use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
@@ -192,5 +197,55 @@ fn the_lean_list_holds_under_the_gather_sweep_and_devex() {
         let carry = solve_arm(&lp, false, devex);
         let lean = solve_arm(&lp, true, devex);
         assert_bit_identical(&format!("{name} (Devex)"), &carry, &lean);
+    }
+}
+
+/// `min Σ x_j  s.t.  x_j ≥ 1  (j < n)`, one row per column. At the slack basis every row is
+/// violated by exactly 1 and every dual steepest-edge weight is 1, so all `n` infeasible rows
+/// share one merit: the list's rebuild selects a cutoff (`n` is past its 500-row floor) and every
+/// row ties at it, `n − keep` of them past the keep.
+fn tied_rows_lp(n: usize) -> Lp {
+    Lp {
+        name: "tied-rows".into(),
+        sense: Sense::Minimize,
+        obj: vec![1.0; n],
+        obj_offset: 0.0,
+        col_ptr: (0..=n).collect(),
+        row_idx: (0..n).collect(),
+        val: vec![1.0; n],
+        col_lower: vec![0.0; n],
+        col_upper: vec![f64::INFINITY; n],
+        row_lower: vec![1.0; n],
+        row_upper: vec![f64::INFINITY; n],
+        col_type: Vec::new(),
+        col_names: (0..n).map(|j| format!("x{j}")).collect(),
+        row_names: (0..n).map(|i| format!("r{i}")).collect(),
+    }
+}
+
+/// **MLL-6.** Positive edge off: the lean refill leaves the (empty) compatibility array alone
+/// when the tied rows overflow the keep, and the solve reaches the optimum. Positive edge on is
+/// the control — the same model, the array allocated, the same optimum.
+#[test]
+fn the_tied_overflow_reads_no_compatibility_without_positive_edge() {
+    let n = 1000;
+    let lp = tied_rows_lp(n);
+    for pe_on in [false, true] {
+        let sol = solve_arm(&lp, true, |o| o.dual.positive_edge.enabled = pe_on);
+        assert_eq!(
+            sol.status,
+            Status::Optimal,
+            "positive edge {pe_on}: must solve"
+        );
+        assert!(
+            (sol.objective - n as f64).abs() <= 1e-9 * n as f64,
+            "positive edge {pe_on}: objective {} against {n}",
+            sol.objective
+        );
+        assert!(
+            sol.chuzr_list_cutoff_rebuilds > 0,
+            "positive edge {pe_on}: the rebuild must select a cutoff, or the tied rows never \
+             overflow the keep and this arm tests nothing"
+        );
     }
 }

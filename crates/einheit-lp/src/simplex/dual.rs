@@ -2868,7 +2868,7 @@ impl<
             #[cfg(feature = "iter-profile")]
             let (mut rb_above, mut rb_tied, mut rb_band) = (0u64, 0u64, 0u64);
             if self.core.opts.chuzr_list_lean {
-                self.chuzr_lean_refill(&order, cutoff, band, keep, &mut list);
+                self.chuzr_lean_refill(&order, cutoff, band, pe_psi.is_some(), keep, &mut list);
             } else {
                 for &(merit, row) in &order {
                     if merit >= cutoff
@@ -2926,11 +2926,16 @@ impl<
     /// list that runs out rebuilds); the positive-edge band's compatible rows below the cutoff go
     /// to the reserve, merit descending and index ascending within a merit, which the scan walks
     /// only as far as `psi` times the list's best.
+    ///
+    /// `pe` is whether positive edge is choosing (`pe_psi.is_some()`). Without it the scan never
+    /// walks the reserve, and the compatibility array may be empty (it is allocated only when
+    /// positive edge is on), so nothing here may read it.
     fn chuzr_lean_refill(
         &mut self,
         order: &[(f64, u32)],
         cutoff: f64,
         band: f64,
+        pe: bool,
         keep: usize,
         list: &mut Vec<u32>,
     ) {
@@ -2943,7 +2948,7 @@ impl<
                 list.push(row);
             } else if merit == cutoff {
                 tied.push(row);
-            } else if merit >= band && self.dual.positive_edge_compatible.iget(row as usize) {
+            } else if pe && merit >= band && self.dual.positive_edge_compatible.iget(row as usize) {
                 reserve.push((merit, row));
             }
         }
@@ -2954,9 +2959,11 @@ impl<
         tied.sort_unstable();
         let take_n = keep.saturating_sub(list.len()).max(1).min(tied.len());
         list.extend_from_slice(&tied[..take_n]);
-        for &row in &tied[take_n..] {
-            if self.dual.positive_edge_compatible.iget(row as usize) {
-                reserve.push((cutoff, row));
+        if pe {
+            for &row in &tied[take_n..] {
+                if self.dual.positive_edge_compatible.iget(row as usize) {
+                    reserve.push((cutoff, row));
+                }
             }
         }
         reserve.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -2998,7 +3005,7 @@ impl<
         let keep = CHUZR_LIST_MIN_KEEP.max(n_inf / 1000).min(n_inf);
         let mut list = std::mem::take(&mut self.dual.chuzr_list);
         list.clear();
-        self.chuzr_lean_refill(&order, cutoff, band, keep, &mut list);
+        self.chuzr_lean_refill(&order, cutoff, band, pe_psi.is_some(), keep, &mut list);
         self.dual.chuzr_order = order;
         if list.is_empty() {
             self.dual.chuzr_list = list;
