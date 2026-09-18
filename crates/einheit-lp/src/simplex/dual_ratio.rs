@@ -11,7 +11,7 @@
 
 use super::*;
 
-/// **** router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
+/// Router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
 /// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
 /// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
 /// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
@@ -25,7 +25,7 @@ const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 /// magnitude above it. A sum inside the margin (the exact ties of a 0/1 model) runs the walk.
 const K_BFRT_G1_ABSORB_MARGIN: f64 = 1e-8;
 
-/// **** EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
+/// EWMA decay for the consumed-fraction regime estimate (a handful of calls re-learns
 /// the regime after a phase change).
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
@@ -623,7 +623,7 @@ impl<
         if breakpoints.is_empty() {
             return None; // no eligible entering — the dual no-entering signal
         }
-        // The crossing cap, on WIDE ties only (#2058): count the breakpoints inside the carry's
+        // The crossing cap, on WIDE ties only: count the breakpoints inside the carry's
         // tie band at the smallest ratio; a tie of `CROSSING_CAP_TIE_WIDTH` or more is the
         // tied-candidate storm's kind (neos-957323's child: ~100-way), where a passed candidate's
         // crossing accumulates across the tie past the perturbation. There the standard incumbent
@@ -1393,7 +1393,7 @@ impl<
     }
 }
 
-/// **** the BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
+/// The BFRT breakpoint `(j, ratio, |α_pj|)` under the lazy-order total key: ratio by
 /// `total_cmp`, ties by index `j` — exactly the retired stable sort's order (collection ascends
 /// `j`; ratios are `|·|.max(0.0)`, so no ±0/NaN ambiguity). Min-heap via `Reverse`.
 struct BfrtBp((usize, f64, f64));

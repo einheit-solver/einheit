@@ -6,7 +6,8 @@
 //! which turns every constraint kind (`≤`, `≥`, `=`, ranged) and every bound kind into the same
 //! two numbers. Infinite bounds are [`f64::INFINITY`] / [`f64::NEG_INFINITY`].
 //!
-//! See `LP data layout — Mechanical sympathy for the einheit-lp (REQ-PERF-02 (Hot data structures (node store, LP working set, factorization) are laid out to stream through CPU cache; validated by profiling (cache-miss rate tracked over time).), engine-mindset): the simplex inner loop...` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`
+//! See `LP data layout — Mechanical sympathy for the einheit-lp: the simplex inner loop is memory-bound, so layout decides speed as much as the algorithm does.`
+//! — REQ-PERF-02 (Hot data structures (node store, LP working set, factorization) are laid out to stream through CPU cache; validated by profiling (cache-miss rate tracked over time).) — and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`
 //! (REQ-MODEL-01 (Support mixed-integer linear programs: a linear objective subject to linear constraints.)..04).
 
 /// Optimization sense of the objective.

@@ -124,7 +124,7 @@ fn the_pinned_composition_names_the_carry_strategies() {
         "Standard",
         "Serial",
         "DualSteepestEdge",
-        // / ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) promoted the movability screen, so the carry's dual ratio test is the
+        // ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) promoted the movability screen, so the carry's dual ratio test is the
         // screened arm. Note this string is NOT a superstring of `DualBfrtRatio` — the pin caught
         // the promotion rather than sliding past it.
         "DualBfrtScreenedRatio",

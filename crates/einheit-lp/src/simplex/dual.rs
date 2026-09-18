@@ -693,7 +693,7 @@ impl<
             }
             // Census (feature `stats`): how far past the tolerance the wrong-signed reduced cost
             // sits, bucketed by decade — the number that says whether a recompute-time repair is
-            // undoing a ~1e-6 cost perturbation (the tied-node storm of #2052) or catching a
+            // undoing a ~1e-6 cost perturbation (the tied-node storm) or catching a
             // genuine drift. Measurement only; compiles out.
             #[cfg(feature = "stats")]
             {
@@ -2753,7 +2753,7 @@ impl<
         (best, comp)
     }
 
-    /// **** rebuild the CHUZR candidate bitset from a full sweep of the current basic
+    /// Rebuild the CHUZR candidate bitset from a full sweep of the current basic
     /// values (exactly today's scan cost — the graceful-degradation path after any wholesale
     /// x_B rewrite), and stamp the epoch it was built against.
     fn chuzr_set_rebuild(&mut self) {
@@ -3190,7 +3190,7 @@ impl<
         None
     }
 
-    /// **** the set-arm CHUZR body: scan the candidate set ascending, compacting healed
+    /// The set-arm CHUZR body: scan the candidate set ascending, compacting healed
     /// members in place (two-pointer write-back — zero extra passes), scoring survivors with the
     /// sweep's exact arithmetic. Under Bland the first eligible member is recorded (not
     /// early-returned, so the compaction still completes — same pick, ascending order = lowest

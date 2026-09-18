@@ -2,7 +2,7 @@
 //!
 //! Presolve is correct iff **solving the reduced model and postsolving** lands a
 //! point that is feasible and objective-consistent **against the original model**
-//! and reaches the original's optimum (`Presolve — Transformations applied before search to shrink and tighten the model. Often the single biggest...`: "Presolve must
+//! and reaches the original's optimum (`Presolve — Transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.`: "Presolve must
 //! be reversible … must preserve correctness"). Every test therefore checks the
 //! postsolved point against the *untouched* input, never against the reduced one —
 //! the reduction is invisible to the answer.

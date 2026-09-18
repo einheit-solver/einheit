@@ -1,4 +1,4 @@
-//! Per-pass absorption of boxed crossings — the carry since ADR 0080: on by default, greenbea's
+//! Per-pass absorption of boxed crossings — the carry since ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute): on by default, greenbea's
 //! dual (whose passes cross on boxed columns) shifts some at the pass; under
 //! `--no-dual-absorb-crossings` none is ever shifted; the optimum is the same either way.
 

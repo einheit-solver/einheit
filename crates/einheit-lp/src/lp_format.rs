@@ -3,7 +3,7 @@
 //! LP format is the human-readable algebraic sibling of [MPS](crate::mps): an objective and
 //! constraints written as linear expressions (`obj: 2 x1 + 3 x2`, `c1: x1 + x2 <= 4`) rather than
 //! MPS's section-of-coefficients tables. We read the common CPLEX/Gurobi subset (REQ-MODEL-04 (Parse MPS (the format MIPLIB ships in) and, ideally, LP format.),
-//! `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...`) and produce the **same** canonical [`Lp`] `parse_mps`
+//! `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.`) and produce the **same** canonical [`Lp`] `parse_mps`
 //! does — two-sided ranged rows, bounded columns, CSC — so the two readers are interchangeable.
 //!
 //! Structure mirrors [`crate::mps`]: a line-tagged [`LpError`], a section state machine, and a
@@ -13,7 +13,7 @@
 //! still solves the byte-identical [LP relaxation](crate); branch-and-bound consumes `col_type`
 //! (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
 //!
-//! Generalist IO (part of). See `File formats — How Einheit reads a problem off disk into the in-memory problem-model. Parsing is the...`.
+//! Generalist IO (part of). See `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.`.
 
 use std::collections::HashMap;
 

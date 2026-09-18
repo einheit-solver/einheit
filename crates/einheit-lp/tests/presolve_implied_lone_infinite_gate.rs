@@ -111,7 +111,8 @@ fn the_lone_negative_member_is_admitted_as_implied_free_only_under_the_arm() {
 
 #[test]
 fn the_shipped_default_is_the_on_arm() {
-    // ADR 0082: shipped is the ON arm; `implied_lone_infinite(false)` is the pre-flip carry.
+    // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's): shipped is the ON arm;
+    // `implied_lone_infinite(false)` is the pre-flip carry.
     let lp = lone_negative_lp();
     let shipped = DefaultPresolve::shipped().presolve(&lp);
     let on = DefaultPresolve::shipped()

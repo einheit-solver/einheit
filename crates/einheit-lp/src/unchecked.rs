@@ -17,7 +17,7 @@
 //!
 //! This generalizes the two hand-rolled `solve_get`/`solve_get_mut` helpers (`basis/sparse_lu/solve.rs`)
 //! into one trait every hot path can call, and dovetails with the flat-CSC factorize kernel
-//! (which indexes flat arrays unchecked throughout). See `Unchecked indexing on the hot paths — Einheit's inner loops — the LU factorize/solve, pricing, the...`.
+//! (which indexes flat arrays unchecked throughout). See `Unchecked indexing on the hot paths — Einheit's inner loops — the LU factorize/solve, pricing, the ratio test, the DSE recurrence — index working vectors millions of times per solve, so they index without bounds checks, safe by construction rather than by a runtime check.`.
 //!
 //! ## Contract
 //!

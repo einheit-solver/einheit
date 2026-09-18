@@ -3,7 +3,7 @@
 //! reachability) back/forward solves, plus the `reach_dfs` DFS + `push_frame` they drive. Kept in
 //! ONE module so the DFS child-expansion closures inline within the file (perf boundary
 //! review). The bounds-check accessor (`solve_get`/`solve_get_mut`, the crate's first
-//! `unsafe` — ADR ADR 0004 (Hot-path zero-overhead policy)) lives here with its only callers. The `Reach`/
+//! `unsafe` — ADR 0004 (Hot-path zero-overhead policy)) lives here with its only callers. The `Reach`/
 //! `Frame` types stay in [`super`] (they are `SparseLu` struct-field types); this module reaches
 //! them + the `#[inline]` `FlatRows` row accessors via `use super::*`. Move-only, bit-identical.
 //! See Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., Hyper-sparsity — in the revised simplex, each iteration solves two triangular systems whose solution vectors are often far sparser than the matrices themselves, which a naive dense pass would waste work on., DSE hyper-sparse solves — why the dual steepest-edge per-pivot premium does not come down even under hyper-sparsity..
@@ -61,7 +61,7 @@ fn solve_get(solution: &[f64], i: usize) -> f64 {
     solution.iget(i)
 }
 
-/// **** mutable sibling of [`solve_get`] for the read-modify-write solve sites
+/// Mutable sibling of [`solve_get`] for the read-modify-write solve sites
 /// (`solution[i] -= …`). Same invariant and the same debug-checked / release-unchecked split.
 ///
 /// # Safety
