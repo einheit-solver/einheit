@@ -35,7 +35,8 @@ slow-timeout = { period = "300s", terminate-after = 12 }
 # fill-cap optimum-preservation gate) went unrun while the job looked like it had checked them.
 fail-fast = false
 # A JUnit report for the nightly workflow's `report` job, which lists the failing tests in the issue
-# it opens. Written to `<target-dir>/nextest/nightly/junit.xml`.
+# it opens. Written to `target/nextest/nightly/junit.xml` under the workspace root (nextest's
+# store dir, which does not follow CARGO_TARGET_DIR).
 junit = { path = "junit.xml" }
 
 # The exclusions. Each line pairs with an `#[ignore]` prefix in the source; keep them in sync or
