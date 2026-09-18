@@ -34,6 +34,9 @@ slow-timeout = { period = "300s", terminate-after = 12 }
 # at 42 of 708 tests, so every arm it exists for (the nightly job's hard-tier same-optimum oracles, the
 # fill-cap optimum-preservation gate) went unrun while the job looked like it had checked them.
 fail-fast = false
+# A JUnit report for the nightly workflow's `report` job, which lists the failing tests in the issue
+# it opens. Written to `<target-dir>/nextest/nightly/junit.xml`.
+junit = { path = "junit.xml" }
 
 # The exclusions. Each line pairs with an `#[ignore]` prefix in the source; keep them in sync or
 # `check-ignored-tests.py` fails.

@@ -105,6 +105,14 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Plain,
         used_by: "implied_layer_certify_gate.rs (the_incident_cells_land_the_published_optimum_under_admit)",
     },
+    InstanceSpec {
+        name: "maros-r7",
+        dest: "instances/maros-r7.mps",
+        url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/maros-r7.mps",
+        sha256: "ecf03c549d6babb5118186fdcf03d405c1b751d36185b1f5110631cea1f38f1b",
+        transform: Transform::Plain,
+        used_by: "presolve_dominated_cols_gate.rs (maros_r7_reaches_the_fields_column_count_at_the_published_optimum), presolve_implied_free_per_side_gate.rs (maros_r7_per_side_reaches_the_fields_reduction_at_the_published_optimum)",
+    },
     // --- Netlib infeasible set: emps-packed, uncompressed --------------------------------------
     InstanceSpec {
         name: "vol1",
