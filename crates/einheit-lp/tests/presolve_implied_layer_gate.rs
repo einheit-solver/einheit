@@ -36,7 +36,8 @@
 //! equality rows) must reduce strictly further with the layer on, while 80bau3b (zero equality
 //! rows — nothing for the predicate to be consulted on) must land the identical model *shape*
 //! and still show the geometry change. That pair is what separates "the predicate fired" from
-//! "the layer merely reshaped boxes".
+//! "the layer merely reshaped boxes". Both run with the dual pin off, because the shipped pin
+//! manufactures equations the predicate would then be consulted on (see the arm).
 
 use einheit_lp::model::{Lp, Sense, VarType};
 use einheit_lp::mps::parse_mps;
@@ -63,9 +64,25 @@ fn boxed_cols(lp: &Lp) -> usize {
         .count()
 }
 
+/// Rows of `lp` that are equations — the only rows the implied-free predicate is consulted on.
+fn equality_rows(lp: &Lp) -> usize {
+    (0..lp.num_rows())
+        .filter(|&i| lp.row_lower[i] == lp.row_upper[i])
+        .count()
+}
+
 /// One presolve arm, end to end: `(reduced rows, reduced cols, boxed cols, objective, postsolved x)`.
 fn arm(lp: &Lp, mode: ImpliedLayer) -> (usize, usize, usize, f64, Vec<f64>) {
-    let result = DefaultPresolve::shipped().implied_layer(mode).presolve(lp);
+    arm_on(DefaultPresolve::shipped(), lp, mode)
+}
+
+/// [`arm`] over an explicit base config — the layer mode is the only thing the two arms differ in.
+fn arm_on(
+    base: DefaultPresolve,
+    lp: &Lp,
+    mode: ImpliedLayer,
+) -> (usize, usize, usize, f64, Vec<f64>) {
+    let result = base.implied_layer(mode).presolve(lp);
     assert!(
         matches!(result.status, PresolveStatus::Reduced),
         "presolve must reduce, not decide, on this roster (layer={mode:?})"
@@ -387,12 +404,25 @@ fn admit_mode_reduces_like_full_without_touching_the_geometry() {
 /// must come out the identical shape, while the geometry still changes — which is what proves the
 /// two halves of the lever are separable and that greenbea's extra reduction is the predicate,
 /// not the reshaping.
+///
+/// **Both instances run with the dual pin off (re-derived 2026-09-18).** ADR 0072 (the certified
+/// implied-bound layer and the layer-fed dual pin are the shipped presolve default) turned the pin
+/// on, and the pin rewrites a row whose dual is provably one-signed into an equation. With it on,
+/// 80bau3b's reduced model carries 51 equations under `Off` and 92 under `Full` (the layer feeds
+/// the pin a second turn after propagation), the predicate admits pivots through them, and the
+/// shapes part: 1981×9007 against 1683×8696. That is the pin working, not the predicate
+/// misfiring, but it removes the premise the split rests on. With the pin off 80bau3b keeps zero
+/// equations in both arms (1991×9013 each, boxed 7642 → 2962) and greenbea still reduces strictly
+/// further (1261×3294 → 1123×3156). The test asserts the zero-equation premise itself, so a future
+/// rule that manufactures equations fails here with the reason rather than as a shape mismatch.
 #[test]
 #[ignore = "slow large Netlib LPs; nightly --run-ignored all"]
 fn layer_admission_split_greenbea_vs_80bau3b() {
+    let split = DefaultPresolve::shipped().dual_pin(false);
     let greenbea = parse_mps(&fixture("greenbea.mps")).unwrap();
-    let (rows_off, cols_off, boxed_off, obj_off, x_off) = arm(&greenbea, ImpliedLayer::Off);
-    let (rows_on, cols_on, boxed_on, obj_on, x_on) = arm(&greenbea, ImpliedLayer::Full);
+    let (rows_off, cols_off, boxed_off, obj_off, x_off) =
+        arm_on(split, &greenbea, ImpliedLayer::Off);
+    let (rows_on, cols_on, boxed_on, obj_on, x_on) = arm_on(split, &greenbea, ImpliedLayer::Full);
     assert!(
         rows_on < rows_off && cols_on < cols_off,
         "greenbea: the layer must admit pivots the row-local form rejects \
@@ -410,8 +440,23 @@ fn layer_admission_split_greenbea_vs_80bau3b() {
     assert_original_feasible(&greenbea, &x_on, obj_on, "greenbea ON");
 
     let bau = parse_mps(&fixture("80bau3b.mps")).unwrap();
-    let (rows_off, cols_off, boxed_off, obj_off, x_off) = arm(&bau, ImpliedLayer::Off);
-    let (rows_on, cols_on, boxed_on, obj_on, x_on) = arm(&bau, ImpliedLayer::Full);
+    assert_eq!(
+        equality_rows(&bau),
+        0,
+        "80bau3b's input model must have no equation — the premise of the split"
+    );
+    for mode in [ImpliedLayer::Off, ImpliedLayer::Full] {
+        let reduced = split.implied_layer(mode).presolve(&bau).model;
+        assert_eq!(
+            equality_rows(&reduced),
+            0,
+            "80bau3b (layer={mode:?}): presolve manufactured equations, so the implied-free \
+             predicate has rows to be consulted on and the shape assertion below no longer \
+             isolates the geometry half"
+        );
+    }
+    let (rows_off, cols_off, boxed_off, obj_off, x_off) = arm_on(split, &bau, ImpliedLayer::Off);
+    let (rows_on, cols_on, boxed_on, obj_on, x_on) = arm_on(split, &bau, ImpliedLayer::Full);
     assert_eq!(
         (rows_on, cols_on),
         (rows_off, cols_off),

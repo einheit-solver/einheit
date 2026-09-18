@@ -12,6 +12,10 @@
 //! 25fv47 −33 %, all-9-Optimal; the smart trigger fires *only when the weights have rotted*, so a
 //! no-storm instance pays nothing.
 //!
+//! The paragraph above is the design the gate was written against. The shipped bar is now `∞`
+//! (ADR 0083 (the DSE divergence reset is removed)), so every solve here pins the pre-flip bar of 30
+//! — see `dual_dse`.
+//!
 //! A recompute **changes the pivot sequence** (it changes which leaving row CHUZR picks) — so this is
 //! an **iteration-efficiency** lever, **not** bit-identical. The only correctness contract is the one
 //! that matters for any pricing change: it must reach the **same optimum**. This gate is the
@@ -55,6 +59,10 @@ use einheit_lp::solution::{Solution, Status};
 // =================================================================================================
 // Construction + invocation helpers.
 // =================================================================================================
+
+/// The divergence bar the guard ran on before the reset was removed — `--dse-divergence-max 30`, the
+/// pre-flip carry of ADR 0083 (the DSE divergence reset is removed). See [`dual_dse`].
+const DIVERGENCE_MAX_PRE_FLIP: f64 = 30.0;
 
 /// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
 /// the sibling driver gates.
@@ -106,6 +114,12 @@ fn build(
 /// carry the rot it guards against no longer forms (greenbea's recomputes 4 → 0, so ROT-3's
 /// non-vacuity arm would read "the lever did not fire" — true, and beside the point). Pinning the
 /// pre-flip input keeps the gate testing what it was written to test.
+///
+/// `divergence_max` is pinned to **30**, the pre-flip bar of ADR 0083 (the DSE divergence reset is
+/// removed), for the same reason. Since that ADR the shipped bar is `∞`, and on greenbea (above the
+/// sustain bar, where the divergence reset is the guard's only trigger) the guard then never fires:
+/// ROT-3 read ON = 0 recomputes. Measured 2026-09-18 with the pin: ON 26 recomputes, OFF 0, the same
+/// optimum.
 fn dual_dse(lp: &Lp, smart: bool) -> Solution {
     solve(
         lp,
@@ -116,6 +130,7 @@ fn dual_dse(lp: &Lp, smart: bool) -> Solution {
                 dse: DseConfig {
                     smart_refresh: smart,
                     exact_on_accept: false,
+                    divergence_max: Some(DIVERGENCE_MAX_PRE_FLIP),
                     ..DseConfig::default()
                 },
                 ..DualConfig::default()

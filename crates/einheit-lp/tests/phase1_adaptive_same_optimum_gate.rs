@@ -64,6 +64,21 @@
 //! | scaled (the shipped composition) | completes, 2640 | completes, 2640 | INERT — bit-identical |
 //! | unscaled (`scale: false`) | falls back, 2400 | falls back, **1700** | FIRES (the 2026-08-20 map) |
 //!
+//! **Re-derived again 2026-09-18, after ADR 0074 (the packed FT-update scheme is the shipped
+//! default).** The packed scheme changes the pivot path, and on the scaled `csched007` the
+//! bound-flip phase 1 falls back again — under both strategies, at the same point (the pace check
+//! trips at 1700 in both), well inside both windows, so ① has nothing to shed:
+//!
+//! | csched007 | Conservative | Adaptive | class |
+//! |---|---|---|---|
+//! | scaled, packed FT (the shipped composition) | falls back, 1700 | falls back, 1700 | IDENTICAL — bit-identical objective |
+//! | scaled, carry FT (`ft_scheme_packed: false`) | completes, 2609 | completes, 2609 | INERT (the 2026-08-28 map) |
+//! | unscaled, packed FT | falls back, 2300 | falls back, **1500** | FIRES |
+//!
+//! So the scaled arm moves from the inert helper to the identity shape `sct2` already uses, and
+//! every solve now pins the FT scheme the way it pins `scale` (both at the shipped value), so the
+//! third default flip to move this gate's composition has to do it in this file.
+//!
 //! The scaled `csched007` has no bound-flip phase-1 grind at all — 2640 iterations end to end — so ①
 //! has nothing to abandon on it; unscaled, the grind the lever was promoted on (the 2026-06-28
 //! promotion run, the Thicket pole) is still there and ① still sheds it. So `csched007` carries
@@ -178,6 +193,11 @@ fn solve_arm(lp: &Lp, abandon_floor: Option<u64>) -> Solution {
 /// the arms below say which composition they pin instead of inheriting it from `Options::default()`.
 const SHIPPED_SCALE: bool = true;
 
+/// The shipped FT-update scheme is the packed one, ADR 0074 (the packed FT-update scheme is the
+/// shipped default). Pinned in every arm for the reason [`SHIPPED_SCALE`] is: the flip to it moved
+/// `csched007`'s class without a line of this file changing.
+const SHIPPED_FT_PACKED: bool = true;
+
 /// Build the gate's `Options`: the **dual + DSE carry**, presolve **off** (the node-LP engine measures
 /// the presolve-off relaxation — `root_lp_convergence_gate`), generous caps; `phase1_strategy` selects the
 /// policy, `abandon_floor` optionally overrides the window via the seam, and `scale` pins whether the
@@ -197,6 +217,7 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>, scale:
         },
         presolve: PresolveMode::Off,
         scale,
+        ft_scheme_packed: SHIPPED_FT_PACKED,
         max_iters: GATE_MAX_ITERS,
         time_limit: Some(GREEN_TIME_LIMIT_S),
         // Control-variable pin: this gate's SUBJECT is the Phase1Strategy abandon window, which
@@ -352,6 +373,34 @@ fn assert_inert_byte_identical(name: &str, carry: &Solution, adaptive: &Solution
     );
 }
 
+/// **Identity oracle where both strategies fall back at the same point** (`sct2`, scaled
+/// `csched007`). Not inert in the [`assert_inert_byte_identical`] sense — that requires neither
+/// strategy to fall back — but ① still sheds nothing: both abandon at the same `handoff_iters`, so
+/// the solve after the handoff is the same and the objective is bit-identical. A handoff DIFFERENCE
+/// means ① started firing here and the arm belongs in the firing set.
+#[track_caller]
+fn assert_identical_though_both_fall_back(name: &str, carry: &Solution, adaptive: &Solution) {
+    assert!(
+        carry.bound_flip_phase1_fell_back && adaptive.bound_flip_phase1_fell_back,
+        "{name}: both strategies are expected to fall back here. carry={}, adaptive={} — if this \
+         changed, re-derive the map before editing the assertion",
+        carry.bound_flip_phase1_fell_back,
+        adaptive.bound_flip_phase1_fell_back,
+    );
+    assert_eq!(
+        carry.bound_flip_handoff_iters, adaptive.bound_flip_handoff_iters,
+        "{name}: ① sheds nothing here, so both must hand off at the same point. A DIFFERENCE means \
+         the lever started firing and this arm should move to the firing set"
+    );
+    assert_eq!(
+        carry.objective.to_bits(),
+        adaptive.objective.to_bits(),
+        "{name}: objective must be BIT-identical when ① changes nothing — {} vs {}",
+        carry.objective,
+        adaptive.objective,
+    );
+}
+
 /// **Abandon-earlier FIRING arm**: assert ① genuinely changed the path (non-vacuity) AND preserved
 /// the optimum (same-optimum). The discriminator is that **Adaptive** abandons the wasted bound-flip
 /// pass and does so earlier — `handoff_iters` strictly smaller.
@@ -468,27 +517,8 @@ fn sct2_adaptive_identical_though_both_fall_back() {
     let lp = root_lp("node-lp-root-sct2.mps");
     let carry = solve_carry(&lp);
     let adaptive = solve_adaptive(&lp);
-    assert!(
-        carry.bound_flip_phase1_fell_back && adaptive.bound_flip_phase1_fell_back,
-        "sct2: both strategies are expected to fall back here (measured 2026-08-20 at 1600, \
-         2026-08-21 at 1800). \
-         carry={}, adaptive={} — if this changed, re-derive the map before editing the assertion",
-        carry.bound_flip_phase1_fell_back,
-        adaptive.bound_flip_phase1_fell_back,
-    );
-    assert_eq!(
-        carry.bound_flip_handoff_iters, adaptive.bound_flip_handoff_iters,
-        "sct2: ① sheds nothing here (measured 1600 == 1600 on 2026-08-20, 1800 == 1800 on \
-         2026-08-21). A DIFFERENCE means the \
-         lever started firing again and this arm should move back to the firing set"
-    );
-    assert_eq!(
-        carry.objective.to_bits(),
-        adaptive.objective.to_bits(),
-        "sct2: objective must be BIT-identical when ① changes nothing — {} vs {}",
-        carry.objective,
-        adaptive.objective,
-    );
+    // Measured: both fall back at 1600 on 2026-08-20, at 1800 on 2026-08-21.
+    assert_identical_though_both_fall_back("sct2", &carry, &adaptive);
     assert_close_rel(
         adaptive.objective,
         SCT2_OPT,
@@ -523,48 +553,63 @@ fn kakapo_adaptive_inert_byte_identical() {
 const CSCHED007_OPT: f64 = 269.251_587_301_588;
 
 /// One run of both strategies on `csched007`, with the read-out that every re-derivation of the map
-/// has needed (`fell_back`, `handoff_iters`, objective, and whether the scaler engaged).
+/// has needed (`fell_back`, `handoff_iters`, the pace-check trip, objective, and whether the scaler
+/// engaged).
 fn csched007_arms(label: &str, carry: Solution, adaptive: Solution) -> (Solution, Solution) {
     eprintln!(
         "csched007 ① {label} — scaling_applied carry {}/adaptive {}; fell_back carry {}/adaptive {}; \
-         handoff_iters carry {}/adaptive {}; obj carry {}/adaptive {}",
+         handoff_iters carry {}/adaptive {}; pace_check_trip_iter carry {}/adaptive {}; \
+         obj carry {}/adaptive {}",
         carry.scaling_applied,
         adaptive.scaling_applied,
         carry.bound_flip_phase1_fell_back,
         adaptive.bound_flip_phase1_fell_back,
         carry.bound_flip_handoff_iters,
         adaptive.bound_flip_handoff_iters,
+        carry.pace_check_trip_iter,
+        adaptive.pace_check_trip_iter,
         carry.objective,
         adaptive.objective,
     );
     (carry, adaptive)
 }
 
-/// **INERT — `csched007` on the shipped (scaled) composition.** Was the FIRING Thicket-pole arm
-/// (handoff_iters 20000→5000 at promotion, 2400→1600 on 2026-08-20). **Re-classified 2026-08-28
-/// from measurement:** since the library `solve` honours `Options::scale` (2026-08-26), the
-/// residual-gated geometric-mean scaler engages on `csched007` and the scaled model has no bound-flip
-/// phase-1 grind — both strategies complete at 2640 with a bit-identical objective — so ① has nothing
-/// to abandon here, by the same definition `greenbea` and `kakapo` sit in the inert set under.
+/// **IDENTICAL — `csched007` on the shipped (scaled) composition.** Was the FIRING Thicket-pole
+/// arm (handoff_iters 20000→5000 at promotion, 2400→1600 on 2026-08-20), then INERT from 2026-08-28
+/// (the scaler engaged and the scaled model had no bound-flip grind: both strategies completed at
+/// 2640, bit-identical). **Re-classified 2026-09-18 from measurement:** under the packed FT scheme
+/// (ADR 0074 (the packed FT-update scheme is the shipped default)) the scaled solve falls back
+/// again, under both strategies at 1700 — the pace check trips at the same pivot in both, inside
+/// both windows, so ① sheds nothing — with a bit-identical objective. With `ft_scheme_packed: false` it still completes at 2609 under both,
+/// the inert map of 2026-08-28. Same shape as `sct2`.
 ///
-/// The arm asserts the scaler engaged on both solves *first*: the inertness is a consequence of the
+/// The arm asserts the scaler engaged on both solves *first*: the class is a consequence of the
 /// scaled path, and if the scaler ever declines here (a gate change, a different residual bar) this
-/// arm says "re-derive" rather than reporting an inertness with a different cause. The unscaled
-/// firing arm below is where the lever's Thicket-pole evidence lives now.
+/// arm says "re-derive" rather than reporting an identity with a different cause. The unscaled
+/// firing arm below is where the lever's Thicket-pole evidence lives.
 #[test]
 #[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
-fn csched007_adaptive_inert_byte_identical_scaled() {
+fn csched007_adaptive_identical_though_both_fall_back_scaled() {
     let lp = cache_lp("thicket-stripped/csched007.mps");
     let (carry, adaptive) = csched007_arms("scaled", solve_carry(&lp), solve_adaptive(&lp));
     assert!(
         carry.scaling_applied && adaptive.scaling_applied,
         "csched007: the geometric-mean scaler is expected to engage on both arms (measured \
-         2026-08-28) — its scaled model is what has no grind. carry={}, adaptive={}: the scaler \
-         declined, so re-derive the map before editing the assertion",
+         2026-08-28 and 2026-09-18). carry={}, adaptive={}: the scaler declined, so re-derive the \
+         map before editing the assertion",
         carry.scaling_applied,
         adaptive.scaling_applied,
     );
-    assert_inert_byte_identical("csched007 (scaled)", &carry, &adaptive);
+    assert_identical_though_both_fall_back("csched007 (scaled)", &carry, &adaptive);
+    // Why ① sheds nothing: the pace check abandons the post-handoff loop at the same pivot in both
+    // arms, before either window is reached, and the pace check does not read the window.
+    assert!(
+        carry.pace_check_trip_iter > 0 && adaptive.pace_check_trip_iter > 0,
+        "csched007 (scaled): the pace check is expected to be what abandons in both arms (measured \
+         2026-09-18). carry={}, adaptive={}: something else abandons now, so re-derive the map",
+        carry.pace_check_trip_iter,
+        adaptive.pace_check_trip_iter,
+    );
     assert_close_rel(
         adaptive.objective,
         CSCHED007_OPT,
@@ -576,8 +621,9 @@ fn csched007_adaptive_inert_byte_identical_scaled() {
 /// **FIRING — `csched007` with the scaler pinned off (the Thicket pole).** The composition the lever
 /// was promoted on (2026-06-28: 2.36× on csched007, the whole Thicket Sprint win) and the one every arm in
 /// this file solved until 2026-08-26. Both strategies fall back — the grind exists — and ① sheds it
-/// earlier: handoff_iters 2400 → **1700** (measured 2026-08-28; 2400 → 1600 on 2026-08-20 — the
-/// point drifts with the carry, the strict drop is the invariant). Same optimum within `OPT_TOL`.
+/// earlier: handoff_iters 2300 → **1500** (measured 2026-09-18 under the packed FT scheme; 2400 →
+/// 1700 on 2026-08-28, 2400 → 1600 on 2026-08-20 — the point drifts with the carry, the strict drop
+/// is the invariant). Same optimum within `OPT_TOL`.
 ///
 /// `scale: false` is a control-variable pin exactly like `sustain: false` in [`gate_opts`]: the
 /// gate's subject is the abandon window, which needs the grind to exist, and the shipped scaler

@@ -68,11 +68,14 @@ struct Stats {
 /// Run the built `einheit` binary's `lp` subcommand on `fixture` with `--stats` under `arm`,
 /// returning the parsed counters. `CARGO_BIN_EXE_einheit` is the exact binary cargo built for this
 /// test run — the point of the canary is to exercise the CLI arg path end-to-end, not an in-process
-/// toggle.
-fn run_stats(fixture: &str, arm: Arm) -> Stats {
+/// toggle. `pins` are passed to every arm alike: the composition the tier needs, never the lever.
+fn run_stats(fixture: &str, arm: Arm, pins: &[&str]) -> Stats {
     let bin = env!("CARGO_BIN_EXE_einheit");
     let mut cmd = Command::new(bin);
-    cmd.arg("lp").arg(fixture_path(fixture)).arg("--stats");
+    cmd.arg("lp")
+        .arg(fixture_path(fixture))
+        .arg("--stats")
+        .args(pins);
     match arm {
         Arm::Default => {}
         Arm::On => {
@@ -130,11 +133,14 @@ fn run_stats(fixture: &str, arm: Arm) -> Stats {
 /// `> 0` proved to be no guard at all — it stayed satisfied while ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) walked 25fv47 from 30-32
 /// recomputes to exactly 1, one pivot from vacuity, and nothing said a word. A floor set well below
 /// the measured value catches the erosion while there is still room to react.
+///
+/// `pins` fixes the composition every arm runs under (empty = the shipped defaults); see the heavy
+/// tier for why it needs one.
 #[track_caller]
-fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
-    let off = run_stats(fixture, Arm::Off);
-    let on = run_stats(fixture, Arm::On);
-    let dflt = run_stats(fixture, Arm::Default);
+fn assert_firing_contract(fixture: &str, min_recomputes: u64, pins: &[&str]) {
+    let off = run_stats(fixture, Arm::Off, pins);
+    let on = run_stats(fixture, Arm::On, pins);
+    let dflt = run_stats(fixture, Arm::Default, pins);
 
     assert!(
         off.optimal,
@@ -205,7 +211,7 @@ fn assert_firing_contract(fixture: &str, min_recomputes: u64) {
 #[test]
 fn batched_recompute_fires_by_default_and_never_when_disabled() {
     for f in ["afiro.mps", "adlittle.mps"] {
-        assert_firing_contract(f, 2);
+        assert_firing_contract(f, 2, &[]);
     }
 }
 
@@ -237,12 +243,37 @@ fn batched_recompute_fires_by_default_and_never_when_disabled() {
 /// cross-section.** That cross-section can no longer support the claim, and keeping the old sentence
 /// over a new fixture would be the same vacuity one level up.
 ///
+/// **The shipped defaults no longer recompute above the sustain bar at all, so the tier pins the
+/// composition it needs (2026-09-18).** Two default flips took the regime away, one after the other:
+///
+/// * ADR 0074 (the packed FT-update scheme is the shipped default) — the blocked kernel walks the
+///   carry scheme's U frames, which the packed scheme shares only at a fresh factor. A mid-solve
+///   recompute therefore takes the per-row path, and above the bar (no refactorize-time recompute)
+///   the batched kernel fired only when a divergence reset happened to land on a refactorize pivot.
+///   Measured on sct2 with `--dse-divergence-max 30`: 63 recomputes, 0 batched, in every arm.
+/// * ADR 0083 (the DSE divergence reset is removed) — the divergence reset was the only recompute
+///   left above the bar. With the shipped defaults sct2 reads `dse_recomputes = 0`.
+///
+/// So every arm runs `--ft-scheme carry --dse-divergence-max 30`, both pre-flip carries, both
+/// reachable CLI values; measured 2026-09-18 on sct2 under them: 78 recomputes in every arm, 78
+/// batched in the default and ON arms, 0 in OFF (either pin alone reads 0 batched). The pins are
+/// identical across the three arms, so the discriminator is still the batched flag alone, and the
+/// tier still proves what it was written to prove: the flag reaches the binary, and the batched
+/// kernel services a mid-solve recompute above the bar. It no longer claims that this happens under
+/// the shipped defaults, because it does not. Below the bar the fast tier covers the shipped
+/// defaults, where the refactorize-time recompute runs on a fresh factor.
+///
 /// Behind `#[ignore]` (slow solve); runs in the nightly `--run-ignored all` job.
 #[test]
 #[ignore = "slow large LP; run with --run-ignored all to prove the batched kernel fires ABOVE the sustain bar"]
 fn batched_recompute_fires_above_the_sustain_bar() {
-    // Floor 32 against a measured 144: low enough to absorb ulp-path drift, high enough that a slide
-    // toward vacuity trips here long before it reaches zero. The predecessor asserted `> 0` and
-    // stayed green all the way down to 1.
-    assert_firing_contract("node-lp-root-sct2.mps", 32);
+    // Floor 32 against a measured 78 (2026-09-18, under the pins below; 144 on 2026-08-20
+    // before either flip): low enough to absorb ulp-path drift, high enough that a slide
+    // toward vacuity trips here long before it reaches zero. The predecessor asserted `> 0` and stayed
+    // green all the way down to 1.
+    assert_firing_contract(
+        "node-lp-root-sct2.mps",
+        32,
+        &["--ft-scheme", "carry", "--dse-divergence-max", "30"],
+    );
 }

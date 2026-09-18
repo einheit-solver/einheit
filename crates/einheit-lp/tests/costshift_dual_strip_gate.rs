@@ -41,6 +41,28 @@
 //!   flip) at the true optimum. Runs in PR CI; the mcsched arms are `#[ignore]`'d slow solves
 //!   for the nightly `--run-ignored all` job.
 //!
+//! **The mcsched arms pin the pre-ADR-0082 presolve (re-derived 2026-09-18).** ADR 0082 (gen1's
+//! aggregator stack ships) changed the shipped presolve's fill discipline and implied bounds, and
+//! mcsched's reduced model moved by two rows and two columns (1588×1263 → 1586×1261). On the new
+//! model the cost-shift dual loop converges with no primal cleanup at all (2533 pivots, strip rounds
+//! 0), so strip ON and OFF solve it identically and neither mcsched arm exercises anything. With the
+//! pre-flip presolve (`--presolve-fill-cap 5 --presolve-row-fill 20
+//! --presolve-implied-lone-infinite off`, every other rule the shipped one) the mechanism is intact
+//! and unchanged: the strip converges in 4767 pivots over 6 rounds (257 flips, 430 re-shifts) and
+//! the pre-strip path grinds 26 894 primal-cleanup pivots into the 30k cap. The pin keeps the incident
+//! model; scaling and the dual carry stay the shipped ones.
+//!
+//! **Is the strip still load-bearing? (the witness arm's question, answered 2026-09-18).** As a
+//! mechanism, yes: on the incident model above it is still the difference between Optimal and the
+//! cap. On the shipped composition, no measured cell needs it. Swept over the committed fixtures and
+//! the test-instance cache (24 instances, presolve → scaling → dual, the cost-shift phase 1 and the
+//! shipped bound-flip one, strip ON and OFF, 30k cap), the strip fires on 9 of them (greenbea,
+//! 80bau3b, 25fv47, sct2, scfxm2, pilot87 and sierra on the cost-shift path; qap10 and pilot87
+//! through the bound-flip fall-back) and the pre-strip path converges on every one, at the same
+//! optimum. The strip is a safety net with no live witness on the shipped composition — kept,
+//! because the cost-shift path is the fall-back, and a fall-back that caps out on the one model
+//! known to need it is the hole the strip closed.
+//!
 //! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): status, objectives, feasibility, and
 //! guard-only counters — never iteration counts, a vertex, or pivot paths.
 
@@ -51,11 +73,11 @@ use einheit_lp::basis::SparseLu;
 use einheit_lp::builder::LpBuilder;
 use einheit_lp::model::Lp;
 use einheit_lp::mps::parse_mps;
+use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::pricing::Devex;
 use einheit_lp::scaling::GeometricMean;
 use einheit_lp::simplex::{
-    DualPhase1Mode, Options, PresolveMode, solve, solve_scaled, solve_with_presolve,
-    solve_with_pricing,
+    DualPhase1Mode, Options, PresolveMode, solve, solve_scaled, solve_with_pricing,
 };
 use einheit_lp::solution::{Solution, Status};
 
@@ -71,16 +93,38 @@ fn mcsched_node_lp() -> Lp {
 /// arm's runtime while leaving the strip path (4 874 iters) generous headroom.
 const GATE_MAX_ITERS: u64 = 30_000;
 
-/// Solve through the **shipped composition**: presolve → the gated geometric-mean scaling →
-/// the dual carry (Devex primal pricing for the cleanup) — what the CLI binary executes
-/// (`crates/einheit/src/cli/lp.rs`). The incident lives on the *scaled* solve; the unscaled
-/// library [`solve`] converges the same cell either way and would make every mcsched arm vacuous.
+/// The presolve the incident was measured under: the shipped config with the aggregator's fill
+/// discipline and implied bounds as they were before ADR 0082 (gen1's aggregator stack ships).
+/// Under the shipped presolve mcsched's reduced model no longer exercises the strip — see the
+/// module doc.
+fn incident_presolve() -> DefaultPresolve {
+    DefaultPresolve::shipped()
+        .aggregator_fill(5, 20)
+        .implied_lone_infinite(false)
+}
+
+/// Solve through the **shipped composition** over the incident's presolve: presolve → the gated
+/// geometric-mean scaling → the dual carry (Devex primal pricing for the cleanup) — what the CLI
+/// binary executes (`crates/einheit/src/cli/lp.rs`), with the presolve pinned by
+/// [`incident_presolve`]. The incident lives on the *scaled* solve; the unscaled library [`solve`]
+/// converges the same cell either way and would make every mcsched arm vacuous. The reduced
+/// solution is postsolved and its objective re-read on the original model, as the library's own
+/// presolve wrapper does.
 fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
-    solve_with_presolve(lp, true, |model| {
-        solve_scaled(model, &GeometricMean::default(), |m| {
-            solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
-        })
-    })
+    let presolved = incident_presolve().presolve(lp);
+    assert!(
+        matches!(presolved.status, PresolveStatus::Reduced),
+        "mcsched's node LP must reduce, not be decided, under the incident presolve"
+    );
+    let mut sol = solve_scaled(&presolved.model, &GeometricMean::default(), |m| {
+        solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
+    });
+    if sol.status == Status::Optimal {
+        let x = presolved.reductions.postsolve(&sol.x);
+        sol.objective = lp.obj.iter().zip(&x).map(|(&c, &xj)| c * xj).sum::<f64>() + lp.obj_offset;
+        sol.x = x;
+    }
+    sol
 }
 
 fn solve_costshift(lp: &Lp, strip: bool) -> Solution {
@@ -163,6 +207,11 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
 /// demonstrably exercises the mechanism. (On the UNSCALED library `solve()` this same
 /// configuration converges — do not "fix" this arm by switching it to `solve()`; that measures a
 /// composition the harness never runs.)
+///
+/// This arm went `Optimal` on 2026-09-04, when ADR 0082 (gen1's aggregator stack ships) changed the
+/// presolved model; the module doc records the answer to its question (the strip is still the
+/// difference on the incident model, and no measured cell of the shipped composition needs it).
+/// It now solves the incident model through [`incident_presolve`].
 #[test]
 #[ignore = "slow node-LP solve to the iteration cap; run with --run-ignored all"]
 fn one_shot_strip_grinds_mcsched_to_the_cap() {

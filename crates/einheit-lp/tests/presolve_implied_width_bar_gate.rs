@@ -208,13 +208,21 @@ fn bar_off_is_the_carry() {
 /// published optimum holds (large magnitude ⇒ scale-relative band). Iteration counts are
 /// deliberately NOT asserted (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — the wall/count verdict belongs to the probe and
 /// the Sprint ABBA, not this gate.
+///
+/// Both arms pin the implied layer `Off`, as the fast arm does. The shipped presolve runs the layer
+/// in `Admit` since ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the
+/// shipped presolve default), and under either non-`Off` mode the bar is ignored by design (the
+/// layer subsumes it), so on the shipped config the census cannot move: measured 3064 in both arms.
+/// With the layer off the bar still does its job: 3166 boxed columns → 2682 (measured 2026-09-18).
 #[test]
 #[ignore = "slow Netlib LP (greenbea); run with --run-ignored to gate the bar at scale"]
 fn greenbea_bar_collapses_the_boxed_census_and_holds_the_published_optimum() {
     let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea fixture parses");
 
-    let carry = DefaultPresolve::shipped();
-    let barred = DefaultPresolve::shipped().implied_width_bar(Some(1e4));
+    let carry = DefaultPresolve::shipped().implied_layer(ImpliedLayer::Off);
+    let barred = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .implied_width_bar(Some(1e4));
 
     let carry_model = reduced(&carry, &lp);
     let barred_model = reduced(&barred, &lp);

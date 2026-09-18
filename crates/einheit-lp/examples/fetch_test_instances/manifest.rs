@@ -62,7 +62,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://raw.githubusercontent.com/ozy4dm/lp-data-netlib/56257eea85b433ce6aa67d26156b36385318fd6f/mps_files/ganges.mps",
         sha256: "a9f686e6ddd618b0d80a8231e0a08c73b3512a5df7a2869dce47b81472876e37",
         transform: Transform::Plain,
-        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier); presolve_drain_gate.rs (ganges_arms_diverge_in_order_but_agree_in_outcome)",
+        used_by: "refactor_behavior_identity.rs (broad-9 MEDIUM tier); presolve_drain_gate.rs (drain_arms_diverge_in_order_but_agree_in_outcome)",
     },
     InstanceSpec {
         name: "czprob",
@@ -230,6 +230,6 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/csched007.mps.gz",
         sha256: "7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973",
         transform: Transform::Gunzip,
-        used_by: "phase1_adaptive_same_optimum_gate.rs (csched007_adaptive_inert_byte_identical_scaled, csched007_adaptive_fires_earlier_unscaled)",
+        used_by: "phase1_adaptive_same_optimum_gate.rs (csched007_adaptive_identical_though_both_fall_back_scaled, csched007_adaptive_fires_earlier_unscaled)",
     },
 ];
