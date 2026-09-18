@@ -8,7 +8,7 @@ members = ["crates/*"]
 # with `version.workspace = true`, so a release bumps all five (and Cargo.lock) in one edit.
 # Before this key did not exist, so the updater matched nothing and silently left every
 # crate pinned at 0.0.0 through a shipped v0.1.0 release.
-version = "0.4.0-rc"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/einheit-solver/einheit"
@@ -28,8 +28,8 @@ license = "MIT"
 # version, because a jsonpath that matches nothing is otherwise invisible — the exact failure
 # that left every crate pinned at 0.0.0 through a shipped v0.1.0.
 [workspace.dependencies]
-einheit = { path = "crates/einheit", version = "0.4.0-rc" }
-einheit-lp = { path = "crates/einheit-lp", version = "0.4.0-rc" }
+einheit = { path = "crates/einheit", version = "0.4.0" }
+einheit-lp = { path = "crates/einheit-lp", version = "0.4.0" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
