@@ -82,6 +82,21 @@ pub enum ReoptEdgeWeight {
     Auto,
 }
 
+/// **The form a warm child on the persistent handle is re-solved in** ([`Options::reopt_dual_form`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReoptDualForm {
+    /// The default: the child re-solves on the model as given, the dual simplex from the parent's
+    /// basis (ADR 0093's inherited pricer).
+    Off,
+    /// The small-basis child: the child re-solves on the model's **LP dual** — one row per primal
+    /// column — from the parent's basis mapped onto that form by complementarity; a primal bound
+    /// change is a cost change there, so the child is a primal simplex phase 2 on a basis of `n`
+    /// rows. A dive the dual form cannot carry (a bound that turns finite, a statement the map
+    /// cannot seat, a dual-form solve that cannot tell infeasible from unbounded) falls back to
+    /// the shipped child for that node, observably (`Solution::reopt_form`).
+    On,
+}
+
 /// Which **dual** leaving-variable (pricing) rule the [`Driver::Dual`] loop uses (ADR 0002 (Pluggable strategies) pluggable
 /// strategy, selected on [`Options`]). This is the *dual-side* analogue of the primal
 /// [`Pricing`] trait — but DSE is **row-indexed** (a weight per basic
@@ -829,6 +844,26 @@ pub struct Options {
     /// steepest-edge's `τ = B⁻¹ρ` solve dense (a refused race arm, kept for the read). Selected by
     /// `--reopt-edge-weight`.
     pub reopt_edge_weight: ReoptEdgeWeight,
+    /// **The primal driver prices from maintained reduced costs.** Off (the carry): every
+    /// primal pricing call BTRANs `y`, recomputes every nonbasic reduced cost over the column
+    /// store, and Devex takes a second BTRAN for its pivot row — three passes the size of the
+    /// model, per pivot. On: the reduced costs are kept current from the pivot row the pricer
+    /// already forms (`d_j −= d_q · α'_j` over the row's support), the pricer reads an
+    /// infeasibility list fed by that update instead of scanning every column, and the weights
+    /// update over the same support; a refactorization refreshes the costs from scratch. The
+    /// entering choice is the same rule on the same numbers up to roundoff, so the path moves
+    /// only where a maintained cost and a recomputed one disagree at the tolerance. Default off:
+    /// the cost-shift phase 1's primal cleanup runs on the carry's path, and the small-basis child
+    /// (`reopt_dual_form`) turns this on for its own solves, where the model is wide and the
+    /// three passes are the pivot.
+    pub primal_price_maintained: bool,
+    /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
+    /// Defaults to [`ReoptDualForm::Off`], the shipped child on the model as given; `On` is the
+    /// small-basis child — the parent's basis carried onto the model's LP dual and the child a
+    /// primal simplex phase 2 on a basis of `n` rows (the mechanism SoPlex's row representation
+    /// and GLOP's dualizer win the tall cells with). A rung-1 static variant, default-off until a
+    /// forge-fitted route wins the ship-gate; selected by `--reopt-dual-form`.
+    pub reopt_dual_form: ReoptDualForm,
     /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
     /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
     /// **root solve's own pivot count** (`LpReopt::set_root_pivots`); a child that spends it has
@@ -1752,6 +1787,8 @@ impl Default for Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             reopt_edge_weight: ReoptEdgeWeight::Inherit,
+            primal_price_maintained: false,
+            reopt_dual_form: ReoptDualForm::Off,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
             reopt_tau_guard: false,
@@ -1984,6 +2021,8 @@ mod tests {
             driver,
             edge_weight,
             reopt_edge_weight,
+            primal_price_maintained,
+            reopt_dual_form,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
             reopt_tau_guard,
@@ -2096,6 +2135,12 @@ mod tests {
         // on a restored entry (ADR 0093, the field's rule); `devex` is the off-switch, ADR 0081's
         // fresh Devex framework on every child.
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Inherit);
+        // the warm child's form — the model as given; the small-basis child (the parent's basis
+        // carried onto the LP dual) is a rung-1 variant behind `--reopt-dual-form on`.
+        assert_eq!(reopt_dual_form, ReoptDualForm::Off);
+        // the primal driver's maintained pricing — off on the carry (its primal cleanup runs the
+        // recompute-per-pivot path); the small-basis child arms it for its own solves.
+        assert!(!primal_price_maintained);
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);

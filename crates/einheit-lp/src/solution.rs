@@ -137,6 +137,16 @@ pub enum BasisStatus {
     NonbasicFree,
 }
 
+/// The form a warm child on the persistent handle was re-solved in (`Options::reopt_dual_form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReoptForm {
+    /// The model as given: the dual simplex from the parent's basis.
+    Primal,
+    /// The model's LP dual: the parent's basis carried onto the dual form, the child a primal
+    /// simplex phase 2 on a basis of `n` rows; every count on the solution is the dual form's.
+    Dual,
+}
+
 /// **increment 2 — how the node-shape selector routed this solve.** Surfaced on
 /// [`Solution::node_shape_route`]; the non-vacuity / carry-tax observable of
 /// [`node_shape_select`](crate::simplex::Options::node_shape_select). `Off` when the selector was
@@ -495,6 +505,11 @@ pub struct Solution {
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
     /// `None` on every other solve. What every dive says it chose.
     pub reopt_pricer: Option<crate::simplex::EdgeWeightMode>,
+    /// The form a warm child on the persistent handle was re-solved in
+    /// (`Options::reopt_dual_form`); `None` on every other solve. `Some(Dual)` is the small-basis
+    /// child's firing observable; a node the dual form could not carry reads `Some(Primal)` on a
+    /// handle whose option asked for the dual form.
+    pub reopt_form: Option<ReoptForm>,
     /// **The warm child's pivot-budget abort** (`Options::reopt_pivot_budget`): `Some(k)` when
     /// this child first ran on Devex, spent its budget of `k` pivots (the root's own count)
     /// without concluding, and was re-entered on the same node from the parent's basis on exact
@@ -1082,6 +1097,7 @@ impl Solution {
             absorb_once_deferred: 0,
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
+            reopt_form: None,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,

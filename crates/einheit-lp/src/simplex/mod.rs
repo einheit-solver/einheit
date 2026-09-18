@@ -412,7 +412,7 @@ pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
     PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, REOPT_PIVOT_BUDGET_RATIO,
-    REOPT_TAU_GUARD_MIN_PIVOTS, ReoptEdgeWeight,
+    REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -468,6 +468,9 @@ mod dualize;
 /// from a parent's basis statement + node bound overrides.
 mod reopt;
 pub use reopt::{LpReopt, WarmStart, reoptimize};
+/// The small-basis child: a warm re-solve carried onto the model's LP dual
+/// (`Options::reopt_dual_form`).
+mod small_basis;
 
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.
@@ -2041,6 +2044,9 @@ impl<
                 basic_upper_buf: vec![0.0; m],
                 reduced_buf: vec![0.0; ntot],
                 status_view: vec![None; ntot],
+                d: Vec::new(),
+                infeas: Vec::new(),
+                infeas_mark: Vec::new(),
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {

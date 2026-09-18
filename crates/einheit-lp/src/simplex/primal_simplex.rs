@@ -44,4 +44,16 @@ pub(super) struct PrimalSimplex<P: Pricing, R: RatioTest> {
     pub(super) reduced_buf: Vec<f64>,
     /// Nonbasic-status view for the pricer, length `ntot`; `None` for basic, refilled each pricing.
     pub(super) status_view: Vec<Option<pricing::NonbasicAt>>,
+    /// **Maintained reduced costs** (`Options::primal_price_maintained`), length `ntot`: `d_k =
+    /// c_k − yᵀa_k` kept current across pivots from the pivot row (`d_j −= d_q · α'_j` over the
+    /// row's support, `α'` the post-pivot row), refreshed from scratch after a refactorization.
+    /// Unscaled; the pricer's view scales by `tol / dual_tol[k]` at the read. Empty when the
+    /// path is off.
+    pub(super) d: Vec<f64>,
+    /// The **infeasibility list** the maintained path prices from: the nonbasic variables whose
+    /// reduced cost was wrong-signed for their side when last written. Membership only changes
+    /// where `d` changes, so it is fed by the update and compacted lazily at the read.
+    pub(super) infeas: Vec<u32>,
+    /// Per-variable membership mark for `infeas` (0/1), length `ntot`.
+    pub(super) infeas_mark: Vec<u8>,
 }

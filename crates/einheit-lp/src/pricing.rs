@@ -75,12 +75,28 @@ pub trait Pricing {
 
     /// Update per-pivot state. A no-op for stateless rules.
     fn on_pivot(&mut self, _info: &PivotInfo) {}
+
+    /// [`on_pivot`](Self::on_pivot) told which entries of `info.pivot_row` are nonzero
+    /// (`support`, variable indices), so a rule that walks the row walks only those. The default
+    /// walks the dense row; a rule with per-variable state overrides it.
+    fn on_pivot_support(&mut self, info: &PivotInfo, _support: &[u32]) {
+        self.on_pivot(info);
+    }
+
+    /// The rule's reference weight for variable `k` — what its score divides the squared reduced
+    /// cost by. `1.0` for a rule without weights (Dantzig), so a driver that prices from its own
+    /// candidate list scores `d_k² / weight(k)` exactly as [`select`](Self::select) does.
+    fn weight(&self, _k: usize) -> f64 {
+        1.0
+    }
 }
 
 /// Classify a nonbasic reduced cost into `(improving, direction, magnitude)`. Shared by the rules
 /// so they agree on what "improving" means; only the *score* differs between rules.
+/// Whether a nonbasic at `at` with (scaled) reduced cost `d` improves the objective by moving:
+/// `Some((direction, |d|))` when it does. The one eligibility rule every primal pricer applies.
 #[inline]
-fn improving(at: NonbasicAt, d: f64, tol: f64) -> Option<(f64, f64)> {
+pub(crate) fn improving(at: NonbasicAt, d: f64, tol: f64) -> Option<(f64, f64)> {
     // Returns (direction, |reduced cost|) when improving.
     match at {
         NonbasicAt::Lower => (d < -tol).then_some((1.0, -d)),
@@ -231,5 +247,45 @@ impl Pricing for Devex {
                 *w = 1.0;
             }
         }
+    }
+
+    fn on_pivot_support(&mut self, info: &PivotInfo, support: &[u32]) {
+        let pivot = info.pivot;
+        if pivot == 0.0 {
+            return;
+        }
+        let q = info.entering;
+        let gamma_q = self.weight[q].max(1.0);
+        let inv_piv2 = 1.0 / (pivot * pivot);
+        // The same recurrence as the dense walk, over the row's support only; a weight can only
+        // cross the reset cap by growing here, so the cap is read where the growth happens.
+        let mut exceeded = false;
+        for &ju in support {
+            let j = ju as usize;
+            let alpha_j = info.pivot_row[j];
+            if alpha_j == 0.0 {
+                continue;
+            }
+            let candidate = alpha_j * alpha_j * inv_piv2 * gamma_q;
+            if candidate > self.weight[j] {
+                self.weight[j] = candidate;
+                exceeded |= candidate > self.reset_threshold;
+            }
+        }
+        if let Some(leaving) = info.leaving {
+            let w = (gamma_q * inv_piv2).max(1.0);
+            self.weight[leaving] = w;
+            exceeded |= w > self.reset_threshold;
+        }
+        self.weight[q] = self.weight[q].max(1.0);
+        if exceeded {
+            for w in &mut self.weight {
+                *w = 1.0;
+            }
+        }
+    }
+
+    fn weight(&self, k: usize) -> f64 {
+        self.weight[k]
     }
 }

@@ -28,17 +28,23 @@
 use crate::model::{Lp, Sense, VarType};
 use crate::solution::{Solution, Status};
 
-/// How each dual column maps back onto the primal's row duals.
+/// What each dual column is in the primal's terms: which row's or column's bound it prices.
+/// The map back reads the row kinds; the small-basis child (`small_basis`) reads every kind to
+/// carry a basis between the two forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DualCol {
+pub(super) enum DualCol {
     /// `y_i` free (an equality row): the primal row dual is the column's value.
     RowFree(usize),
     /// `y⁺_i ≥ 0` (a finite row lower bound): adds to the primal row dual.
     RowPlus(usize),
     /// `y⁻_i ≥ 0` (a finite row upper bound): subtracts from the primal row dual.
     RowMinus(usize),
-    /// A bound column `z±_j` / free `s_j`: no row dual.
-    Bound,
+    /// `z⁺_j ≥ 0`: prices primal column `j`'s finite lower bound; no row dual.
+    BoundPlus(usize),
+    /// `z⁻_j ≥ 0`: prices primal column `j`'s finite upper bound; no row dual.
+    BoundMinus(usize),
+    /// `s_j` free: prices a fixed primal column `j` (`l_j = u_j`); no row dual.
+    ColFree(usize),
 }
 
 /// The dual form of `lp` and the map from its columns back to the primal's rows.
@@ -47,8 +53,8 @@ pub struct DualForm {
     pub lp: Lp,
     /// The primal's objective sign (`+1` minimization, `−1` maximization): the dual is built on
     /// `sign · c`, and the primal's duals come back through it.
-    sign: f64,
-    cols: Vec<DualCol>,
+    pub(super) sign: f64,
+    pub(super) cols: Vec<DualCol>,
 }
 
 /// Build the LP dual of `lp` (see the module doc). Integer markers are ignored: the dual is of the
@@ -152,7 +158,7 @@ pub fn dual_form(lp: &Lp) -> DualForm {
                 -lo,
                 &mut std::iter::once((j, 1.0)),
                 true,
-                DualCol::Bound,
+                DualCol::ColFree(j),
             );
         } else {
             if lo > f64::NEG_INFINITY {
@@ -161,7 +167,7 @@ pub fn dual_form(lp: &Lp) -> DualForm {
                     -lo,
                     &mut std::iter::once((j, 1.0)),
                     false,
-                    DualCol::Bound,
+                    DualCol::BoundPlus(j),
                 );
             }
             if hi < f64::INFINITY {
@@ -170,7 +176,7 @@ pub fn dual_form(lp: &Lp) -> DualForm {
                     hi,
                     &mut std::iter::once((j, -1.0)),
                     false,
-                    DualCol::Bound,
+                    DualCol::BoundMinus(j),
                 );
             }
         }
@@ -204,7 +210,7 @@ impl DualForm {
     /// Map an `Optimal` solution of the dual form back onto `primal`: `x = −w` from the dual's row
     /// duals, the objective re-reported on the primal, the primal's row duals from the dual's `y`
     /// columns.
-    fn map_back(&self, primal: &Lp, mut sol: Solution) -> Solution {
+    pub(super) fn map_back(&self, primal: &Lp, mut sol: Solution) -> Solution {
         debug_assert_eq!(sol.row_duals.len(), primal.num_cols());
         let x: Vec<f64> = sol.row_duals.iter().map(|&w| -w).collect();
         let mut y = vec![0.0; primal.num_rows()];
@@ -213,7 +219,7 @@ impl DualForm {
             match *kind {
                 DualCol::RowFree(i) | DualCol::RowPlus(i) => y[i] += v,
                 DualCol::RowMinus(i) => y[i] -= v,
-                DualCol::Bound => {}
+                DualCol::BoundPlus(_) | DualCol::BoundMinus(_) | DualCol::ColFree(_) => {}
             }
         }
         if self.sign < 0.0 {

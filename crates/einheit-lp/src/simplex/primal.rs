@@ -235,6 +235,9 @@ impl<
     // --- Phase 2: optimize the real objective ----------------------------------------------
 
     pub(super) fn phase2(&mut self) -> Status {
+        if self.core.opts.primal_price_maintained {
+            return self.phase2_maintained();
+        }
         // Start phase 2 from a fresh Devex reference frame: phase 1 priced a different (infeasibility)
         // objective without maintaining weights, so the current nonbasic set is the right frame for
         // the real objective. Cheap, and keeps the approximation honest.
@@ -430,6 +433,262 @@ impl<
             d -= y[row as usize] * val;
         }
         d
+    }
+
+    // --- Maintained pricing (`Options::primal_price_maintained`) ----------------------------
+
+    /// Phase 2 pricing from **maintained reduced costs** and an **infeasibility list**. The same
+    /// rule as [`phase2`](Self::phase2) — Devex over the eligible nonbasics, the exact ratio test,
+    /// the shared step — with the three model-sized passes a pivot removed: no BTRAN for `y`, no
+    /// reduced-cost recompute, and the pivot row formed once and walked over its support for the
+    /// costs and the weights alike. The costs are refreshed from scratch at phase entry, after
+    /// every refactorization, and once more before an empty list is believed to mean optimal.
+    fn phase2_maintained(&mut self) -> Status {
+        self.primal.pricer.reset(self.core.ntot);
+        self.primal.ratio.reset();
+        let mut refactorizes_seen = self.core.refactorizes;
+        let mut optimal_rounds = 0u32;
+        self.primal_refresh_reduced_costs();
+        loop {
+            if self.core.singular_basis {
+                return Status::IterationLimit;
+            }
+            if self.hit_resource_limit() {
+                return Status::IterationLimit;
+            }
+            if self.core.refactorizes != refactorizes_seen {
+                refactorizes_seen = self.core.refactorizes;
+                if self.primal_infeasibility() > 0.0 {
+                    if let Some(status) = self.phase1() {
+                        return status;
+                    }
+                    refactorizes_seen = self.core.refactorizes;
+                }
+                // fresh factors: the maintained costs are re-read from them.
+                self.primal_refresh_reduced_costs();
+            }
+            let mut entering = self.price_maintained();
+            if entering.is_none() {
+                // an empty list on maintained numbers is a claim; the refresh is the check.
+                self.primal_refresh_reduced_costs();
+                entering = self.price_maintained();
+            }
+            let Some((q, dir)) = entering else {
+                if optimal_rounds < 3 {
+                    optimal_rounds += 1;
+                    self.core.recompute_basic_values();
+                    if self.primal_infeasibility() > 0.0 {
+                        if let Some(status) = self.phase1() {
+                            return status;
+                        }
+                        refactorizes_seen = self.core.refactorizes;
+                        self.primal_refresh_reduced_costs();
+                        continue;
+                    }
+                }
+                return Status::Optimal;
+            };
+            let col = self.core.ftran_col(q);
+            let refactorizes_before = self.core.refactorizes;
+            let col = self.refactorize_if_drifted(q, col);
+            if self.core.singular_basis {
+                return Status::IterationLimit;
+            }
+            if self.core.refactorizes != refactorizes_before {
+                // a drift or repair refactorize moved the factors (a repair may have moved the
+                // vertex too): the loop top re-reads feasibility and the costs, then re-prices.
+                self.core.recycle_col(col);
+                continue;
+            }
+            match self.primal_ratio_test(q, dir, &col) {
+                RatioOutcome::Unbounded => return Status::Unbounded,
+                RatioOutcome::Step { t, leave } => {
+                    let leaving = leave.map(|(row, _, _)| (row, self.core.basis[row]));
+                    let d_q = self.primal.d[q];
+                    if !self.apply_step(q, dir, t, &col, leave) {
+                        return Status::Optimal;
+                    }
+                    if self.core.singular_basis {
+                        return Status::IterationLimit;
+                    }
+                    match leaving {
+                        Some((row, leaving_var)) => {
+                            // the post-pivot row `α' = e_rᵀ B_newˉ¹ [A | −I] = α / α_q`: the costs
+                            // move by `d_q · α'_j`, and the pricer reads the row it always has.
+                            let pivot = col[row];
+                            let mut alpha = std::mem::take(&mut self.core.alpha_buf);
+                            self.core.compute_pivot_row(row, &mut alpha);
+                            self.primal_update_reduced_costs(q, leaving_var, d_q, pivot, &alpha);
+                            let info = PivotInfo {
+                                entering: q,
+                                leaving: Some(leaving_var),
+                                pivot,
+                                pivot_row: &alpha,
+                            };
+                            if self.core.alpha_dense {
+                                self.primal.pricer.on_pivot(&info);
+                            } else {
+                                self.primal
+                                    .pricer
+                                    .on_pivot_support(&info, &self.core.alpha_touched);
+                            }
+                            self.core.alpha_buf = alpha;
+                        }
+                        None => {
+                            // a bound flip: `q` stays nonbasic on its other side, where its
+                            // reduced cost reads feasible; the list drops it at the next read.
+                            if let VarStatus::Nonbasic(at) = self.core.status[q] {
+                                self.primal.status_view[q] = Some(at.into());
+                            }
+                        }
+                    }
+                    self.primal.ratio.on_step();
+                }
+            }
+            self.core.recycle_col(col);
+            self.core.iters += 1;
+        }
+    }
+
+    /// The reduced costs from scratch — one BTRAN, one pass over the column store — the status
+    /// view with them, and the infeasibility list rebuilt from what they say.
+    fn primal_refresh_reduced_costs(&mut self) {
+        let ntot = self.core.ntot;
+        let tol = self.core.opts.optimality_tol;
+        let screen_fixed = self.core.opts.primal_fixed_screen;
+        let cost = std::mem::take(&mut self.core.cost);
+        let y = self.core.btran(&cost);
+        self.primal.d.clear();
+        self.primal.d.resize(ntot, 0.0);
+        self.primal.infeas.clear();
+        self.primal.infeas_mark.clear();
+        self.primal.infeas_mark.resize(ntot, 0);
+        for k in 0..ntot {
+            match self.core.status[k] {
+                VarStatus::Basic => self.primal.status_view[k] = None,
+                VarStatus::Nonbasic(_) if screen_fixed && self.core.lo[k] == self.core.hi[k] => {
+                    self.primal.status_view[k] = None;
+                }
+                VarStatus::Nonbasic(at) => {
+                    let d = self.reduced_cost(k, &cost, &y);
+                    self.primal.d[k] = d;
+                    let at: pricing::NonbasicAt = at.into();
+                    self.primal.status_view[k] = Some(at);
+                    if pricing::improving(at, d * (tol / self.core.dual_tol[k]), tol).is_some() {
+                        self.primal.infeas.push(k as u32);
+                        self.primal.infeas_mark[k] = 1;
+                    }
+                }
+            }
+        }
+        self.core.cost = cost;
+    }
+
+    /// Choose the entering variable from the infeasibility list: the Devex score
+    /// `d_k² / weight(k)` over the members still nonbasic and still wrong-signed, compacting the
+    /// list as it reads. The Bland override of [`price`](Self::price) holds here too: after many
+    /// degenerate steps the smallest eligible index enters, which guarantees termination.
+    fn price_maintained(&mut self) -> Option<(usize, f64)> {
+        let tol = self.core.opts.optimality_tol;
+        let use_bland = self.core.iters > (self.core.ntot as u64) * 8 + 200;
+        let mut list = std::mem::take(&mut self.primal.infeas);
+        let mut best: Option<(usize, f64)> = None;
+        let mut best_score = 0.0_f64;
+        let mut best_index = usize::MAX;
+        let mut kept = 0usize;
+        for idx in 0..list.len() {
+            let k = list[idx] as usize;
+            let Some(at) = self.primal.status_view[k] else {
+                self.primal.infeas_mark[k] = 0;
+                continue;
+            };
+            let d = self.primal.d[k] * (tol / self.core.dual_tol[k]);
+            let Some((dir, mag)) = pricing::improving(at, d, tol) else {
+                self.primal.infeas_mark[k] = 0;
+                continue;
+            };
+            list[kept] = k as u32;
+            kept += 1;
+            if use_bland {
+                if k < best_index {
+                    best_index = k;
+                    best = Some((k, dir));
+                }
+                continue;
+            }
+            let score = mag * mag / self.primal.pricer.weight(k);
+            if score > best_score {
+                best_score = score;
+                best = Some((k, dir));
+            }
+        }
+        list.truncate(kept);
+        self.primal.infeas = list;
+        best
+    }
+
+    /// The maintained costs after a basis change: `d_j −= d_q · α'_j` over the post-pivot row's
+    /// support, the entering variable's cost zeroed, the leaving variable's set to `−d_q / α_q`
+    /// exactly; every nonbasic that turns wrong-signed joins the list.
+    fn primal_update_reduced_costs(
+        &mut self,
+        q: usize,
+        leaving_var: usize,
+        d_q: f64,
+        pivot: f64,
+        alpha: &[f64],
+    ) {
+        let tol = self.core.opts.optimality_tol;
+        if d_q != 0.0 {
+            if self.core.alpha_dense {
+                for (j, &aj) in alpha.iter().enumerate() {
+                    if aj != 0.0 && j != q && j != leaving_var {
+                        self.primal.d[j] -= d_q * aj;
+                        self.primal_note_reduced_cost(j, tol);
+                    }
+                }
+            } else {
+                let touched = std::mem::take(&mut self.core.alpha_touched);
+                for &ju in &touched {
+                    let j = ju as usize;
+                    if j != q && j != leaving_var {
+                        self.primal.d[j] -= d_q * alpha[j];
+                        self.primal_note_reduced_cost(j, tol);
+                    }
+                }
+                self.core.alpha_touched = touched;
+            }
+        }
+        self.primal.d[q] = 0.0;
+        self.primal.status_view[q] = None;
+        self.primal.d[leaving_var] = if pivot != 0.0 { -d_q / pivot } else { 0.0 };
+        if let VarStatus::Nonbasic(at) = self.core.status[leaving_var] {
+            let screen_fixed = self.core.opts.primal_fixed_screen;
+            self.primal.status_view[leaving_var] =
+                if screen_fixed && self.core.lo[leaving_var] == self.core.hi[leaving_var] {
+                    None
+                } else {
+                    Some(at.into())
+                };
+            self.primal_note_reduced_cost(leaving_var, tol);
+        }
+    }
+
+    /// After `d_j` moved: if `j` is a priced nonbasic whose cost is now wrong-signed and it is not
+    /// on the list, list it. Members that turned feasible are dropped at the read.
+    #[inline]
+    fn primal_note_reduced_cost(&mut self, j: usize, tol: f64) {
+        let Some(at) = self.primal.status_view[j] else {
+            return;
+        };
+        if self.primal.infeas_mark[j] != 0 {
+            return;
+        }
+        let d = self.primal.d[j] * (tol / self.core.dual_tol[j]);
+        if pricing::improving(at, d, tol).is_some() {
+            self.primal.infeas.push(j as u32);
+            self.primal.infeas_mark[j] = 1;
+        }
     }
 
     // --- Ratio test (leaving variable) -----------------------------------------------------

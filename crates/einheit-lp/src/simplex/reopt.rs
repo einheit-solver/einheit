@@ -98,6 +98,10 @@ fn narrow_reopt_hint(basis: &SparseLu, lp: &Lp, opts: &Options) {
 #[derive(Default)]
 pub struct LpReopt {
     persist: Option<Persist<SparseLu>>,
+    /// The small-basis child's state (`Options::reopt_dual_form`): the model's dual form, the
+    /// dual-form solver's persisted parts, and the fallback latch. Built on the first child that
+    /// asks for it; dropped by `clear`.
+    dual_dive: Option<super::small_basis::DualDive>,
     /// The root solve's pivot count — the warm child's pivot budget under
     /// `Options::reopt_pivot_budget`. `None` until the caller says (`set_root_pivots`), and then
     /// no budget is armed: the handle never sees the root solve itself.
@@ -132,6 +136,7 @@ impl LpReopt {
     /// The root's pivot count and the steepest-edge latch are dropped with them.
     pub fn clear(&mut self) {
         self.persist = None;
+        self.dual_dive = None;
         self.root_pivots = None;
         self.steepest_latched = false;
         self.devex_latched = false;
@@ -179,6 +184,25 @@ impl LpReopt {
     /// previous call used (a different variable count is a panic, not a silent restart).
     #[must_use]
     pub fn reoptimize(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+        // The small-basis child (`Options::reopt_dual_form`): the child re-solved on the model's
+        // LP dual from the parent's basis carried onto that form. A node the dual form cannot
+        // carry hands back `None` and the shipped child below solves it; the fallback is
+        // observable per node on `Solution::reopt_form`.
+        if opts.reopt_dual_form == ReoptDualForm::On {
+            let dive = self
+                .dual_dive
+                .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
+            if let Some(sol) = dive.reoptimize(lp, warm, opts) {
+                return sol;
+            }
+        }
+        let mut sol = self.reoptimize_primal_form(lp, warm, opts);
+        sol.reopt_form = Some(crate::solution::ReoptForm::Primal);
+        sol
+    }
+
+    /// The shipped child: the dual simplex on the model as given, from the parent's basis.
+    fn reoptimize_primal_form(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
         let ntot = lp.num_cols() + lp.num_rows();
         // The child's pricer (`ReoptEdgeWeight`): decided from the parent's persisted τ regime
         // before the seed is consumed, and applied by dispatching this call with `edge_weight`
