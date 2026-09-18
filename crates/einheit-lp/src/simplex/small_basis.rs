@@ -59,6 +59,13 @@ pub(super) struct DualDive {
     root_hi: Vec<f64>,
     /// The columns whose costs the previous child moved off the root's, reset before the next.
     dirty: Vec<usize>,
+    /// The `z⁺_j`/`z⁻_j` pairs as the primal driver's pair map (`PrimalSimplex::pair`), handed to
+    /// the solver on a fresh seed and carried on the persisted parts after.
+    pairs: Vec<u32>,
+    /// The carry's cost-perturbation base, computed from the primal as the carry computes it
+    /// (`PERTURB_SCALE · base_cost`, the cost damped and capped by the boxed share; the
+    /// multiplier applied at the child); the dual-form child perturbs its right-hand sides by it.
+    perturb_base: f64,
     /// The dual-form solver's parts left by the previous child, the next child's fast path.
     persist: Option<Persist<SparseLu>>,
     /// Children this dive solved on the dual form, and children handed back to the shipped
@@ -89,6 +96,32 @@ impl DualDive {
                 DualCol::ColFree(j) => sfree[j] = Some(k),
             }
         }
+        let ntot = form.lp.num_cols() + form.lp.num_rows();
+        let mut pairs = vec![u32::MAX; ntot];
+        for j in 0..n {
+            if let (Some(p), Some(q)) = (zp[j], zm[j]) {
+                pairs[p] = q as u32;
+                pairs[q] = p as u32;
+            }
+        }
+        let perturb_base = {
+            let max_abs_cost = lp.obj.iter().fold(0.0f64, |acc, &c| acc.max(c.abs()));
+            let mut base_cost = max_abs_cost;
+            if base_cost > 100.0 {
+                base_cost = base_cost.sqrt().sqrt();
+            }
+            let boxed = lp
+                .col_lower
+                .iter()
+                .zip(&lp.col_upper)
+                .chain(lp.row_lower.iter().zip(&lp.row_upper))
+                .filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+                .count();
+            if (boxed as f64) < 0.01 * (n + m).max(1) as f64 {
+                base_cost = base_cost.min(1.0);
+            }
+            PERTURB_SCALE * base_cost
+        };
         Self {
             form,
             n,
@@ -99,9 +132,11 @@ impl DualDive {
             yp,
             ym,
             yfree,
+            perturb_base,
             root_lo: lp.col_lower.clone(),
             root_hi: lp.col_upper.clone(),
             dirty: Vec::new(),
+            pairs,
             persist: None,
             children: 0,
             fallbacks: 0,
@@ -133,14 +168,26 @@ impl DualDive {
         let child_opts = Options {
             driver: Driver::Primal,
             primal_price_maintained: true,
+            primal_long_step: opts.reopt_dual_long_step,
+            primal_inherit_weights: opts.reopt_dual_inherit_weights,
+            primal_rhs_perturb_base: if opts.reopt_dual_perturb {
+                opts.dual.perturb_multiplier * self.perturb_base
+            } else {
+                0.0
+            },
             ..opts.clone()
         };
         let dual_ntot = self.form.lp.num_cols() + self.form.lp.num_rows();
-        let seed = match self.persist.take() {
-            Some(p) if p.parts.status.len() == dual_ntot => SolverSeed::Persisted(Box::new(p)),
-            _ => SolverSeed::Fresh(SparseLu::new(self.form.lp.num_rows())),
+        let (seed, fresh) = match self.persist.take() {
+            Some(p) if p.parts.status.len() == dual_ntot => {
+                (SolverSeed::Persisted(Box::new(p)), false)
+            }
+            _ => (
+                SolverSeed::Fresh(SparseLu::new(self.form.lp.num_rows())),
+                true,
+            ),
         };
-        let solver = Solver::build(
+        let mut solver = Solver::build(
             &self.form.lp,
             &child_opts,
             seed,
@@ -151,6 +198,11 @@ impl DualDive {
             DualTextbookRatio,
             CostShiftPhase1,
         );
+        // the pair map serves the long step and the perturbation alike: which basics are one of a
+        // `z±` pair is what both read.
+        if fresh && (child_opts.primal_long_step || child_opts.primal_rhs_perturb_base > 0.0) {
+            solver.set_primal_pairs(self.pairs.clone());
+        }
         let (dsol, persist) = solver.warm_run_primal_persist(&dual_statement);
         let restore_abandoned = dsol.warm_restart_abandoned;
         self.persist = Some(persist);
@@ -460,6 +512,10 @@ impl<
                 self.abandon_to_all_logical();
                 debug_assert!(!self.core.singular_basis);
             }
+            // inherited weights describe the statement the solver was persisted on; a restore is
+            // another basis, and the frame starts over (the shipped child resets its steepest-edge
+            // weights on a restore the same way).
+            self.primal.pricer.reset(self.core.ntot);
         }
         // Park every nonbasic on its seated side at the model's bounds, then the basics from them.
         for k in 0..self.core.ntot {

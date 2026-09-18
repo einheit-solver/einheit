@@ -8,6 +8,20 @@
 
 use super::*;
 
+/// The long-step ratio test's answer (`Options::primal_long_step`): the exact test's outcome
+/// shape, with the rows to flip left on `PrimalSimplex::flipped_rows`.
+enum LongStep {
+    Unbounded,
+    Step {
+        t: f64,
+        leave: Option<(usize, f64, NonbasicAt)>,
+    },
+}
+
+/// The long-step ratio test's tie band on the step length — the exact test's `TIE_TOL`, for the
+/// largest-pivot tiebreak among the rows tied at the leaving breakpoint.
+const LONG_STEP_TIE_TOL: f64 = 1e-9;
+
 impl<
     'a,
     B: Basis,
@@ -444,11 +458,20 @@ impl<
     /// costs and the weights alike. The costs are refreshed from scratch at phase entry, after
     /// every refactorization, and once more before an empty list is believed to mean optimal.
     fn phase2_maintained(&mut self) -> Status {
-        self.primal.pricer.reset(self.core.ntot);
+        // an inherited frame (`Options::primal_inherit_weights`) is the weights the previous
+        // solve on this handle left, restored at build; every other entry starts from a unit
+        // frame.
+        if !self.core.opts.primal_inherit_weights {
+            self.primal.pricer.reset(self.core.ntot);
+        }
         self.primal.ratio.reset();
         let mut refactorizes_seen = self.core.refactorizes;
         let mut optimal_rounds = 0u32;
         self.primal_refresh_reduced_costs();
+        if self.core.opts.primal_rhs_perturb_base > 0.0 && self.primal_apply_rhs_perturbation() {
+            // the perturbed right-hand sides move the basics, not the duals: `d` stands.
+            self.core.recompute_basic_values();
+        }
         loop {
             if self.core.singular_basis {
                 return Status::IterationLimit;
@@ -474,6 +497,22 @@ impl<
                 entering = self.price_maintained();
             }
             let Some((q, dir)) = entering else {
+                if !self.primal.rhs_perturb.is_empty() {
+                    // optimal on the perturbed right-hand sides: strip them, recompute the point,
+                    // and clean up on the true ones — phase 1 if the point left its box, then
+                    // this loop again, unperturbed (the mirror of the carry's strip and primal
+                    // cleanup).
+                    self.primal_strip_rhs_perturbation();
+                    self.core.recompute_basic_values();
+                    if self.primal_infeasibility() > 0.0
+                        && let Some(status) = self.phase1()
+                    {
+                        return status;
+                    }
+                    refactorizes_seen = self.core.refactorizes;
+                    self.primal_refresh_reduced_costs();
+                    continue;
+                }
                 if optimal_rounds < 3 {
                     optimal_rounds += 1;
                     self.core.recompute_basic_values();
@@ -500,15 +539,57 @@ impl<
                 self.core.recycle_col(col);
                 continue;
             }
-            match self.primal_ratio_test(q, dir, &col) {
-                RatioOutcome::Unbounded => return Status::Unbounded,
-                RatioOutcome::Step { t, leave } => {
+            let mut col = col;
+            let long = self.core.opts.primal_long_step && !self.primal.pair.is_empty();
+            let outcome = if long {
+                self.primal_ratio_test_long(q, dir, &col, self.primal.d[q])
+            } else {
+                match self.primal_ratio_test(q, dir, &col) {
+                    RatioOutcome::Unbounded => LongStep::Unbounded,
+                    RatioOutcome::Step { t, leave } => LongStep::Step { t, leave },
+                }
+            };
+            match outcome {
+                LongStep::Unbounded => return Status::Unbounded,
+                LongStep::Step { t, leave } => {
+                    let mut t = t;
+                    if long && !self.primal.flipped_rows.is_empty() {
+                        // The long step's flips, on the basis the ratio test read: their costs'
+                        // effect on every reduced cost (one solve for all of them), the step's
+                        // fold, then each flip as a basis change in place; the entering column
+                        // against the flipped basis has its flipped rows negated, and the pivot
+                        // below is applied at a zero step on it.
+                        self.primal_apply_flip_costs();
+                        self.core.x[q] += dir * t;
+                        for (i, &ci) in col.iter().enumerate() {
+                            let b = self.core.basis[i];
+                            self.core.x[b] -= dir * ci * t;
+                        }
+                        let rows = std::mem::take(&mut self.primal.flipped_rows);
+                        let mut ok = true;
+                        for &i in &rows {
+                            if !self.primal_flip_pair(i) {
+                                ok = false;
+                                break;
+                            }
+                            col[i] = -col[i];
+                        }
+                        self.primal.flipped_rows = rows;
+                        self.primal.flipped_rows.clear();
+                        if !ok {
+                            self.core.recycle_col(col);
+                            return Status::IterationLimit;
+                        }
+                        t = 0.0;
+                    }
                     let leaving = leave.map(|(row, _, _)| (row, self.core.basis[row]));
                     let d_q = self.primal.d[q];
                     if !self.apply_step(q, dir, t, &col, leave) {
+                        self.core.recycle_col(col);
                         return Status::Optimal;
                     }
                     if self.core.singular_basis {
+                        self.core.recycle_col(col);
                         return Status::IterationLimit;
                     }
                     match leaving {
@@ -688,6 +769,334 @@ impl<
         if pricing::improving(at, d, tol).is_some() {
             self.primal.infeas.push(j as u32);
             self.primal.infeas_mark[j] = 1;
+        }
+    }
+
+    // --- The long-step ratio test (`Options::primal_long_step`) ------------------------------
+
+    /// Hand the driver the `±` column pairs the long-step ratio test flips through
+    /// (`PrimalSimplex::pair`): `pairs[k]` is the variable whose column is the negation of `k`'s,
+    /// `u32::MAX` for none. Carried on the persisted parts across a handle's children.
+    pub(super) fn set_primal_pairs(&mut self, pairs: Vec<u32>) {
+        debug_assert!(
+            pairs.is_empty() || pairs.len() == self.core.ntot,
+            "a pair map covers every variable (n + m = {})",
+            self.core.ntot
+        );
+        self.primal.pair = pairs;
+    }
+
+    /// The ratio test with the long step over the `±` pairs — the mirror of the bound-flipping
+    /// dual ratio test. Breakpoints are the basic variables' bounds along the entering direction,
+    /// walked in order of step length: a basic pair member driven to its zero lower bound with its
+    /// partner nonbasic is **passed** — the row will be handed to the partner — and the objective's
+    /// slope along the edge drops by the pair's width (`cost[b] + cost[partner]`, the primal
+    /// column's `u − l`) times the row's rate; the walk stops at the first breakpoint that is not
+    /// passable, or at the one where the slope would turn non-improving, and that row leaves (a
+    /// largest-pivot tiebreak among the unflipped rows tied within `TIE_TOL` of it, as the exact
+    /// test does). The passed rows are left in `PrimalSimplex::flipped_rows` for the caller to
+    /// apply. The entering variable's own bound flip is a breakpoint like any other.
+    fn primal_ratio_test_long(&mut self, q: usize, dir: f64, col: &[f64], d_q: f64) -> LongStep {
+        let feas = self.core.opts.feasibility_tol;
+        let opt = self.core.opts.optimality_tol;
+        let mut bps = std::mem::take(&mut self.primal.breakpoints);
+        bps.clear();
+        // indexes the basis, the bounds and the point beside `col` by row.
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..self.core.m {
+            let delta = -dir * col[i];
+            if delta.abs() <= feas {
+                continue;
+            }
+            let b = self.core.basis[i];
+            let bound = if delta < 0.0 {
+                self.core.lo[b]
+            } else {
+                self.core.hi[b]
+            };
+            if !bound.is_finite() {
+                continue;
+            }
+            let t = ((bound - self.core.x[b]) / delta).max(0.0);
+            bps.push((t, i as u32));
+        }
+        bps.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let t_flip = self.entering_bound_flip(q, dir);
+        let mut flips = std::mem::take(&mut self.primal.flipped_rows);
+        flips.clear();
+        let mut slope = d_q.abs();
+        let mut stop: Option<(f64, Option<usize>)> = None;
+        for &(t, iu) in &bps {
+            if t > t_flip {
+                stop = Some((t_flip, None));
+                break;
+            }
+            let i = iu as usize;
+            let b = self.core.basis[i];
+            let delta = -dir * col[i];
+            let p = self.primal.pair[b];
+            let passable = delta < 0.0
+                && self.core.lo[b] == 0.0
+                && p != u32::MAX
+                && matches!(self.core.status[p as usize], VarStatus::Nonbasic(_));
+            if !passable {
+                stop = Some((t, Some(i)));
+                break;
+            }
+            let width = (self.core.cost[b] + self.core.cost[p as usize]) * delta.abs();
+            if slope - width <= opt {
+                stop = Some((t, Some(i)));
+                break;
+            }
+            slope -= width;
+            flips.push(i);
+        }
+        #[cfg(feature = "iter-profile")]
+        {
+            use std::sync::OnceLock;
+            static ON: OnceLock<bool> = OnceLock::new();
+            if *ON.get_or_init(|| std::env::var_os("EINHEIT_LONG_TRACE").is_some()) {
+                let (first_t, first_w, first_pass) =
+                    bps.first().map_or((0.0, 0.0, false), |&(t, iu)| {
+                        let i = iu as usize;
+                        let b = self.core.basis[i];
+                        let p = self.primal.pair[b];
+                        let delta = -dir * col[i];
+                        let w = if p != u32::MAX {
+                            (self.core.cost[b] + self.core.cost[p as usize]) * delta.abs()
+                        } else {
+                            f64::NAN
+                        };
+                        (t, w, delta < 0.0 && self.core.lo[b] == 0.0 && p != u32::MAX)
+                    });
+                eprintln!(
+                    "long.trace iter={} q={q} d_q={d_q:.3e} bps={} flips={} stop={:?} slope_left={slope:.3e} first_t={first_t:.3e} first_width={first_w:.3e} first_passable={first_pass} t_flip={t_flip:.3e}",
+                    self.core.iters,
+                    bps.len(),
+                    flips.len(),
+                    stop
+                );
+            }
+        }
+        let out = match stop {
+            None if t_flip.is_finite() => LongStep::Step {
+                t: t_flip,
+                leave: None,
+            },
+            None => {
+                // every breakpoint passed with slope to spare: the edge is unbounded; the flips
+                // are moot.
+                flips.clear();
+                LongStep::Unbounded
+            }
+            Some((t, None)) => LongStep::Step { t, leave: None },
+            Some((t, Some(first))) => {
+                let slack = LONG_STEP_TIE_TOL * (1.0 + t.abs());
+                let mut best = first;
+                let mut best_pivot = col[first].abs();
+                for &(tj, ju) in &bps {
+                    if tj > t + slack {
+                        break;
+                    }
+                    let j = ju as usize;
+                    if flips.contains(&j) {
+                        continue;
+                    }
+                    if col[j].abs() > best_pivot {
+                        best_pivot = col[j].abs();
+                        best = j;
+                    }
+                }
+                let at = if -dir * col[best] < 0.0 {
+                    NonbasicAt::Lower
+                } else {
+                    NonbasicAt::Upper
+                };
+                LongStep::Step {
+                    t,
+                    leave: Some((best, col[best], at)),
+                }
+            }
+        };
+        self.primal.breakpoints = bps;
+        self.primal.flipped_rows = flips;
+        out
+    }
+
+    /// The flips' effect on the maintained reduced costs, on the basis the ratio test read and
+    /// before any flip is applied: a flip in row `i` is the partner `p` entering that row with
+    /// pivot `−1` and reduced cost `cost[b] + cost[p]`, so every reduced cost moves by
+    /// `+width_i · (row i of B⁻¹[A | −I])`; all rows at once through one BTRAN of the
+    /// width-weighted unit rows and one projection.
+    fn primal_apply_flip_costs(&mut self) {
+        let tol = self.core.opts.optimality_tol;
+        let rows: Vec<(usize, f64)> = self
+            .primal
+            .flipped_rows
+            .iter()
+            .map(|&i| {
+                let b = self.core.basis[i];
+                let p = self.primal.pair[b] as usize;
+                (i, self.core.cost[b] + self.core.cost[p])
+            })
+            .collect();
+        self.core.btran_weighted_rows(&rows);
+        let mut alpha = std::mem::take(&mut self.core.alpha_buf);
+        self.core.project_pivot_row(&mut alpha);
+        if self.core.alpha_dense {
+            for (k, &ak) in alpha.iter().enumerate() {
+                if ak != 0.0 && self.primal.status_view[k].is_some() {
+                    self.primal.d[k] += ak;
+                    self.primal_note_reduced_cost(k, tol);
+                }
+            }
+        } else {
+            let touched = std::mem::take(&mut self.core.alpha_touched);
+            for &ku in &touched {
+                let k = ku as usize;
+                if self.primal.status_view[k].is_some() {
+                    self.primal.d[k] += alpha[k];
+                    self.primal_note_reduced_cost(k, tol);
+                }
+            }
+            self.core.alpha_touched = touched;
+        }
+        self.core.alpha_buf = alpha;
+    }
+
+    /// Hand row `i` from its basic pair member `b` to the partner `p`: `p` basic at `−x_b`, `b`
+    /// nonbasic at its zero lower bound with reduced cost `cost[b] + cost[p]` (feasible there),
+    /// the factorization updated with `p`'s column — `−e_i` against the current basis — and
+    /// refactorized when the update declines or the budget is spent. `false` on a singular
+    /// refactorize.
+    fn primal_flip_pair(&mut self, i: usize) -> bool {
+        let b = self.core.basis[i];
+        let p = self.primal.pair[b] as usize;
+        let xb = self.core.x[b];
+        self.core.x[p] = (-xb).max(0.0);
+        self.core.x[b] = self.core.lo[b];
+        self.core.status[b] = VarStatus::Nonbasic(NonbasicAt::Lower);
+        self.core.status[p] = VarStatus::Basic;
+        self.core.basis[i] = p;
+        self.primal.status_view[p] = None;
+        self.primal.status_view[b] =
+            if self.core.opts.primal_fixed_screen && self.core.lo[b] == self.core.hi[b] {
+                None
+            } else {
+                Some(pricing::NonbasicAt::Lower)
+            };
+        self.primal.d[p] = 0.0;
+        self.primal.d[b] = self.core.cost[b] + self.core.cost[p];
+        self.primal.pricer.on_pair_flip(b, p);
+        self.primal.pair_flips += 1;
+        if self.primal.flip_col.len() != self.core.m {
+            self.primal.flip_col = vec![0.0; self.core.m];
+        }
+        self.primal.flip_col[i] = -1.0;
+        let (rows, vals) = self.core.col_csc.col(p);
+        let updated = self
+            .core
+            .basis_fact
+            .update_csc(i, &self.primal.flip_col, rows, vals);
+        self.primal.flip_col[i] = 0.0;
+        self.core.rho_row = None;
+        if !updated || self.core.basis_fact.needs_refactorize() {
+            self.core.eta_budget_refactorizes += 1;
+            self.refactorize_basis();
+            if self.core.singular_basis {
+                return false;
+            }
+            self.core.recompute_basic_values();
+        }
+        true
+    }
+
+    // --- The right-hand-side perturbation (`Options::primal_rhs_perturb_base`) ----------------
+
+    /// Perturb the rows whose basic variable is one of a `±` pair, toward that variable's
+    /// feasible side, by the carry's formula and generator — gated as the carry gates its
+    /// warm-entry cost perturbation: declined when the dual infeasibilities are few
+    /// (`PERTURB_NEAR_OPTIMAL_COUNT`) and small (`PERTURB_NEAR_OPTIMAL_MAX`). Writes the rows'
+    /// logicals' bounds and parked values; the caller recomputes the basics. `true` when any
+    /// row was perturbed.
+    fn primal_apply_rhs_perturbation(&mut self) -> bool {
+        let base = self.core.opts.primal_rhs_perturb_base;
+        if base <= 0.0 || self.primal.pair.is_empty() {
+            return false;
+        }
+        let tol = self.core.opts.optimality_tol;
+        let mut num_inf = 0usize;
+        let mut max_inf = 0.0f64;
+        for &ku in &self.primal.infeas {
+            let k = ku as usize;
+            if self.primal.status_view[k].is_some() {
+                let d = self.primal.d[k].abs() * (tol / self.core.dual_tol[k]);
+                if d > tol {
+                    num_inf += 1;
+                    max_inf = max_inf.max(d);
+                }
+            }
+        }
+        if num_inf < PERTURB_NEAR_OPTIMAL_COUNT && max_inf < PERTURB_NEAR_OPTIMAL_MAX {
+            return false;
+        }
+        let mut rng_state: u64 = PERTURB_SEED;
+        let mut next_rand = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            (rng_state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let n = self.core.n;
+        self.primal.rhs_perturb.clear();
+        self.primal.rhs_perturb.resize(self.core.m, 0.0);
+        let mut applied = 0u64;
+        for i in 0..self.core.m {
+            let b = self.core.basis[i];
+            if b >= n || self.primal.pair[b] == u32::MAX {
+                continue;
+            }
+            let (rows, vals) = self.core.col_csc.col(b);
+            // the pair member's row and sign: its column is `±e_row`.
+            let Some((&row, &sign)) = rows.first().zip(vals.first()) else {
+                continue;
+            };
+            let row = row as usize;
+            let logical = n + row;
+            let rhs = self.core.lo[logical];
+            let xpert = (1.0 + next_rand()) * (rhs.abs() + 1.0) * base;
+            // a `+e_row` member grows with the row's right-hand side, a `−e_row` member shrinks.
+            let p = if sign > 0.0 { xpert } else { -xpert };
+            self.primal.rhs_perturb[row] += p;
+            self.core.lo[logical] += p;
+            self.core.hi[logical] += p;
+            if let VarStatus::Nonbasic(at) = self.core.status[logical] {
+                self.core.x[logical] = self.core.nonbasic_value(logical, at);
+            }
+            applied += 1;
+        }
+        if applied == 0 {
+            self.primal.rhs_perturb.clear();
+            return false;
+        }
+        self.primal.rhs_perturbed += applied;
+        true
+    }
+
+    /// Take the perturbation off the rows' logicals' bounds and parked values.
+    fn primal_strip_rhs_perturbation(&mut self) {
+        let n = self.core.n;
+        let perturb = std::mem::take(&mut self.primal.rhs_perturb);
+        for (row, &p) in perturb.iter().enumerate() {
+            if p == 0.0 {
+                continue;
+            }
+            let logical = n + row;
+            self.core.lo[logical] -= p;
+            self.core.hi[logical] -= p;
+            if let VarStatus::Nonbasic(at) = self.core.status[logical] {
+                self.core.x[logical] = self.core.nonbasic_value(logical, at);
+            }
         }
     }
 

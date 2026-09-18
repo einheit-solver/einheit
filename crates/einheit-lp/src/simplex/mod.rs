@@ -1588,6 +1588,13 @@ struct Parts {
     /// any. The storm is a property of the model's tied structure, so a child inherits it
     /// instead of re-reading it on a solve too short to see a recompute.
     absorb_armed_at: Option<u64>,
+    /// The primal driver's `±` column pairs (`PrimalSimplex::pair`), carried across the children
+    /// of a small-basis dive; empty when the long-step path is off.
+    primal_pair: Vec<u32>,
+    /// The primal pricer's per-variable weights the previous solve left on
+    /// (`Pricing::take_weights`), for a child that inherits its parent's frame
+    /// (`Options::primal_inherit_weights`); empty otherwise.
+    primal_weight: Vec<f64>,
 }
 
 /// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
@@ -1832,6 +1839,8 @@ impl<
             lu_valid,
             tau_density,
             absorb_armed_at,
+            primal_pair,
+            primal_weight,
         ) = match kept {
             Some(k) => {
                 let dual_tol = if k.optimality_tol == opts.optimality_tol {
@@ -1864,6 +1873,8 @@ impl<
                     k.lu_valid,
                     k.tau_density,
                     k.absorb_armed_at,
+                    k.primal_pair,
+                    k.primal_weight,
                 )
             }
             None => {
@@ -1895,6 +1906,8 @@ impl<
                     false,
                     0.0,
                     None,
+                    Vec::new(),
+                    Vec::new(),
                 )
             }
         };
@@ -2037,7 +2050,15 @@ impl<
             // The primal backend's strategies + per-pivot views (Phase 4). Same initial
             // values in the same relative order — only their home moved.
             primal: PrimalSimplex {
-                pricer,
+                pricer: {
+                    // a child that inherits its parent's frame prices from the weights the
+                    // previous solve on this handle left (`Options::primal_inherit_weights`).
+                    let mut pricer = pricer;
+                    if opts.primal_inherit_weights && !primal_weight.is_empty() {
+                        pricer.restore_weights(primal_weight);
+                    }
+                    pricer
+                },
                 ratio,
                 basic_value_buf: vec![0.0; m],
                 basic_lower_buf: vec![0.0; m],
@@ -2047,6 +2068,13 @@ impl<
                 d: Vec::new(),
                 infeas: Vec::new(),
                 infeas_mark: Vec::new(),
+                pair: primal_pair,
+                breakpoints: Vec::new(),
+                flipped_rows: Vec::new(),
+                flip_col: Vec::new(),
+                pair_flips: 0,
+                rhs_perturb: Vec::new(),
+                rhs_perturbed: 0,
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {

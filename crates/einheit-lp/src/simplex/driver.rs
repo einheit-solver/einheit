@@ -364,6 +364,8 @@ impl<
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
             reopt_form: None,
+            primal_pair_flips: self.primal.pair_flips,
+            primal_rhs_perturbed: self.primal.rhs_perturbed,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,
@@ -552,6 +554,8 @@ impl<
             absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
             reopt_pricer: None,
             reopt_form: None,
+            primal_pair_flips: self.primal.pair_flips,
+            primal_rhs_perturbed: self.primal.rhs_perturbed,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: self.dual.entering_cost_shifts,
@@ -1543,6 +1547,11 @@ impl<
                 lu_valid,
                 tau_density: self.dual.dse_cost_tau_density,
                 absorb_armed_at: self.dual.absorb_armed_at,
+                primal_pair: self.primal.pair,
+                primal_weight: {
+                    let mut pricer = self.primal.pricer;
+                    pricer.take_weights()
+                },
             },
             basis_fact: self.core.basis_fact,
         }
@@ -1985,6 +1994,8 @@ impl<
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
                     reopt_pricer: None,
                     reopt_form: None,
+                    primal_pair_flips: self.primal.pair_flips,
+                    primal_rhs_perturbed: self.primal.rhs_perturbed,
                     reopt_budget_abort: None,
                     reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
@@ -2174,6 +2185,8 @@ impl<
                     absorb_bounded_deferred: self.dual.absorb_bounded_deferred,
                     reopt_pricer: None,
                     reopt_form: None,
+                    primal_pair_flips: self.primal.pair_flips,
+                    primal_rhs_perturbed: self.primal.rhs_perturbed,
                     reopt_budget_abort: None,
                     reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,

@@ -511,6 +511,13 @@ pub struct Solution {
     /// child's firing observable; a node the dual form could not carry reads `Some(Primal)` on a
     /// handle whose option asked for the dual form.
     pub reopt_form: Option<ReoptForm>,
+    /// **Pair flips the primal driver's long-step ratio test took** (`Options::primal_long_step`):
+    /// basic members of a `±` column pair driven to zero that handed their row to their partner
+    /// instead of leaving, the mirror of the bound-flipping dual ratio test's flips. `0` off.
+    pub primal_pair_flips: u64,
+    /// **Rows the primal driver's right-hand-side perturbation touched** at phase-2 entry
+    /// (`Options::primal_rhs_perturb_base`; stripped at optimality). `0` off or declined.
+    pub primal_rhs_perturbed: u64,
     /// **The warm child's pivot-budget abort** (`Options::reopt_pivot_budget`): `Some(k)` when
     /// this child first ran on Devex, spent its budget of `k` pivots (the root's own count)
     /// without concluding, and was re-entered on the same node from the parent's basis on exact
@@ -1099,6 +1106,8 @@ impl Solution {
             absorb_bounded_deferred: 0,
             reopt_pricer: None,
             reopt_form: None,
+            primal_pair_flips: 0,
+            primal_rhs_perturbed: 0,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,

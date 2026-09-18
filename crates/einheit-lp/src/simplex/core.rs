@@ -675,6 +675,20 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// validation, which needs the exact weight of a *candidate* leaving row without the (more
     /// expensive) full pivot-row projection. The accepted candidate reuses the `ρ` left in `rho_buf`
     /// for [`project_pivot_row`](Self::project_pivot_row), so no BTRAN is repeated.
+    /// BTRAN a weighted sum of unit rows, `ρ = B⁻ᵀ Σ w_i e_i`, into `rho_buf` — the row-space
+    /// vector whose projection (`project_pivot_row`) is `Σ w_i · (row i of B⁻¹[A | −I])`. The
+    /// long-step ratio test's flips move every reduced cost by that combination, one solve for all
+    /// of them. `rho_row` is cleared: this ρ is no single row and the update seam must not read it.
+    pub(super) fn btran_weighted_rows(&mut self, rows: &[(usize, f64)]) {
+        self.e_buf.clear();
+        for &(i, w) in rows {
+            self.e_buf.push(i, w);
+        }
+        self.orchestrator
+            .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
+        self.rho_row = None;
+    }
+
     pub(super) fn btran_leaving_row(&mut self, row: usize) -> f64 {
         self.e_buf.clear();
         self.e_buf.push(row, 1.0);

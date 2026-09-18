@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--no-chuzr-cutoff-list] [--no-chuzr-list-lean] [--no-solve-mark-walk] [--no-solve-reach-in-place] [--no-invert-single-pass] [--no-invert-persist] [--no-invert-col-repair] [--no-dense-solve-lean] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--bfrt-g1-absorb-skip] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-periodic-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-dual-form on|off] [--primal-price-maintained on|off] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--no-chuzr-cutoff-list] [--no-chuzr-list-lean] [--no-solve-mark-walk] [--no-solve-reach-in-place] [--no-invert-single-pass] [--no-invert-persist] [--no-invert-col-repair] [--no-dense-solve-lean] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--bfrt-g1-absorb-skip] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-periodic-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-dual-form on|off] [--reopt-dual-long-step on|off] [--reopt-dual-inherit-weights on|off] [--reopt-dual-perturb on|off] [--primal-price-maintained on|off] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -367,6 +367,23 @@
 //!   dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's own bar). A child
 //!   is a new solve entered from pivot 0, so this is not the mid-solve switch a reference
 //!   framework cannot take. `dive.node.K.pricer` says what each child ran.
+//! - `--reopt-dual-long-step on|off`: with `--reopt-dual-form on`, whether the small-basis child
+//!   runs the primal driver's **long-step ratio test** over its `z±` pairs — the mirror of the
+//!   bound-flipping dual ratio test: a basic pair member driven to zero hands its row to its
+//!   partner and the step continues while the slope stays improving. Default `on`; `off` is the
+//!   read of what the long step is worth. Inert without `--reopt-dual-form on`. Each node prints
+//!   `dive.node.N.pair_flips`.
+//! - `--reopt-dual-inherit-weights on|off`: with `--reopt-dual-form on`, whether the small-basis
+//!   child carries its Devex reference frame from one child to the next on the handle (the
+//!   mirror of the shipped child's inherited steepest-edge weights) or starts every child on a
+//!   unit frame. Default `on`; `off` is the read of what the inherited frame is worth. Inert
+//!   without `--reopt-dual-form on`.
+//! - `--reopt-dual-perturb on|off`: with `--reopt-dual-form on`, whether the small-basis child
+//!   perturbs its dual form's right-hand sides at entry by the carry's cost-perturbation formula —
+//!   the mirror of the shipped child's warm-entry cost perturbation, which is what keeps its
+//!   degenerate pivots at 5–28% where the unperturbed dual-form child read 76–99%. Default `on`;
+//!   `off` is the read of what it is worth. Inert without `--reopt-dual-form on`. Each node prints
+//!   `dive.node.N.rhs_perturbed`.
 //! - `--primal-price-maintained on|off`: the primal driver prices from **maintained reduced
 //!   costs** and an infeasibility list instead of recomputing every reduced cost (and BTRANning
 //!   twice) per pivot. Default `off` on the carry; the small-basis child arms it for its own
@@ -475,6 +492,9 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--dive",
     "--reopt-edge-weight",
     "--reopt-dual-form",
+    "--reopt-dual-long-step",
+    "--reopt-dual-inherit-weights",
+    "--reopt-dual-perturb",
     "--primal-price-maintained",
     "--reopt-pivot-budget",
     "--reopt-pivot-budget-ratio",
@@ -869,6 +889,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // solve measures unaffordable).
     let mut reopt_tau_guard = defaults.reopt_tau_guard;
     let mut reopt_dual_form = defaults.reopt_dual_form;
+    let mut reopt_dual_long_step = defaults.reopt_dual_long_step;
+    let mut reopt_dual_inherit_weights = defaults.reopt_dual_inherit_weights;
+    let mut reopt_dual_perturb = defaults.reopt_dual_perturb;
     let mut primal_price_maintained = defaults.primal_price_maintained;
     // doubleton fill exemption: doubleton substitutions bypass the matrix-wide net-fill cap
     // (HiGHS rule-9 parity). Applies on every path incl. the-gate REVERT (degen3's path).
@@ -1704,6 +1727,50 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                     }
                 };
             }
+            "--reopt-dual-perturb" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --reopt-dual-perturb needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                reopt_dual_perturb = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!("einheit lp: unknown --reopt-dual-perturb '{other}' (on|off)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--reopt-dual-inherit-weights" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --reopt-dual-inherit-weights needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                reopt_dual_inherit_weights = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!(
+                            "einheit lp: unknown --reopt-dual-inherit-weights '{other}' (on|off)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            "--reopt-dual-long-step" => {
+                let Some(value) = args.next() else {
+                    eprintln!("einheit lp: --reopt-dual-long-step needs a value (on|off)");
+                    return ExitCode::FAILURE;
+                };
+                reopt_dual_long_step = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        eprintln!("einheit lp: unknown --reopt-dual-long-step '{other}' (on|off)");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--reopt-dual-form" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --reopt-dual-form needs a value (on|off)");
@@ -2485,6 +2552,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         reopt_edge_weight,
         primal_price_maintained,
         reopt_dual_form,
+        reopt_dual_long_step,
+        reopt_dual_inherit_weights,
+        reopt_dual_perturb,
         reopt_pivot_budget,
         reopt_pivot_budget_ratio,
         reopt_tau_guard,
@@ -3585,6 +3655,8 @@ fn run_dive(
                     einheit_lp::solution::ReoptForm::Dual => "dual",
                 };
                 println!("dive.node.{id}.form={name}");
+                println!("dive.node.{id}.pair_flips={}", sol.primal_pair_flips);
+                println!("dive.node.{id}.rhs_perturbed={}", sol.primal_rhs_perturbed);
             }
             if let Some(pricer) = sol.reopt_pricer {
                 let name = match pricer {

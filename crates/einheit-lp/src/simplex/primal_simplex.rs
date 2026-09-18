@@ -56,4 +56,27 @@ pub(super) struct PrimalSimplex<P: Pricing, R: RatioTest> {
     pub(super) infeas: Vec<u32>,
     /// Per-variable membership mark for `infeas` (0/1), length `ntot`.
     pub(super) infeas_mark: Vec<u8>,
+    /// **The `±` column pairs the long-step ratio test flips through**
+    /// (`Options::primal_long_step`): `pair[k]` is the variable whose column is the negation of
+    /// `k`'s, `u32::MAX` when `k` has none; empty when the path is off. On a dual form these are
+    /// the `z⁺_j`/`z⁻_j` pairs pricing one primal column's two bounds, and a basic member driven
+    /// to zero can hand its row to its partner instead of leaving — the mirror of the
+    /// bound-flipping dual ratio test's flip. The pair's slope weight is read off the costs
+    /// (`cost[k] + cost[pair[k]]`, the primal column's width), never stored.
+    pub(super) pair: Vec<u32>,
+    /// Breakpoint scratch for the long-step ratio test: `(t, row)`, sorted per call.
+    pub(super) breakpoints: Vec<(f64, u32)>,
+    /// The rows the long step flipped, per call.
+    pub(super) flipped_rows: Vec<usize>,
+    /// A dense unit column, length `m`, for a flip's factorization update (`−e_i`).
+    pub(super) flip_col: Vec<f64>,
+    /// Pair flips this solve took (a firing observable, `Solution::primal_pair_flips`).
+    pub(super) pair_flips: u64,
+    /// **The right-hand-side perturbation** (`Options::primal_rhs_perturb_base`), per row: what
+    /// was added to the row's logical's bounds (and its parked value) at phase-2 entry, stripped
+    /// at optimality. Empty when none is live. On the dual form this is the carry's cost
+    /// perturbation seen from the other side: the same numbers on the same quantities.
+    pub(super) rhs_perturb: Vec<f64>,
+    /// Rows this solve perturbed (a firing observable, `Solution::primal_rhs_perturbed`).
+    pub(super) rhs_perturbed: u64,
 }

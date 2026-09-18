@@ -203,6 +203,70 @@ fn a_bound_the_dual_form_has_no_column_for_falls_back_observably() {
     }
 }
 
+/// The child's anti-degeneracy pieces — the long step over the `z±` pairs, the inherited Devex
+/// frame, the right-hand-side perturbation — are on by default inside the child and must not
+/// move the optimum: every node of the branching dive reaches the cold solve's point with them
+/// on and with each of them off, and the perturbation reports the rows it touched on a child
+/// whose parent statement seats a `z` (the branching column at its new bound).
+#[test]
+fn the_anti_degeneracy_pieces_keep_the_optimum_and_the_perturbation_fires() {
+    let lp = branching_lp();
+    let nodes = vec![
+        vec![(0usize, 3.0, 10.0)],
+        vec![(0, 3.0, 10.0), (1, 0.0, 1.0)],
+        vec![(0, 3.0, 3.0), (1, 0.0, 1.0)],
+        vec![(0, 3.0, 3.0), (1, 1.0, 1.0)],
+    ];
+    let arms = [
+        ("all on", small_basis_opts()),
+        (
+            "long step off",
+            Options {
+                reopt_dual_long_step: false,
+                ..small_basis_opts()
+            },
+        ),
+        (
+            "inherited frame off",
+            Options {
+                reopt_dual_inherit_weights: false,
+                ..small_basis_opts()
+            },
+        ),
+        (
+            "perturbation off",
+            Options {
+                reopt_dual_perturb: false,
+                ..small_basis_opts()
+            },
+        ),
+    ];
+    for (name, opts) in arms {
+        let small = walk(&lp, &nodes, &opts);
+        for (k, (d, bounds)) in small.iter().zip(&nodes).enumerate() {
+            same_point(
+                &cold_with_bounds(&lp, bounds, &dual_opts()),
+                d,
+                &format!("{name}, node {k}"),
+            );
+            assert_eq!(d.reopt_form, Some(ReoptForm::Dual), "{name}, node {k}");
+            if !opts.reopt_dual_perturb {
+                assert_eq!(
+                    d.primal_rhs_perturbed, 0,
+                    "{name}, node {k}: nothing perturbed"
+                );
+            }
+        }
+        if opts.reopt_dual_perturb {
+            let perturbed: u64 = small.iter().map(|s| s.primal_rhs_perturbed).sum();
+            assert!(
+                perturbed > 0,
+                "{name}: the perturbation fired on some child"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_infeasible_child_is_pruned_on_the_dual_form() {
     let lp = branching_lp();

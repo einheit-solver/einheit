@@ -83,6 +83,23 @@ pub trait Pricing {
         self.on_pivot(info);
     }
 
+    /// A basic variable `leaving` handed its row to its `±` partner `entering` (the long-step
+    /// ratio test's flip): the two columns have the same norm, so a rule with per-variable weights
+    /// gives the partner's weight to the newly nonbasic member. No-op for a rule without weights.
+    fn on_pair_flip(&mut self, _leaving: usize, _entering: usize) {}
+
+    /// Hand over the rule's per-variable weights so a later solve on the same basis can start
+    /// from them (`restore_weights`); empty for a rule without weights. A warm child that
+    /// inherits its parent's frame prices from the edge lengths the parent measured instead of
+    /// a unit frame.
+    fn take_weights(&mut self) -> Vec<f64> {
+        Vec::new()
+    }
+
+    /// Start from weights a previous solve handed over (`take_weights`), when their length is
+    /// the rule's; a rule without weights ignores them.
+    fn restore_weights(&mut self, _weights: Vec<f64>) {}
+
     /// The rule's reference weight for variable `k` — what its score divides the squared reduced
     /// cost by. `1.0` for a rule without weights (Dantzig), so a driver that prices from its own
     /// candidate list scores `d_k² / weight(k)` exactly as [`select`](Self::select) does.
@@ -287,5 +304,20 @@ impl Pricing for Devex {
 
     fn weight(&self, k: usize) -> f64 {
         self.weight[k]
+    }
+
+    fn on_pair_flip(&mut self, leaving: usize, entering: usize) {
+        self.weight[leaving] = self.weight[entering].max(1.0);
+        self.weight[entering] = self.weight[entering].max(1.0);
+    }
+
+    fn take_weights(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.weight)
+    }
+
+    fn restore_weights(&mut self, weights: Vec<f64>) {
+        if weights.len() == self.weight.len() && !weights.is_empty() {
+            self.weight = weights;
+        }
     }
 }

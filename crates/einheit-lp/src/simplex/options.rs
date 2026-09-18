@@ -858,6 +858,35 @@ pub struct Options {
     /// (`reopt_dual_form`) turns this on for its own solves, where the model is wide and the
     /// three passes are the pivot.
     pub primal_price_maintained: bool,
+    /// **The primal driver's long-step ratio test.** Off (the carry): the exact minimum-ratio
+    /// test, the first basic variable to reach a bound leaves. On, with the `±` column pairs the
+    /// caller hands the solver (`Solver::set_primal_pairs`): a basic member of a pair driven to
+    /// zero hands its row to its partner and the step continues, as long as the objective's slope
+    /// along the edge stays improving — the slope drops by the pair's width times the row's rate
+    /// at each such breakpoint — and the variable that leaves is the one at whose breakpoint the
+    /// slope would turn. On the dual form the pairs are `z⁺_j`/`z⁻_j` and this is the mirror of
+    /// the bound-flipping dual ratio test on the primal: one pivot in place of a pivot per boxed
+    /// column crossed. Default off; the small-basis child arms it (`reopt_dual_long_step`).
+    pub primal_long_step: bool,
+    /// **The primal pricer inherits its weights across a handle's solves.** Off (the carry): every
+    /// primal phase 2 starts Devex on a unit reference frame. On: a solve persisted on the same
+    /// statement starts from the weights the previous solve left (`Pricing::take_weights` /
+    /// `restore_weights`); a restored statement still starts from a unit frame, whose weights
+    /// described another basis. The mirror of the shipped child's inherited steepest-edge weights
+    /// (ADR 0093 — a warm child inherits its parent's steepest-edge weights), for the small-basis
+    /// child (`reopt_dual_inherit_weights`). Default off.
+    pub primal_inherit_weights: bool,
+    /// **The primal driver's right-hand-side perturbation**, as its base magnitude: `0.0` (the
+    /// carry) is off. On, the primal phase 2 perturbs each row's right-hand side at entry by
+    /// `(1 + r) · (|rhs| + 1) · base`, `r` uniform on `[0, 1)` from the carry's own generator,
+    /// signed toward the side its basic variable is feasible on and only where that basic variable
+    /// is one of a `±` pair (`set_primal_pairs`), so the point stays feasible and the degenerate
+    /// zero-valued basics move off their bound; gated like the carry's cost perturbation (declined
+    /// when the dual infeasibilities are few and small); stripped at optimality, the point
+    /// recomputed and cleaned up by phase 1 and phase 2 on the true right-hand sides. On the dual
+    /// form this is the carry's cost perturbation seen from the other side. The small-basis child
+    /// hands the base computed from the primal (`reopt_dual_perturb`).
+    pub primal_rhs_perturb_base: f64,
     /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
     /// Defaults to [`ReoptDualForm::Off`], the shipped child on the model as given; `On` is the
     /// small-basis child — the parent's basis carried onto the model's LP dual and the child a
@@ -865,6 +894,20 @@ pub struct Options {
     /// and GLOP's dualizer win the tall cells with). A rung-1 static variant, default-off until a
     /// forge-fitted route wins the ship-gate; selected by `--reopt-dual-form`.
     pub reopt_dual_form: ReoptDualForm,
+    /// **Whether the small-basis child runs the long-step ratio test** over its `z±` pairs
+    /// ([`primal_long_step`](Self::primal_long_step)). Default on; `off` is the read of what the
+    /// long step is worth. Inert unless [`reopt_dual_form`](Self::reopt_dual_form) is on.
+    pub reopt_dual_long_step: bool,
+    /// **Whether the small-basis child inherits its Devex frame across the dive**
+    /// ([`primal_inherit_weights`](Self::primal_inherit_weights)). Default on; `off` is the read
+    /// of what the inherited frame is worth. Inert unless [`reopt_dual_form`](Self::reopt_dual_form)
+    /// is on.
+    pub reopt_dual_inherit_weights: bool,
+    /// **Whether the small-basis child perturbs its dual form's right-hand sides at entry** (the
+    /// mirror of the carry's warm-entry cost perturbation,
+    /// [`primal_rhs_perturb_base`](Self::primal_rhs_perturb_base)). Default on; `off` is the read
+    /// of what it is worth. Inert unless [`reopt_dual_form`](Self::reopt_dual_form) is on.
+    pub reopt_dual_perturb: bool,
     /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
     /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
     /// **root solve's own pivot count** (`LpReopt::set_root_pivots`); a child that spends it has
@@ -1789,7 +1832,13 @@ impl Default for Options {
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             reopt_edge_weight: ReoptEdgeWeight::Inherit,
             primal_price_maintained: false,
+            primal_long_step: false,
+            primal_inherit_weights: false,
+            primal_rhs_perturb_base: 0.0,
             reopt_dual_form: ReoptDualForm::Off,
+            reopt_dual_long_step: true,
+            reopt_dual_inherit_weights: true,
+            reopt_dual_perturb: true,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
             reopt_tau_guard: false,
@@ -2023,7 +2072,13 @@ mod tests {
             edge_weight,
             reopt_edge_weight,
             primal_price_maintained,
+            primal_long_step,
+            primal_inherit_weights,
+            primal_rhs_perturb_base,
             reopt_dual_form,
+            reopt_dual_long_step,
+            reopt_dual_inherit_weights,
+            reopt_dual_perturb,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
             reopt_tau_guard,
@@ -2142,6 +2197,19 @@ mod tests {
         // the primal driver's maintained pricing — off on the carry (its primal cleanup runs the
         // recompute-per-pivot path); the small-basis child arms it for its own solves.
         assert!(!primal_price_maintained);
+        // the primal driver's long-step ratio test — off on the carry; the small-basis child arms
+        // it over its z-pairs, and its own switch defaults to on (inert while the form is off).
+        assert!(!primal_long_step);
+        assert!(reopt_dual_long_step);
+        // the primal pricer's inherited frame — off on the carry; the small-basis child arms it,
+        // and its own switch defaults to on (inert while the form is off).
+        assert!(!primal_inherit_weights);
+        assert!(reopt_dual_inherit_weights);
+        // the primal driver's right-hand-side perturbation — off on the carry (base 0); the
+        // small-basis child hands the base it computes from the primal, and its own switch
+        // defaults to on (inert while the form is off).
+        assert_eq!(primal_rhs_perturb_base, 0.0);
+        assert!(reopt_dual_perturb);
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);
