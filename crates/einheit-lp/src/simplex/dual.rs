@@ -886,6 +886,8 @@ impl<
         if self.core.opts.phase1_seat_resync {
             self.core.recompute_basic_values();
         }
+        // every seat moved to its synthetic side under whatever `d̄` is maintained
+        self.absorb_standing_rebuild();
 
         // Phase 1 driven by the **bound-flip dual-infeasibility correction** (trace — the
         // load-bearing step), wrapped in a **correct-and-resolve loop** that mirrors HiGHS running
@@ -961,6 +963,11 @@ impl<
             #[cfg(feature = "iter-profile")]
             let p1bf_t = std::time::Instant::now();
             let flipped = self.bound_flip_correct_dual_infeasibilities();
+            if flipped > 0 {
+                // the correction flips on fresh reduced costs; the maintained `d̄` the loop reads
+                // can be crossed at a flipped column's new seat
+                self.absorb_standing_rebuild();
+            }
             #[cfg(feature = "iter-profile")]
             {
                 self.dual
@@ -1193,6 +1200,9 @@ impl<
             );
         });
         self.core.recompute_basic_values();
+        // the true boxes and seats replaced the synthetic ones; `d̄` stays valid unless the handoff
+        // perturbs below
+        self.absorb_standing_rebuild();
         // early-abandon budget. On some severely primal-degenerate roots (assignment / QAP:
         // `qap10`, `sct2`, `neos-5107597-kakapo`) the true-bounds bound-restore injects a large
         // primal infeasibility this post-handoff dual loop degenerate-grinds without converging,
@@ -3785,6 +3795,39 @@ impl<
             self.dual.absorb_standing_mark[j] = 1;
             self.dual.absorb_standing.push(j as u32);
         }
+    }
+
+    /// Rebuild the standing-candidate list from the maintained reduced costs, the way the recompute
+    /// rebuilds it from fresh ones: every nonbasic whose `d̄` is a crossing candidate. The list is
+    /// otherwise kept by the events that can make a crossing — a moved `d̄` (the update's candidates),
+    /// a flipped seat (the ratio test's flips, the leaving variable). Phase 1's correction pass and
+    /// its re-seats move many seats at once under a still-valid `d̄`, and a column is only crossed at
+    /// its new seat, so after them the list is rebuilt whole. `O(ntot)`, once per such event —
+    /// the same order as the pass that moved the seats. A no-op when the list is not live or `d̄`
+    /// is stale (the next recompute rebuilds it).
+    fn absorb_standing_rebuild(&mut self) {
+        if !self.absorb_standing_active() || !self.dual.dual_d_valid {
+            return;
+        }
+        let opt = self.core.opts.optimality_tol;
+        let ntot = self.core.ntot;
+        if self.dual.absorb_standing_mark.len() != ntot {
+            self.dual.absorb_standing_mark = vec![0; ntot];
+        }
+        let mut standing = std::mem::take(&mut self.dual.absorb_standing);
+        for &j in &standing {
+            self.dual.absorb_standing_mark[j as usize] = 0;
+        }
+        standing.clear();
+        for k in 0..ntot {
+            if matches!(self.core.status[k], VarStatus::Nonbasic(_))
+                && crossing_candidate(self.dual.dual_d[k], opt)
+            {
+                standing.push(k as u32);
+                self.dual.absorb_standing_mark[k] = 1;
+            }
+        }
+        self.dual.absorb_standing = standing;
     }
 
     /// The absorption's own predicate on one column, for the differential net: what

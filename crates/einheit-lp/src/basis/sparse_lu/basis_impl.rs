@@ -451,8 +451,7 @@ impl Basis for SparseLu {
         // seam contract (debug builds): `pivotal_row` must be the pivotal row of `B⁻¹` for the
         // basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise,
         // and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 (the alpha cross-check is the dual spine's drift signal) cross-check
-        // identity; the drift guard has already bounded their disagreement at 1e-7 relative
-        // before any pivot commits). The whole suite certifies the handshake through this.
+        // identity). The whole suite certifies the handshake through this.
         let (rows, vals) = self.split_entering(entering_col);
         self.check_alpha_seam(leaving, ftran_col, &rows, &vals, pivotal_row);
         // The carry scheme ignores ρ (the append scheme is its consumer).
@@ -799,14 +798,12 @@ impl SparseLu {
 /// The update path's internals, shared by the trait's `(row, value)` entry points and the
 /// column-store two-slice ones.
 impl SparseLu {
-    /// Split an AoS entering column into the two-slice form the update schemes take. Only the
-    /// trait's `(row, value)` entry point reaches this; the driver never does.
     /// The seam contract (debug builds only): `pivotal_row` must be the pivotal row of `B⁻¹` for
     /// the basis this update is applied to — then `ρᵀa_q` is the pivot element computed row-wise
     /// and must agree with the FTRAN image's `col[leaving]` (the ADR 0020 cross-check identity —
-    /// the alpha cross-check is the dual spine's drift signal; the drift guard has already bounded
-    /// their disagreement at 1e-7 relative before any pivot commits). The whole suite certifies
-    /// the handshake through this.
+    /// the alpha cross-check is the dual spine's drift signal). The whole suite certifies the
+    /// handshake through this. Where the comparison has no digits to compare, it is not made:
+    /// see [`alpha_seam_holds`].
     fn check_alpha_seam(
         &self,
         leaving: usize,
@@ -817,23 +814,19 @@ impl SparseLu {
     ) {
         #[cfg(debug_assertions)]
         {
-            let alpha_row: f64 = aq_rows
-                .iter()
-                .zip(aq_vals)
-                .map(|(&r, &v)| pivotal_row.values[r as usize] * v)
-                .sum();
+            let (alpha_row, row_terms) =
+                aq_rows
+                    .iter()
+                    .zip(aq_vals)
+                    .fold((0.0_f64, 0.0_f64), |(sum, mag), (&r, &v)| {
+                        let term = pivotal_row.values[r as usize] * v;
+                        (sum + term, mag + term.abs())
+                    });
             let alpha_col = ftran_col[leaving];
-            // No agreement is promised at a numerically degenerate pivot: both readings are
-            // round-off around zero there (catastrophic cancellation), and the machinery already
-            // handles it (the `ZERO_PIVOT` refusal / the drift guard's refactorize) — the contract
-            // binds only where the pivot is meaningful.
-            if alpha_col.abs().min(alpha_row.abs()) > 1e-9 {
-                let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
-                debug_assert!(
-                    (alpha_row - alpha_col).abs() <= band,
-                    "seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
-                );
-            }
+            debug_assert!(
+                alpha_seam_holds(alpha_row, alpha_col, row_terms),
+                "seam contract violated: rho^T a_q = {alpha_row} vs col[leaving] = {alpha_col}"
+            );
         }
         #[cfg(not(debug_assertions))]
         {
@@ -841,6 +834,8 @@ impl SparseLu {
         }
     }
 
+    /// Split an AoS entering column into the two-slice form the update schemes take. Only the
+    /// trait's `(row, value)` entry point reaches this; the driver never does.
     fn split_entering(&self, entering_col: &[(usize, f64)]) -> (Vec<u32>, Vec<f64>) {
         let mut rows = Vec::with_capacity(entering_col.len());
         let mut vals = Vec::with_capacity(entering_col.len());
@@ -874,5 +869,67 @@ impl SparseLu {
         self.ft_update_nanos
             .set(self.ft_update_nanos.get() + u_t0.elapsed().as_nanos() as u64);
         ok
+    }
+}
+
+/// Whether the seam contract holds for one pivot: the row-wise reading `ρᵀa_q` and the column-wise
+/// reading `col[leaving]` agree to `1e-5` relative, or the two cannot be compared.
+///
+/// Two cases carry no digits to compare, and in both the contract says nothing:
+///
+/// - either reading is round-off around zero in absolute terms (`≤ 1e-9`);
+/// - the row-wise dot product cancelled so far that its own rounding error — at least
+///   `ε · Σ|ρ_r·a_rq|` (`row_terms`) — already reaches the band. Its sum then has fewer
+///   significant digits than the `1e-5` the band asks for.
+///
+/// The drift guard bounds the two readings only once an eta has been applied: on a fresh
+/// factorization a disagreement cannot be drift and the guard lets the pivot through. The dual's
+/// small-pivot floor normally refuses such a pivot, but its last-resort relaxation admits every
+/// pivot, and there a pivot whose row reading is the remainder of a cancelled sum reaches the
+/// update — measured on one: four terms whose magnitudes sum to `7.6e10`, leaving `−1.14e-5`.
+/// That pivot is numerically zero relative to the terms that formed it, so disagreement there is
+/// not a wiring defect, and asserting on it failed a solve whose answer is certified
+/// independently.
+#[cfg(any(debug_assertions, test))]
+fn alpha_seam_holds(alpha_row: f64, alpha_col: f64, row_terms: f64) -> bool {
+    if alpha_col.abs().min(alpha_row.abs()) <= 1e-9 {
+        return true;
+    }
+    let band = 1e-5 * alpha_col.abs().max(alpha_row.abs());
+    if f64::EPSILON * row_terms >= band {
+        return true;
+    }
+    (alpha_row - alpha_col).abs() <= band
+}
+
+#[cfg(test)]
+mod alpha_seam_tests {
+    use super::alpha_seam_holds;
+
+    #[test]
+    fn agreeing_readings_hold() {
+        assert!(alpha_seam_holds(0.5, 0.5 * (1.0 + 1e-7), 1.0));
+    }
+
+    #[test]
+    fn a_disagreement_on_a_meaningful_pivot_breaks_the_contract() {
+        assert!(!alpha_seam_holds(0.5, 0.6, 1.0));
+        assert!(!alpha_seam_holds(1e-3, 2e-3, 1e3));
+    }
+
+    #[test]
+    fn readings_that_are_round_off_around_zero_are_not_compared() {
+        assert!(alpha_seam_holds(1e-10, 5e-10, 1.0));
+    }
+
+    /// The pivot the last-resort relaxation admitted on `vol1` (presolve off): the row reading is
+    /// `3·2⁻¹⁸`, left by four terms whose magnitudes sum to `7.6e10`, and the column reading differs
+    /// by 60%. The
+    /// same pair on a row that did not cancel is a violation — the cancellation is what exempts it.
+    #[test]
+    fn a_row_reading_cancelled_below_the_band_is_not_compared() {
+        let (row, col) = (-1.144_409_179_687_5e-5, -1.844_525_288_473_592e-5);
+        assert!(alpha_seam_holds(row, col, 7.6e10));
+        assert!(!alpha_seam_holds(row, col, 1.0));
     }
 }
