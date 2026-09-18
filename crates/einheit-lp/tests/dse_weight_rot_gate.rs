@@ -13,7 +13,7 @@
 //! no-storm instance pays nothing.
 //!
 //! The paragraph above is the design the gate was written against. The shipped bar is now `∞`
-//! (ADR 0083 (the DSE divergence reset is removed)), so every solve here pins the pre-flip bar of 30
+//! (ADR 0083 (the DSE divergence reset is removed: the field's weight schedule)), so every solve here pins the pre-flip bar of 30
 //! — see `dual_dse`.
 //!
 //! A recompute **changes the pivot sequence** (it changes which leaving row CHUZR picks) — so this is
@@ -61,7 +61,7 @@ use einheit_lp::solution::{Solution, Status};
 // =================================================================================================
 
 /// The divergence bar the guard ran on before the reset was removed — `--dse-divergence-max 30`, the
-/// pre-flip carry of ADR 0083 (the DSE divergence reset is removed). See [`dual_dse`].
+/// pre-flip carry of ADR 0083 (the DSE divergence reset is removed: the field's weight schedule). See [`dual_dse`].
 const DIVERGENCE_MAX_PRE_FLIP: f64 = 30.0;
 
 /// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
@@ -115,8 +115,7 @@ fn build(
 /// non-vacuity arm would read "the lever did not fire" — true, and beside the point). Pinning the
 /// pre-flip input keeps the gate testing what it was written to test.
 ///
-/// `divergence_max` is pinned to **30**, the pre-flip bar of ADR 0083 (the DSE divergence reset is
-/// removed), for the same reason. Since that ADR the shipped bar is `∞`, and on greenbea (above the
+/// `divergence_max` is pinned to **30**, the pre-flip bar of ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), for the same reason. Since that ADR the shipped bar is `∞`, and on greenbea (above the
 /// sustain bar, where the divergence reset is the guard's only trigger) the guard then never fires:
 /// ROT-3 read ON = 0 recomputes. Measured 2026-09-18 with the pin: ON 26 recomputes, OFF 0, the same
 /// optimum.

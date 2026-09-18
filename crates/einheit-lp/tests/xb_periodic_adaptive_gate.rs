@@ -1,7 +1,7 @@
 //! **The adaptive periodic resync cadence** (`Options::xb_periodic_adaptive`) — the every-64
 //! `x_B` refresh firing on the drift its last firing replaced, instead of unconditionally.
 //!
-//! The long-chain guard already fires on measured drift (ADR 0091, `xb_adaptive_resync_gate`); the
+//! The long-chain guard already fires on measured drift (ADR 0091 (the long-chain x_B guard fires on measured drift), `xb_adaptive_resync_gate`); the
 //! periodic refresh is the last resync that fires whatever the model. Its census splits the corpus
 //! the same way: on `degen3` every periodic firing replaces `5.3e-13` or less, on `greenbea` 29 of
 //! 59 replace more than `1e-7` — and greenbea's family is exactly the material where the refresh

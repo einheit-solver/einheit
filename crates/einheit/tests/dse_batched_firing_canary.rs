@@ -251,7 +251,7 @@ fn batched_recompute_fires_by_default_and_never_when_disabled() {
 ///   recompute therefore takes the per-row path, and above the bar (no refactorize-time recompute)
 ///   the batched kernel fired only when a divergence reset happened to land on a refactorize pivot.
 ///   Measured on sct2 with `--dse-divergence-max 30`: 63 recomputes, 0 batched, in every arm.
-/// * ADR 0083 (the DSE divergence reset is removed) — the divergence reset was the only recompute
+/// * ADR 0083 (the DSE divergence reset is removed: the field's weight schedule) — the divergence reset was the only recompute
 ///   left above the bar. With the shipped defaults sct2 reads `dse_recomputes = 0`.
 ///
 /// So every arm runs `--ft-scheme carry --dse-divergence-max 30`, both pre-flip carries, both

@@ -7,7 +7,7 @@
 //! counts, refactorize counts) between the arms.
 //!
 //! * **ACS-1** ([`the_sparse_collection_is_on_by_default_and_never_fires_off`]): the compiled
-//!   default is the collection (ADR 0101); the off arm never reports a candidate walk.
+//!   default is the collection (ADR 0101 (the absorption walks only what can have crossed)); the off arm never reports a candidate walk.
 //! * **ACS-2** ([`the_sparse_collection_is_bit_identical_to_the_walk`]): on every fixture the on
 //!   arm returns the walk's bits, and on the boxed fixtures it walked candidates — the file
 //!   cannot pass on a collection that never fires.

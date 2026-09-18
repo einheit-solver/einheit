@@ -590,7 +590,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// the cap, loud resets to zero.
     fn next_skip_run(&self, run: u32) -> u32 {
         // Both take the compiled constant unless overridden: the values are fitted on the forge
-        // (ADR 0025) and the override exists so a sweep can vary them per solve rather than per
+        // (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)) and the override exists so a sweep can vary them per solve rather than per
         // binary, exactly as `refactor_clock` does.
         let quiet = self
             .opts
@@ -940,7 +940,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             }
             self.proj_dense_visited += dense_visited;
             self.proj_dense_multiplied += dense_multiplied;
-            // nnz(α) — the measurement #2114's scope asks for. Counted over the touched list in
+            // nnz(α) — the measurement the instrumentation's scope asks for. Counted over the touched list in
             // the sparse arms (every nonzero is a touched position; a touched position that
             // cancelled to zero is not counted), and by a scan only in the dense arm, which is
             // O(ntot) itself. The earlier form scanned `ntot` on every call and booked ~25 µs a

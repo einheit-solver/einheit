@@ -7,7 +7,7 @@
 //! refactorize counts) against the carry's dense path, and that the lean path fired.
 //!
 //! * **DSL-1** ([`the_lean_path_is_on_by_default_and_the_off_path_never_fires_it`]): the
-//!   compiled default is the lean dense FTRAN (ADR 0099); the carry's path, reached by the off
+//!   compiled default is the lean dense FTRAN (ADR 0099 (the dense FTRAN touches only what carries a value)); the carry's path, reached by the off
 //!   switch, never reports a lean solve.
 //! * **DSL-2** ([`the_lean_path_is_bit_identical_to_the_carry`]): on every fixture the lean arm
 //!   returns the carry's bits and ran dense solves — a fixture whose FTRANs never route dense
@@ -81,7 +81,7 @@ fn the_lean_path_is_on_by_default_and_the_off_path_never_fires_it() {
     assert_eq!(sol.status, Status::Optimal);
     assert!(
         sol.dense_solve_lean_solves > 0,
-        "the lean dense FTRAN is the default (Tempo 0.9889, ADR 0099); \
+        "the lean dense FTRAN is the default (Tempo 0.9889, ADR 0099 (the dense FTRAN touches only what carries a value)); \
          `--no-dense-solve-lean` is the off switch"
     );
     let off = solve_arm(&lp, false, |_| {});

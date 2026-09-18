@@ -193,12 +193,12 @@ fn vol1_declares_infeasible_without_the_repair_loop() {
     );
 }
 
-/// **The incident cell with presolve OFF — the floor's own give-up branch (#2307).**
+/// **The incident cell with presolve OFF — the floor's own give-up branch.**
 ///
 /// The engine-isolation view, which is the OFF pass of every ABBA and the view the methodology
 /// prescribes for a change touching infeasibility detection. Here the floor refuses small pivots
 /// until every infeasible row reads "no entering", fails its Farkas check, and is tabooed — and
-/// the dual then has nothing left to pivot on. Before #2307 that returned
+/// the dual then has nothing left to pivot on. Before the give-up branch landed that returned
 /// `Status::IterationLimit` with `StopReason::Unattributed` at 614 pivots, against a 20,000 cap:
 /// a non-answer on a model the same solve *without* the floor proves infeasible.
 ///
@@ -217,7 +217,7 @@ fn vol1_presolve_off_declares_infeasible_through_the_relaxation() {
     assert_eq!(
         sol.status,
         Status::Infeasible,
-        "vol1 is infeasible with presolve off too (pre-#2307 this was an UNATTRIBUTED \
+        "vol1 is infeasible with presolve off too (before the give-up branch this was an UNATTRIBUTED \
          IterationLimit at 614 pivots against a 20,000 cap)"
     );
     assert!(

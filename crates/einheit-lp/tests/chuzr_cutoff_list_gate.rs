@@ -10,7 +10,7 @@
 //! pins any divergence to the exact step across the whole suite.
 //!
 //! * **MCL-1** ([`the_list_is_on_by_default_and_the_sweep_never_scans_it`]): the compiled default
-//!   is the list (ADR 0094); the sweep arm is still reachable and its list counters read `0`.
+//!   is the list (ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); the sweep arm is still reachable and its list counters read `0`.
 //! * **MCL-2** ([`the_list_is_bit_identical_to_the_sweep`]): on every fixture the list arm returns
 //!   the sweep's bits and makes exactly as many choices as the carry's sweep (on the list, or on
 //!   the sweep while the list is dense — a fixture with dense entering columns never leaves that
@@ -97,7 +97,7 @@ fn the_list_is_on_by_default_and_the_sweep_never_scans_it() {
     assert!(
         Options::default().chuzr_cutoff_list,
         "the dual leaving-row choice reads the merit-cutoff list by default (Tempo 0.9586, \
-         ADR 0094); `--no-chuzr-cutoff-list` is the off switch"
+         ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); `--no-chuzr-cutoff-list` is the off switch"
     );
     let sol = solve_arm(&load("25fv47.mps"), false);
     assert_eq!(sol.status, Status::Optimal);

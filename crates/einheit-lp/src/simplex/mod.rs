@@ -293,7 +293,7 @@ const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 /// greenbea, pilot87). The two populations are separated by seven orders of magnitude, so this bar
 /// is nowhere near either of them and its exact value is not delicate — which is why `1/64` of the
 /// tolerance is a defensible starting point and still a **fitted value owed to the forge**
-/// (ADR 0025 (values are fitted on the forge corpus, never on a benchmark suite)), not to the
+/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) — values are fitted there, never on a benchmark suite), not to the
 /// six models that motivated it.
 const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
 

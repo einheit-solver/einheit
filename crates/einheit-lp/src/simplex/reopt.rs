@@ -350,7 +350,7 @@ impl LpReopt {
 
 /// The warm child's pivot budget: `ceil(ratio x root_pivots)`, saturating.
 ///
-/// `ratio == 1.0` is exactly `root_pivots` (the ADR 0085 bar) for every count a solve can reach.
+/// `ratio == 1.0` is exactly `root_pivots` (the ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) bar) for every count a solve can reach.
 /// A ratio of zero — or a root that took no pivots — is a budget of zero, which aborts the first
 /// Devex child on entry and prices the rest of the dive on steepest-edge; that is a meaningful
 /// end of the sweep, not a degenerate case, so it is not floored away. A non-finite or negative

@@ -1,6 +1,7 @@
 //! The result of an LP solve: a [`Status`] and, when optimal, the primal solution.
 //!
-//! Mirrors the [`lp einheit`](crate) node contract (`lp einheit — lp einheit is Einheit's own sparse LP solver — the workhorse called at every node of the...`): the
+//! Mirrors the [`lp einheit`](crate) node contract — einheit's own sparse LP solver is the
+//! workhorse called at every node of the search: the
 //! optimal value (node dual bound), the primal point (for branching), and a status that
 //! distinguishes a proven `Infeasible` / `Unbounded` from "no answer within limits"
 //! (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).

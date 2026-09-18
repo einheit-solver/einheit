@@ -41,8 +41,8 @@
 //!   flip) at the true optimum. Runs in PR CI; the mcsched arms are `#[ignore]`'d slow solves
 //!   for the nightly `--run-ignored all` job.
 //!
-//! **The mcsched arms pin the pre-ADR-0082 presolve (re-derived 2026-09-18).** ADR 0082 (gen1's
-//! aggregator stack ships) changed the shipped presolve's fill discipline and implied bounds, and
+//! **The mcsched arms pin the pre-ADR-0082 presolve (re-derived 2026-09-18).** ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's)
+//! changed the shipped presolve's fill discipline and implied bounds, and
 //! mcsched's reduced model moved by two rows and two columns (1588×1263 → 1586×1261). On the new
 //! model the cost-shift dual loop converges with no primal cleanup at all (2533 pivots, strip rounds
 //! 0), so strip ON and OFF solve it identically and neither mcsched arm exercises anything. With the
@@ -94,7 +94,7 @@ fn mcsched_node_lp() -> Lp {
 const GATE_MAX_ITERS: u64 = 30_000;
 
 /// The presolve the incident was measured under: the shipped config with the aggregator's fill
-/// discipline and implied bounds as they were before ADR 0082 (gen1's aggregator stack ships).
+/// discipline and implied bounds as they were before ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's).
 /// Under the shipped presolve mcsched's reduced model no longer exercises the strip — see the
 /// module doc.
 fn incident_presolve() -> DefaultPresolve {
@@ -208,7 +208,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
 /// configuration converges — do not "fix" this arm by switching it to `solve()`; that measures a
 /// composition the harness never runs.)
 ///
-/// This arm went `Optimal` on 2026-09-04, when ADR 0082 (gen1's aggregator stack ships) changed the
+/// This arm went `Optimal` on 2026-09-04, when ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's) changed the
 /// presolved model; the module doc records the answer to its question (the strip is still the
 /// difference on the incident model, and no measured cell of the shipped composition needs it).
 /// It now solves the incident model through [`incident_presolve`].

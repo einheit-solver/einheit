@@ -139,7 +139,7 @@ impl<
     /// The delivery is not the switch's either. Entering a reference-framework pricer mid-solve
     /// was measured and refused (a framework frozen against a basis another rule chose churns);
     /// the guard instead stops the child, and the handle re-enters the same node from the
-    /// parent's basis on a fresh Devex framework — the sound shape ADR 0085 uses in the other
+    /// parent's basis on a fresh Devex framework — the sound shape ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) uses in the other
     /// direction. The pivots spent before the trip are the discovery's price, bounded by the
     /// settle plus however long the fraction takes to clear the bar.
     pub(super) fn reopt_tau_guard_check(&mut self) {

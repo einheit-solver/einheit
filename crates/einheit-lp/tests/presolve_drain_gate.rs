@@ -115,7 +115,7 @@ fn assert_arms_agree_in_outcome(name: &str, lp: &Lp) {
     let (c_rows, _c_cols, c_obj) = arm(lp, true);
     // Exact dimension parity is NOT the contract here — order changes fill-cap admissibility, so
     // the arms may legitimately settle a few reductions apart (the precedent: "the reduced LP
-    // may differ by a reduction or two"; measured on ganges before the ADR 0072 flip: rescan 728
+    // may differ by a reduction or two"; measured on ganges before the ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default) flip: rescan 728
     // rows vs cursor 721 — the cursor reduces slightly FURTHER). Guard only against a catastrophic
     // reduction-power loss.
     assert!(

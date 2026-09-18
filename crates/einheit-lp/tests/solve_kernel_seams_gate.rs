@@ -16,7 +16,7 @@
 //! strictly ascending, no node lost) hold on every fixture.
 //!
 //! * **SKS-1** ([`the_seams_are_on_by_default_and_the_off_path_never_walks`]): the seams are
-//!   the default (ADR 0095) and the sort-and-copy path, reached by the off switches, is
+//!   the default (ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place)) and the sort-and-copy path, reached by the off switches, is
 //!   bit-identical and never walks.
 //! * **SKS-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
 //!   both together, return the carry's bits; the mark-walk engages (a reached set of at least
@@ -84,7 +84,7 @@ fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
-/// **SKS-1.** Promoted 2026-09-14 (ADR 0095): both seams are the DEFAULT — the library `solve`
+/// **SKS-1.** Promoted 2026-09-14 (ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place)): both seams are the DEFAULT — the library `solve`
 /// orders its reached sets by the mark-walk — and the sort-and-copy path is what now needs the
 /// off switches; it is still reachable, still bit-identical, and never walks.
 #[test]
@@ -94,7 +94,7 @@ fn the_seams_are_on_by_default_and_the_off_path_never_walks() {
     assert_eq!(sol.status, Status::Optimal);
     assert!(
         sol.solve_mark_walk_emits > 0,
-        "the default path orders its reached sets by the mark-walk (Tempo 0.9855, ADR 0095)"
+        "the default path orders its reached sets by the mark-walk (Tempo 0.9855, ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place))"
     );
     let off = solve_arm(&lp, false, false, None);
     assert_bit_identical("greenbea (seams off)", &sol, &off);

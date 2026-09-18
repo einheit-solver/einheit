@@ -67,7 +67,7 @@ fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
     assert!(
         Options::default().xb_resync_adaptive,
         "the long-chain guard fires on the drift it last replaced by default (Tempo 0.9017, \
-         ADR 0091); `--no-xb-resync-adaptive` is the off switch"
+         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--no-xb-resync-adaptive` is the off switch"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(

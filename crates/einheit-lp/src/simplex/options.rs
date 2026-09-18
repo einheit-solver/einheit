@@ -66,15 +66,15 @@ pub enum Driver {
 ///
 /// A child re-solve is a new solve entered from pivot 0 on the parent's final basis — not the
 /// mid-solve switch a reference-framework pricer cannot take — so the child may pick its pricer:
-/// `Devex` is the off-switch, ADR 0081's arm, which wins where steepest-edge's `τ = B⁻¹ρ` solve
+/// `Devex` is the off-switch, ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm, which wins where steepest-edge's `τ = B⁻¹ρ` solve
 /// is dense on a tall basis *and* Devex's path is no longer (neos-1122047's child, 2.3× cheaper
 /// at the same path) and loses everywhere the inherited weights shorten the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptEdgeWeight {
     /// The default: the parent's steepest-edge weights — carried on the handle's own basis,
-    /// re-established exactly on a restored entry (ADR 0093).
+    /// re-established exactly on a restored entry (ADR 0093 (a warm child inherits its parent's steepest-edge weights)).
     Inherit,
-    /// The off-switch: every warm child on a fresh Devex framework (ADR 0081's arm; ADR 0085's
+    /// The off-switch: every warm child on a fresh Devex framework (ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm; ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s
     /// pivot budget rides it).
     Devex,
     /// Devex when the parent's τ density read at or above the dense bar with enough rows to
@@ -357,8 +357,8 @@ pub struct DseConfig {
     /// set (changes the pivot path).
     pub accept_ratio: Option<f64>,
     /// **/DSE-constant sweep seam.** Override the divergence recompute trigger
-    /// `DSE_DIVERGENCE_RATIO_MAX` (`f64::INFINITY` since ADR 0083 — the reset never fires; `30.0`
-    /// reaches the pre-flip carry, ADR 0029's bar): the [`smart_refresh`](Self::smart_refresh)
+    /// `DSE_DIVERGENCE_RATIO_MAX` (`f64::INFINITY` since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule) — the reset never fires; `30.0`
+    /// reaches the pre-flip carry, ADR 0029 (relax the DSE divergence trigger 9 → 30)'s bar): the [`smart_refresh`](Self::smart_refresh)
     /// guard fires an exact whole-vector weight recompute when the worst per-CHUZR cheap/exact
     /// ratio exceeds this. `off` on the CLI is this seam at `∞`.
     /// **Default `None`** (use the const). Opt-in, not bit-identical when set.
@@ -506,7 +506,7 @@ pub struct DualRatioConfig {
     /// recompute-time repair hundreds of boxed columns to flip per refactorize — the storm that
     /// makes `neos-957323`'s child 225× the field's path. Same-optimum path change, math-gated.
     pub crossing_cap: bool,
-    /// **The first group's absorption stop, before the heap** (ADR 0100, the default): the
+    /// **The first group's absorption stop, before the heap** (ADR 0100 (the first group's stop is decided before the heap is built), the default): the
     /// walk-skip pre-check already decides a first-group stop from the unsorted
     /// breakpoints when the group holds a non-boxed member. With this on it also decides the
     /// absorption stop — the group all boxed and its `Σ |α|·width`, summed in array order,
@@ -525,7 +525,7 @@ pub const DUAL_SMALL_PIVOT_REL: f64 = 1e-9;
 
 /// The default [`Options::reopt_pivot_budget_ratio`]: the warm child's pivot budget as a fraction
 /// of the dive root's own pivot count. **Fitted on the forge corpus**, never on a benchmark suite
-/// (ADR 0025). `1.0` — one whole root — is the value ADR 0085 shipped `--reopt-pivot-budget on`
+/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). `1.0` — one whole root — is the value ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `--reopt-pivot-budget on`
 /// with, and is what this constant holds until the forge sweep replaces it.
 pub const REOPT_PIVOT_BUDGET_RATIO: f64 = 1.0;
 
@@ -537,7 +537,7 @@ pub const REOPT_PIVOT_BUDGET_RATIO: f64 = 1.0;
 /// unfitted**: the forge corpus has no dive in the dense-τ regime the guard exists for (no baked
 /// child reaches `τ·m` above the absolute bar), so the value is the sensor's own settle time
 /// rather than a fit — the same standing as `PRICE_COL_DENSITY`. Fitting belongs on the forge
-/// (ADR 0025), never on the suites.
+/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)), never on the suites.
 pub const REOPT_TAU_GUARD_MIN_PIVOTS: u64 = 32;
 
 impl Default for DualRatioConfig {
@@ -550,7 +550,7 @@ impl Default for DualRatioConfig {
             movability_screen: true,
             small_pivot_rel: Some(DUAL_SMALL_PIVOT_REL),
             crossing_cap: false,
-            // ADR 0100: the first group's absorption stop is decided before the heap is built.
+            // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop is decided before the heap is built.
             g1_absorb_skip: true,
         }
     }
@@ -601,7 +601,7 @@ impl Default for PositiveEdgeConfig {
 /// `perturb_bound_flip` is `true` — ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)).
 /// **When per-pass absorption of boxed crossings is live** (`DualConfig::absorb_gate`).
 ///
-/// Absorbing a boxed crossing at the pass (ADR 0080) wins where the recompute would otherwise
+/// Absorbing a boxed crossing at the pass (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute)) wins where the recompute would otherwise
 /// flip a storm of them (neos-957323's tied nodes: 212k flips) and loses where the recompute
 /// would have flipped a handful cheaply: support10 absorbs the same columns 700k times over
 /// 54k pivots, the accumulated cost shifts distort the costs, and the dual walks 57% more
@@ -609,7 +609,7 @@ impl Default for PositiveEdgeConfig {
 /// more columns than the pivots that produced them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsorbGate {
-    /// The carry (ADR 0080): absorb from the first pass.
+    /// The carry (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute)): absorb from the first pass.
     Always,
     /// Absorb only after a recompute has flipped more boxed columns than the pivots since the
     /// previous recompute — the storm signature, read live and latched for the solve. Before
@@ -689,7 +689,7 @@ pub struct DualConfig {
     /// carry's magnitude leaves 72 % of pivots at a zero dual step (`neos-957323`, the rebuilt
     /// Tempo's worst cell); never a default until the ship-gate says so.
     pub perturb_multiplier: f64,
-    /// **The carry (since 2026-09-03, ADR 0080): a boxed candidate's sign crossing is absorbed at
+    /// **The carry (since 2026-09-03, ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute)): a boxed candidate's sign crossing is absorbed at
     /// the pass.** After the dual update, a boxed nonbasic in the pivot row's support whose reduced
     /// cost has crossed its sign by at most the tolerance is cost-shifted back to exactly zero —
     /// the same recorded shift the recompute-time repair applies to a non-boxed candidate, taken
@@ -718,7 +718,7 @@ pub struct DualConfig {
     /// tolerance the crossings are already judged by, so no new constant. A race arm, default
     /// off; observable `Solution::absorb_bounded_deferred`.
     pub absorb_bounded: bool,
-    /// **The absorption walks only what can have crossed** (ADR 0101, the default): on the
+    /// **The absorption walks only what can have crossed** (ADR 0101 (the absorption walks only what can have crossed), the default): on the
     /// sparse-α path the reduced-cost update tests the value it just wrote — the same
     /// `crossing_candidate` superset the dense path already uses — and the absorption walks the
     /// survivors instead of the touched support; on a **zero dual step**, when no reduced cost
@@ -807,7 +807,8 @@ pub struct DebugSeams {
 }
 
 /// Tunables for a solve. Numeric defaults follow the no-invented-numbers rule
-/// (`Correctness — Soundness and exactness. Downstream of the soul ("honest and exact"). These are the...`) and are documented where chosen.
+/// (soundness and exactness come before speed: a number is never invented to make a solve faster)
+/// and are documented where chosen.
 ///
 /// **Pluggability Phase 1.** The dual carry's tuning levers live in the strategy configs they
 /// belong to — [`DualConfig`] (on [`dual`](Self::dual)) for the dual pricer / ratio test / positive-edge
@@ -839,7 +840,7 @@ pub struct Options {
     /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
     /// Defaults to [`ReoptEdgeWeight::Inherit`] — the parent's steepest-edge weights, the field's
     /// rule (ADR 0093: a warm child inherits its parent's steepest-edge weights, re-established
-    /// exactly on a restored entry). `Devex` is the off-switch — ADR 0081's fresh Devex framework
+    /// exactly on a restored entry). `Devex` is the off-switch — ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh Devex framework
     /// on every child; `Auto` starts a child on Devex only when the parent's τ-density sensor read
     /// steepest-edge's `τ = B⁻¹ρ` solve dense (a refused race arm, kept for the read). Selected by
     /// `--reopt-edge-weight`.
@@ -884,7 +885,7 @@ pub struct Options {
     /// budget it spent proving the point. Scaling the budget down cuts the discovery; scaling it
     /// too far aborts children that would have concluded on Devex and latches the rest of the
     /// dive onto steepest-edge, so the value is two-sided and fitted on the forge corpus
-    /// (ADR 0025: the benchmark suites are the test set, never the instrument).
+    /// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate): the benchmark suites are the test set, never the instrument).
     ///
     /// Selected by `--reopt-pivot-budget-ratio`.
     pub reopt_pivot_budget_ratio: f64,
@@ -902,7 +903,7 @@ pub struct Options {
     /// on a steepest-edge child the handle has not latched; selected by `--reopt-tau-guard`.
     ///
     /// **Off by default — a race arm, not the carry.** Measured per node on the fourteen Tempo
-    /// node seats and the eight cells ADR 0081 was decided on, no density criterion separates the
+    /// node seats and the eight cells ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework) was decided on, no density criterion separates the
     /// dive it exists for from the dives inheritance wins: `neos-1122047`'s long child reads
     /// τ 0.34 on a 57k-row basis and the field's ratio term does not clear its bar there
     /// (74 against 1000, the PRICE row in the denominator), while the absolute term fires on
@@ -1160,7 +1161,7 @@ pub struct Options {
     /// list's best. **Default `true`** — ADR 0097 (the merit-cutoff list refreshes at an epoch,
     /// keeps its ties by index and its band in a reserve): promoted 2026-09-14 on a Tempo
     /// cross-section of 0.9924 at identical pivot paths on 39/39 cells. `--no-chuzr-list-lean`
-    /// reaches the list as ADR 0094 shipped it; read only with
+    /// reaches the list as ADR 0094 (the dual leaving-row choice reads a merit-cutoff list) shipped it; read only with
     /// [`chuzr_cutoff_list`](Self::chuzr_cutoff_list). Dual-only.
     pub chuzr_list_lean: bool,
     /// **the full-scan CHUZR sweep's shape** — see [`ChuzrSweep`]. Read only when the dual
@@ -1296,7 +1297,7 @@ pub struct Options {
     /// `phases.primal2.iters` drops on a cell whose cleanup priced fixed slacks.
     ///
     /// **Default `true` since ADR 0076 (the primal pricing screens fixed nonbasics)**: Tempo B/A
-    /// 0.9905 at 16 cycles within-run against the ADR 0075 carry (sparse 0.9819, degenerate
+    /// 0.9905 at 16 cycles within-run against the ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) carry (sparse 0.9819, degenerate
     /// 0.9696, dense 1.0005, node 0.9995), Sprint 0.9884, every cell the same optimum; dfl001
     /// 19 791 → 19 010 pivots, greenbea 2 399 → 2 234, degen3 769 → 695.
     /// `--no-primal-fixed-screen` is the pre-flip carry, the A arm of any re-race.
@@ -1463,7 +1464,7 @@ pub struct Options {
     /// a dense FTRAN, so each call is priced like a small refactorize).
     ///
     /// [`xb_resync_margin`](Self::xb_resync_margin) overrides `XB_RESYNC_MARGIN` (`10` since
-    /// ADR 0028; `50` reaches the pre-flip carry): the guard resyncs on every pivot whose eta count
+    /// ADR 0028 (cut the x_B resync margin 50 → 10); `50` reaches the pre-flip carry): the guard resyncs on every pivot whose eta count
     /// is within this many of the eta budget. Because the budget is also a constant
     /// (`DEFAULT_ETA_BUDGET = 200`), the pair fixes the guard's firing rate at `margin / budget` —
     /// **5% of all pivots** at the shipped `10`.
@@ -1529,7 +1530,7 @@ pub struct Options {
     /// [`xb_resync_adaptive`](Self::xb_resync_adaptive) is armed.
     ///
     /// Exposed so the value can be **swept without rebuilding** — it is a fitted value owed to the
-    /// forge (ADR 0025), and the corpus to fit it on only became available on 2026-09-12, so a
+    /// forge (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)), and the corpus to fit it on only became available on 2026-09-12, so a
     /// sweep needs to vary it per solve rather than per binary. (`--refactor-clock` is the same
     /// idea reached a different way: its α is a runtime setter on the `Basis`, not an option, which
     /// is why the carry pin below cannot see it.)
@@ -1542,7 +1543,7 @@ pub struct Options {
     /// *decision* may get, so its optimum is a function of solve length and it has to be fitted at
     /// the operating point the lever's wins actually sit at (`climb` and `haul`).
     pub xb_adaptive_skip_cap: Option<u32>,
-    /// **The periodic `x_B` resync fires on the drift it last replaced** — ADR 0091's rule applied
+    /// **The periodic `x_B` resync fires on the drift it last replaced** — ADR 0091 (the long-chain x_B guard fires on measured drift)'s rule applied
     /// to the second trigger. The carry recomputes the basic values from scratch every
     /// `XB_RESYNC_PERIOD` (64) pivots on a short chain, whatever the model, and that cadence is
     /// the last unconditional resync: on `stormg2-125` every one of its 1,015 periodic firings
@@ -2132,7 +2133,7 @@ mod tests {
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
         // the warm child's pricer — the parent's steepest-edge weights, re-established exactly
-        // on a restored entry (ADR 0093, the field's rule); `devex` is the off-switch, ADR 0081's
+        // on a restored entry (ADR 0093 (a warm child inherits its parent's steepest-edge weights), the field's rule); `devex` is the off-switch, ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s
         // fresh Devex framework on every child.
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Inherit);
         // the warm child's form — the model as given; the small-basis child (the parent's basis
@@ -2144,7 +2145,7 @@ mod tests {
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);
-        // the budget's size, as a fraction of the root's own pivot count; 1.0 is the ADR 0085
+        // the budget's size, as a fraction of the root's own pivot count; 1.0 is the ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)
         // shipped meaning of `--reopt-pivot-budget on`.
         assert_eq!(reopt_pivot_budget_ratio, REOPT_PIVOT_BUDGET_RATIO);
         // the warm child's τ-cost guard — off: measured on the 22 dives, no density criterion
@@ -2180,7 +2181,7 @@ mod tests {
         // the crossing cap — a default-off race arm (`--dual-crossing-cap`); the carry lets a
         // passed candidate cross by a full tolerance per pivot.
         assert!(!crossing_cap);
-        // ADR 0100: the first group's absorption stop is decided before the heap is built;
+        // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop is decided before the heap is built;
         // `--no-bfrt-g1-absorb-skip` reaches the carry's walk.
         assert!(g1_absorb_skip);
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers
@@ -2209,7 +2210,7 @@ mod tests {
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
         // the perturbation magnitude probe — the carry is HiGHS's base, multiplier 1.
         assert_eq!(perturb_multiplier, 1.0);
-        // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080, Tempo 0.8571,
+        // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute), Tempo 0.8571,
         // every cell the same optimum). `--no-dual-absorb-crossings` is the pre-promotion arm.
         assert!(absorb_crossings);
         // the storm gate on the absorption — a default-off race arm (`--dual-absorb-gate storm`)
@@ -2254,10 +2255,10 @@ mod tests {
         // member's default would silently turn the route's carry branch into a second lever.
         assert!(!chuzr_set); // index-driven CHUZR — engaged only by the route or an explicit pin
         // the merit-cutoff list is the leaving-row choice — promoted 2026-09-13 on a Tempo
-        // cross-section of 0.9586 at identical pivot paths (ADR 0094 carries the numbers).
+        // cross-section of 0.9586 at identical pivot paths (ADR 0094 (the dual leaving-row choice reads a merit-cutoff list) carries the numbers).
         assert!(chuzr_cutoff_list);
         // the lean list is how the merit-cutoff list is kept — promoted 2026-09-14 on a Tempo
-        // cross-section of 0.9924 at identical pivot paths (ADR 0097 carries the numbers).
+        // cross-section of 0.9924 at identical pivot paths (ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve) carries the numbers).
         assert!(chuzr_list_lean);
         // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
         // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
@@ -2348,7 +2349,7 @@ mod tests {
         assert_eq!(xb_resync_period, None);
         // the long-chain guard fires on the DRIFT IT LAST REPLACED, not on position in the eta
         // window — promoted 2026-09-12 on a Tempo cross-section of 0.9017 with the forge-fitted
-        // skip cap, six of seven legs WIN against their own nulls (ADR 0091 carries the numbers).
+        // skip cap, six of seven legs WIN against their own nulls (ADR 0091 (the long-chain x_B guard fires on measured drift) carries the numbers).
         // The positional arm keeps an off switch, `--no-xb-resync-adaptive`: a promotion whose
         // predecessor cannot be re-run leaves a debt nobody can re-read.
         assert!(xb_resync_adaptive);

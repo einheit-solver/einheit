@@ -252,10 +252,10 @@ struct Golden {
 /// `obj_bits` is unchanged on every entry, so `goldens_match_published_optima` anchors the same
 /// values as before. (The re-capture is late because these arms run only in the nightly job, which
 /// was red for unrelated reasons when both changes landed.)
-/// **Re-captured at ADR 0083 (the DSE divergence reset is removed), 2026-09-04**: `DSE_DIVERGENCE_RATIO_MAX` is `∞`,
+/// **Re-captured at ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04**: `DSE_DIVERGENCE_RATIO_MAX` is `∞`,
 /// so the all-row exact recompute never fires mid-solve; Tempo 0.9920 same-binary ABBA outside the run's own null
 /// (woodw 0.29 s → 0.04 s, pilot87 +7%). The one entry whose reset ever fired moves: czprob.mps 649 → 649 pivots, dse_recomputes 11 → 10. Every other entry is byte-identical (the reset never fired on it).
-/// **Re-captured at ADR 0082 (gen1's aggregator stack ships), 2026-09-03**: the shipped presolve
+/// **Re-captured at ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's), 2026-09-03**: the shipped presolve
 /// is `with_aggregator_fill(10, usize::MAX).implied_lone_infinite(true)` — the aggregator's net
 /// fill cap at HiGHS's 10, no per-row cap, and a row's lone unbounded member's implied bound
 /// recorded in the layer; Tempo 0.9151 same-binary ABBA (gen1 2.4 s → 0.14 s, gen4 6.3 s →

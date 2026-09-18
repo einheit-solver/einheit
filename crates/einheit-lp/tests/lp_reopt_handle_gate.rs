@@ -225,7 +225,7 @@ fn a_warm_child_runs_the_pricer_the_option_names_and_says_so() {
         bound_changes: &b1,
     };
     let reference = cold_with_bounds(&lp, &b1, &dual_opts());
-    // The default is the field's rule (ADR 0093): the parent's steepest-edge weights on every
+    // The default is the field's rule (ADR 0093 (a warm child inherits its parent's steepest-edge weights)): the parent's steepest-edge weights on every
     // child, re-established exactly on a restored entry.
     let mut handle = LpReopt::new();
     let default = handle.reoptimize(&lp, &warm, &dual_opts());
@@ -244,7 +244,7 @@ fn a_warm_child_runs_the_pricer_the_option_names_and_says_so() {
         root.reopt_pricer, None,
         "a cold solve names no child pricer"
     );
-    // Devex on every child (the off-switch, ADR 0081's arm): a fresh framework from pivot 0,
+    // Devex on every child (the off-switch, ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm): a fresh framework from pivot 0,
     // the same optimum.
     let opts = Options {
         reopt_edge_weight: ReoptEdgeWeight::Devex,

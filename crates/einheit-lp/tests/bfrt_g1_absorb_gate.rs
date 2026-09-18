@@ -9,7 +9,7 @@
 //! against it, so a wrong prediction panics here rather than diverging.
 //!
 //! * **BGA-1** ([`the_absorb_skip_is_on_by_default_and_never_fires_off`]): the compiled default
-//!   is the pre-heap stop (ADR 0100); the off arm never reports a decided call.
+//!   is the pre-heap stop (ADR 0100 (the first group's stop is decided before the heap is built)); the off arm never reports a decided call.
 //! * **BGA-2** ([`the_absorb_skip_is_bit_identical_to_the_walk`]): on every fixture the on arm
 //!   returns the walk's bits, and on the boxed fixtures it decided calls — the file cannot pass
 //!   on a prediction that never fires.
@@ -84,7 +84,7 @@ fn load(name: &str) -> Lp {
 fn the_absorb_skip_is_on_by_default_and_never_fires_off() {
     assert!(
         Options::default().dual.ratio.g1_absorb_skip,
-        "ADR 0100: the first group's absorption stop is decided before the heap by default; \
+        "the first group's absorption stop is decided before the heap by default; \
          `--no-bfrt-g1-absorb-skip` reaches the carry's walk"
     );
     let sol = solve_arm(&load("80bau3b.mps"), false, |_| {});

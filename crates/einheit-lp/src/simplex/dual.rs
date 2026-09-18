@@ -12,7 +12,7 @@ use crate::unchecked::IndexUnchecked;
 type ScanBest = Option<(usize, f64)>;
 
 /// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — the same values
-/// as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025).
+/// as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)).
 /// The list goes sparse only when at least `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are
 /// infeasible — below that the exact infeasible set is short enough to scan whole — and then keeps
 /// the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)` rows by merit. A list longer than

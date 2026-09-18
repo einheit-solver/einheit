@@ -14,7 +14,7 @@
 //!   abort and no latch, so RTG-1's abort is the guard's and not the node's; and a dive whose τ
 //!   is sparse (the cyclic cover) runs every child on steepest-edge under the guard without a
 //!   trip.
-//! * **RTG-3** ([`the_guard_never_arms_on_a_devex_child`]): under the ADR 0081 arm
+//! * **RTG-3** ([`the_guard_never_arms_on_a_devex_child`]): under the ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework) arm
 //!   (`ReoptEdgeWeight::Devex`) the dense-τ node runs Devex and reports no τ abort — the guard
 //!   is a property of the inheriting child alone.
 //! * **RTG-4** ([`an_inheriting_child_on_a_restored_basis_starts_on_exact_weights`]): the

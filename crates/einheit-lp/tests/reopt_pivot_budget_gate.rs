@@ -16,7 +16,7 @@
 //!   child never reaches, runs Devex and reports no abort; and a `max_iters` the caller set at or
 //!   below the budget is the caller's cap, not the budget's signal.
 //! * **RPB-3** ([`the_ratio_scales_the_budget`]): the budget is `ceil(ratio × root_pivots)`, read
-//!   off the abort's own report of the pivots it discarded — `1.0` is the whole root (ADR 0085's
+//!   off the abort's own report of the pivots it discarded — `1.0` is the whole root (ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s
 //!   shipped bar), a fraction is that fraction rounded up, and a ratio small enough to put the
 //!   budget under the child's Devex path aborts a child that the whole root lets conclude.
 
@@ -29,7 +29,7 @@ fn dual_opts(budget: bool) -> Options {
     ratio_opts(budget, 1.0)
 }
 
-/// The same options at an explicit budget ratio — `1.0` is ADR 0085's shipped bar, pinned here
+/// The same options at an explicit budget ratio — `1.0` is ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s shipped bar, pinned here
 /// rather than read off the default so these tests keep testing the bar when the forge re-fits it.
 fn ratio_opts(budget: bool, ratio: f64) -> Options {
     Options {
@@ -280,7 +280,7 @@ fn the_ratio_scales_the_budget() {
     }
 
     // The bar that separates the ratio from the whole root: a root the child concludes inside at
-    // 1.0 — no abort, ADR 0085's shipped behaviour — aborts once the ratio puts the budget under
+    // 1.0 — no abort, ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s shipped behaviour — aborts once the ratio puts the budget under
     // the child's own Devex path. Without this the knob could be inert and RPB-3 would still pass.
     let roomy_root = devex_iters + 1;
     let mut whole = LpReopt::new();

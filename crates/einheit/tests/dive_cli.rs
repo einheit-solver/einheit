@@ -250,7 +250,7 @@ fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factoriz
 fn the_child_pricer_option_is_honoured_and_reported_per_node() {
     let dive = write("chain-pricer", "dive", DIVE);
     let path = dive.to_str().unwrap();
-    // The default is the field's rule (ADR 0093): every warm child on its parent's
+    // The default is the field's rule (ADR 0093 (a warm child inherits its parent's steepest-edge weights)): every warm child on its parent's
     // steepest-edge weights.
     let (ok, inherit, err) = run(&["--presolve", "off", "--dive", path]);
     assert!(ok, "replay failed:\n{inherit}\n{err}");
@@ -258,7 +258,7 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
         value(&inherit, "dive.node.1.pricer").as_deref(),
         Some("steepest")
     );
-    // `devex` is the off-switch: a fresh Devex framework on every child (ADR 0081's arm).
+    // `devex` is the off-switch: a fresh Devex framework on every child (ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm).
     let (ok, devex, err) = run(&[
         "--presolve",
         "off",

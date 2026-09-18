@@ -168,7 +168,7 @@
 //! - `--presolve-implied-lone-infinite on|off`: with the implied column-bound layer on, record a
 //!   member's implied bound even when that member is its row's one unbounded contributor on
 //!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
-//!   materialized. `on` since ADR 0082 (gen1's aggregator stack: Tempo 0.9151); `off` is the
+//!   materialized. `on` since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's; Tempo 0.9151); `off` is the
 //!   pre-flip carry. Why: a `[0, ∞)` column whose lower bound is implied by its own row was never
 //!   admitted as implied free, because the carry's residual reads `−∞` the moment any member —
 //!   itself included — is unbounded; on gen1 that is every row's sole negative doubleton, the 251
@@ -196,7 +196,7 @@
 //!   perturbation instant are broken too. Same-optimum path change, math-gated; firing
 //!   observable `stats.perturb_basic_applied`.
 //! - `--no-bfrt-g1-absorb-skip`: the carry's BFRT walk on every first-group absorption stop.
-//!   The default (ADR 0100) is the walk-skip pre-check also deciding the first group's absorption
+//!   The default (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip pre-check also deciding the first group's absorption
 //!   stop from the unsorted breakpoints (the group all boxed, its `Σ|α|·width` covering the step
 //!   by a `1e-8` margin) and skipping the heapify and the walk as the non-boxed skip does.
 //!   Byte-identical picks; `stats.bfrt_g1_absorb_skips` counts the calls it decided.
@@ -228,14 +228,14 @@
 //!   the tolerance the crossings are already judged by — no new constant.
 //!   `stats.absorb_bounded_deferred` counts the crossings left to the recompute.
 //! - `--no-dual-absorb-collect-sparse`: the carry's absorption walks — the whole touched support
-//!   on every sparse-α pass, the whole support again on a zero dual step. The default (ADR 0101)
+//!   on every sparse-α pass, the whole support again on a zero dual step. The default (ADR 0101 (the absorption walks only what can have crossed))
 //!   has the sparse update collect the absorption's candidates as it writes them, and on a zero
 //!   dual step walks a standing-candidate list (the recompute's candidates, the flipped columns,
 //!   the leaving variables) against the row. Byte-identical; `stats.absorb_sparse_candidate_walks`
 //!   and `stats.absorb_standing_walks` count the passes it served. `--dual-absorb-collect-sparse`
 //!   is the explicit on.
 //! - `--no-dual-absorb-crossings`: the pre-promotion carry — a boxed candidate's sign crossing
-//!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080)
+//!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute))
 //!   absorbs it at the pass: after each dual update, a boxed nonbasic in the pivot row's support
 //!   whose reduced cost has crossed its sign by at most the tolerance is cost-shifted back to
 //!   exactly zero (the recorded shift, stripped at the end with the perturbation), so no
@@ -346,7 +346,7 @@
 //!   prices every later child on steepest-edge. `dive.node.K.budget_abort=<pivots discarded>` on
 //!   the child it fired on; `dive.budget_aborts` sums them. Off by default.
 //! - `--reopt-pivot-budget-ratio F`: how much of the root's pivot count that budget is (default
-//!   the forge-fitted constant). `1.0` is one whole root — what ADR 0085 shipped `on` with;
+//!   the forge-fitted constant). `1.0` is one whole root — what ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `on` with;
 //!   `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
 //!   second node. Read only when `--reopt-pivot-budget on`.
 //! - `--reopt-tau-guard on|off`: with `--dive` on the handle, a child priced on its parent's
@@ -361,8 +361,8 @@
 //! - `--reopt-edge-weight inherit|devex|auto`: the pricer a warm child re-solved on the handle
 //!   runs (default `inherit`, ADR 0093: a warm child inherits its parent's steepest-edge weights
 //!   — carried on the handle's own basis, re-established exactly by one recompute on a restored
-//!   entry, the field's rule). `devex` is the off-switch: ADR 0081's fresh Devex framework on
-//!   every child, which ADR 0085's pivot budget rides. `auto` (a refused race arm, kept for the read)
+//!   entry, the field's rule). `devex` is the off-switch: ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh Devex framework on
+//!   every child, which ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s pivot budget rides. `auto` (a refused race arm, kept for the read)
 //!   picks Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ` solve
 //!   dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's own bar). A child
 //!   is a new solve entered from pivot 0, so this is not the mid-solve switch a reference
@@ -723,7 +723,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     let mut dual_perturb_warm_at_entry = defaults.dual.perturb_warm_at_entry;
     let mut dual_perturb_multiplier = defaults.dual.perturb_multiplier; // probe: the magnitude
     let mut dual_crossing_cap = defaults.dual.ratio.crossing_cap; // race arm: the tie window's crossing budget
-    let mut bfrt_g1_absorb_skip = defaults.dual.ratio.g1_absorb_skip; // ADR 0100: the first group's absorption stop before the heap (default on)
+    let mut bfrt_g1_absorb_skip = defaults.dual.ratio.g1_absorb_skip; // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop before the heap (default on)
     let mut dual_absorb_crossings = defaults.dual.absorb_crossings; // the carry: boxed crossings absorbed at the pass
     let mut dual_absorb_gate = defaults.dual.absorb_gate; // race arm: absorb only after a flip storm
     let mut dual_absorb_once = defaults.dual.absorb_once; // race arm: absorb each column once per recompute interval
@@ -796,12 +796,12 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // per-triangle routing: `--hyper-triangle F` arms it at fraction F of m, `off` is the carry.
     let mut hyper_triangle: Option<Option<f64>> = None;
     // the packed sparse solves' two byte-identical seams — the mark-walk ordering of the reached
-    // set and the in-place reach DFS — both the default since ADR 0095; `--no-` reaches the
+    // set and the in-place reach DFS — both the default since ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place); `--no-` reaches the
     // sort-and-copy path. No flag = the compiled default.
     let mut solve_mark_walk: Option<bool> = None;
     let mut solve_reach_in_place: Option<bool> = None;
     // the inversion's two byte-identical seams — the single-pass build and the persistent
-    // working set — both the default since ADR 0096; `--no-` reaches the callback build and
+    // working set — both the default since ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts); `--no-` reaches the callback build and
     // the per-call allocation. No flag = the compiled default.
     let mut invert_single_pass: Option<bool> = None;
     let mut invert_persist: Option<bool> = None;
@@ -861,7 +861,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
     // `--dive PATH`: a warm-start dive replayed after the root solve (see the module doc).
     let mut dive_path: Option<String> = None;
     let mut reopt_handle = true;
-    let mut reopt_edge_weight = defaults.reopt_edge_weight; // the warm child's pricer (ADR 0093)
+    let mut reopt_edge_weight = defaults.reopt_edge_weight; // the warm child's pricer (ADR 0093 (a warm child inherits its parent's steepest-edge weights))
     let mut reopt_pivot_budget = defaults.reopt_pivot_budget; // the Devex child's pivot budget
     // how much of the root's pivot count that budget is (the forge-fitted default).
     let mut reopt_pivot_budget_ratio = defaults.reopt_pivot_budget_ratio;
@@ -1238,11 +1238,11 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 member_pinned = true;
             }
             // the merit-cutoff CHUZR list (the same approach as HiGHS's on large models); default
-            // ON since ADR 0094, `--no-` reaches the maintained sweep.
+            // ON since ADR 0094 (the dual leaving-row choice reads a merit-cutoff list), `--no-` reaches the maintained sweep.
             "--chuzr-cutoff-list" => chuzr_cutoff_list = true,
             "--no-chuzr-cutoff-list" => chuzr_cutoff_list = false,
             // the lean merit-cutoff list (an epoch refreshes, ties by lowest index, the band in a
-            // sorted reserve); byte-identical, default ON since ADR 0097, `--no-` reaches ADR 0094's
+            // sorted reserve); byte-identical, default ON since ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve), `--no-` reaches ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)'s
             // list as it was.
             "--chuzr-list-lean" => chuzr_list_lean = true,
             "--no-chuzr-list-lean" => chuzr_list_lean = false,
@@ -1407,7 +1407,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             "--dse-divergence-max" => {
-                // The DSE divergence reset's bar (ADR 0029: 30), or `off` — no divergence-triggered
+                // The DSE divergence reset's bar (ADR 0029 (relax the DSE divergence trigger 9 → 30): 30), or `off` — no divergence-triggered
                 // exact recompute at all, the field's schedule (HiGHS never recomputes mid-solve);
                 // the per-CHUZR exact write and the refactorize sweep stay.
                 let Some(value) = args.next() else {
@@ -1657,7 +1657,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
                 };
             }
             // how much of the root's pivot count the Devex child's budget is: 1.0 is one whole
-            // root (what ADR 0085 shipped), 0.0 aborts the first Devex child outright.
+            // root (what ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped), 0.0 aborts the first Devex child outright.
             "--reopt-pivot-budget-ratio" => {
                 let Some(value) = args.next() else {
                     eprintln!("einheit lp: --reopt-pivot-budget-ratio needs a value (>= 0)");
@@ -1966,7 +1966,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             // The adaptive long-chain resync cadence's two constants, exposed so a forge sweep can
             // vary them per solve instead of per binary. Both are fitted values owed to the forge
-            // (ADR 0025); the compiled defaults stand when the flags are absent, so an unflagged
+            // (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)); the compiled defaults stand when the flags are absent, so an unflagged
             // run is byte-identical to the carry.
             "--xb-adaptive-quiet-fraction" => {
                 let Some(value) = args.next() else {
@@ -2154,7 +2154,7 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             // position in the eta window; default-off race arm.
             "--xb-resync-adaptive" => xb_resync_adaptive = true,
             "--no-xb-resync-adaptive" => xb_resync_adaptive = false,
-            // the periodic resync fires on the drift its last firing replaced — ADR 0091's rule
+            // the periodic resync fires on the drift its last firing replaced — ADR 0091 (the long-chain x_B guard fires on measured drift)'s rule
             // on the second trigger; default-off race arm.
             "--xb-periodic-adaptive" => xb_periodic_adaptive = true,
             "--no-xb-periodic-adaptive" => xb_periodic_adaptive = false,
