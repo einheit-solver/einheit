@@ -518,6 +518,11 @@ pub struct Solution {
     /// **Rows the primal driver's right-hand-side perturbation touched** at phase-2 entry
     /// (`Options::primal_rhs_perturb_base`; stripped at optimality). `0` off or declined.
     pub primal_rhs_perturbed: u64,
+    /// **The route's race** (`ReoptDualForm::Auto`): `Some(k)` on the dive's first child when both
+    /// forms solved it — `k` the pivots the *other* arm spent (the shipped child's when the dual
+    /// form won and is this solution; the dual form's, or 0 when it never seated, when the
+    /// shipped child won). `None` on every other solve.
+    pub reopt_race: Option<u64>,
     /// **The warm child's pivot-budget abort** (`Options::reopt_pivot_budget`): `Some(k)` when
     /// this child first ran on Devex, spent its budget of `k` pivots (the root's own count)
     /// without concluding, and was re-entered on the same node from the parent's basis on exact
@@ -1108,6 +1113,7 @@ impl Solution {
             reopt_form: None,
             primal_pair_flips: 0,
             primal_rhs_perturbed: 0,
+            reopt_race: None,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,

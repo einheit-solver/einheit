@@ -21,7 +21,7 @@
 //! On an integer model this solves the **relaxation** — a legitimate thing to ask for, and the
 //! reason the explicit subcommand always beats [auto-detection](super::detect).
 //!
-//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--no-chuzr-cutoff-list] [--no-chuzr-list-lean] [--no-solve-mark-walk] [--no-solve-reach-in-place] [--no-invert-single-pass] [--no-invert-persist] [--no-invert-col-repair] [--no-dense-solve-lean] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--bfrt-g1-absorb-skip] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-periodic-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-dual-form on|off] [--reopt-dual-long-step on|off] [--reopt-dual-inherit-weights on|off] [--reopt-dual-perturb on|off] [--reopt-dual-steepest-edge on|off] [--primal-price-maintained on|off] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]`.
+//! Usage: `einheit lp <instance.mps|instance.lp> [--pricer devex|dantzig] [--driver primal|dual] [--start-crash] [--node-shape-select] [--no-slipstream] [--slipstream-force] [--xfold-sparse] [--chuzr-sweep gather|maintained] [--no-chuzr-cutoff-list] [--no-chuzr-list-lean] [--no-solve-mark-walk] [--no-solve-reach-in-place] [--no-invert-single-pass] [--no-invert-persist] [--no-invert-col-repair] [--no-dense-solve-lean] [--dse-abandon] [--dse-exact-on-accept] [--price-accumulate] [--adaptive-dse-batch] [--adaptive-refactor-clock] [--adaptive-compound] [--adaptive-ft-chain] [--edge-weight dantzig|steepest|devex] [--dual-phase1 costshift|boundflip] [--phase1-strategy conservative|adaptive] [--dual-perturb] [--dual-perturb-bound-flip] [--dual-perturb-before-phase1] [--dual-perturb-warm-entry] [--dual-perturb-scope nonbasic|all] [--dual-perturb-multiplier F] [--dual-small-pivot-rel F|off] [--dual-crossing-cap] [--bfrt-g1-absorb-skip] [--no-dual-absorb-crossings] [--dual-absorb-gate always|storm] [--dual-absorb-once] [--dual-absorb-bounded] [--btran-cost-model] [--hyper-cancel F|off] [--hyper-triangle F|off] [--recip-pivots] [--ftran-col-routing] [--col-obs-sampled] [--drift-check-alpha] [--phase1-route-shift-share F] [--no-costshift-dual-strip] [--no-primal-fixed-screen] [--pivot-threshold-escalation] [--presolve on|off|auto] [--presolve-aggregator] [--presolve-fill-cap N] [--presolve-row-fill N] [--presolve-agg-gate F] [--presolve-doubleton-uncapped] [--presolve-doubleton-capped] [--presolve-implied-free-per-side] [--presolve-implied-free-two-sided] [--presolve-dominated-cols on|off] [--presolve-free-singleton on|off] [--presolve-drain cursor|rescan] [--presolve-revert-sub multi|single] [--presolve-parallel-rows on|off] [--presolve-dup-cols on|off] [--presolve-implied-width-bar W] [--presolve-implied-layer off|admit|full] [--presolve-implied-lone-infinite on|off] [--dual-movability-screen on|off] [--presolve-dual-pin on|off] [--presolve-dual-pin-all-passes on|off] [--presolve-strict] [--presolve-dump PATH] [--markowitz-limit N|exact] [--eta-budget K] [--xb-resync-adaptive] [--xb-periodic-adaptive] [--xb-adaptive-quiet-fraction F] [--xb-adaptive-skip-cap N] [--factorize-backend bump|markowitz|flat_csc] [--refactor-clock A|off] [--dse-sustain-min-rows N] [--max-iters N] [--time-limit SECS] [--dive PATH] [--no-reopt-handle] [--reopt-edge-weight inherit|devex|auto] [--reopt-dual-form on|off|auto] [--reopt-dual-long-step on|off] [--reopt-dual-inherit-weights on|off] [--reopt-dual-perturb on|off] [--reopt-dual-steepest-edge on|off] [--primal-price-maintained on|off] [--reopt-pivot-budget on|off] [--reopt-pivot-budget-ratio F] [--reopt-tau-guard on|off] [--stats] [--fingerprint] [--solution]`.
 //!
 //! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
 //! defaults from `Options::default()` (see `run` below), so `einheit lp <file>` with no flags runs exactly
@@ -394,15 +394,20 @@
 //!   costs** and an infeasibility list instead of recomputing every reduced cost (and BTRANning
 //!   twice) per pivot. Default `off` on the carry; the small-basis child arms it for its own
 //!   solves. Exposed so the cold primal driver can be read with it (`--driver primal`).
-//! - `--reopt-dual-form on|off`: **the small-basis child** — with `--dive` on the handle, every
+//! - `--reopt-dual-form on|off|auto`: **the small-basis child** — with `--dive` on the handle, every
 //!   warm child is re-solved on the model's **LP dual** (one row per primal column) from the
 //!   parent's basis carried onto that form by complementarity; a primal bound change is a cost
 //!   change there, so the child is a primal simplex phase 2 on a basis of `n` rows — the
 //!   mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with. Default
-//!   `off` (a rung-1 static variant, default-off until a forge-fitted route wins the ship-gate).
-//!   Each node prints `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound
-//!   that turns finite, a statement the map cannot seat) falls back to the shipped child and
-//!   reads `primal`.
+//!   `off` (a rung-1 static variant, default-off until the route wins the ship-gate). `auto` is
+//!   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
+//!   the first child is **raced** — solved on the shipped path, then on the dual form under a
+//!   pivot budget of `ceil(shipped pivots · m / n)`, the break-even under the law that a pivot
+//!   costs its basis's row count — and the dive continues on the form that won (the node prints
+//!   `race_other_iters`, the losing arm's pivots, which are pooled into the totals); a wider model
+//!   takes the shipped child without asking. Each node prints
+//!   `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound that turns finite,
+//!   a statement the map cannot seat) falls back to the shipped child and reads `primal`.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
 //!   The benchmark harness only parses `proc.stdout`; `stats.*` keys use `=` not `:` as the
 //!   separator, so they don't collide with the existing `Key: value` report lines. Every key is
@@ -1797,14 +1802,15 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
             }
             "--reopt-dual-form" => {
                 let Some(value) = args.next() else {
-                    eprintln!("einheit lp: --reopt-dual-form needs a value (on|off)");
+                    eprintln!("einheit lp: --reopt-dual-form needs a value (on|off|auto)");
                     return ExitCode::FAILURE;
                 };
                 reopt_dual_form = match value {
                     "on" => simplex::ReoptDualForm::On,
                     "off" => simplex::ReoptDualForm::Off,
+                    "auto" => simplex::ReoptDualForm::Auto,
                     other => {
-                        eprintln!("einheit lp: unknown --reopt-dual-form '{other}' (on|off)");
+                        eprintln!("einheit lp: unknown --reopt-dual-form '{other}' (on|off|auto)");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -3686,6 +3692,11 @@ fn run_dive(
                 println!("dive.node.{id}.form={name}");
                 println!("dive.node.{id}.pair_flips={}", sol.primal_pair_flips);
                 println!("dive.node.{id}.rhs_perturbed={}", sol.primal_rhs_perturbed);
+            }
+            if let Some(other) = sol.reopt_race {
+                // the route's race on the first child: the other arm's pivots were spent too.
+                println!("dive.node.{id}.race_other_iters={other}");
+                iters += other;
             }
             if let Some(pricer) = sol.reopt_pricer {
                 let name = match pricer {

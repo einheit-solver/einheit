@@ -267,6 +267,64 @@ fn the_anti_degeneracy_pieces_keep_the_optimum_and_the_perturbation_fires() {
     }
 }
 
+/// The route (`ReoptDualForm::Auto`) takes the dual form exactly where its basis is the smaller
+/// one: a tall model's children read `Dual`, a wide model's `Primal`, and both reach the cold
+/// solve's point.
+#[test]
+fn the_route_takes_the_dual_form_only_where_its_basis_is_smaller() {
+    let auto_opts = Options {
+        reopt_dual_form: ReoptDualForm::Auto,
+        ..dual_opts()
+    };
+    // kinds_lp: 4 rows x 4 columns — a square model routes to the shipped child; add a row to
+    // make it tall.
+    let square = kinds_lp();
+    assert_eq!(square.num_rows(), 4);
+    assert_eq!(square.num_cols(), 4);
+    let nodes = vec![vec![(0usize, 1.0, 3.0)], vec![(0, 1.0, 3.0), (2, 0.0, 1.0)]];
+    let on_square = walk(&square, &nodes, &auto_opts);
+    for (k, s) in on_square.iter().enumerate() {
+        assert_eq!(
+            s.reopt_form,
+            Some(ReoptForm::Primal),
+            "square model, node {k}"
+        );
+    }
+    let mut tall = LpBuilder::new().named("SMALL_BASIS_ROUTE_TALL");
+    tall.sense(Sense::Minimize);
+    let x = tall.add_var("x", 1.0, 0.0, 3.0);
+    let y = tall.add_var("y", 2.0, 0.0, 3.0);
+    tall.add_constraint("r0", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+    tall.add_constraint("r1", &[(x, 1.0), (y, -1.0)], -1.0, f64::INFINITY);
+    tall.add_constraint("r2", &[(x, 2.0), (y, 1.0)], f64::NEG_INFINITY, 5.0);
+    let tall = tall.build().expect("tall model is valid");
+    assert!(tall.num_rows() > tall.num_cols());
+    let nodes = vec![vec![(0usize, 1.0, 3.0)], vec![(0, 1.0, 3.0), (1, 1.0, 3.0)]];
+    let on_tall = walk(&tall, &nodes, &auto_opts);
+    // the first child is raced: both arms solved it, the other arm's pivots are reported, and
+    // the form the race chose is the form every later child runs on.
+    assert!(
+        on_tall[0].reopt_race.is_some(),
+        "the tall model's first child was raced"
+    );
+    let chosen = on_tall[0].reopt_form.expect("the race names a form");
+    for (k, (d, bounds)) in on_tall.iter().zip(&nodes).enumerate() {
+        assert_eq!(
+            d.reopt_form,
+            Some(chosen),
+            "tall model, node {k}: the race's form holds"
+        );
+        same_point(
+            &cold_with_bounds(&tall, bounds, &dual_opts()),
+            d,
+            &format!("tall node {k}"),
+        );
+    }
+    for (k, d) in on_square.iter().enumerate() {
+        assert_eq!(d.reopt_race, None, "square model, node {k}: no race");
+    }
+}
+
 #[test]
 fn an_infeasible_child_is_pruned_on_the_dual_form() {
     let lp = branching_lp();

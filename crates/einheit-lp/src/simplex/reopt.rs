@@ -111,6 +111,9 @@ pub struct LpReopt {
     /// small-basis child seeds its exact primal steepest-edge weights from them: a dual column's
     /// norm over the slack part is the primal row's weight.
     root_edge_weight: Vec<f64>,
+    /// The route's decision for this dive (`ReoptDualForm::Auto`): `Some(true)` the dual form,
+    /// `Some(false)` the shipped child, `None` not yet raced.
+    route_latch: Option<bool>,
     /// Latched by the first budget abort: every later child prices on steepest-edge, the
     /// inherited weights, for the rest of the dive.
     steepest_latched: bool,
@@ -143,6 +146,7 @@ impl LpReopt {
         self.persist = None;
         self.dual_dive = None;
         self.root_edge_weight.clear();
+        self.route_latch = None;
         self.root_pivots = None;
         self.steepest_latched = false;
         self.devex_latched = false;
@@ -213,7 +217,21 @@ impl LpReopt {
         // LP dual from the parent's basis carried onto that form. A node the dual form cannot
         // carry hands back `None` and the shipped child below solves it; the fallback is
         // observable per node on `Solution::reopt_form`.
-        if opts.reopt_dual_form == ReoptDualForm::On {
+        let dual_form = match opts.reopt_dual_form {
+            ReoptDualForm::On => true,
+            ReoptDualForm::Off => false,
+            ReoptDualForm::Auto => match self.route_latch {
+                Some(latched) => latched,
+                // a dive whose dual form has the smaller basis is raced on its first child; a
+                // wider one takes the shipped child without asking.
+                None if lp.num_rows() > lp.num_cols() => return self.race_forms(lp, warm, opts),
+                None => {
+                    self.route_latch = Some(false);
+                    false
+                }
+            },
+        };
+        if dual_form {
             let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
             let dive = self
                 .dual_dive
@@ -227,6 +245,51 @@ impl LpReopt {
         let mut sol = self.reoptimize_primal_form(lp, warm, opts);
         sol.reopt_form = Some(crate::solution::ReoptForm::Primal);
         sol
+    }
+
+    /// **The race** (`ReoptDualForm::Auto` on a dive whose model has more rows than columns):
+    /// the first child is solved on the shipped path, then on the dual form under a pivot budget
+    /// of `ceil(shipped pivots · m / n)` — the count at which the dual form's smaller basis
+    /// stops paying, under the law that a pivot costs its basis's row count. A dual form that
+    /// concludes inside the budget takes the dive (its solution, the same optimum, is returned
+    /// and the handle continues on the dual form); one that does not is dropped and the dive
+    /// continues on the shipped path from the shipped child's solution. Both counts are spent
+    /// and both are reported (`Solution::reopt_race`); the decision reads pivot counts, never a
+    /// clock, so the same dive takes the same form every run.
+    fn race_forms(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+        let mut shipped = self.reoptimize_primal_form(lp, warm, opts);
+        shipped.reopt_form = Some(crate::solution::ReoptForm::Primal);
+        if shipped.status != Status::Optimal {
+            self.route_latch = Some(false);
+            return shipped;
+        }
+        let (m, n) = (lp.num_rows() as f64, lp.num_cols() as f64);
+        let budget = ((shipped.iters as f64 * m / n).ceil() as u64)
+            .max(1)
+            .min(opts.max_iters);
+        let child_opts = Options {
+            max_iters: budget,
+            ..opts.clone()
+        };
+        let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
+        let dive = self
+            .dual_dive
+            .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
+        let out = dive.reoptimize(lp, warm, &child_opts, &root_edge_weight);
+        self.root_edge_weight = root_edge_weight;
+        match out {
+            Some(mut dual) if dual.status == Status::Optimal => {
+                self.route_latch = Some(true);
+                dual.reopt_race = Some(shipped.iters);
+                dual
+            }
+            other => {
+                self.route_latch = Some(false);
+                self.dual_dive = None;
+                shipped.reopt_race = Some(other.map_or(0, |d| d.iters));
+                shipped
+            }
+        }
     }
 
     /// The shipped child: the dual simplex on the model as given, from the parent's basis.
