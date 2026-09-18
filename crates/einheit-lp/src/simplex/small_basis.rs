@@ -150,6 +150,7 @@ impl DualDive {
         lp: &Lp,
         warm: &WarmStart,
         opts: &Options,
+        root_edge_weight: &[f64],
     ) -> Option<Solution> {
         debug_assert_eq!(lp.num_cols(), self.n);
         debug_assert_eq!(lp.num_rows(), self.m);
@@ -175,6 +176,7 @@ impl DualDive {
             } else {
                 0.0
             },
+            primal_steepest_edge: opts.reopt_dual_steepest_edge,
             ..opts.clone()
         };
         let dual_ntot = self.form.lp.num_cols() + self.form.lp.num_rows();
@@ -202,6 +204,9 @@ impl DualDive {
         // `z±` pair is what both read.
         if fresh && (child_opts.primal_long_step || child_opts.primal_rhs_perturb_base > 0.0) {
             solver.set_primal_pairs(self.pairs.clone());
+        }
+        if fresh && child_opts.primal_steepest_edge {
+            solver.set_primal_pse_weights(self.seed_pse_weights(root_edge_weight));
         }
         let (dsol, persist) = solver.warm_run_primal_persist(&dual_statement);
         let restore_abandoned = dsol.warm_restart_abandoned;
@@ -262,6 +267,31 @@ impl DualDive {
         out.dualized = true;
         out.reopt_form = Some(ReoptForm::Dual);
         Some(out)
+    }
+
+    /// The dual form's exact primal steepest-edge seed from the root's dual steepest-edge weights
+    /// by variable: a nonbasic dual column's `‖B⁻¹a_k‖²` is the norm of the primal pivot row of the
+    /// row its primal counterpart is basic in, over the nonbasic columns — whose slack part is the
+    /// dual steepest-edge weight of that row — so `γ_k = 1 + w[counterpart]`, and `1.0` where the
+    /// root has no weight for it (a basic dual column, a dual-row logical, no weights given).
+    fn seed_pse_weights(&self, root_edge_weight: &[f64]) -> Vec<f64> {
+        let ncols = self.form.lp.num_cols();
+        let ntot = ncols + self.form.lp.num_rows();
+        let mut out = vec![1.0; ntot];
+        if root_edge_weight.len() != self.n + self.m {
+            return out;
+        }
+        for (k, kind) in self.form.cols.iter().enumerate() {
+            let counterpart = match *kind {
+                DualCol::BoundPlus(j) | DualCol::BoundMinus(j) | DualCol::ColFree(j) => j,
+                DualCol::RowPlus(i) | DualCol::RowMinus(i) | DualCol::RowFree(i) => self.n + i,
+            };
+            let w = root_edge_weight[counterpart];
+            if w > 0.0 {
+                out[k] = 1.0 + w;
+            }
+        }
+        out
     }
 
     fn fall_back(&mut self) -> Option<Solution> {

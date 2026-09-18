@@ -679,6 +679,14 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// vector whose projection (`project_pivot_row`) is `Σ w_i · (row i of B⁻¹[A | −I])`. The
     /// long-step ratio test's flips move every reduced cost by that combination, one solve for all
     /// of them. `rho_row` is cleared: this ρ is no single row and the update seam must not read it.
+    /// BTRAN a dense row-space vector: `out = B⁻ᵀ rhs`, both of length `m`. The steepest-edge
+    /// update's `w = B⁻ᵀ(B⁻¹a_q)`.
+    pub(super) fn btran_dense(&self, rhs: &[f64], out: &mut Vec<f64>) {
+        out.clear();
+        out.resize(self.m, 0.0);
+        self.orchestrator.btran(&self.basis_fact, rhs, out);
+    }
+
     pub(super) fn btran_weighted_rows(&mut self, rows: &[(usize, f64)]) {
         self.e_buf.clear();
         for &(i, w) in rows {

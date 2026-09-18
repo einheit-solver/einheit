@@ -887,6 +887,16 @@ pub struct Options {
     /// form this is the carry's cost perturbation seen from the other side. The small-basis child
     /// hands the base computed from the primal (`reopt_dual_perturb`).
     pub primal_rhs_perturb_base: f64,
+    /// **Exact primal steepest-edge pricing** in the maintained primal loop. Off (the carry): the
+    /// pricer's own frame (Devex). On: the entering variable is chosen by `d_k² / γ_k` with
+    /// `γ_k = 1 + ‖B⁻¹a_k‖²` maintained exactly by the Forrest–Goldfarb recurrence — the pivot row
+    /// already formed, one extra BTRAN of the entering column and a dot product per touched
+    /// column — from the weights the caller seeds (`Solver::set_primal_pse_weights`; the
+    /// small-basis child seeds them from the parent's dual steepest-edge weights, which are the
+    /// same norms over the slack part) or from 1. The mirror of the shipped child's inherited
+    /// steepest-edge pricer (ADR 0093). Default off; the child arms it
+    /// (`reopt_dual_steepest_edge`).
+    pub primal_steepest_edge: bool,
     /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
     /// Defaults to [`ReoptDualForm::Off`], the shipped child on the model as given; `On` is the
     /// small-basis child — the parent's basis carried onto the model's LP dual and the child a
@@ -908,6 +918,14 @@ pub struct Options {
     /// [`primal_rhs_perturb_base`](Self::primal_rhs_perturb_base)). Default on; `off` is the read
     /// of what it is worth. Inert unless [`reopt_dual_form`](Self::reopt_dual_form) is on.
     pub reopt_dual_perturb: bool,
+    /// **Whether the small-basis child prices on exact steepest edge**
+    /// ([`primal_steepest_edge`](Self::primal_steepest_edge)) seeded from the root's dual
+    /// steepest-edge weights. Default **off** — refused at rung 0 on the three tall dives
+    /// (10% fewer pivots on sorrell3, 30–60% more on istanbul-no-cutoff and rahue, and a costlier
+    /// pivot everywhere; the 2026-09-18 small-basis-child experiment) and kept as a race arm; the
+    /// child prices on the inherited Devex frame. Inert unless
+    /// [`reopt_dual_form`](Self::reopt_dual_form) is on.
+    pub reopt_dual_steepest_edge: bool,
     /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
     /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
     /// **root solve's own pivot count** (`LpReopt::set_root_pivots`); a child that spends it has
@@ -1835,10 +1853,12 @@ impl Default for Options {
             primal_long_step: false,
             primal_inherit_weights: false,
             primal_rhs_perturb_base: 0.0,
+            primal_steepest_edge: false,
             reopt_dual_form: ReoptDualForm::Off,
             reopt_dual_long_step: true,
             reopt_dual_inherit_weights: true,
             reopt_dual_perturb: true,
+            reopt_dual_steepest_edge: false,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
             reopt_tau_guard: false,
@@ -2075,10 +2095,12 @@ mod tests {
             primal_long_step,
             primal_inherit_weights,
             primal_rhs_perturb_base,
+            primal_steepest_edge,
             reopt_dual_form,
             reopt_dual_long_step,
             reopt_dual_inherit_weights,
             reopt_dual_perturb,
+            reopt_dual_steepest_edge,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
             reopt_tau_guard,
@@ -2210,6 +2232,10 @@ mod tests {
         // defaults to on (inert while the form is off).
         assert_eq!(primal_rhs_perturb_base, 0.0);
         assert!(reopt_dual_perturb);
+        // exact primal steepest edge — off on the carry (the primal cleanup prices on Devex), and
+        // off inside the small-basis child too: refused at rung 0, kept as a race arm.
+        assert!(!primal_steepest_edge);
+        assert!(!reopt_dual_steepest_edge);
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);

@@ -584,6 +584,14 @@ impl<
                     }
                     let leaving = leave.map(|(row, _, _)| (row, self.core.basis[row]));
                     let d_q = self.primal.d[q];
+                    // the steepest-edge update's `w = B⁻ᵀ(B⁻¹a_q)`, on the basis the pivot is
+                    // applied to (after any flips), before the factorization moves.
+                    let pse = !self.primal.pse_weight.is_empty() && leaving.is_some();
+                    if pse {
+                        let mut w = std::mem::take(&mut self.primal.pse_w);
+                        self.core.btran_dense(&col, &mut w);
+                        self.primal.pse_w = w;
+                    }
                     if !self.apply_step(q, dir, t, &col, leave) {
                         self.core.recycle_col(col);
                         return Status::Optimal;
@@ -600,18 +608,22 @@ impl<
                             let mut alpha = std::mem::take(&mut self.core.alpha_buf);
                             self.core.compute_pivot_row(row, &mut alpha);
                             self.primal_update_reduced_costs(q, leaving_var, d_q, pivot, &alpha);
-                            let info = PivotInfo {
-                                entering: q,
-                                leaving: Some(leaving_var),
-                                pivot,
-                                pivot_row: &alpha,
-                            };
-                            if self.core.alpha_dense {
-                                self.primal.pricer.on_pivot(&info);
+                            if pse {
+                                self.primal_pse_update(q, leaving_var, pivot, &alpha);
                             } else {
-                                self.primal
-                                    .pricer
-                                    .on_pivot_support(&info, &self.core.alpha_touched);
+                                let info = PivotInfo {
+                                    entering: q,
+                                    leaving: Some(leaving_var),
+                                    pivot,
+                                    pivot_row: &alpha,
+                                };
+                                if self.core.alpha_dense {
+                                    self.primal.pricer.on_pivot(&info);
+                                } else {
+                                    self.primal
+                                        .pricer
+                                        .on_pivot_support(&info, &self.core.alpha_touched);
+                                }
                             }
                             self.core.alpha_buf = alpha;
                         }
@@ -697,7 +709,12 @@ impl<
                 }
                 continue;
             }
-            let score = mag * mag / self.primal.pricer.weight(k);
+            let gamma = if self.primal.pse_weight.is_empty() {
+                self.primal.pricer.weight(k)
+            } else {
+                self.primal.pse_weight[k]
+            };
+            let score = mag * mag / gamma;
             if score > best_score {
                 best_score = score;
                 best = Some((k, dir));
@@ -988,6 +1005,12 @@ impl<
         self.primal.d[p] = 0.0;
         self.primal.d[b] = self.core.cost[b] + self.core.cost[p];
         self.primal.pricer.on_pair_flip(b, p);
+        if !self.primal.pse_weight.is_empty() {
+            // the two columns have the same norm: the newly nonbasic member takes the partner's.
+            let g = self.primal.pse_weight[p].max(1.0);
+            self.primal.pse_weight[b] = g;
+            self.primal.pse_weight[p] = g;
+        }
         self.primal.pair_flips += 1;
         if self.primal.flip_col.len() != self.core.m {
             self.primal.flip_col = vec![0.0; self.core.m];
@@ -1081,6 +1104,64 @@ impl<
         }
         self.primal.rhs_perturbed += applied;
         true
+    }
+
+    // --- Exact primal steepest edge (`Options::primal_steepest_edge`) ------------------------
+
+    /// Seed the exact steepest-edge weights (`PrimalSimplex::pse_weight`), one per variable,
+    /// `1 + ‖B⁻¹a_k‖²` where the caller knows it and `1.0` where it does not; an empty vector
+    /// turns the path off. Carried on the persisted parts across a handle's children.
+    pub(super) fn set_primal_pse_weights(&mut self, weights: Vec<f64>) {
+        debug_assert!(
+            weights.is_empty() || weights.len() == self.core.ntot,
+            "steepest-edge weights cover every variable (n + m = {})",
+            self.core.ntot
+        );
+        self.primal.pse_weight = weights;
+    }
+
+    /// The Forrest–Goldfarb update after a basis change with entering `q`, leaving `leaving_var`
+    /// and pivot `α_q`, read off the post-pivot row `α' = α / α_q` (so `α'_j = α_j / α_q`) and
+    /// `w = B⁻ᵀ(B⁻¹a_q)` taken before the pivot: for every touched nonbasic `j`,
+    /// `γ_j ← max(γ_j − 2 α'_j (a_jᵀw) + α'_j² γ_q, 1 + α'_j²)`; the leaving variable takes
+    /// `max(γ_q / α_q², 1 + 1 / α_q²)`; the entering variable's weight is moot while basic.
+    fn primal_pse_update(&mut self, q: usize, leaving_var: usize, pivot: f64, alpha: &[f64]) {
+        if pivot == 0.0 {
+            return;
+        }
+        let gamma_q = self.primal.pse_weight[q].max(1.0);
+        let w = std::mem::take(&mut self.primal.pse_w);
+        let touch = |this: &mut Self, j: usize| {
+            if j == q || j == leaving_var {
+                return;
+            }
+            let r = alpha[j];
+            if r == 0.0 || this.primal.status_view[j].is_none() {
+                return;
+            }
+            let (rows, vals) = this.core.col_csc.col(j);
+            let mut ajw = 0.0;
+            for (&i, &v) in rows.iter().zip(vals) {
+                ajw += v * w[i as usize];
+            }
+            let g = this.primal.pse_weight[j] - 2.0 * r * ajw + r * r * gamma_q;
+            this.primal.pse_weight[j] = g.max(1.0 + r * r);
+        };
+        if self.core.alpha_dense {
+            for j in 0..self.core.ntot {
+                touch(self, j);
+            }
+        } else {
+            let touched = std::mem::take(&mut self.core.alpha_touched);
+            for &ju in &touched {
+                touch(self, ju as usize);
+            }
+            self.core.alpha_touched = touched;
+        }
+        self.primal.pse_w = w;
+        let inv = 1.0 / (pivot * pivot);
+        self.primal.pse_weight[leaving_var] = (gamma_q * inv).max(1.0 + inv);
+        self.primal.pse_weight[q] = 1.0;
     }
 
     /// Take the perturbation off the rows' logicals' bounds and parked values.

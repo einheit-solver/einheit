@@ -106,6 +106,11 @@ pub struct LpReopt {
     /// `Options::reopt_pivot_budget`. `None` until the caller says (`set_root_pivots`), and then
     /// no budget is armed: the handle never sees the root solve itself.
     root_pivots: Option<u64>,
+    /// The root solve's dual steepest-edge weights, per **variable** (the weight of the row each
+    /// basic variable held; 0 for a nonbasic), told by the caller (`set_root_edge_weights`). The
+    /// small-basis child seeds its exact primal steepest-edge weights from them: a dual column's
+    /// norm over the slack part is the primal row's weight.
+    root_edge_weight: Vec<f64>,
     /// Latched by the first budget abort: every later child prices on steepest-edge, the
     /// inherited weights, for the rest of the dive.
     steepest_latched: bool,
@@ -137,6 +142,7 @@ impl LpReopt {
     pub fn clear(&mut self) {
         self.persist = None;
         self.dual_dive = None;
+        self.root_edge_weight.clear();
         self.root_pivots = None;
         self.steepest_latched = false;
         self.devex_latched = false;
@@ -146,6 +152,25 @@ impl LpReopt {
     /// Devex child gets under [`Options::reopt_pivot_budget`]. Without it no budget is armed.
     pub fn set_root_pivots(&mut self, pivots: u64) {
         self.root_pivots = Some(pivots);
+    }
+
+    /// Tell the handle the root solve's dual steepest-edge weights: `row_weights[r]` is the weight
+    /// of row `r`, `basic_vars[r]` the variable basic there (`Solution::dse_weights`,
+    /// `Solution::basic_vars`). The small-basis child (`Options::reopt_dual_form`) seeds its exact
+    /// primal steepest-edge frame from them; without them it starts from unit weights.
+    pub fn set_root_edge_weights(
+        &mut self,
+        row_weights: &[f64],
+        basic_vars: &[usize],
+        ntot: usize,
+    ) {
+        let mut by_var = vec![0.0; ntot];
+        for (&w, &v) in row_weights.iter().zip(basic_vars) {
+            if v < ntot {
+                by_var[v] = w;
+            }
+        }
+        self.root_edge_weight = by_var;
     }
 
     /// The root pivot count the handle was told, if any.
@@ -189,10 +214,13 @@ impl LpReopt {
         // carry hands back `None` and the shipped child below solves it; the fallback is
         // observable per node on `Solution::reopt_form`.
         if opts.reopt_dual_form == ReoptDualForm::On {
+            let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
             let dive = self
                 .dual_dive
                 .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
-            if let Some(sol) = dive.reoptimize(lp, warm, opts) {
+            let out = dive.reoptimize(lp, warm, opts, &root_edge_weight);
+            self.root_edge_weight = root_edge_weight;
+            if let Some(sol) = out {
                 return sol;
             }
         }

@@ -1552,6 +1552,7 @@ impl<
                     let mut pricer = self.primal.pricer;
                     pricer.take_weights()
                 },
+                primal_pse_weight: self.primal.pse_weight,
             },
             basis_fact: self.core.basis_fact,
         }

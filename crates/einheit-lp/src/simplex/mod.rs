@@ -1595,6 +1595,9 @@ struct Parts {
     /// (`Pricing::take_weights`), for a child that inherits its parent's frame
     /// (`Options::primal_inherit_weights`); empty otherwise.
     primal_weight: Vec<f64>,
+    /// The primal driver's exact steepest-edge weights (`PrimalSimplex::pse_weight`), carried
+    /// across a handle's children; empty when the path is off.
+    primal_pse_weight: Vec<f64>,
 }
 
 /// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
@@ -1841,6 +1844,7 @@ impl<
             absorb_armed_at,
             primal_pair,
             primal_weight,
+            primal_pse_weight,
         ) = match kept {
             Some(k) => {
                 let dual_tol = if k.optimality_tol == opts.optimality_tol {
@@ -1875,6 +1879,7 @@ impl<
                     k.absorb_armed_at,
                     k.primal_pair,
                     k.primal_weight,
+                    k.primal_pse_weight,
                 )
             }
             None => {
@@ -1906,6 +1911,7 @@ impl<
                     false,
                     0.0,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                 )
@@ -2075,6 +2081,8 @@ impl<
                 pair_flips: 0,
                 rhs_perturb: Vec::new(),
                 rhs_perturbed: 0,
+                pse_weight: primal_pse_weight,
+                pse_w: Vec::new(),
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {
