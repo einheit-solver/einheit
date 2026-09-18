@@ -2995,9 +2995,9 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // budget — so the ratio between the two arms is the whole of what the lever changes.
         println!("stats.col_obs_feeds={}", sol.col_obs_feeds);
         // consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
-        // have declined). `> 0` on the flipped default (both flags on) — the CLI-delivery
-        // canary reads this off the no-flag binary to prove the flip reaches the timed binary; `== 0`
-        // only under `--no-ft-update-column-u --no-adj-guard-consumption --no-u-anchor` (the old carry).
+        // have declined). The guard lives in the carry FT scheme's update with the anchored store
+        // off, so this is `> 0` only under `--ft-scheme carry --no-u-anchor` (the CLI-delivery
+        // canary reads it there) and `0` on a no-flag solve, where the packed scheme runs.
         println!(
             "stats.adj_guard_relaxed_patches={}",
             sol.adj_guard_relaxed_patches
@@ -3008,6 +3008,8 @@ pub(crate) fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
         // packed FT-update scheme firings (the shipped default; 0 under `--ft-scheme carry`) —
         // the same non-vacuity check.
         println!("stats.packed_updates={}", sol.packed_updates);
+        // anchored-store commits and the shifted-row append's firings: both are carry-scheme
+        // mechanisms, so they read `> 0` only under `--ft-scheme carry`.
         println!("stats.anchor_updates={}", sol.anchor_updates);
         println!("stats.shift_elim_updates={}", sol.shift_elim_updates);
         println!("stats.shift_elim_entries={}", sol.shift_elim_entries);

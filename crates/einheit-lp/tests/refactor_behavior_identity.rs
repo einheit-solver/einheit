@@ -228,6 +228,30 @@ struct Golden {
 /// (the 2026-08-20-markowitz-cap-dense-bump (Hypothesis — the exact Markowitz search is fill-adverse on dense bumps) experiment; Cruise 0.9401 same-binary ABBA) —
 /// the default pivot search moved from exact to the cap at DEFAULT_SEARCH_LIMIT = 8, so the
 /// pivot order, iterations, fill and vertex hashes legitimately moved on every entry.)
+/// **Re-captured at ADR 0091 (the long-chain x_B guard fires on measured drift) and
+/// ADR 0092 (the forcing-row rule is removed as redundant), 2026-09-18.** Two changes moved this
+/// table, and each was confirmed as the mover before the re-capture.
+///
+/// - ADR 0091 (the long-chain x_B guard fires on measured drift): `Options::xb_resync_adaptive`
+///   ships `true`, so the guard skips a firing whose last recompute replaced a quiet drift (Tempo
+///   0.9017 same-binary ABBA, 39/39 same optimum). Its designed effect is fewer resyncs at an
+///   unchanged path, and six entries show exactly that — `xb_resyncs` 80bau3b.mps 120 → 16,
+///   greenbea.mps 90 → 70, 25fv47.mps 60 → 48, scfxm2.mps 30 → 4, ganges.mps 20 → 4, ship08l.mps
+///   17 → 4, every other field byte-identical. degen3.mps shows the side effect that ADR records
+///   (the drift a skip leaves behind moves ratio-test ties): 1912 → 1943 pivots, `xb_resyncs` 82 → 6,
+///   fill, flips and both hashes with it, at unchanged `obj_bits`. afiro, adlittle, sctap2 and
+///   czprob never fire the long-chain guard. With `xb_resync_adaptive: false`
+///   (`--no-xb-resync-adaptive`, the positional carry) ten of the eleven prior entries reproduce
+///   bit for bit on today's tree.
+/// - ADR 0092 (the forcing-row rule is removed as redundant): greenbea.mps `x_hash` moves under
+///   both settings. A bisect over the library's commits puts it at the rule's removal, and the
+///   vertex before and after differs in exactly three entries, all zero, only in the sign of the
+///   zero — the three columns the rule used to fix on greenbea are now fixed by propagation, whose
+///   arithmetic lands on the other zero. Same values, same reduced model, same path.
+///
+/// `obj_bits` is unchanged on every entry, so `goldens_match_published_optima` anchors the same
+/// values as before. (The re-capture is late because these arms run only in the nightly job, which
+/// was red for unrelated reasons when both changes landed.)
 /// **Re-captured at ADR 0083 (the DSE divergence reset is removed), 2026-09-04**: `DSE_DIVERGENCE_RATIO_MAX` is `∞`,
 /// so the all-row exact recompute never fires mid-solve; Tempo 0.9920 same-binary ABBA outside the run's own null
 /// (woodw 0.29 s → 0.04 s, pilot87 +7%). The one entry whose reset ever fired moves: czprob.mps 649 → 649 pivots, dse_recomputes 11 → 10. Every other entry is byte-identical (the reset never fired on it).
@@ -299,7 +323,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 8,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 6,
-        xb_resyncs: 30,
+        xb_resyncs: 4,
         singular_repairs: 0,
         lu_fill_peak: 1664,
         lu_fill_sum: 6245,
@@ -345,7 +369,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 6,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 4,
-        xb_resyncs: 20,
+        xb_resyncs: 4,
         singular_repairs: 0,
         lu_fill_peak: 2367,
         lu_fill_sum: 6835,
@@ -391,7 +415,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 9,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 7,
-        xb_resyncs: 17,
+        xb_resyncs: 4,
         singular_repairs: 0,
         lu_fill_peak: 827,
         lu_fill_sum: 2440,
@@ -410,22 +434,22 @@ const GOLDENS: &[Golden] = &[
         name: "degen3.mps",
         status: Status::Optimal,
         obj_bits: 13875267582538025008,
-        iters: 1912,
+        iters: 1943,
         refactorizes: 12,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 10,
-        xb_resyncs: 82,
+        xb_resyncs: 6,
         singular_repairs: 0,
-        lu_fill_peak: 15558,
-        lu_fill_sum: 112191,
+        lu_fill_peak: 15236,
+        lu_fill_sum: 110643,
         dse_rechooses: 0,
         dse_recomputes: 0,
-        positive_edge_overrides: 1061,
+        positive_edge_overrides: 1104,
         dual_cycle_breaks: 0,
-        bound_flips: 3356,
-        bound_flip_steps: 1072,
-        x_hash: 7487047045290397262,
-        bv_hash: 3120204428618066725,
+        bound_flips: 3329,
+        bound_flip_steps: 1073,
+        x_hash: 14460777396445219771,
+        bv_hash: 1557258178676364533,
         x_len: 1818,
         bv_len: 1407,
     },
@@ -437,7 +461,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 19,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 17,
-        xb_resyncs: 60,
+        xb_resyncs: 48,
         singular_repairs: 0,
         lu_fill_peak: 4429,
         lu_fill_sum: 52757,
@@ -460,7 +484,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 20,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 18,
-        xb_resyncs: 120,
+        xb_resyncs: 16,
         singular_repairs: 0,
         lu_fill_peak: 2864,
         lu_fill_sum: 26660,
@@ -483,7 +507,7 @@ const GOLDENS: &[Golden] = &[
         refactorizes: 15,
         residual_refactorizes: 0,
         eta_budget_refactorizes: 13,
-        xb_resyncs: 90,
+        xb_resyncs: 70,
         singular_repairs: 0,
         lu_fill_peak: 5938,
         lu_fill_sum: 45180,
@@ -493,7 +517,7 @@ const GOLDENS: &[Golden] = &[
         dual_cycle_breaks: 0,
         bound_flips: 4022,
         bound_flip_steps: 962,
-        x_hash: 6842153829167303833,
+        x_hash: 16065525866022079641,
         bv_hash: 3736141735078327276,
         x_len: 5405,
         bv_len: 1126,

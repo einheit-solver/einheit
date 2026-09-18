@@ -30,10 +30,16 @@ use einheit_lp::solution::{Solution, Status};
 
 /// Solve with the lever on/off. Presolve off so the roster models are solved as-is; the append pass
 /// is the only difference.
+///
+/// Both arms pin the carry FT scheme. The shifted-row append is a pass of the carry scheme's bump
+/// retriangularization, and since ADR 0074 (the packed FT-update scheme is the shipped default) the
+/// default update is the packed scheme, which has no such pass: unpinned, both arms would run the
+/// packed scheme and the lever would not exist in either.
 fn solve_arm(lp: &Lp, rides: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_shift_rides_elim: rides,
+        ft_scheme_packed: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -356,9 +362,17 @@ fn rides_elim_is_bit_identical_on_a_hard_instance() {
         // PIN IT at every arm-construction site. The carry arm must be the compiled default *minus*
         // this lever; if the default ever flips, an unpinned `..Options::default()` would make both
         // arms the lever and the one assertion that proves bit-identity would pass vacuously.
+        //
+        // The same holds one level up for the FT scheme, per
+        // ADR 0074 (the packed FT-update scheme is the shipped default): the default update is the
+        // packed scheme, which has no shifted-row append pass, so an unpinned pair of arms runs the
+        // lever in neither and the non-vacuity arm below reads 0 (the nightly failure that
+        // re-grounded this arm). The lever lives in the carry scheme, `--ft-scheme carry`, and both
+        // arms pin it.
         let opts_off = Options {
             presolve: PresolveMode::On,
             ft_shift_rides_elim: false,
+            ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {

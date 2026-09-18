@@ -1027,6 +1027,11 @@ pub struct Options {
     /// `Solution::adj_guard_relaxed_patches` reads `0` on a default solve by construction rather
     /// than because the guard declined.
     ///
+    /// **Carry scheme only.** The guard is a step of the carry FT update. Since
+    /// ADR 0074 (the packed FT-update scheme is the shipped default) the default update is the packed
+    /// scheme, which runs none of it, so the guard is live only under
+    /// `--ft-scheme carry --no-u-anchor` (`ft_scheme_packed: false, u_anchor: false`).
+    ///
 
     /// [`ft_update_column_u`]: Self::ft_update_column_u
     pub adj_guard_consumption: bool,
@@ -1041,8 +1046,14 @@ pub struct Options {
     /// **Bit-identical when on** — the edge set and values are untouched; only the label frame and
     /// the intra-list order move, and neither reaches the arithmetic (the colscatter scatters to
     /// distinct rows; the sparse U reachability sorts `topo` before the numeric pass).
-    /// **Default `false`**: the incumbent sorted U-position store is the shipped carry, raced as its
-    /// own configuration per the charter. Affects only [`SparseLu`].
+    /// **Default `true`** since ADR 0036 (the maintained column store is labelled by anchor, not by U-position);
+    /// `--no-u-anchor` is the sorted U-position store it replaced. Affects only [`SparseLu`].
+    ///
+    /// **Carry scheme only.** The store is the carry FT update's maintained column store. Since
+    /// ADR 0074 (the packed FT-update scheme is the shipped default) the default update is the packed
+    /// scheme, which keeps its own column-wise U, so this flag decides nothing unless
+    /// `--ft-scheme carry` (`ft_scheme_packed: false`) is also set; `Solution::anchor_updates` reads
+    /// `0` on a default solve by construction.
     pub u_anchor: bool,
     /// **The shifted-row append rides the elimination's walk**. The FT update gathers the
     /// bump window `[s+1, t]` **twice**: the elimination visits every U-position in it and loads
@@ -1062,6 +1073,11 @@ pub struct Options {
     /// the iteration counts identical on all 26 cells (bit-identity leaves no pivot-path lottery in
     /// the ABBA at all). The old window-gather carry is `--no-ft-shift-rides-elim`.
     /// Affects only [`SparseLu`].
+    ///
+    /// **Carry scheme only.** The append pass belongs to the carry FT update's bump
+    /// retriangularization. Since ADR 0074 (the packed FT-update scheme is the shipped default) the
+    /// default update is the packed scheme, which has no such pass, so this flag decides nothing
+    /// unless `--ft-scheme carry` (`ft_scheme_packed: false`) is also set.
     ///
 
     ///

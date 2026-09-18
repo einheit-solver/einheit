@@ -31,6 +31,10 @@ fn solve_arm(lp: &Lp, col_u: bool) -> Solution {
         // and trip the driver's invariant. Pin BOTH arms — this gate isolates the column-U delta
         // against the row-driven carry, which is a question about neither of the other two flags.
         u_anchor: false,
+        // And pin the FT scheme. The column-driven delete is a step of the carry scheme's update;
+        // since ADR 0074 (the packed FT-update scheme is the shipped default) the default update
+        // is the packed scheme, which has no such step, so unpinned arms compare packed with packed.
+        ft_scheme_packed: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -173,6 +177,9 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
             ft_update_column_u: false,
             adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default))
             u_anchor: false, // …and the anchored store (default-ON post-ADR-0036 (the maintained column store is labelled by anchor, not by U-position))
+            // …and the carry FT scheme: the default is the packed scheme since ADR 0074 (the packed FT-update scheme is the shipped default),
+            // and it has no column-driven delete, so unpinned arms would compare packed with packed.
+            ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {
@@ -191,6 +198,14 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
         assert_eq!(
             on.iters, off.iters,
             "{name}: column-driven FT update changed the iteration path"
+        );
+        // The scheme pin reached the solve: neither arm ran a packed update, so both ran the carry
+        // scheme's update, the only one that has a column-driven delete. (The lever's own firing
+        // counter is basis-level and is asserted by `col_u_fires_and_is_bit_identical_through_an_ft_chain`.)
+        assert_eq!(
+            (on.packed_updates, off.packed_updates),
+            (0, 0),
+            "{name}: an arm ran the packed scheme — this gate compared packed with packed"
         );
     }
 }

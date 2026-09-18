@@ -31,6 +31,12 @@ fn solve_arm(lp: &Lp, paired: bool) -> Solution {
         // the ON counter would read 0 by construction. ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is live only under
         // `--no-u-anchor`, which is the configuration this gate is about.
         u_anchor: false,
+        // PIN THE SCHEME TOO. Since ADR 0074 (the packed FT-update scheme is the shipped default)
+        // the default FT update is the packed scheme, which has its own column-wise U and runs
+        // neither the column-driven delete nor this guard. Unpinned, both arms would solve under
+        // the packed scheme and the comparison would be packed against packed. The guard lives in
+        // the carry scheme (`--ft-scheme carry`), so that is where this gate runs.
+        ft_scheme_packed: false,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -176,11 +182,18 @@ fn paired_fires_and_is_bit_identical_on_hard_instances() {
         // evaluates this guard at all. Unpinned, BOTH arms would run it and
         // `adj_guard_relaxed_patches` would read 0 by construction — not a declined guard, an absent
         // one. `opts_on` inherits the pin through `..opts_off.clone()`.
+        //
+        // ADR 0074 (the packed FT-update scheme is the shipped default) moves the same trap one
+        // level up: the default FT update is now the packed scheme, which runs none of the carry
+        // scheme's column-store machinery, so this guard is live only under `--ft-scheme carry
+        // --no-u-anchor`. Unpinned, the ON counter reads 0 by construction (the nightly failure
+        // that re-grounded this arm). Both arms pin the carry scheme.
         let opts_off = Options {
             presolve: PresolveMode::On,
             ft_update_column_u: false,
             adj_guard_consumption: false,
             u_anchor: false,
+            ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {

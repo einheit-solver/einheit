@@ -1,16 +1,27 @@
-//! **default-flip CLI-delivery canary (lesson).** ADR 0021 (the aggregator gate's revert arm drains multi-substitution (the fixpoint-drip fix)) promotes the paired
-//! configuration (`ft_update_column_u` + `adj_guard_consumption`) to the compiled default. A default
-//! flip only matters if the **no-flag** path — the binary the ABBA and every user actually run —
-//! delivers it. Unit/gate tests that arm the config with explicit flags cannot prove that: they would
-//! pass even if the `Options` default never moved. This canary runs the real `einheit lp` binary and
-//! reads the **ungated public** `stats.adj_guard_relaxed_patches` counter (a guard-only discriminator:
-//! incremented only when the relaxed guard patches a bump the shipped ×3 guard would have declined):
+//! **FT-update default-flip CLI-delivery canaries (lesson).** A default flip only matters if the
+//! **no-flag** path — the binary the ABBA and every user actually run — delivers it. Unit/gate tests
+//! that arm a configuration with explicit `Options` cannot prove that: they would pass even if
+//! `main.rs` hard-coded its own arg default and the `Options` default never reached the binary. These
+//! canaries run the real `einheit lp` binary and read **ungated public** `--stats` counters, one
+//! canary per FT-update default:
 //!
-//!   * **no flag** (the flipped default): `adj_guard_relaxed_patches > 0` — the guard reached the timed
-//!     binary and rescued wide bumps on the very dense cell it was built to fix (ran14x18-disj-8).
-//!   * **old carry** (`--no-ft-update-column-u --no-adj-guard-consumption`): `== 0` — the off-switch
-//!     reaches the binary, so the old A-arm stays reachable (default-flip-drift-trap-16), and the zero
-//!     is **non-vacuous** (the same solve otherwise fires the guard).
+//!   * **ADR 0074 (the packed FT-update scheme is the shipped default)** — the no-flag binary runs
+//!     the packed scheme (`packed_updates > 0`), and `--ft-scheme carry` reaches the pre-flip carry
+//!     (`== 0`).
+//!   * **ADR 0036 (the maintained column store is labelled by anchor, not by U-position)** — inside
+//!     the carry scheme, the anchored store is the default (`anchor_updates > 0` under
+//!     `--ft-scheme carry` alone), and `--no-u-anchor` turns it off (`== 0`).
+//!   * **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)**
+//!     — under `--ft-scheme carry --no-u-anchor` the consumption-aware guard fires
+//!     (`adj_guard_relaxed_patches > 0`), and the full old carry does not (`== 0`).
+//!
+//! **Why the last two need `--ft-scheme carry`.** The anchored store and the consumption-aware guard
+//! are both mechanisms of the carry scheme's FT update (the bump retriangularization and its
+//! maintained column store). The packed scheme is a different update with its own column-wise `U`,
+//! and it runs neither, so on a no-flag solve both counters read `0` by construction — not because
+//! their defaults failed to arrive. Their defaults (`u_anchor`, `ft_update_column_u`,
+//! `adj_guard_consumption`, all on) still reach the binary and still decide how the carry scheme
+//! runs, which is what the canaries now pin.
 //!
 //! Asserts only `> 0` / `== 0`, never a specific count. `#[ignore]` (slow solves) — runs in the
 //! nightly `--run-ignored all` job.
@@ -34,7 +45,7 @@ fn run_stats(fixture: &str, extra: &[&str]) -> (bool, u64) {
 }
 
 /// The same probe, parameterised by which `--stats` counter to read — one binary invocation serves
-/// both ADRs' delivery canaries.
+/// every canary in this file.
 fn run_stats_counter(fixture: &str, extra: &[&str], counter: &str) -> (bool, u64) {
     let bin = env!("CARGO_BIN_EXE_einheit");
     let mut cmd = Command::new(bin);
@@ -62,36 +73,113 @@ fn run_stats_counter(fixture: &str, extra: &[&str], counter: &str) -> (bool, u64
     (optimal, patches)
 }
 
-/// **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is delivered where it still exists — under `--no-u-anchor`.**
-///
-/// **This assertion was re-scoped at the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip, and that is an expectation change, not a
-/// pin — read it before trusting it.** The test used to assert that the *no-flag default* fires the
-/// consumption-aware guard. It no longer can, and the reason is structural rather than a
-/// regression: the anchored column store is the default since ADR 0036 (the maintained column store is labelled by anchor, not by U-position), and its `patch_adj` has **no
-/// width term to trade**, so it never evaluates the guard at all. `adj_guard_relaxed_patches` is
-/// therefore `0` on the default path *by construction* — ADR 0036 **supersedes** ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard
-/// wherever the anchored store is on, and leaves it live only under `--no-u-anchor`.
-///
-/// So this canary now pins ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s claim in ADR 0023's surviving configuration: with
-/// `--no-u-anchor` the guard fires (`> 0`), and with the full old carry it does not (`== 0`,
-/// non-vacuous). ADR 0036 (the maintained column store is labelled by anchor, not by U-position)'s own delivery is pinned by
-/// [`anchored_store_no_flag_delivery`] below, so no coverage is lost — the two ADRs now have one
-/// canary each.
+/// **ADR 0074 (the packed FT-update scheme is the shipped default) — the delivery canary.**
+/// The no-flag binary must run the packed scheme, and `--ft-scheme carry` must reach the pre-flip
+/// carry, which is also the A arm of any re-race and the configuration the two canaries below need.
+/// The library-level half of this pin (`Options::default()` is packed) lives in the packed scheme's
+/// own gate; only a binary run can see a CLI default that disagrees with it.
 #[test]
 #[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
-fn no_flag_default_delivers_the_guard() {
+fn packed_scheme_no_flag_delivery() {
     for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
-        let (opt_default, fired) = run_stats(f, &["--no-u-anchor"]);
-        assert!(opt_default, "{f}: --no-u-anchor must reach Optimal");
+        let (opt_default, packed) = run_stats_counter(f, &[], "stats.packed_updates=");
+        assert!(opt_default, "{f}: no-flag default must reach Optimal");
+        assert!(
+            packed > 0,
+            "{f}: the no-flag default must run the packed FT-update scheme (packed_updates > 0) — \
+             proof the packed-scheme default reached the binary; got 0"
+        );
+
+        let (opt_carry, carry) =
+            run_stats_counter(f, &["--ft-scheme", "carry"], "stats.packed_updates=");
+        assert!(opt_carry, "{f}: --ft-scheme carry must reach Optimal");
+        assert_eq!(
+            carry, 0,
+            "{f}: --ft-scheme carry must record zero packed updates — without a working off-switch \
+             no re-race can construct the carry arm"
+        );
+    }
+}
+
+/// **ADR 0036 (the maintained column store is labelled by anchor, not by U-position) — the delivery
+/// canary, inside the carry scheme.** `main.rs` reads `u_anchor`'s default independently of the FT
+/// scheme, so a CLI default that drifted from `Options::default()` would still be invisible to every
+/// test that builds `Options` directly.
+///
+/// Since the packed default, the anchored store is not on the no-flag path at all: it belongs to
+/// the carry scheme's update. So this pins the one thing about it a binary can still get wrong:
+/// `--ft-scheme carry` alone commits under the anchored store, and `--ft-scheme carry --no-u-anchor`
+/// records zero, which keeps the pre-anchored carry constructible for any future ABBA.
+#[test]
+#[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
+fn anchored_store_is_the_carry_scheme_default() {
+    for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
+        let (opt_default, anchored) =
+            run_stats_counter(f, &["--ft-scheme", "carry"], "stats.anchor_updates=");
+        assert!(opt_default, "{f}: --ft-scheme carry must reach Optimal");
+        assert!(
+            anchored > 0,
+            "{f}: under --ft-scheme carry with no other flag the FT update must COMMIT under the \
+             anchored store (anchor_updates > 0) — proof the anchored-store default reaches the \
+             binary; got 0"
+        );
+
+        let (opt_off, off) = run_stats_counter(
+            f,
+            &["--ft-scheme", "carry", "--no-u-anchor"],
+            "stats.anchor_updates=",
+        );
+        assert!(
+            opt_off,
+            "{f}: --ft-scheme carry --no-u-anchor must reach Optimal"
+        );
+        assert_eq!(
+            off, 0,
+            "{f}: --no-u-anchor must record zero anchored commits — without a working off-switch \
+             no ABBA can construct the pre-anchored carry arm"
+        );
+    }
+}
+
+/// **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)
+/// — the guard is delivered where it still exists, under `--ft-scheme carry --no-u-anchor`.**
+///
+/// **This canary has been re-scoped twice, and both times it was an expectation change rather than a
+/// weakened pin.** It began as "the no-flag default fires the consumption-aware guard".
+///
+/// - At the anchored-store flip, ADR 0036 (the maintained column store is labelled by anchor, not by U-position),
+///   the anchored store became the default, and its `patch_adj` has **no width term to trade**, so it
+///   never evaluates the guard: the guard stayed live only under `--no-u-anchor`.
+/// - At the packed-scheme flip, ADR 0074 (the packed FT-update scheme is the shipped default), the
+///   whole carry-scheme update left the default path, so the guard is live only under
+///   `--ft-scheme carry --no-u-anchor`.
+///
+/// On a no-flag solve `adj_guard_relaxed_patches` is therefore `0` by construction. This canary pins
+/// the guard's claim in its surviving configuration: there it fires (`> 0`), and with the full old
+/// carry it does not (`== 0`, non-vacuous because the same scheme fires it one flag pair earlier).
+/// The anchored store's and the packed scheme's own deliveries are pinned by
+/// [`anchored_store_is_the_carry_scheme_default`] and [`packed_scheme_no_flag_delivery`].
+#[test]
+#[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
+fn carry_scheme_delivers_the_guard() {
+    for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
+        let (opt_default, fired) = run_stats(f, &["--ft-scheme", "carry", "--no-u-anchor"]);
+        assert!(
+            opt_default,
+            "{f}: --ft-scheme carry --no-u-anchor must reach Optimal"
+        );
         assert!(
             fired > 0,
-            "{f}: with the anchored store off, the flipped guard default must fire \
-             (adj_guard_relaxed_patches > 0) — proof ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default) still reaches the binary; got 0"
+            "{f}: in the carry scheme with the anchored store off, the guard default must fire \
+             (adj_guard_relaxed_patches > 0) — proof the consumption-aware guard default still \
+             reaches the binary; got 0"
         );
 
         let (opt_carry, carry) = run_stats(
             f,
             &[
+                "--ft-scheme",
+                "carry",
                 "--no-ft-update-column-u",
                 "--no-adj-guard-consumption",
                 "--no-u-anchor",
@@ -105,34 +193,6 @@ fn no_flag_default_delivers_the_guard() {
             carry, 0,
             "{f}: the full old carry must NOT fire the guard \
              (adj_guard_relaxed_patches == 0) — the off-switch must reach the binary"
-        );
-    }
-}
-
-/// **ADR 0036 (the maintained column store is labelled by anchor, not by U-position)'s delivery canary — the surface-1 check, as a test rather than only a cert step.**
-/// `main.rs` can hard-code its own arg defaults independently of `Options::default()`, so a library
-/// flip need not reach the binary; and nothing else in the suite can see that, because every other
-/// test constructs `Options` directly. The no-flag binary must commit under the anchored store, and
-/// `--no-u-anchor` must record zero — which also proves a post-flip carry arm is still constructible
-/// for any future ABBA.
-#[test]
-#[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
-fn anchored_store_no_flag_delivery() {
-    for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
-        let (opt_default, anchored) = run_stats_counter(f, &[], "stats.anchor_updates=");
-        assert!(opt_default, "{f}: no-flag default must reach Optimal");
-        assert!(
-            anchored > 0,
-            "{f}: the flipped default must COMMIT under the anchored store with NO flags \
-             (anchor_updates > 0) — proof the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip reached the binary; got 0"
-        );
-
-        let (opt_off, off) = run_stats_counter(f, &["--no-u-anchor"], "stats.anchor_updates=");
-        assert!(opt_off, "{f}: --no-u-anchor must reach Optimal");
-        assert_eq!(
-            off, 0,
-            "{f}: --no-u-anchor must record zero anchored commits — without a working off-switch \
-             no post-flip ABBA can construct an A arm"
         );
     }
 }
