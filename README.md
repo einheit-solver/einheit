@@ -109,8 +109,8 @@ equivalent. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party acknowledgements and the algorithmic references einheit
-implements are in [NOTICE](NOTICE); einheit contains no third-party source code.
+MIT — see [LICENSE](LICENSE). einheit contains no third-party source code: each mechanism cites
+the published algorithm it implements in the source, beside the code that implements it.
 
 ## Contributing
 

@@ -57,4 +57,4 @@ pricing rule or ratio test of your own can take one of its seats without forking
 
 ## License
 
-MIT. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).
+MIT. See [LICENSE](../../LICENSE).
