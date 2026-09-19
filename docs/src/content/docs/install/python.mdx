@@ -25,18 +25,6 @@ pip install "einheit[pyomo]"
 pip install "einheit[pulp,pyomo]"
 ```
 
-## Install from a release
-
-Wheels also attach to every
-[GitHub Release](https://github.com/einheit-solver/einheit/releases), which is how you pin to a
-build without waiting for the index:
-
-```sh
-# Replace <tag> with a tag from the Releases page.
-pip install einheit \
-  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
-```
-
 ## Build from source
 
 Needs a Rust toolchain (edition 2024) and [maturin](https://www.maturin.rs).

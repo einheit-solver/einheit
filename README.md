@@ -1,36 +1,63 @@
-# einheit
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/einheit-dark.png">
+  <img alt="einheit" src="assets/einheit-light.png" width="340">
+</picture>
 
 einheit is a linear-programming solver written in Rust. It solves an LP to a proven optimum, or
 proves it infeasible or unbounded — a sparse dual simplex with steepest-edge pricing, an aggressive
 presolve, a Markowitz-pivoting sparse LU with Forrest–Tomlin-style updates, and residual-gated
 scaling. A primal simplex is available as a second driver.
 
-Mixed-integer support (branch and bound over the LP engine) is experimental and not yet documented.
-`einheit mip` exists; treat it as a work in progress.
+Mixed-integer support is in development and not part of a release. The design is a
+branch-and-bound search over the LP engine that races its work across cores. The current version,
+in the unpublished `einheit-mip` crate, runs a single search without racing;
+`cargo run -p einheit-mip -- model.mps` runs it from a checkout.
 
-## Status
+## Installation
 
-Pre-1.0 (`0.3.0`). The workspace crates are not yet published to crates.io, and the Python bindings
-are not yet on PyPI — everything installs from source or from a GitHub Release (below). The public
-Rust API (`einheit_lp::{model, mps, lp_format, simplex, solution}`) is being held stable across
-internal changes, but nothing here carries a semver guarantee yet.
+```sh
+cargo install einheit                    # the command-line solver
+cargo add einheit                        # the Rust library, as einheit::lp
+pip install einheit                      # the Python bindings
+```
 
-On two published Netlib-family benchmark suites (Infeasible, Kennington), einheit's dual simplex
-currently solves faster than the strongest open-source baseline we measured against — 1.27× and
-1.81× respectively. That is an honest snapshot on two suites, not a claim of overall state of the
-art, and it says nothing about the (nonexistent) MILP performance.
-
-## Three ways in
-
-| Interface | Entry point | Use it when |
-| --- | --- | --- |
-| **Command line** | `einheit`, `einheit lp` | You have an `.mps` or `.lp` file and want an answer. |
-| **Rust library** | `einheit::lp` (the `einheit-lp` crate) | You are embedding the solver or building models in memory. |
-| **Python** | `import einheit` | You model in Python, PuLP, or Pyomo. |
+The Rust crates need Rust 1.96 or newer. The Python bindings need Python 3.11 or newer, and
+`pip install "einheit[pulp]"` or `"einheit[pyomo]"` adds the PuLP or Pyomo backend. Wheels are
+published for Linux x86_64, macOS arm64 and Windows x86_64; on other platforms, build from source
+(below).
 
 ## Quick start
 
-### Command line
+```sh
+einheit model.mps          # solve an LP; a model with integer variables is refused
+einheit lp model.mps       # force the LP engine, which solves an integer model's relaxation
+einheit lp --help          # every option, grouped, with its default
+```
+
+The format is chosen by file extension: `.lp` is read as CPLEX LP format, anything else as MPS.
+
+```rust
+use einheit::lp::mps::parse_mps;
+use einheit::lp::simplex::{Options, solve};
+
+let lp = parse_mps(&std::fs::read_to_string("model.mps")?).expect("valid MPS");
+let solution = solve(&lp, &Options::default());
+```
+
+```python
+import einheit
+
+lp = einheit.parse_mps(open("model.mps").read())
+sol = einheit.solve(lp)
+print(sol.status, sol.objective)
+```
+
+## Build from source
+
+The repository pins its Rust toolchain in `rust-toolchain.toml`, so [rustup](https://rustup.rs)
+fetches the right version on the first build.
+
+### Command line and Rust library
 
 ```sh
 git clone https://github.com/einheit-solver/einheit
@@ -39,73 +66,37 @@ cargo build --release -p einheit
 ./target/release/einheit lp crates/einheit-lp/tests/fixtures/afiro.mps
 ```
 
-```console
-Model status: Optimal
-Objective value: -464.753142857143
-Simplex iterations: 13
-```
-
-`einheit <file>` picks LP or MIP off the model's own integrality markers; `einheit lp <file>` forces
-the LP engine and solves the relaxation of an integer model.
-
-### Rust library
+The optimised binary is `target/release/einheit`. To depend on a checkout from another project, use a
+path dependency:
 
 ```toml
 [dependencies]
-einheit-lp = { path = "../einheit/crates/einheit-lp" }
+einheit = { path = "../einheit/crates/einheit" }
 ```
 
-```rust
-use einheit_lp::{mps, simplex, Options};
+### Python bindings
 
-let lp = mps::parse(&std::fs::read_to_string("model.mps")?)?;
-let solution = simplex::solve(&lp, &Options::default());
-```
-
-### Python
-
-Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) attach to every
-[GitHub Release](https://github.com/einheit-solver/einheit/releases):
+The bindings build with [maturin](https://www.maturin.rs), driven by [uv](https://docs.astral.sh/uv/):
 
 ```sh
-pip install einheit \
-  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
+cd crates/einheit-py
+uv run maturin develop      # compile and install into the uv environment (editable)
+uv run pytest               # run the binding tests
 ```
 
-```python
-import einheit
-
-lp = einheit.parse_mps(open("afiro.mps").read())
-sol = einheit.solve(lp)
-print(sol.status, sol.objective)
-```
-
-PuLP and Pyomo backends ship in the same wheel: `pip install "einheit[pulp]"` /
-`"einheit[pyomo]"`.
-
-## Documentation
-
-The full guide — configuration, the LP pipeline, input formats, the Rust and Python API reference,
-and a complete option cheatsheet — is an [Astro Starlight](https://starlight.astro.build) site under
-[`docs/`](docs/). See [docs/README.md](docs/README.md) to build it yourself.
-
-It builds and renders correctly as-is, in a fallback sans-serif — the brand typeface (Satoshi) isn't
-in this repo on purpose: it's licensed under ITF FFL 2.0, which permits self-hosting but forbids
-redistributing the font file through a repository, so each user gets their own copy. Download it from
-[fontshare.com/fonts/satoshi](https://www.fontshare.com/fonts/satoshi) and place it at
-`docs/src/fonts/Satoshi-Variable.woff2` if you want it; see
-[CONTRIBUTING.md](CONTRIBUTING.md#fonts) for the full explanation.
-
-## Building & testing
+From the repository root, the `just` recipes wrap the same steps:
 
 ```sh
-just rust-build       # build the workspace
-just rust-testing      # tests + doctests
-just code-hygiene      # the full local pipeline: fmt, clippy, tests, gated-features, deny, py hygiene
+just python-build   # editable install into the uv dev env
+just python-test    # build + run pytest
+just python-wheel   # release wheel into crates/einheit-py/target/wheels/
 ```
 
-[`just`](https://github.com/casey/just) lists every recipe (`just --list`); `just` alone is
-equivalent. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
+## Links
+
+- [einheit.tech](https://einheit.tech) — the project site, and how einheit measures against the field
+- [docs.einheit.tech](https://docs.einheit.tech) — the guide, input formats, configuration, and the
+  Rust and Python API reference
 
 ## License
 
@@ -114,4 +105,8 @@ the published algorithm it implements in the source, beside the code that implem
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the full workflow —
+building the workspace, running the tests, and the local hygiene pipeline (`just code-hygiene`) that
+mirrors CI, so a green run locally is a green run here. The brand typeface is not in this repo and
+the docs build without it; that file is licensed so that each user fetches their own copy, and
+CONTRIBUTING.md explains how.
