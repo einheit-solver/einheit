@@ -512,6 +512,17 @@ impl Basis for SparseLu {
         if self.drift_rebuild.get() || self.ft_etas.len() >= self.eta_budget.get() {
             return true;
         }
+        // the eta-walk work clock (`Options::eta_work_clock`): the nodes the solves' reaches
+        // have visited since the rebuild against the fresh factor's fill — both sides of the
+        // trade in deterministic counts, one constant. Disarmed (`None`) on the carry.
+        // `base_fill` is the off-diagonal fill (zero on a slack basis), so the factor's work is
+        // its nonzeros with the `m` diagonal entries every solve walks too.
+        if let Some(rho) = self.work_clock_rho.get()
+            && self.walk_work.get() as f64 > rho * (self.base_fill + self.m) as f64
+        {
+            self.work_clock_trips.set(self.work_clock_trips.get() + 1);
+            return true;
+        }
         // synthetic clock (default None = the shipped count-budget carry): rebuild when the
         // eta file's accumulated work (multiplier nnz — what every FTRAN/BTRAN streams on top of
         // the base factor) exceeds α × the cached base fill (a fresh-rebuild cost estimate in the
@@ -537,6 +548,15 @@ impl Basis for SparseLu {
         if let Some(k) = k {
             self.eta_budget.set(k.max(1));
         }
+    }
+
+    fn set_work_clock_hint(&self, rho: Option<f64>) {
+        self.work_clock_rho
+            .set(rho.filter(|r| r.is_finite() && *r > 0.0));
+    }
+
+    fn work_clock_refactorizes(&self) -> u64 {
+        self.work_clock_trips.get()
     }
 
     fn base_lu_nnz(&self) -> usize {

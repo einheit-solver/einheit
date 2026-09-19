@@ -148,6 +148,42 @@ struct FtEtaFile {
     nnz: usize,
 }
 
+impl SparseLu {
+    /// One solve leg reached `nodes` nodes: tick the eta-walk work clock (always on — the count
+    /// is decision state, one add per leg; the clock itself is armed by `set_work_clock_hint`).
+    #[inline]
+    pub(super) fn walk_tick(&self, nodes: usize) {
+        self.walk_work.set(self.walk_work.get() + nodes as u64);
+    }
+
+    /// Measurement (the work clock's fill read): one solve walked the eta file and `U` with the
+    /// fill the updates added since the rebuild — add both to the per-solve sums.
+    #[cfg(feature = "ftran-profile")]
+    #[inline]
+    pub(super) fn st_walk_bump(&self) {
+        self.st_walk_calls.set(self.st_walk_calls.get() + 1);
+        self.st_walk_fill_sum
+            .set(self.st_walk_fill_sum.get() + self.st_u_fill_added.get());
+        self.st_walk_eta_sum
+            .set(self.st_walk_eta_sum.get() + self.ft_etas.nnz() as u64);
+    }
+
+    /// Measurement: after an FT update, the fill `U` has gained since the rebuild.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) fn st_u_fill_refresh(&self) {
+        let now = self.u_rows.total_nnz() as u64;
+        self.st_u_fill_added
+            .set(now.saturating_sub(self.st_u_base_nnz.get()));
+    }
+
+    /// Measurement: a fresh factor — record its `U` fill as the base, nothing added yet.
+    #[cfg(feature = "ftran-profile")]
+    pub(super) fn st_u_fill_reset(&self) {
+        self.st_u_base_nnz.set(self.u_rows.total_nnz() as u64);
+        self.st_u_fill_added.set(0);
+    }
+}
+
 impl FtEtaFile {
     fn new() -> Self {
         Self {
@@ -970,6 +1006,15 @@ pub struct SparseLu {
     /// A rebuild the driver asked for on measured drift ([`Basis::request_refactorize`]);
     /// cleared by the refactorize it causes.
     drift_rebuild: std::cell::Cell<bool>,
+    /// The eta-walk work clock's `RHO` (`None` disarmed): rebuild when [`walk_work`](Self::walk_work)
+    /// exceeds `RHO × (base_fill + m)`. Algorithm-essential decision state, like the count budget.
+    work_clock_rho: std::cell::Cell<Option<f64>>,
+    /// Nodes the hyper-sparse solves' reaches have visited since the last rebuild (a dense leg
+    /// counts `m`) — the work every solve pays on top of the base factor, in deterministic
+    /// counts. One length read per leg; reset by the rebuild.
+    walk_work: std::cell::Cell<u64>,
+    /// Rebuilds the work clock ordered (diagnostics; `stats.work_clock_refactorizes`).
+    work_clock_trips: std::cell::Cell<u64>,
     /// **Hyper-sparse routing thresholds** — the result-density above which a solve takes the dense
     /// `0..m` sweep instead of the reachability path. Compiled defaults are `K_HYPER_FTRAN` /
     /// `K_HYPER_BTRAN`, mirrored from HiGHS's own FTRAN/BTRAN switch points.
@@ -1504,6 +1549,19 @@ pub struct SparseLu {
     st_eta_count: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     st_eta_nnz: std::cell::Cell<u64>,
+    /// Measurement (the work clock's fill read): `nnz(U)` at the last rebuild, the fill the FT
+    /// updates have added to `U` since, and the per-solve sums of that fill and of the eta
+    /// multipliers over every FTRAN/BTRAN — what a solve streams on top of the base factor.
+    #[cfg(feature = "ftran-profile")]
+    st_u_base_nnz: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_u_fill_added: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_walk_calls: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_walk_fill_sum: std::cell::Cell<u64>,
+    #[cfg(feature = "ftran-profile")]
+    st_walk_eta_sum: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
     sp_u_entries: std::cell::Cell<u64>,
     #[cfg(feature = "ftran-profile")]
@@ -2070,6 +2128,13 @@ impl Drop for SparseLu {
                 self.st_numeric.get(),
                 self.st_eta_count.get(),
                 self.st_eta_nnz.get()
+            );
+            eprintln!(
+                "ftran-profile: walk calls={} fill_sum={} eta_sum={} u_base_nnz_last={}",
+                self.st_walk_calls.get(),
+                self.st_walk_fill_sum.get(),
+                self.st_walk_eta_sum.get(),
+                self.st_u_base_nnz.get()
             );
             eprintln!(
                 "ftran-profile: sp_cancel_l={} sp_cancel_u={} sp_cancel_steps={} sp_struct_sum={} \
@@ -2646,6 +2711,9 @@ impl SparseLu {
             pk_rho_misses: std::cell::Cell::new(0),
             eta_budget: std::cell::Cell::new(k.max(1)),
             drift_rebuild: std::cell::Cell::new(false),
+            work_clock_rho: std::cell::Cell::new(None),
+            walk_work: std::cell::Cell::new(0),
+            work_clock_trips: std::cell::Cell::new(0),
             hyper_ftran: K_HYPER_FTRAN,
             ft_spike_reuse: true,
             spike_stash: std::cell::RefCell::new(Vec::new()),
@@ -2883,6 +2951,16 @@ impl SparseLu {
             st_eta_count: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             st_eta_nnz: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_u_base_nnz: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_u_fill_added: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_walk_calls: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_walk_fill_sum: std::cell::Cell::new(0),
+            #[cfg(feature = "ftran-profile")]
+            st_walk_eta_sum: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]
             sp_u_entries: std::cell::Cell::new(0),
             #[cfg(feature = "ftran-profile")]

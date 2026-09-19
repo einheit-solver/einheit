@@ -1712,6 +1712,23 @@ pub struct Options {
     /// itself. Default off, a race arm until the gate reads it; an explicit `--eta-budget` wins
     /// over the guard.
     pub eta_drift_rebuild: bool,
+    /// **The eta-walk work clock** (`factorization.eta_work_clock = RHO|off`, default `off`): a
+    /// refactorize cadence that measures both sides of the trade in deterministic counts. Every
+    /// hyper-sparse solve leg ticks the nodes its reach visited (`reach.topo.len()`; a dense leg
+    /// ticks `m`), the ticks accumulate since the last rebuild, and the basis is rebuilt when they
+    /// exceed `RHO` times the fresh factor's nonzeros — its off-diagonal fill (`base_fill`, the
+    /// denominator of ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default))
+    /// plus the `m` diagonal entries every solve walks. The
+    /// 2026-09-19 fill read on stormg2-125, ken-18 and two forge instances found the visited nodes
+    /// track the U leg's time at 20–27 ns a node on all eight rows, while the eta file's size
+    /// (the numerator of ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)) and U's stored
+    /// fill do not move with the chain's cost. While armed
+    /// the 200-eta count budget becomes the memory guard (`ETA_CHAIN_GUARD`, 4000) unless an
+    /// explicit `factorization.eta_budget` is set; the residual trigger and the clock of
+    /// ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) stay.
+    /// `RHO` is fitted on the forge, never on a suite; `stats.work_clock_refactorizes` counts the
+    /// rebuilds it ordered.
+    pub eta_work_clock: Option<f64>,
     /// **— the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
     /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the kernel) should run
     /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
@@ -2115,6 +2132,7 @@ impl Default for Options {
             xb_adaptive_skip_cap: None,
             xb_periodic_adaptive: false,
             eta_drift_rebuild: false,
+            eta_work_clock: None,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -2294,6 +2312,7 @@ mod tests {
             xb_adaptive_skip_cap,
             xb_periodic_adaptive,
             eta_drift_rebuild,
+            eta_work_clock,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -2563,6 +2582,7 @@ mod tests {
         // the carry's periodic refresh is unconditional (every `XB_RESYNC_PERIOD` pivots).
         assert!(!xb_periodic_adaptive);
         assert!(!eta_drift_rebuild); // the drift-triggered rebuild is a default-off race arm
+        assert!(eta_work_clock.is_none()); // the work clock's RHO is fitted on the forge first
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());

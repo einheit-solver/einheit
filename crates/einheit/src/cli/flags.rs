@@ -1599,6 +1599,28 @@ pub(crate) static FLAGS: &[Flag] = &[
         opts.eta_drift_rebuild
     ),
     Flag {
+        long: "",
+        key: Some("factorization.eta_work_clock"),
+        group: group::FACTOR,
+        help: "Rebuild the factorization once the solves' visited nodes since the last rebuild \
+               exceed RHO times the factor's nonzeros; `off` disarms it",
+        common: false,
+        shape: Shape::Value {
+            name: "RHO|off",
+            choices: &[],
+            set: |s, v| {
+                s.opts.eta_work_clock = if v.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(positive_finite(v).map_err(|e| format!("{e}, or `off`"))?)
+                };
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| Some(opt_f64_str(s.opts.eta_work_clock)),
+    },
+    Flag {
         long: "eta-budget",
         key: Some("factorization.eta_budget"),
         group: group::FACTOR,

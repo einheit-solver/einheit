@@ -1209,6 +1209,8 @@ impl SparseLu {
         if patch_adj {
             self.verify_u_col_adj_matches_rebuild();
         }
+        #[cfg(feature = "ftran-profile")]
+        self.st_u_fill_refresh();
         true
     }
 

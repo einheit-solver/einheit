@@ -729,6 +729,8 @@ impl SparseLu {
         support: &mut Vec<usize>,
         budget: usize,
     ) -> bool {
+        #[cfg(feature = "ftran-profile")]
+        self.st_walk_bump();
         // Under this scheme the sparse route stashes whenever it is armed: the update consumes
         // the pair list directly, so there is no `O(m)` clear to trade against (the reason the
         // carry keeps its sparse stash default-off). An unarmed sparse solve retires the stash.
@@ -765,6 +767,7 @@ impl SparseLu {
             }
             return false;
         }
+        self.walk_tick(reach.topo.len());
         #[cfg(feature = "ftran-profile")]
         self.pk_f_l_nodes
             .set(self.pk_f_l_nodes.get() + reach.topo.len() as u64);
@@ -912,6 +915,7 @@ impl SparseLu {
             }
             return false;
         }
+        self.walk_tick(reach.topo.len());
         #[cfg(feature = "ftran-profile")]
         self.pk_f_u_nodes
             .set(self.pk_f_u_nodes.get() + reach.topo.len() as u64);
@@ -966,6 +970,8 @@ impl SparseLu {
         support: &mut Vec<usize>,
         budget: usize,
     ) -> bool {
+        #[cfg(feature = "ftran-profile")]
+        self.st_walk_bump();
         self.spike_stash_armed.set(false);
         self.spike_stash_valid.set(false);
         #[cfg(feature = "ftran-profile")]
@@ -1001,6 +1007,7 @@ impl SparseLu {
             }
             return false;
         }
+        self.walk_tick(reach.topo.len());
         #[cfg(feature = "ftran-profile")]
         self.pk_b_u_nodes
             .set(self.pk_b_u_nodes.get() + reach.topo.len() as u64);
@@ -1124,6 +1131,7 @@ impl SparseLu {
             }
             return false;
         }
+        self.walk_tick(reach.topo.len());
         #[cfg(feature = "ftran-profile")]
         self.pk_b_l_nodes
             .set(self.pk_b_l_nodes.get() + reach.topo.len() as u64);

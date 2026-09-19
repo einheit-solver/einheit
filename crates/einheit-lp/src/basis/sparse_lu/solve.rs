@@ -78,7 +78,10 @@ impl SparseLu {
     /// Apply the LU part only: solve `(L U) z = rhs`, writing into `out`. (Used by FTRAN before the
     /// eta file is applied.)
     pub(super) fn lu_ftran(&self, rhs: &[f64], out: &mut [f64]) {
+        #[cfg(feature = "ftran-profile")]
+        self.st_walk_bump();
         let m = self.m;
+        self.walk_tick(m);
         // **precondition — established ONCE, cited by every unchecked access below.**
         // Sprinkling a separate `// SAFETY:` argument over ~15 sites in one kernel produces 15 things
         // a reviewer must independently believe; pinning the buffer lengths here reduces that to one,
@@ -322,6 +325,9 @@ impl SparseLu {
     /// Apply the LU part transposed: solve `(L U)ᵀ w = rhs`, writing into `out`. (Used by BTRAN
     /// after the eta file is applied in reverse.)
     pub(super) fn lu_btran(&self, rhs: &[f64], out: &mut [f64]) {
+        #[cfg(feature = "ftran-profile")]
+        self.st_walk_bump();
+        self.walk_tick(self.m);
         // any solve other than the armed dense FTRAN retires the spike stash, so a stale
         // intermediate can never reach the update.
         self.spike_stash_armed.set(false);

@@ -1088,6 +1088,11 @@ fn route_instance<B: Basis>(
         // the drift-triggered rebuild decides the chain's end; the count budget is a memory guard.
         basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
     }
+    if let Some(rho) = opts.eta_work_clock {
+        // the work clock decides the chain's end; the count budget is a memory guard.
+        basis.set_work_clock_hint(Some(rho));
+        basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
+    }
     let predicted_chain =
         if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_ft_chain_enabled()) {
             let route = crate::adaptive::instance::ft_chain(dims);

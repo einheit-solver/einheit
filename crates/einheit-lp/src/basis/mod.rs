@@ -484,6 +484,17 @@ pub trait Basis {
     /// memory guard when the drift-triggered rebuild is armed; `None` leaves it where it is.
     fn set_eta_budget_hint(&self, _k: Option<usize>) {}
 
+    /// Arm the eta-walk work clock (`Options::eta_work_clock`): rebuild once the solves' visited
+    /// nodes since the last rebuild exceed `rho` times the fresh factor's nonzeros (its fill plus
+    /// the `m` diagonal entries). `None` disarms.
+    /// Nothing for a factorization without the clock.
+    fn set_work_clock_hint(&self, _rho: Option<f64>) {}
+
+    /// Rebuilds the work clock ordered since the factorization was built (its firing observable).
+    fn work_clock_refactorizes(&self) -> u64 {
+        0
+    }
+
     /// Number of product-form updates accumulated since the last refactorize. The driver uses it to
     /// skip its residual check while the chain is too short to have drifted. Defaults to `0` for
     /// factorizations without an eta chain (e.g. the dense inverse).

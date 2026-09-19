@@ -224,6 +224,10 @@ pub struct Solution {
     /// Refactorizes the periodic `x_B` resync's measured drift asked for (the drift-triggered
     /// rebuild, off by default): each is one rebuild the count budget would otherwise have timed.
     pub drift_refactorizes: u64,
+    /// Refactorizes the eta-walk work clock ordered ([`Options::eta_work_clock`]); `0` on the carry.
+    ///
+    /// [`Options::eta_work_clock`]: crate::simplex::Options::eta_work_clock
+    pub work_clock_refactorizes: u64,
     /// **`Options::pivot_threshold_escalation` firing observable** — how many times the LU's
     /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
     /// within a few updates of a rebuild; the same escalation HiGHS runs). `0` under the carry
@@ -1064,6 +1068,7 @@ impl Solution {
             iters: 0,
             residual_refactorizes: 0,
             drift_refactorizes: 0,
+            work_clock_refactorizes: 0,
             pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,

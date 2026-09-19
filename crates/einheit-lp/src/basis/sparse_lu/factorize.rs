@@ -2840,6 +2840,10 @@ impl SparseLu {
         // cache the fresh fill for the synthetic clock's denominator (base_lu_nnz is an
         // O(m) sum — computed once per cold rebuild here, never per pivot).
         self.base_fill = self.base_lu_nnz();
+        // the eta-walk work clock starts over on the fresh factor.
+        self.walk_work.set(0);
+        #[cfg(feature = "ftran-profile")]
+        self.st_u_fill_reset();
         self.factorized = true;
         // the append scheme's pivot sequence resets to the identity over the fresh factor
         // (no-op under the carry); the packed scheme packs its column store here too.

@@ -310,6 +310,12 @@
 //!   (4000) so a chain on a near-diagonal factor is no longer cut every 200 pivots. Default `false`;
 //!   an explicit `factorization.eta_budget` wins over the guard. `stats.drift_refactorizes` counts
 //!   the rebuilds it asked for.
+//! - `factorization.eta_work_clock = RHO|off`: **the eta-walk work clock** — every hyper-sparse
+//!   solve leg ticks the nodes its reach visited (a dense leg ticks `m`) and the basis is rebuilt
+//!   once the ticks since the last rebuild exceed `RHO` times the fresh factor's nonzeros: both sides
+//!   of the refactorize trade in deterministic counts, one constant fitted on the forge. Default
+//!   `off`; while armed the eta-count cap is the memory guard (4000) unless set explicitly.
+//!   `stats.work_clock_refactorizes` counts the rebuilds it ordered.
 //! - `factorization.eta_budget = K`: the eta-count backstop at which a rebuild is forced regardless of the
 //!   residual trigger; compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
 //!   the direction never measured.
@@ -799,7 +805,9 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         // the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
-            None if eff_opts.eta_drift_rebuild => basis.eta_budget(simplex::ETA_CHAIN_GUARD),
+            None if eff_opts.eta_drift_rebuild || eff_opts.eta_work_clock.is_some() => {
+                basis.eta_budget(simplex::ETA_CHAIN_GUARD)
+            }
             None => basis,
         };
         let basis = match hyper_ftran {
@@ -1212,6 +1220,10 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
         println!("stats.drift_refactorizes={}", sol.drift_refactorizes);
+        println!(
+            "stats.work_clock_refactorizes={}",
+            sol.work_clock_refactorizes
+        );
         println!(
             "stats.pivot_threshold_escalations={}",
             sol.pivot_threshold_escalations
