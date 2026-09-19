@@ -849,12 +849,14 @@ pub struct Options {
     /// the iteration cap, never a false Optimal/Infeasible. The benchmark guard rail: a
     /// non-converging solve fails fast instead of grinding toward the 1M-iteration cap.
     pub time_limit: Option<f64>,
-    /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Primal`]; the dual
-    /// is opt-in behind this selector (ADR 0002 (Pluggable strategies)) until proven on the hard tier.
+    /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Dual`], which is
+    /// the shipped carry; [`Driver::Primal`] stays reachable through the same selector
+    /// (ADR 0002 (Pluggable strategies)) as the other arm.
     pub driver: Driver,
     /// Which dual leaving-row (edge-weight) rule the [`Driver::Dual`] loop uses. Defaults to
-    /// [`EdgeWeightMode::DualDantzig`] (the spine behavior); [`EdgeWeightMode::DualSteepestEdge`]
-    /// is the lever. **Ignored by the primal driver** (ADR 0002 (Pluggable strategies), behind the dual's own seam).
+    /// [`EdgeWeightMode::DualSteepestEdge`], the shipped carry; [`EdgeWeightMode::DualDantzig`] is
+    /// the pre-flip arm, kept as the A arm of a re-race. **Ignored by the primal driver**
+    /// (ADR 0002 (Pluggable strategies), behind the dual's own seam).
     pub edge_weight: EdgeWeightMode,
     /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
     /// Defaults to [`ReoptEdgeWeight::Inherit`] — the parent's steepest-edge weights, the field's
@@ -1011,10 +1013,10 @@ pub struct Options {
     /// [`reopt_tau_guard`](Self::reopt_tau_guard) is on.
     pub reopt_tau_guard_min_pivots: u64,
     /// How the [`Driver::Dual`] reaches dual feasibility from a cold root (its phase 1). Defaults to
-    /// [`DualPhase1Mode::CostShift`] (the spine); [`DualPhase1Mode::BoundFlip`] is the structural
-    /// fix that eliminates the post-handoff primal cleanup. **Ignored by the primal driver** and by a
-    /// warm-started dual root (already dual-feasible — no phase 1 runs). Behind this seam (ADR 0002 (Pluggable strategies))
-    /// until proven a net win on the broad-9.
+    /// [`DualPhase1Mode::BoundFlip`], the structural fix that eliminates the post-handoff primal
+    /// cleanup; [`DualPhase1Mode::CostShift`] is the pre-flip arm. **Ignored by the primal driver**
+    /// and by a warm-started dual root (already dual-feasible — no phase 1 runs). Both reachable
+    /// through this seam (ADR 0002 (Pluggable strategies)).
     pub dual_phase1: DualPhase1Mode,
     /// How aggressively [`DualPhase1Mode::BoundFlip`] abandons a degenerate-grinding post-handoff loop to
     /// the cost-shift fallback. Defaults to [`Phase1Strategy::Adaptive`]
@@ -1070,15 +1072,7 @@ pub struct Options {
     ///
     /// [`SparseLu`]: crate::basis::SparseLu
     pub ft_scheme_packed: bool,
-    /// **Commit B — column-driven FT-update delete bookkeeping.** When `true`, the carry FT
-    /// update drops the leaving column from the above-bump rows by enumerating the maintained column
-    /// store (`u_col_adj[bump_base]`) instead of scanning every above-window row — `O(nnz leaving
-    /// column)` in place of `O(nnz above-window)` (the sizing measured the scan 94.6–98.6% wasted).
-    /// The rest of the update (spike solve, bump elimination, rotation, bump row, eta) is the carry's
-    /// exact code, and the per-row content is preserved, so the flip is **byte-identical**. **Default
-    /// `false`** (opt-in, carry sacrosanct) until the Sprint ship-gate promotes it; falls back to the
-    /// row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
-    /// **— route the BFRT bound-flip FTRAN sparsely.** The aggregate of a few flipped columns
+    /// **Route the BFRT bound-flip FTRAN sparsely.** The aggregate of a few flipped columns
     /// is typically very sparse, yet the exact-fit carry forced a dense `O(m)` solve and a dense
     /// `O(m)` fold; the stage measures 3.5-12.9x HiGHS's own BFRT-solve count.
     ///
@@ -1134,9 +1128,23 @@ pub struct Options {
     /// `-0.0 - (-0.0)` in the dense path rewrites a negative zero to `+0.0`, so `x`'s *bit* pattern
     /// (never its value, comparisons, pivot path, or iteration count) can differ on zero entries.
     /// Falls back to the dense fold on any pivot with no armed support (the dense FTRAN route).
-    /// **Default `false`** — raced inside the slipstream configuration, not lever-swapped
-    /// into the carry. Non-vacuity observable: [`Solution::xfold_sparse_folds`].
+    /// **Default `true`** — ADR 0088 (the sparse x_B fold is unconditional and the slipstream size
+    /// route is not carried): the fold rides `col_support`, a byproduct the entering-column FTRAN
+    /// already computes, so it has no fixed per-pivot cost and no crossing to gate on. Tempo 0.9722
+    /// against a null of [0.9932, 1.0062], 39/39 the same optimum at identical iteration counts.
+    /// `--no-xfold-sparse` is the pre-flip carry. Non-vacuity observable:
+    /// [`Solution::xfold_sparse_folds`].
     pub xfold_sparse: bool,
+    /// **Column-driven FT-update delete bookkeeping.** When `true`, the carry FT update drops the
+    /// leaving column from the above-bump rows by enumerating the maintained column store
+    /// (`u_col_adj[bump_base]`) instead of scanning every above-window row — `O(nnz leaving column)`
+    /// in place of `O(nnz above-window)` (the sizing measured the scan 94.6–98.6% wasted). The rest
+    /// of the update (spike solve, bump elimination, rotation, bump row, eta) is the carry's exact
+    /// code, and the per-row content is preserved, so the flip is **byte-identical**. **Default
+    /// `true`** — promoted together with the consumption-aware adjacency guard below; it falls back
+    /// to the row-driven scan when the maintained store is stale. Affects only [`SparseLu`].
+    ///
+    /// [`SparseLu`]: crate::basis::SparseLu
     pub ft_update_column_u: bool,
     /// **consumption-aware adjacency guard.** When `true` AND [`ft_update_column_u`] is on, the
     /// FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
@@ -1144,10 +1152,10 @@ pub struct Options {
     /// The probe measured the shipped guard stale (it declines the mid-width band that is worth
     /// patching), and under the column-driven delete the store is consumed every update so a decline
     /// forces a per-update fallback — the mechanism of Commit B's dense-leg regression. Trades on
-    /// live nnz (self-capping; the arena inflates under patching). **Default `false`**, and a **no-op
-    /// unless [`ft_update_column_u`] is also on**, so the carry path stays byte-for-byte the shipped
-    /// guard. Raced as the paired configuration `ft_update_column_u + adj_guard_consumption` vs the
-    /// carry (re-race of). Affects only [`SparseLu`].
+    /// live nnz (self-capping; the arena inflates under patching). **Default `true`**, promoted as
+    /// the paired configuration `ft_update_column_u + adj_guard_consumption` against the carry, and
+    /// a **no-op unless [`ft_update_column_u`] is also on**. Affects only [`SparseLu`]. Read the two
+    /// notes below before reasoning from this flag: on the shipped configuration it is inert.
     ///
     /// **SUPERSEDED ON THE DEFAULT PATH BY [ADR 0036 (the maintained column store is labelled by anchor, not by U-position)]** — since the anchored column store
     /// ([`u_anchor`](Self::u_anchor)) became the default, the FT commit's `patch_adj` has **no width
@@ -1463,16 +1471,17 @@ pub struct Options {
     pub debug: DebugSeams,
     /// Whether and when to run [`DefaultPresolve`] before the solve.
     ///
-    /// - [`PresolveMode::Off`] — never presolve (the historical/default, now the explicit
-    ///   escape hatch for benchmarking / correctness gating on the raw model).
-    /// - [`PresolveMode::On`] — always presolve, unconditionally (opt-in lever; use for A/B
-    ///   benchmarking or when you know the model is large enough to benefit).
-    /// - [`PresolveMode::Auto`] — **the compiled default**: presolve only when the model's
-    ///   row count ≥ [`PRESOLVE_AUTO_ROWS_THRESHOLD`] (2 000). This is the tier-gated heuristic:
-    ///   post-measurements show presolve is a genuine win on large instances (greenbea 1.53×,
-    ///   80bau3b 0.97×, both ≥ 2 000 rows) but net-negative on the medium tier (0.89×); the row
-    ///   gate admits only the confirmed non-regressing instances, with no false fires on the medium
-    ///   losers (degen3 1 503, ganges 1 309, ship08l 778 rows). Override with `Off` or `On`.
+    /// - [`PresolveMode::On`] — **the compiled default**: always presolve, unconditionally
+    ///   (ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))). The row
+    ///   gate below was decided when presolve was net-negative on the medium tier; the reduction set
+    ///   has since changed materially and that regression is gone — degen3, the instance the gate
+    ///   was built around, now wins under presolve-ON. Measured a ~14% Sprint win over `Auto`, of
+    ///   which roughly half is the regime and half the aggregator.
+    /// - [`PresolveMode::Off`] — never presolve: the explicit escape hatch for benchmarking, or for
+    ///   correctness gating on the raw model.
+    /// - [`PresolveMode::Auto`] — presolve only when the model's row count ≥
+    ///   [`PRESOLVE_AUTO_ROWS_THRESHOLD`] (2 000). The pre-flip default, kept as the A arm of a
+    ///   re-race; it is a tier gate, not a recommendation.
     ///
     /// Only the default [`solve`] entry honors this; the `solve_with*` strategy entries stay raw.
     pub presolve: PresolveMode,
