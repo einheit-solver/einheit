@@ -126,7 +126,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, self.hyper_ftran);
+                .record(out.support_len(), m, true, self.hyper_ftran);
             return;
         }
         let Some(support_len) = self.ftran_sparse_core(rhs, out) else {
@@ -136,7 +136,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, self.hyper_ftran);
+                .record(out.support_len(), m, true, self.hyper_ftran);
             return;
         };
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
@@ -204,7 +204,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, self.hyper_ftran);
+                .record(out.support_len(), m, true, self.hyper_ftran);
             return;
         }
         let Some(support_len) = self.ftran_sparse_core(rhs, out) else {
@@ -214,7 +214,7 @@ impl Basis for SparseLu {
             #[cfg(feature = "ftran-profile")]
             self.ftran_profile
                 .borrow_mut()
-                .record(out.index.len(), m, true, self.hyper_ftran);
+                .record(out.support_len(), m, true, self.hyper_ftran);
             return;
         };
         self.sparse_ftran_hits.set(self.sparse_ftran_hits.get() + 1);
