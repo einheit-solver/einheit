@@ -98,11 +98,6 @@ just python-wheel   # release wheel into crates/einheit-py/target/wheels/
 - [docs.einheit.tech](https://docs.einheit.tech) — the guide, input formats, configuration, and the
   Rust and Python API reference
 
-## License
-
-MIT — see [LICENSE](LICENSE). einheit contains no third-party source code: each mechanism cites
-the published algorithm it implements in the source, beside the code that implements it.
-
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the full workflow —
@@ -110,3 +105,8 @@ building the workspace, running the tests, and the local hygiene pipeline (`just
 mirrors CI, so a green run locally is a green run here. The brand typeface is not in this repo and
 the docs build without it; that file is licensed so that each user fetches their own copy, and
 CONTRIBUTING.md explains how.
+
+## License
+
+MIT — see [LICENSE](LICENSE). einheit contains no third-party source code: each mechanism cites
+the published algorithm it implements in the source, beside the code that implements it.
