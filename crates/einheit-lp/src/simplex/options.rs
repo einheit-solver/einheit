@@ -96,11 +96,13 @@ pub enum ReoptDualForm {
     /// the shipped child for that node, observably (`Solution::reopt_form`).
     On,
     /// **The route**: on a model whose LP dual has the smaller basis — more rows than columns —
-    /// the dive's first child is **raced** on both forms, and the dual form takes the dive only if
-    /// it concludes within `ceil(shipped pivots · m / n)` pivots, the break-even under the law that
-    /// a pivot costs its basis's row count; a wider model takes the shipped child. Neither the
-    /// boundary nor the budget is a fitted constant: both are the basis-size law, and the decision
-    /// reads pivot counts, so the same dive takes the same form every run.
+    /// the dive's first child is **raced** on both forms, interleaved in rounds (the shipped child
+    /// `c` pivots, the dual form `ceil(c · m / n)` — the same spend under the law that a pivot costs
+    /// its basis's row count — `c` doubling each round, each arm re-entering on the basis its
+    /// round left it at), and the form that concludes first takes the dive; a wider model takes
+    /// the shipped child. Neither the boundary nor the exchange rate is a fitted constant: both
+    /// are the basis-size law, and the decision reads pivot counts, so the same dive takes the
+    /// same form every run.
     Auto,
 }
 

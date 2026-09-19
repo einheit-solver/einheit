@@ -166,6 +166,42 @@ impl DualDive {
             return self.fall_back();
         };
         // 3. The child: a primal simplex on the dual form from that statement.
+        self.run_child(lp, warm, opts, &dual_statement, root_edge_weight, true)
+    }
+
+    /// Re-enter the child the last call left at its iteration limit, on the basis it stopped
+    /// at (the persisted parts' own statement, so nothing is restored or refactorized), under
+    /// `opts.max_iters` more pivots. The node's bounds are already on the form. `None` when
+    /// there is nothing to resume — the caller then continues on the shipped child.
+    pub(super) fn resume(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Option<Solution> {
+        let statement: Vec<BasisStatus> = self
+            .persist
+            .as_ref()?
+            .parts
+            .status
+            .iter()
+            .map(|s| match s {
+                VarStatus::Basic => BasisStatus::Basic,
+                VarStatus::Nonbasic(NonbasicAt::Lower) => BasisStatus::NonbasicLower,
+                VarStatus::Nonbasic(NonbasicAt::Upper) => BasisStatus::NonbasicUpper,
+                VarStatus::Nonbasic(NonbasicAt::Zero) => BasisStatus::NonbasicFree,
+            })
+            .collect();
+        self.run_child(lp, warm, opts, &statement, &[], false)
+    }
+
+    /// One entry of the dual-form child from `dual_statement`: the solver from the persisted
+    /// parts (or fresh, seeded), the maintained primal loop, and the result mapped back onto the
+    /// primal. `first` counts the entry as a child; a resumed entry does not.
+    fn run_child(
+        &mut self,
+        lp: &Lp,
+        warm: &WarmStart,
+        opts: &Options,
+        dual_statement: &[BasisStatus],
+        root_edge_weight: &[f64],
+        first: bool,
+    ) -> Option<Solution> {
         let child_opts = Options {
             driver: Driver::Primal,
             primal_price_maintained: true,
@@ -208,7 +244,7 @@ impl DualDive {
         if fresh && child_opts.primal_steepest_edge {
             solver.set_primal_pse_weights(self.seed_pse_weights(root_edge_weight));
         }
-        let (dsol, persist) = solver.warm_run_primal_persist(&dual_statement);
+        let (dsol, persist) = solver.warm_run_primal_persist(dual_statement);
         let restore_abandoned = dsol.warm_restart_abandoned;
         self.persist = Some(persist);
         if restore_abandoned {
@@ -262,7 +298,9 @@ impl DualDive {
                 sol
             }
         };
-        self.children += 1;
+        if first {
+            self.children += 1;
+        }
         let mut out = out;
         out.dualized = true;
         out.reopt_form = Some(ReoptForm::Dual);
@@ -649,5 +687,68 @@ mod tests {
         // a bound that turns infinite has a column the form must keep priced: refused.
         assert!(!dive.apply_bounds(&[(0, f64::NEG_INFINITY, 10.0)]));
         assert_eq!(dive.form.lp.obj, root_obj);
+    }
+
+    /// The race re-enters a child on the basis its round left it at: a child stopped at one
+    /// pivot resumes from there — nothing restored, no child counted twice — and concludes at the
+    /// same optimum the uninterrupted child reaches.
+    #[test]
+    fn a_child_stopped_at_its_iteration_limit_resumes_where_it_stood() {
+        let lp = branching_lp();
+        let opts = Options {
+            scale: false,
+            reopt_dual_form: ReoptDualForm::On,
+            ..dual_opts()
+        };
+        let root = solve(&lp, &opts);
+        assert_eq!(root.status, Status::Optimal);
+        // both columns move, so the child cannot conclude in one pivot.
+        let bounds: &[(usize, f64, f64)] = &[(0, 0.0, 2.0), (1, 0.0, 1.0)];
+        let warm = WarmStart {
+            basis: &root.var_status,
+            bound_changes: bounds,
+        };
+        let mut whole = DualDive::new(&lp);
+        let reference = whole
+            .reoptimize(&lp, &warm, &opts, &[])
+            .expect("the dual form carries the child");
+        assert_eq!(reference.status, Status::Optimal);
+        assert!(
+            reference.iters >= 2,
+            "the child needs at least two pivots to be interruptible"
+        );
+
+        let mut dive = DualDive::new(&lp);
+        let stopped = dive
+            .reoptimize(
+                &lp,
+                &warm,
+                &Options {
+                    max_iters: 1,
+                    ..opts.clone()
+                },
+                &[],
+            )
+            .expect("the dual form carries the child");
+        assert_eq!(stopped.status, Status::IterationLimit);
+        assert_eq!(stopped.iters, 1);
+        assert_eq!(dive.children, 1);
+        let resumed = dive
+            .resume(&lp, &warm, &opts)
+            .expect("the stopped child resumes");
+        assert_eq!(resumed.status, Status::Optimal);
+        assert_eq!(dive.children, 1, "a resumed entry is not another child");
+        assert!(
+            (resumed.objective - reference.objective).abs()
+                <= 1e-9 * (1.0 + reference.objective.abs()),
+            "resumed {} vs whole {}",
+            resumed.objective,
+            reference.objective
+        );
+        assert_eq!(resumed.reopt_form, Some(ReoptForm::Dual));
+        assert!(
+            !resumed.warm_restart_abandoned,
+            "the resume stands on the persisted basis, nothing is restored"
+        );
     }
 }

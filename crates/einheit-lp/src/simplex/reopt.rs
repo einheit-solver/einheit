@@ -37,6 +37,11 @@ pub struct WarmStart<'a> {
     pub bound_changes: &'a [(usize, f64, f64)],
 }
 
+/// The route's race (`ReoptDualForm::Auto`): the shipped arm's pivots in the first round, doubled
+/// each round; the dual arm gets `ceil(chunk · m / n)`. A granularity — the outcome is all but
+/// independent of it — not a fitted value.
+const RACE_FIRST_CHUNK: u64 = 32;
+
 /// Solve `lp` under `warm`'s node bounds by dual warm-start from `warm.basis` (surfaces 1+2).
 ///
 /// Runs the **carry composition** ([`SparseLu`] + the dual driver) directly — no presolve, no
@@ -247,48 +252,91 @@ impl LpReopt {
         sol
     }
 
-    /// **The race** (`ReoptDualForm::Auto` on a dive whose model has more rows than columns):
-    /// the first child is solved on the shipped path, then on the dual form under a pivot budget
-    /// of `ceil(shipped pivots · m / n)` — the count at which the dual form's smaller basis
-    /// stops paying, under the law that a pivot costs its basis's row count. A dual form that
-    /// concludes inside the budget takes the dive (its solution, the same optimum, is returned
-    /// and the handle continues on the dual form); one that does not is dropped and the dive
-    /// continues on the shipped path from the shipped child's solution. Both counts are spent
-    /// and both are reported (`Solution::reopt_race`); the decision reads pivot counts, never a
-    /// clock, so the same dive takes the same form every run.
+    /// The route's race on a dive's first child, both forms interleaved in rounds: the shipped
+    /// child runs `c` pivots, the dual form `ceil(c · m / n)` — the same spend under the law that a
+    /// pivot costs its basis's row count — and `c` doubles each round until one arm concludes.
+    /// Each arm re-enters on the basis its iteration limit left it at (the persisted parts carry
+    /// it), so the loser's spend is at most one round more than the winner's, whichever wins:
+    /// the race costs about the winner's child twice, never the loser's child in full. A dual
+    /// form that concludes takes the dive (its solution, the same optimum, is returned and the
+    /// handle continues on the dual form); a shipped child that concludes first, or a dual form
+    /// that cannot carry the node, drops the dual form and the dive continues on the shipped
+    /// path. Both counts are spent and both are reported (`Solution::reopt_race`); the decision
+    /// reads pivot counts, never a clock, so the same dive takes the same form every run.
+    /// `RACE_FIRST_CHUNK` is the first round's shipped pivots — a granularity, not a fitted bar:
+    /// the doubling makes the outcome all but independent of it.
     fn race_forms(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
-        let mut shipped = self.reoptimize_primal_form(lp, warm, opts);
-        shipped.reopt_form = Some(crate::solution::ReoptForm::Primal);
-        if shipped.status != Status::Optimal {
-            self.route_latch = Some(false);
-            return shipped;
-        }
         let (m, n) = (lp.num_rows() as f64, lp.num_cols() as f64);
-        let budget = ((shipped.iters as f64 * m / n).ceil() as u64)
-            .max(1)
-            .min(opts.max_iters);
-        let child_opts = Options {
-            max_iters: budget,
-            ..opts.clone()
-        };
-        let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
-        let dive = self
-            .dual_dive
-            .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
-        let out = dive.reoptimize(lp, warm, &child_opts, &root_edge_weight);
-        self.root_edge_weight = root_edge_weight;
-        match out {
-            Some(mut dual) if dual.status == Status::Optimal => {
-                self.route_latch = Some(true);
-                dual.reopt_race = Some(shipped.iters);
-                dual
-            }
-            other => {
+        let ratio = m / n;
+        let mut chunk = RACE_FIRST_CHUNK.min(opts.max_iters).max(1);
+        let (mut shipped_total, mut dual_total) = (0u64, 0u64);
+        // the shipped arm's own statement after its last round, for the re-entry.
+        let mut shipped_basis: Option<Vec<BasisStatus>> = None;
+        let mut dual_live = true;
+        loop {
+            let shipped_left = opts.max_iters.saturating_sub(shipped_total).max(1);
+            let round = Options {
+                max_iters: chunk.min(shipped_left),
+                ..opts.clone()
+            };
+            let entry = WarmStart {
+                basis: shipped_basis.as_deref().unwrap_or(warm.basis),
+                bound_changes: warm.bound_changes,
+            };
+            let mut shipped = self.reoptimize_primal_form(lp, &entry, &round);
+            shipped_total += shipped.iters;
+            if shipped.status != Status::IterationLimit || shipped_total >= opts.max_iters {
+                // the shipped child concluded (or the caller's cap is spent): the dive stays on
+                // the shipped path.
                 self.route_latch = Some(false);
                 self.dual_dive = None;
-                shipped.reopt_race = Some(other.map_or(0, |d| d.iters));
-                shipped
+                shipped.iters = shipped_total;
+                shipped.reopt_form = Some(crate::solution::ReoptForm::Primal);
+                shipped.reopt_race = Some(dual_total);
+                return shipped;
             }
+            shipped_basis = Some(std::mem::take(&mut shipped.var_status));
+            if dual_live {
+                let dual_chunk = ((chunk as f64 * ratio).ceil() as u64).max(1);
+                let dual_left = opts.max_iters.saturating_sub(dual_total).max(1);
+                let dual_round = Options {
+                    max_iters: dual_chunk.min(dual_left),
+                    ..opts.clone()
+                };
+                let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
+                let dive = self
+                    .dual_dive
+                    .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
+                let out = if dual_total == 0 {
+                    dive.reoptimize(lp, warm, &dual_round, &root_edge_weight)
+                } else {
+                    dive.resume(lp, warm, &dual_round)
+                };
+                self.root_edge_weight = root_edge_weight;
+                match out {
+                    Some(mut dual) if dual.status == Status::Optimal => {
+                        dual_total += dual.iters;
+                        self.route_latch = Some(true);
+                        dual.iters = dual_total;
+                        dual.reopt_race = Some(shipped_total);
+                        return dual;
+                    }
+                    Some(dual) if dual.status == Status::IterationLimit => {
+                        dual_total += dual.iters;
+                        if dual_total >= opts.max_iters {
+                            dual_live = false;
+                            self.dual_dive = None;
+                        }
+                    }
+                    // the form cannot carry the node, or says infeasible where the shipped child
+                    // must decide: out of the race, the dive stays on the shipped path.
+                    _ => {
+                        dual_live = false;
+                        self.dual_dive = None;
+                    }
+                }
+            }
+            chunk = chunk.saturating_mul(2);
         }
     }
 

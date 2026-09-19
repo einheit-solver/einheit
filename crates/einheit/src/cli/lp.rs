@@ -401,9 +401,10 @@
 //!   mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with. Default
 //!   `off` (a rung-1 static variant, default-off until the route wins the ship-gate). `auto` is
 //!   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
-//!   the first child is **raced** — solved on the shipped path, then on the dual form under a
-//!   pivot budget of `ceil(shipped pivots · m / n)`, the break-even under the law that a pivot
-//!   costs its basis's row count — and the dive continues on the form that won (the node prints
+//!   the first child is **raced** — the two forms interleaved in rounds, the shipped child `c`
+//!   pivots and the dual form `ceil(c · m / n)` (the same spend under the law that a pivot costs
+//!   its basis's row count), `c` doubling each round, each arm re-entering on the basis its round
+//!   left it at — and the dive continues on the form that concluded first (the node prints
 //!   `race_other_iters`, the losing arm's pivots, which are pooled into the totals); a wider model
 //!   takes the shipped child without asking. Each node prints
 //!   `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound that turns finite,
