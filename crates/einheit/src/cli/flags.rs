@@ -33,6 +33,7 @@ use einheit_lp::presolve::ImpliedLayer;
 use einheit_lp::simplex::{self, PresolveMode};
 use einheit_lp::{SparseLu, VERSION};
 
+use super::display::DisplayMode;
 use super::lp::PresolveFlags;
 
 /// How `--solution-file` writes the solution.
@@ -109,6 +110,7 @@ pub(crate) struct Settings {
     pub(crate) solution: bool,
     pub(crate) solution_file: Option<String>,
     pub(crate) solution_format: SolutionFormat,
+    pub(crate) display: DisplayMode,
 }
 
 impl Default for Settings {
@@ -161,6 +163,7 @@ impl Default for Settings {
             solution: false,
             solution_file: None,
             solution_format: SolutionFormat::Auto,
+            display: DisplayMode::Auto,
             opts,
         }
     }
@@ -504,6 +507,19 @@ pub(crate) static FLAGS: &[Flag] = &[
             "auto" => SolutionFormat::Auto,
             "sol" => SolutionFormat::Sol,
             "json" => SolutionFormat::Json,
+        ]
+    ),
+    choice!(
+        "display",
+        None,
+        group::OUTPUT,
+        "How the result is shown: `pretty` is a readable summary, `plain` the report scripts \
+         parse; `auto` is pretty on a terminal and plain otherwise",
+        display,
+        [
+            "auto" => DisplayMode::Auto,
+            "pretty" => DisplayMode::Pretty,
+            "plain" => DisplayMode::Plain,
         ]
     ),
     Flag {

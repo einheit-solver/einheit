@@ -40,6 +40,7 @@ use einheit_lp::model::Lp;
 use einheit_lp::{lp_format, mps};
 
 mod config;
+mod display;
 mod flags;
 pub mod lp;
 mod solution_file;
@@ -191,6 +192,7 @@ fn exit_with(e: &clap::Error) -> ExitCode {
 }
 
 fn auto(settings: flags::Settings, path: &str) -> ExitCode {
+    let read_start = std::time::Instant::now();
     let model = match load_with(path, settings.mps_format) {
         Ok(m) => m,
         Err(e) => {
@@ -199,7 +201,7 @@ fn auto(settings: flags::Settings, path: &str) -> ExitCode {
         }
     };
     match detect(&model) {
-        Mode::Lp => lp::run(settings, path, Some(model)),
+        Mode::Lp => lp::run(settings, path, Some((model, read_start.elapsed()))),
         // Detection still runs, and still classifies — it just cannot dispatch any more. Solving
         // an integer model's relaxation WITHOUT being asked would be the wrong answer quietly, so
         // this reports instead. `einheit lp <file>` remains the way to ask for the relaxation on

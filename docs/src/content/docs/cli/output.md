@@ -5,14 +5,39 @@ sidebar:
   order: 4
 ---
 
+## Terminal and plain output
+
+`einheit` shows a solve in one of two forms:
+
+- **On a terminal**, a readable summary: the model's size, each phase with its time, and the
+  result, in colour.
+- **Anywhere else** (a pipe, a file, a script, the benchmark harness), the plain report below,
+  which scripts parse.
+
+```console
+$ einheit afiro.mps
+einheit 0.4.0  afiro.mps
+
+  Model      27 rows   32 columns   83 nonzeros            read 0.30 ms
+  Presolve   6 rows   9 columns   26 nonzeros              0.34 ms
+  Solve      dual simplex · 3 iterations                   0.44 ms
+
+  ✔ Optimal  objective -464.753142857143
+             total 0.78 ms
+```
+
+`--display plain` prints the plain report on a terminal too, and `--display pretty` prints the
+summary into a pipe (without colour). Colour is also off when `NO_COLOR` is set or `TERM=dumb`.
+The `sol.*`, `fp.*` and `stats.*` blocks follow either form unchanged.
+
 ## The LP report
 
-`einheit lp` prints a line-oriented report that deliberately mirrors HiGHS's, so the same
-log-parsing tooling reads both:
+Off a terminal, or with `--display plain`, `einheit lp` prints a line-oriented report that
+deliberately mirrors HiGHS's, so the same log-parsing tooling reads both:
 
 ```console
 $ einheit lp afiro.mps
-Running einheit-lp 0.3.0
+Running einheit-lp 0.4.0
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3

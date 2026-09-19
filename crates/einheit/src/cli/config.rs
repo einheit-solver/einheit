@@ -360,6 +360,7 @@ mod tests {
                 "solution",
                 "solution-file",
                 "solution-format",
+                "display",
                 "stats",
                 "fingerprint",
                 "presolve-dump",

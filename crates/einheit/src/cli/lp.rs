@@ -497,7 +497,7 @@
 //! benchmark studies.
 
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use einheit_lp::adaptive::instance::{CompoundRoute, DUALIZE_DEFAULT, DualizeRoute};
 use einheit_lp::model::Lp;
@@ -507,9 +507,10 @@ use einheit_lp::presolve::{
 use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
 use einheit_lp::solution::{NodeShapeRoute, Solution, Status};
 use einheit_lp::{
-    Dantzig, Devex, GeometricMean, Scaler, SparseLu, VERSION, fnv1a_f64s, fnv1a_usizes, simplex,
+    Dantzig, Devex, GeometricMean, Scaler, SparseLu, fnv1a_f64s, fnv1a_usizes, simplex,
 };
 
+use super::display::Reporter;
 use super::flags::Settings;
 
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
@@ -680,7 +681,7 @@ impl PresolveFlags {
 ///
 /// `preloaded` carries the model auto-detection already parsed, so the auto path reads the instance
 /// exactly once.
-pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> ExitCode {
+pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duration)>) -> ExitCode {
     let Settings {
         mps_format,
         opts,
@@ -724,6 +725,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
         solution,
         solution_file,
         solution_format,
+        display,
         ..
     } = settings;
     let scale = opts.scale;
@@ -732,12 +734,12 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
 
     // setup attribution (feature `iter-profile`): the parse's own wall, printed once —
     // beside the construct/first-factorize timers in einheit-lp. Compiles out of default release.
-    #[cfg(feature = "iter-profile")]
-    let sp_parse = std::time::Instant::now();
-    let lp = match preloaded {
-        Some(model) => model,
+    let reporter = Reporter::new(display);
+    let read_start = Instant::now();
+    let (lp, read_time) = match preloaded {
+        Some(loaded) => loaded,
         None => match super::load_with(path, mps_format) {
-            Ok(model) => model,
+            Ok(model) => (model, read_start.elapsed()),
             Err(e) => {
                 eprintln!("einheit lp: {e}");
                 return ExitCode::FAILURE;
@@ -745,12 +747,9 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
         },
     };
     #[cfg(feature = "iter-profile")]
-    eprintln!(
-        "setup-profile: parse_nanos={}",
-        sp_parse.elapsed().as_nanos()
-    );
+    eprintln!("setup-profile: parse_nanos={}", read_time.as_nanos());
 
-    println!("Running einheit-lp {VERSION}");
+    reporter.loaded(path, &lp, read_time);
 
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
     // sparse-LU basis (ADR 0002 (Pluggable strategies)); only the entering rule varies. `opts.driver` (primal/dual)
@@ -937,12 +936,24 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
     // compresses their ratios toward 1 and would push real wins into the labeler's don't-care
     // band — the clock a training row is labeled on must measure the solve, not the reporting.
     let mut stats_scan_cost = std::time::Duration::ZERO;
+    let mut presolve_time = Duration::ZERO;
     let mut dims: Option<einheit_lp::adaptive::instance::ModelDims> = None;
     let (mut sol, presolve_stats, solve_dims) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so --presolve-aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
+        let presolve_start = Instant::now();
         let result = presolver.presolve(&lp);
+        let presolve_took = presolve_start.elapsed();
+        presolve_time = presolve_took;
+        // the pretty report's presolve line is output, not solve: its cost is subtracted from the
+        // reported wall like the structure scan below (plain mode prints nothing here).
+        let shown = Instant::now();
+        match result.status {
+            PresolveStatus::Infeasible => reporter.presolve_decided(presolve_took),
+            PresolveStatus::Reduced => reporter.presolved(&result.model, presolve_took),
+        }
+        stats_scan_cost += shown.elapsed();
         if let Some(path) = presolve_dump.as_deref() {
             // the reduced model, exactly as the simplex will see it (names carried through).
             if let Err(e) = std::fs::write(path, einheit_lp::mps::write_mps(&result.model)) {
@@ -1022,19 +1033,14 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
         Status::Unbounded => "Unbounded",
         Status::IterationLimit => "Iteration limit",
     };
-    // `Iteration limit` is the wire status for four different endings — the iteration cap,
-    // the wall deadline, an unrepairable singular basis, and the early-abandon. The status
-    // line names WHICH, so a numerical give-up is never read as a spent budget. The wire status
-    // itself is unchanged (einheit-py documents exactly four values and the harness buckets on it).
-    if sol.status == Status::IterationLimit {
-        println!("Model status: {status} ({})", sol.stop_reason.describe());
-    } else {
-        println!("Model status: {status}");
-    }
-    if sol.status == Status::Optimal {
-        println!("Objective value: {:.12}", sol.objective);
-    }
-    println!("Simplex iterations: {}", sol.iters);
+    let method = match (eff_opts.driver, sol.dualized) {
+        (simplex::Driver::Dual, false) => "dual simplex",
+        (simplex::Driver::Primal, false) => "primal simplex",
+        (simplex::Driver::Dual, true) => "dual simplex on the LP dual",
+        (simplex::Driver::Primal, true) => "primal simplex on the LP dual",
+    };
+    let total = Duration::from_secs_f64(wall_secs);
+    reporter.solved(&sol, method, total.saturating_sub(presolve_time), total);
 
     // --fingerprint: the full behavior fingerprint on stdout, so a cross-binary gate
     // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-

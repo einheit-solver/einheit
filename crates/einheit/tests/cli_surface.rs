@@ -358,3 +358,88 @@ fn algorithm_flags_still_parse_but_are_not_listed() {
     assert!(!help.contains("--dse-abandon"), "{help}");
     assert!(help.contains("--set"), "{help}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Display: the plain report when piped, a readable summary on request
+// ---------------------------------------------------------------------------------------------
+
+/// Piped (as every test and the benchmark harness run it), the report is the four HiGHS-style
+/// lines and nothing else: the harness parses them with the same regexes it parses HiGHS with.
+#[test]
+fn piped_output_is_the_plain_report() {
+    let afiro = fixture("afiro.mps");
+    for args in [&[][..], &["--display", "auto"], &["--display", "plain"]] {
+        let mut argv = vec!["lp", afiro.to_str().unwrap()];
+        argv.extend_from_slice(args);
+        let out = einheit(&argv);
+        let stdout = text(&out.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines.len(), 4, "{args:?}:\n{stdout}");
+        assert!(lines[0].starts_with("Running einheit-lp "), "{stdout}");
+        assert_eq!(lines[1], "Model status: Optimal");
+        assert_eq!(lines[2], "Objective value: -464.753142857143");
+        assert!(lines[3].starts_with("Simplex iterations: "), "{stdout}");
+    }
+}
+
+/// `--display pretty` shows the model, presolve and solve lines and the result; away from a
+/// terminal it carries no colour codes.
+#[test]
+fn pretty_display_summarises_the_solve() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&["lp", afiro.to_str().unwrap(), "--display", "pretty"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    for expected in [
+        "afiro.mps",
+        "Model",
+        "27 rows   32 columns",
+        "Presolve",
+        "Solve",
+        "dual simplex",
+        "✔ Optimal",
+        "objective -464.753142857143",
+        "total ",
+    ] {
+        assert!(stdout.contains(expected), "`{expected}` missing:\n{stdout}");
+    }
+    assert!(
+        !stdout.contains('\x1b'),
+        "colour codes in a pipe:\n{stdout}"
+    );
+    assert!(!stdout.contains("Model status:"), "{stdout}");
+}
+
+/// The machine blocks still follow the pretty summary, unchanged.
+#[test]
+fn machine_blocks_follow_the_pretty_summary() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--display",
+        "pretty",
+        "--solution",
+        "--stats",
+    ]);
+    let stdout = text(&out.stdout);
+    assert_eq!(stdout.lines().filter(|l| l.starts_with("sol.")).count(), 32);
+    assert!(stdout.contains("stats.iters="), "{stdout}");
+}
+
+/// A limit-stopped solve reads as one in the summary, with the reason.
+#[test]
+fn pretty_display_names_a_limit() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--display",
+        "pretty",
+        "--max-iters",
+        "2",
+    ]);
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("✘ Iteration limit"), "{stdout}");
+    assert!(stdout.contains("iteration cap reached"), "{stdout}");
+}
