@@ -252,7 +252,7 @@ pub enum Phase1Strategy {
     Adaptive,
 }
 
-/// **** consecutive commitless dual pivot attempts after which the SYNTHETIC bound-flip phase 1
+/// Consecutive commitless dual pivot attempts after which the SYNTHETIC bound-flip phase 1
 /// abandons. Measured, not guessed: every healthy Sprint cell's high-water stall is **1** — including
 /// `degen3` — while the grinders read 101 / 2961 / 3093 / 8577
 /// (2026-08-14-healthy-stall-tail (Every healthy Sprint cell reads a max stall-since-commit of exactly 1 — one attempt, one commit — including degen3, the degenerate-leg cell most likely to refute it. The lowest grinder is 101. A two-orders-of-magnitude separation, so a plain constant is safe; 64 is the proposed bar, with csched007 at 101 flagged as the delicate cell.)). 64 sits 64x above the healthy tail and 1.6x below the lowest

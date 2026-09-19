@@ -384,7 +384,7 @@ pub struct Solution {
     /// observable: `0` whenever the lever is off (the window gather carry), so the gate's
     /// non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub shift_elim_updates: u64,
-    /// **** — how many shifted-row spike nonzeros were appended off the elimination's list. The
+    /// How many shifted-row spike nonzeros were appended off the elimination's list. The
     /// coverage half of the pair: `shift_elim_updates > 0` proves the branch ran, this proves the
     /// bump windows actually carried entries. Diagnostics only.
     pub shift_elim_entries: u64,
@@ -414,7 +414,7 @@ pub struct Solution {
     /// their winning row masked (taboo or cycle-taboo) and fell back to the per-row-checked scan.
     /// `0` off the arm; the gate's taboo case asserts it moved. Diagnostics only.
     pub chuzr_taboo_rescans: u64,
-    /// **** total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
+    /// Total DSE CHUZR re-chooses (write-back-on-select rejections), each one extra
     /// leaving-row BTRAN. Perf's per-pivot storm metric (≈83/iter on degen3 under DSE); 0 off DSE.
     pub dse_rechooses: u64,
     /// **DSE weight-rot guard** — how many exact whole-vector weight recomputes fired (each is `m`
@@ -622,7 +622,7 @@ pub struct Solution {
     /// `dual_simplex.steepest_edge.abandon` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
     /// a switch that never engaged. Diagnostics only.
     pub dse_abandoned: bool,
-    /// **** the iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
+    /// The iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
     /// never did. Says *when* the configuration changed — a solve that switched on its second pivot
     /// and one that switched at 90% are the same boolean and completely different measurements.
     /// Diagnostics only.
@@ -673,21 +673,21 @@ pub struct Solution {
     /// that is not there. `bfrt_bp_fixed / bfrt_bp_total` is the **share** — the list-length cost.
     #[cfg(feature = "stats")]
     pub bfrt_bp_fixed: u64,
-    /// **** nonbasics passing the `|α| > feas` guard: the pivot row's usable nonbasic support,
+    /// Nonbasics passing the `|α| > feas` guard: the pivot row's usable nonbasic support,
     /// the denominator that is not `m`.
-    /// **** of the fixed breakpoints, how many are logicals (equality-row slacks); the rest are
+    /// Of the fixed breakpoints, how many are logicals (equality-row slacks); the rest are
     /// fixed structural columns — a second population the equality-row census does not see.
     #[cfg(feature = "stats")]
     pub bfrt_bp_fixed_logical: u64,
-    /// **** of the minimum-ratio wins by a fixed variable, how many were logicals.
+    /// Of the minimum-ratio wins by a fixed variable, how many were logicals.
     #[cfg(feature = "stats")]
     pub bfrt_fixed_won_logical: u64,
     #[cfg(feature = "stats")]
     pub bfrt_scanned_total: u64,
-    /// **** of those, how many were fixed — the population in the row, before sign-eligibility.
+    /// Of those, how many were fixed — the population in the row, before sign-eligibility.
     #[cfg(feature = "stats")]
     pub bfrt_scanned_fixed: u64,
-    /// **** BFRT calls whose minimum-ratio pick was a fixed variable — the **win rate**, i.e.
+    /// BFRT calls whose minimum-ratio pick was a fixed variable — the **win rate**, i.e.
     /// whether the spurious wall actually shortened the step rather than merely lengthening a list.
     #[cfg(feature = "stats")]
     pub bfrt_fixed_won: u64,
@@ -700,11 +700,11 @@ pub struct Solution {
     pub bfrt_g1_absorb: u64,
     #[cfg(feature = "stats")]
     pub bfrt_multi_group: u64,
-    /// **** running sum of the validation BTRAN result support, so the **mean result density** is
+    /// Running sum of the validation BTRAN result support, so the **mean result density** is
     /// `validation_btran_support_sum / (validation_btran_count · m)`. Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_support_sum: u64,
-    /// **** how many validation BTRANs had a result density below the BTRAN hyper-sparse gate
+    /// How many validation BTRANs had a result density below the BTRAN hyper-sparse gate
     /// (`K_HYPER_BTRAN = 0.15`) — **sparse-routable**: their `ρ` is sparse enough to take the
     /// reachability path. The fraction `validation_btran_sparse_routable / validation_btran_count` is
     /// the lever-sizing number for the per-role estimator split: high ⇒ worth the math-gated
@@ -712,7 +712,7 @@ pub struct Solution {
     /// Diagnostics only.
     #[cfg(feature = "stats")]
     pub validation_btran_sparse_routable: u64,
-    /// **** how many validation BTRANs the router actually sent down the **sparse** path.
+    /// How many validation BTRANs the router actually sent down the **sparse** path.
     /// [`validation_btran_sparse_routable`](Self::validation_btran_sparse_routable) counts the ones
     /// that could have; this counts the ones that did, and
     /// `sparse_routable − routed_sparse` is the **misroute** — the only one of the three that sizes
@@ -724,29 +724,29 @@ pub struct Solution {
     /// `ftran_density`, which blends τ with the BFRT flip-fold solve. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_tau_density: f64,
-    /// **** final EWMA of the pivotal-row BTRAN density (the same density HiGHS tracks for its own row) — a denominator
+    /// Final EWMA of the pivotal-row BTRAN density (the same density HiGHS tracks for its own row) — a denominator
     /// term: work the iteration performs anyway. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_ep_density: f64,
-    /// **** final EWMA of the entering-column FTRAN density (the same density HiGHS tracks for its own column) — the other
+    /// Final EWMA of the entering-column FTRAN density (the same density HiGHS tracks for its own column) — the other
     /// denominator term. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_aq_density: f64,
-    /// **** final EWMA of the PRICE row's density (the same density HiGHS tracks for its own
+    /// Final EWMA of the PRICE row's density (the same density HiGHS tracks for its own
     /// pivot row) — the third denominator term. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_ap_density: f64,
-    /// **** iterations whose affordability ratio cleared HiGHS's own bar (`> 1000` with τ density
+    /// Iterations whose affordability ratio cleared HiGHS's own bar (`> 1000` with τ density
     /// `> 0.01`). HiGHS switches DSE→Devex once this exceeds 5% of the iterations, after at least
     /// `0.1·(n+m)` of them — so `dse_cost_costly_iters / dse_cost_eval_iters` is the "would the field
     /// winner have abandoned DSE here?" ratio. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_costly_iters: u64,
-    /// **** iterations on which the measure could be evaluated (all denominator terms seeded) —
+    /// Iterations on which the measure could be evaluated (all denominator terms seeded) —
     /// the denominator of that ratio. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_eval_iters: u64,
-    /// **** the largest `costly_DSE_measure` observed. Reported because a zero
+    /// The largest `costly_DSE_measure` observed. Reported because a zero
     /// `dse_cost_costly_iters` cannot distinguish "nowhere near the bar" from "just under it", and the
     /// two imply very different things about porting the switch. Diagnostics only.
     #[cfg(feature = "stats")]
@@ -780,7 +780,7 @@ pub struct Solution {
     /// release build.
     #[cfg(feature = "stats")]
     pub degenerate_dual_pivots: u64,
-    /// **** committed dual phase-2 pivots whose **primal step length was zero** (`t ≤
+    /// Committed dual phase-2 pivots whose **primal step length was zero** (`t ≤
     /// feasibility_tol`) — the entering variable enters the basis without moving. The
     /// primal-degeneracy half of the pair; see [`degenerate_dual_pivots`](Self::degenerate_dual_pivots).
     /// Measurement only; compiles out.

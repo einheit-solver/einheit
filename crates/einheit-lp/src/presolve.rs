@@ -380,28 +380,28 @@ pub struct PresolveResult {
     pub model: Lp,
     /// The reversible reduction log mapping the reduced model back to the input.
     pub reductions: Reductions,
-    /// **** — how many outer fixpoint passes the reduction took. The node-leg drip's tell
+    /// How many outer fixpoint passes the reduction took. The node-leg drip's tell
     /// (binkar10_1's root measured 201 passes when a rule that reduced one row per pass drove the
     /// fixpoint). `0` for the identity/infeasible paths.
     pub passes: u32,
-    /// **** — how many rows **the dual pin** pinned into equations
+    /// How many rows **the dual pin** pinned into equations
     /// (`convert_dual_pin`, private). This is the lever's **non-vacuity** observable and the
     /// correctness gate asserts on it, so it is algorithm-essential state rather than measurement
     /// and stays ungated in a default release build (`instrumentation-gating`). `0` whenever the
     /// lever is off — which is the carry.
     pub pinned_rows: u32,
-    /// **** — did the **pin fallback** execute? Set when a pinned reduction reached
+    /// Did the **pin fallback** execute? Set when a pinned reduction reached
     /// `Infeasible` and the whole reduction was therefore re-run with the pin off before anything
     /// was reported (see `run_default`, private). Ungated for the same reason as
     /// [`pinned_rows`](Self::pinned_rows): the correctness gate asserts on it, because a guard on a
     /// rare path that silently never fires would pass a status-only test while the hole it was
     /// written for stays open.
     pub pin_fallback: bool,
-    /// **** — substitution pivots the **per-side implied-free test** admitted that the
+    /// Substitution pivots the **per-side implied-free test** admitted that the
     /// two-sided carry would have refused ([`FillRules::implied_free_per_side`]). The lever's
     /// non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
     pub per_side_pivots: u32,
-    /// **** — columns the **dominated-column rule** fixed (`fix_dominated_columns`, private):
+    /// Columns the **dominated-column rule** fixed (`fix_dominated_columns`, private):
     /// the lever's non-vacuity observable; `0` whenever it is off, which is the pre-flip carry.
     pub dominated_columns: u32,
     /// Columns the implied-free singleton rule substituted out of an inequality row
@@ -449,12 +449,12 @@ impl PresolveResult {
 pub struct PresolveStats {
     /// Row count before and after the pass.
     pub rows_before: usize,
-    /// **** outer fixpoint passes the reduction took (the drip's tell).
+    /// Outer fixpoint passes the reduction took (the drip's tell).
     pub passes: u32,
-    /// **** rows **the dual pin** pinned into equations — the lever's firing
+    /// Rows **the dual pin** pinned into equations — the lever's firing
     /// observable. `0` on the carry.
     pub pinned_rows: u32,
-    /// **** did the pin fallback run? Without this the fallback is invisible from a shipped
+    /// Did the pin fallback run? Without this the fallback is invisible from a shipped
     /// binary — `--stats` could report the pin firing but never whether its backstop engaged.
     pub pin_fallback: bool,
     /// Row count in the reduced model.
@@ -922,7 +922,7 @@ impl DefaultPresolve {
         self
     }
 
-    /// ****: select the multi-substitution-per-pass fixpoint (see the field docs). Builder-style
+    /// Select the multi-substitution-per-pass fixpoint (see the field docs). Builder-style
     /// so it composes with any constructor: `DefaultPresolve::with_aggregator_fill(5, 20)
     /// .multi_substitution(true)`.
     #[must_use]
@@ -931,7 +931,7 @@ impl DefaultPresolve {
         self
     }
 
-    /// ****: select the resume-cursor drain (see the field docs). Builder-style so it
+    /// Select the resume-cursor drain (see the field docs). Builder-style so it
     /// composes with any constructor; `false` is the pre-rescan carry.
     #[must_use]
     pub fn drain_cursor(mut self, on: bool) -> Self {
@@ -939,7 +939,7 @@ impl DefaultPresolve {
         self
     }
 
-    /// ****: gate the aggregator per-instance on its achieved incremental row-reduction fraction
+    /// Gate the aggregator per-instance on its achieved incremental row-reduction fraction
     /// (see the [`aggregator_row_gate`](Self::aggregator_row_gate) field docs). Builder-style so it
     /// composes: `DefaultPresolve::with_aggregator_fill(5, 20).multi_substitution(true)
     /// .aggregator_row_gate(Some(0.05))`. A `Some` value is only consulted when the aggregator is on.

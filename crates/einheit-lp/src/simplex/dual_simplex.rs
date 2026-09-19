@@ -58,7 +58,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// solve — type-for-identity, cold-dispatch-for-execution — never a hot-loop parameter.
     #[allow(dead_code)]
     pub(super) phase1: H,
-    /// **** total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
+    /// Total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
     /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)): each is one extra
     /// leaving-row BTRAN. Perf's found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
     /// the real DSE per-pivot cost, separate from the degen3 *cycling* that perturbation fixes.
@@ -109,12 +109,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// orders ALL of these; the walk consumes only a prefix). Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_bp_total: std::cell::Cell<u64>,
-    /// **** breakpoints actually consumed before the walk stopped (the prefix the sort
+    /// Breakpoints actually consumed before the walk stopped (the prefix the sort
     /// genuinely needed, summed across calls). `total − consumed` is the sorted-but-unconsumed
     /// tail — the heap-form's prize. Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_bp_consumed: std::cell::Cell<u64>,
-    /// **** BFRT calls that reached the sort (breakpoints non-empty). Measurement only.
+    /// BFRT calls that reached the sort (breakpoints non-empty). Measurement only.
     #[cfg(feature = "stats")]
     pub(super) bfrt_calls: std::cell::Cell<u64>,
     /// **fixed-nonbasic census (feature `stats`).** Collected breakpoints whose variable is
@@ -124,24 +124,24 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// list-length cost of admitting them. Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_bp_fixed: std::cell::Cell<u64>,
-    /// **** nonbasics that passed the `|α| > feas` guard, i.e. the pivot row's usable nonbasic
+    /// Nonbasics that passed the `|α| > feas` guard, i.e. the pivot row's usable nonbasic
     /// support — the denominator that is *not* `m`. Measurement only; compiles out.
-    /// **** of the fixed breakpoints, how many are **logicals** (`j >= n`), i.e. equality-row
+    /// Of the fixed breakpoints, how many are **logicals** (`j >= n`), i.e. equality-row
     /// slacks. The remainder are fixed STRUCTURAL columns (`FX` bounds and presolve-propagated fixes),
     /// a second population the equality-row census does not see. Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_bp_fixed_logical: std::cell::Cell<u64>,
-    /// **** of the minimum-ratio wins by a fixed variable, how many were logicals.
+    /// Of the minimum-ratio wins by a fixed variable, how many were logicals.
     /// Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_fixed_won_logical: std::cell::Cell<u64>,
     #[cfg(feature = "stats")]
     pub(super) bfrt_scanned_total: std::cell::Cell<u64>,
-    /// **** of those, how many were fixed — the fixed **population** present in the pivot row,
+    /// Of those, how many were fixed — the fixed **population** present in the pivot row,
     /// counted before the sign-eligibility filter. Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_scanned_fixed: std::cell::Cell<u64>,
-    /// **** BFRT calls whose standard-test incumbent (the minimum-ratio pick) turned out to be a
+    /// BFRT calls whose standard-test incumbent (the minimum-ratio pick) turned out to be a
     /// **fixed** variable — the **win rate**, and the number that actually matters. Share measures
     /// wasted list length; this measures whether the spurious wall genuinely shortened the dual step
     /// and changed which variable entered. The two can differ by orders of magnitude.
@@ -161,18 +161,18 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) bfrt_g1_absorb: std::cell::Cell<u64>,
     #[cfg(feature = "stats")]
     pub(super) bfrt_multi_group: std::cell::Cell<u64>,
-    /// **** running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
+    /// Running sum of the validation BTRAN **result support** (`rho_buf.index.len()`), so the
     /// mean result density is `validation_btran_support_sum / (validation_btran_count · m)`. Observation only.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_support_sum: u64,
-    /// **** how many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
+    /// How many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
     /// `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density` EWMA may
     /// be forcing them dense. This is the lever-sizing number: a large fraction sparse-routable ⇒ the
     /// per-role estimator split (step 2) is worth the math-gated pivot-order risk; near-zero ⇒ the
     /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_sparse_routable: u64,
-    /// **** how many validation BTRANs the router actually sent down the **sparse** path.
+    /// How many validation BTRANs the router actually sent down the **sparse** path.
     ///
     /// [`validation_btran_sparse_routable`](Self::validation_btran_sparse_routable) counts the ones
     /// whose result *could* have gone sparse; this counts the ones that *did*. Its own doc names the
@@ -201,30 +201,30 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// written, and the maintenance sites cost one predictable, never-taken branch — the
     /// `chuzr_set_enabled` runtime-flag pattern, not an always-on counter.
     pub(super) dse_cost_tau_density: f64,
-    /// **** the pivotal-row BTRAN's result density (the same density HiGHS tracks for its own row) — one of the
+    /// The pivotal-row BTRAN's result density (the same density HiGHS tracks for its own row) — one of the
     /// denominator terms: work the iteration performs *anyway*. Same EWMA rule as
     /// [`dse_cost_tau_density`](Self::dse_cost_tau_density).
     pub(super) dse_cost_ep_density: f64,
-    /// **** the entering-column FTRAN's result density (the same density HiGHS tracks for its own column) — the other
+    /// The entering-column FTRAN's result density (the same density HiGHS tracks for its own column) — the other
     /// denominator term, also work the iteration performs anyway.
     pub(super) dse_cost_aq_density: f64,
-    /// **** the PRICE row's result density — `α = ρᵀ[A | −I]` over `ntot` — the third
+    /// The PRICE row's result density — `α = ρᵀ[A | −I]` over `ntot` — the third
     /// denominator term of HiGHS's affordability measure (its `row_ap_density`), and work the
     /// iteration performs anyway. Read off the projection's touched set where it is tracked, and
     /// as the whole row where the projection ran untracked (ρ at or above 12.5% dense — where
     /// the ratio term could not fire regardless). Same EWMA rule as
     /// [`dse_cost_tau_density`](Self::dse_cost_tau_density).
     pub(super) dse_cost_ap_density: f64,
-    /// **** iterations whose costly-DSE measure cleared **HiGHS's** bar — the numerator of the
+    /// Iterations whose costly-DSE measure cleared **HiGHS's** bar — the numerator of the
     /// "would HiGHS's own switch to Devex pricing have fired?" test. Deliberately kept to HiGHS's ratio-only criterion so
     /// it stays comparable with the 2026-08-11 sensor readings; our own criterion, which carries an
     /// absolute term besides, counts on
     /// [`dse_abandon_costly_iters`](Self::dse_abandon_costly_iters).
     pub(super) dse_cost_costly_iters: u64,
-    /// **** iterations on which the measure was evaluated at all (all three densities seeded),
+    /// Iterations on which the measure was evaluated at all (all three densities seeded),
     /// i.e. the denominator of both costly counts.
     pub(super) dse_cost_eval_iters: u64,
-    /// **** the largest `costly_DSE_measure` seen, so a cell that never clears the bar still
+    /// The largest `costly_DSE_measure` seen, so a cell that never clears the bar still
     /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
     /// near" from "just under".
     pub(super) dse_cost_measure_max: f64,
@@ -242,12 +242,12 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// 2026-08-12-switching-a-policy-mid-solve-can-beat-neither-constant (Suppressing the DSE recompute from the start wins 0.565/0.847 on two cells; suppressing it HALFWAY THROUGH the same solves loses 2.47x/7.50x. A mid-solve switch is not an interpolation between two policies — it can be worse than both, so "A wins here, B wins there" does not imply an iteration-adaptive rule exists.) is the measured warning
     /// against exactly that.
     pub(super) dse_abandoned: bool,
-    /// **** the iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
+    /// The iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
     /// never did. Surfaced on [`Solution::dse_abandon_iter`] — the observable that says *when* the
     /// configuration changed, so a wall difference can be attributed to the switch rather than
     /// assumed from it.
     pub(super) dse_abandon_iter: u64,
-    /// **** iterations whose **einheit** cost criterion fired — HiGHS's ratio term OR our
+    /// Iterations whose **einheit** cost criterion fired — HiGHS's ratio term OR our
     /// absolute term (see the `dse` module's constants). The numerator of the sustained-fraction
     /// guard, against [`dse_cost_eval_iters`](Self::dse_cost_eval_iters).
     pub(super) dse_abandon_costly_iters: u64,
@@ -399,7 +399,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) ip_absorb_full_walk_absorbed: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_dse_nanos: std::cell::Cell<u64>,
-    /// **** — the [`ip_pivot_nanos`](Self::ip_pivot_nanos) sub-split: the dense O(m) `x_B`
+    /// The [`ip_pivot_nanos`](Self::ip_pivot_nanos) sub-split: the dense O(m) `x_B`
     /// fold, the FT update proper, and the post-update tail (eta-budget rebuild / long-chain +
     /// periodic `recompute_basic_values` resyncs). `pivot − (xfold + ftupd + ptail)` is swap
     /// bookkeeping.
@@ -688,7 +688,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
     /// gate observable only — it never changes the solve.
     pub(super) bound_flip_handoff_iters: u64,
-    /// **** armed only while the SYNTHETIC phase-1 loop runs, so the budget cannot abandon a
+    /// Armed only while the SYNTHETIC phase-1 loop runs, so the budget cannot abandon a
     /// real phase-2 solve. `Some(cap)` inside `dual_phase1_bound_flip`'s round, `None` everywhere
     /// else — the same arm/disarm shape as `bound_flip_handoff_cap`.
     pub(super) phase1_stall_cap: Option<u64>,
@@ -843,10 +843,10 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// `basis/x/lo/hi` loads at scan time, and the derivation stays byte-identical (IEEE negation
     /// is exact, so `|hi−x| ≡ x−hi` bitwise). Length `m` when armed; `0.0` elsewhere.
     pub(super) chuzr_viol: Vec<f64>,
-    /// **** the [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
+    /// The [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
     /// (`u64::MAX` = never built).
     pub(super) chuzr_set_epoch: u64,
-    /// **** resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
+    /// Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
     /// apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
     pub(super) chuzr_set_enabled: bool,
     /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`]), resolved once at
@@ -895,7 +895,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) chuzr_list_cutoff_rebuilds: u64,
     /// Lean list: epoch changes served by a refresh under the current cutoff.
     pub(super) chuzr_list_refreshes: u64,
-    /// **** how many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
+    /// How many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
     /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
     pub(super) chuzr_set_scans: u64,
     /// **the violation cache is live.** `chuzr_set_enabled || chuzr_sweep_maintained`, resolved
@@ -915,10 +915,10 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// re-gather of `basis/x/lo/hi`, no bitset), and the separate `chuzr_note_row` pass is skipped
     /// for those folds. The candidate-set member keeps its own separate pass untouched.
     pub(super) chuzr_gap_fused: bool,
-    /// **** how many CHUZR scans ran on the maintained sweep (the gate's guard-only non-vacuity
+    /// How many CHUZR scans ran on the maintained sweep (the gate's guard-only non-vacuity
     /// observable: `0` whenever the arm is off). Surfaced on [`Solution::chuzr_maintained_scans`].
     pub(super) chuzr_maintained_scans: u64,
-    /// **** how many maintained-sweep scans found their winner **masked** (a taboo or
+    /// How many maintained-sweep scans found their winner **masked** (a taboo or
     /// cycle-taboo row) and fell back to the per-row-checked scan — the hoisted taboo test's own
     /// observable. Surfaced on [`Solution::chuzr_taboo_rescans`].
     pub(super) chuzr_taboo_rescans: u64,
@@ -969,7 +969,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// thing compiles out of a default release build.
     #[cfg(feature = "stats")]
     pub(super) degenerate_dual_pivots: u64,
-    /// **** committed phase-2 pivots whose primal step length `t` was zero — the entering
+    /// Committed phase-2 pivots whose primal step length `t` was zero — the entering
     /// variable joins the basis without moving. The primal-degeneracy half of the pair above; see
     /// [`degenerate_dual_pivots`](Self::degenerate_dual_pivots). Measurement only; compiles out.
     #[cfg(feature = "stats")]
