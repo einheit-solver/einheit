@@ -2082,7 +2082,9 @@ impl<
                 rhs_perturb: Vec::new(),
                 rhs_perturbed: 0,
                 pse_weight: primal_pse_weight,
+                pse_y: Vec::new(),
                 pse_w: Vec::new(),
+                pse_v: Vec::new(),
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {

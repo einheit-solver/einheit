@@ -386,11 +386,18 @@
 //!   `off` is the read of what it is worth. Inert without `--reopt-dual-form on`. Each node prints
 //!   `dive.node.N.rhs_perturbed`.
 //! - `--reopt-dual-steepest-edge on|off`: with `--reopt-dual-form on`, whether the small-basis
-//!   child prices on **exact primal steepest edge** (the Forrest–Goldfarb recurrence, seeded from
-//!   the root's dual steepest-edge weights — the mirror of the shipped child's inherited
-//!   steepest-edge pricer) or on the Devex frame. Default `off`: refused at rung 0 on the three
-//!   tall dives (fewer pivots on one, 30–60% more on two, a costlier pivot on all), kept as a race
-//!   arm. Inert without `--reopt-dual-form on`.
+//!   child prices on **the mirror of the shipped child's dual steepest edge** — the
+//!   Forrest–Goldfarb recurrence on the dual form, the norm restricted to the basic positions the
+//!   `y` columns hold (which is the primal's dual steepest-edge weight of the row the column's
+//!   counterpart is basic in), seeded from the root's dual steepest-edge weights — or on the Devex
+//!   frame. Default `off`: the full-norm frame was refused at rung 0 on the three tall dives
+//!   (fewer pivots on one, 30–60% more on two, a costlier pivot on all); the restricted frame
+//!   halves sorrell3 and loses istanbul-no-cutoff and rahue on wall, a race arm until the
+//!   ratio-test tolerance read. Inert without `--reopt-dual-form on`.
+//! - `--reopt-dual-steepest-unit-seed on|off`: with `--reopt-dual-steepest-edge on`, start the
+//!   mirror's frame from unit weights (projected steepest edge, the first child's basis as the
+//!   reference frame) instead of the root's dual steepest-edge weights — the honest seed where the
+//!   root solved scaled and the children solve the model as given. Default `off`.
 //! - `--primal-price-maintained on|off`: the primal driver prices from **maintained reduced
 //!   costs** and an infeasibility list instead of recomputing every reduced cost (and BTRANning
 //!   twice) per pivot. Default `off` on the carry; the small-basis child arms it for its own

@@ -79,12 +79,23 @@ pub(super) struct PrimalSimplex<P: Pricing, R: RatioTest> {
     pub(super) rhs_perturb: Vec<f64>,
     /// Rows this solve perturbed (a firing observable, `Solution::primal_rhs_perturbed`).
     pub(super) rhs_perturbed: u64,
-    /// **Exact primal steepest-edge weights** (`Options::primal_steepest_edge`), length `ntot`:
-    /// `γ_k = 1 + ‖B⁻¹a_k‖²` for the nonbasic `k`, maintained by the Forrest–Goldfarb recurrence
-    /// from the pivot row and one extra BTRAN a pivot, seeded by the caller (`set_primal_pse_weights`
-    /// — on the dual form, from the parent's dual steepest-edge weights) or at 1. Empty when the
-    /// path is off; the pricer's own weights are then the frame.
+    /// **Exact primal steepest-edge weights** (`Options::primal_steepest_edge`), length `ntot`,
+    /// maintained by the Forrest–Goldfarb recurrence from the pivot row and one extra BTRAN a
+    /// pivot, seeded by the caller (`set_primal_pse_weights`) or at 1. Two frames, told apart by
+    /// [`pse_y`](Self::pse_y): with the mask empty, `γ_k = 1 + ‖B⁻¹a_k‖²` — the norm over every
+    /// basic position; with the mask set, `γ_k = ‖(B⁻¹a_k)_Y‖² + [k ∈ Y]` — the norm over the
+    /// basic positions the `Y` columns hold, plus the unit entry a `Y` column carries — which on
+    /// the dual form is exactly the primal's dual steepest-edge weight of the row the column's
+    /// primal counterpart is basic in (its restriction to the slack part), so the child prices
+    /// as the shipped child does. Empty when the path is off; the pricer's own weights are then
+    /// the frame.
     pub(super) pse_weight: Vec<f64>,
-    /// Scratch for the steepest-edge update's `w = B⁻ᵀ(B⁻¹a_q)`, length `m`.
+    /// The restricted frame's `Y` columns (`set_primal_pse_mask`), length `ntot`; empty for the
+    /// full norm.
+    pub(super) pse_y: Vec<bool>,
+    /// Scratch for the steepest-edge update's `w = B⁻ᵀ v`, length `m`.
     pub(super) pse_w: Vec<f64>,
+    /// Scratch for `v` — the entering column `B⁻¹a_q` restricted to the `Y` positions (a copy
+    /// under the full norm), length `m`.
+    pub(super) pse_v: Vec<f64>,
 }

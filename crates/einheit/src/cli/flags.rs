@@ -2133,6 +2133,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         ["on" => true, "off" => false]
     ),
     choice!(
+        "reopt-dual-steepest-unit-seed",
+        group::DIVE,
+        "With --reopt-dual-steepest-edge on, start the mirror's frame from unit weights instead \
+         of the root's dual steepest-edge weights",
+        opts.reopt_dual_steepest_unit_seed,
+        ["on" => true, "off" => false]
+    ),
+    choice!(
         "reopt-pivot-budget",
         Some("warm_start.pivot_budget"),
         group::DIVE,

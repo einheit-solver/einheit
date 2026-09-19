@@ -584,12 +584,16 @@ impl<
                     }
                     let leaving = leave.map(|(row, _, _)| (row, self.core.basis[row]));
                     let d_q = self.primal.d[q];
-                    // the steepest-edge update's `w = B⁻ᵀ(B⁻¹a_q)`, on the basis the pivot is
-                    // applied to (after any flips), before the factorization moves.
+                    // the steepest-edge update's `w = B⁻ᵀ v`, `v` the entering column restricted
+                    // to the frame, on the basis the pivot is applied to (after any flips), before
+                    // the factorization moves.
                     let pse = !self.primal.pse_weight.is_empty() && leaving.is_some();
                     if pse {
                         let mut w = std::mem::take(&mut self.primal.pse_w);
-                        self.core.btran_dense(&col, &mut w);
+                        let mut v = std::mem::take(&mut self.primal.pse_v);
+                        self.primal_pse_restrict(&col, &mut v);
+                        self.core.btran_dense(&v, &mut w);
+                        self.primal.pse_v = v;
                         self.primal.pse_w = w;
                     }
                     if !self.apply_step(q, dir, t, &col, leave) {
@@ -684,6 +688,10 @@ impl<
     fn price_maintained(&mut self) -> Option<(usize, f64)> {
         let tol = self.core.opts.optimality_tol;
         let use_bland = self.core.iters > (self.core.ntot as u64) * 8 + 200;
+        // The restricted steepest-edge frame mirrors the dual driver's row choice, which reads
+        // every infeasibility against one tolerance; the per-column scaling below would re-rank
+        // the candidates wherever a dual-form row column carries coefficients below one.
+        let mirror = !self.primal.pse_y.is_empty();
         let mut list = std::mem::take(&mut self.primal.infeas);
         let mut best: Option<(usize, f64)> = None;
         let mut best_score = 0.0_f64;
@@ -695,7 +703,11 @@ impl<
                 self.primal.infeas_mark[k] = 0;
                 continue;
             };
-            let d = self.primal.d[k] * (tol / self.core.dual_tol[k]);
+            let d = if mirror {
+                self.primal.d[k]
+            } else {
+                self.primal.d[k] * (tol / self.core.dual_tol[k])
+            };
             let Some((dir, mag)) = pricing::improving(at, d, tol) else {
                 self.primal.infeas_mark[k] = 0;
                 continue;
@@ -1007,7 +1019,7 @@ impl<
         self.primal.pricer.on_pair_flip(b, p);
         if !self.primal.pse_weight.is_empty() {
             // the two columns have the same norm: the newly nonbasic member takes the partner's.
-            let g = self.primal.pse_weight[p].max(1.0);
+            let g = self.primal.pse_weight[p].max(self.primal_pse_floor());
             self.primal.pse_weight[b] = g;
             self.primal.pse_weight[p] = g;
         }
@@ -1109,7 +1121,7 @@ impl<
     // --- Exact primal steepest edge (`Options::primal_steepest_edge`) ------------------------
 
     /// Seed the exact steepest-edge weights (`PrimalSimplex::pse_weight`), one per variable,
-    /// `1 + ‖B⁻¹a_k‖²` where the caller knows it and `1.0` where it does not; an empty vector
+    /// the frame's norm where the caller knows it and `1.0` where it does not; an empty vector
     /// turns the path off. Carried on the persisted parts across a handle's children.
     pub(super) fn set_primal_pse_weights(&mut self, weights: Vec<f64>) {
         debug_assert!(
@@ -1120,16 +1132,66 @@ impl<
         self.primal.pse_weight = weights;
     }
 
+    /// Restrict the steepest-edge frame to the `Y` columns (`PrimalSimplex::pse_y`): the weight
+    /// becomes the norm of `B⁻¹a_k` over the basic positions a `Y` column holds, plus one for a
+    /// `Y` column itself. An empty mask is the full norm. Not carried on the persisted parts —
+    /// the caller sets it on every solve that prices on the frame.
+    pub(super) fn set_primal_pse_mask(&mut self, is_y: Vec<bool>) {
+        debug_assert!(
+            is_y.is_empty() || is_y.len() == self.core.ntot,
+            "steepest-edge mask covers every variable (n + m = {})",
+            self.core.ntot
+        );
+        self.primal.pse_y = is_y;
+    }
+
+    /// The smallest weight the frame keeps: `1` under the full norm (which is at least one), the
+    /// dual driver's floor under the restricted one (a `z` column's restricted norm can be tiny).
+    fn primal_pse_floor(&self) -> f64 {
+        if self.primal.pse_y.is_empty() {
+            1.0
+        } else {
+            super::DSE_MIN_WEIGHT
+        }
+    }
+
+    /// `v` = the entering column `B⁻¹a_q` (`col`, by basic position) restricted to the frame:
+    /// zero at a position whose basic variable is not a `Y` column; a copy under the full norm.
+    fn primal_pse_restrict(&self, col: &[f64], out: &mut Vec<f64>) {
+        out.clear();
+        out.extend_from_slice(col);
+        if self.primal.pse_y.is_empty() {
+            return;
+        }
+        for (v, &b) in out.iter_mut().zip(&self.core.basis) {
+            if !self.primal.pse_y[b] {
+                *v = 0.0;
+            }
+        }
+    }
+
     /// The Forrest–Goldfarb update after a basis change with entering `q`, leaving `leaving_var`
     /// and pivot `α_q`, read off the post-pivot row `α' = α / α_q` (so `α'_j = α_j / α_q`) and
-    /// `w = B⁻ᵀ(B⁻¹a_q)` taken before the pivot: for every touched nonbasic `j`,
-    /// `γ_j ← max(γ_j − 2 α'_j (a_jᵀw) + α'_j² γ_q, 1 + α'_j²)`; the leaving variable takes
-    /// `max(γ_q / α_q², 1 + 1 / α_q²)`; the entering variable's weight is moot while basic.
+    /// `w = B⁻ᵀ v` taken before the pivot, `v` the entering column restricted to the frame: for
+    /// every touched nonbasic `j`, `γ_j ← γ_j − 2 α'_j (a_jᵀw) + α'_j² γ̂_q` with `γ̂_q` the
+    /// entering column's norm over the frame (its weight less the unit entry a `Y` column carries);
+    /// the leaving variable takes `γ_q / α_q²`; the entering variable's weight is moot while
+    /// basic. The recurrence is the same for both frames — the position the pivot changes hands
+    /// on drops out of the restricted norm's update — so under the restricted frame the weights
+    /// stay the primal's dual steepest-edge weights exactly, pivot for pivot. Floors: `1 + α'_j²`
+    /// under the full norm, the dual driver's minimum under the restricted one.
     fn primal_pse_update(&mut self, q: usize, leaving_var: usize, pivot: f64, alpha: &[f64]) {
         if pivot == 0.0 {
             return;
         }
-        let gamma_q = self.primal.pse_weight[q].max(1.0);
+        let restricted = !self.primal.pse_y.is_empty();
+        let floor = self.primal_pse_floor();
+        let gamma_q = self.primal.pse_weight[q].max(floor);
+        let gamma_q_frame = if restricted && self.primal.pse_y[q] {
+            (gamma_q - 1.0).max(0.0)
+        } else {
+            gamma_q
+        };
         let w = std::mem::take(&mut self.primal.pse_w);
         let touch = |this: &mut Self, j: usize| {
             if j == q || j == leaving_var {
@@ -1144,8 +1206,12 @@ impl<
             for (&i, &v) in rows.iter().zip(vals) {
                 ajw += v * w[i as usize];
             }
-            let g = this.primal.pse_weight[j] - 2.0 * r * ajw + r * r * gamma_q;
-            this.primal.pse_weight[j] = g.max(1.0 + r * r);
+            let g = this.primal.pse_weight[j] - 2.0 * r * ajw + r * r * gamma_q_frame;
+            this.primal.pse_weight[j] = if restricted {
+                g.max(floor)
+            } else {
+                g.max(1.0 + r * r)
+            };
         };
         if self.core.alpha_dense {
             for j in 0..self.core.ntot {
@@ -1160,7 +1226,11 @@ impl<
         }
         self.primal.pse_w = w;
         let inv = 1.0 / (pivot * pivot);
-        self.primal.pse_weight[leaving_var] = (gamma_q * inv).max(1.0 + inv);
+        self.primal.pse_weight[leaving_var] = if restricted {
+            (gamma_q * inv).max(floor)
+        } else {
+            (gamma_q * inv).max(1.0 + inv)
+        };
         self.primal.pse_weight[q] = 1.0;
     }
 

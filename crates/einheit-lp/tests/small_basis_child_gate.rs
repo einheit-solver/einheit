@@ -240,6 +240,21 @@ fn the_anti_degeneracy_pieces_keep_the_optimum_and_the_perturbation_fires() {
                 ..small_basis_opts()
             },
         ),
+        (
+            "steepest-edge mirror, root seed",
+            Options {
+                reopt_dual_steepest_edge: true,
+                ..small_basis_opts()
+            },
+        ),
+        (
+            "steepest-edge mirror, unit seed",
+            Options {
+                reopt_dual_steepest_edge: true,
+                reopt_dual_steepest_unit_seed: true,
+                ..small_basis_opts()
+            },
+        ),
     ];
     for (name, opts) in arms {
         let small = walk(&lp, &nodes, &opts);

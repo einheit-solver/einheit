@@ -898,13 +898,15 @@ pub struct Options {
     /// hands the base computed from the primal (`reopt_dual_perturb`).
     pub primal_rhs_perturb_base: f64,
     /// **Exact primal steepest-edge pricing** in the maintained primal loop. Off (the carry): the
-    /// pricer's own frame (Devex). On: the entering variable is chosen by `d_k² / γ_k` with
-    /// `γ_k = 1 + ‖B⁻¹a_k‖²` maintained exactly by the Forrest–Goldfarb recurrence — the pivot row
-    /// already formed, one extra BTRAN of the entering column and a dot product per touched
-    /// column — from the weights the caller seeds (`Solver::set_primal_pse_weights`; the
-    /// small-basis child seeds them from the parent's dual steepest-edge weights, which are the
-    /// same norms over the slack part) or from 1. The mirror of the shipped child's inherited
-    /// steepest-edge pricer (ADR 0093 (a warm child inherits its parent's steepest-edge weights)).
+    /// pricer's own frame (Devex). On: the entering variable is chosen by `d_k² / γ_k` with `γ_k`
+    /// maintained exactly by the Forrest–Goldfarb recurrence — the pivot row already formed, one
+    /// extra BTRAN of the entering column and a dot product per touched column — from the weights
+    /// the caller seeds (`Solver::set_primal_pse_weights`) or from 1. The norm is the full
+    /// `1 + ‖B⁻¹a_k‖²` unless the caller restricts the frame (`Solver::set_primal_pse_mask`): the
+    /// small-basis child restricts it to the basic positions the dual form's `y` columns hold,
+    /// which makes `γ_k` the primal's dual steepest-edge weight of the row the column's
+    /// counterpart is basic in — the shipped child's pricer, seen from the other side (ADR 0093
+    /// (a warm child inherits its parent's steepest-edge weights)).
     /// Default off; the child arms it (`reopt_dual_steepest_edge`).
     pub primal_steepest_edge: bool,
     /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
@@ -928,14 +930,25 @@ pub struct Options {
     /// [`primal_rhs_perturb_base`](Self::primal_rhs_perturb_base)). Default on; `off` is the read
     /// of what it is worth. Inert unless [`reopt_dual_form`](Self::reopt_dual_form) is on.
     pub reopt_dual_perturb: bool,
-    /// **Whether the small-basis child prices on exact steepest edge**
-    /// ([`primal_steepest_edge`](Self::primal_steepest_edge)) seeded from the root's dual
-    /// steepest-edge weights. Default **off** — refused at rung 0 on the three tall dives
-    /// (10% fewer pivots on sorrell3, 30–60% more on istanbul-no-cutoff and rahue, and a costlier
-    /// pivot everywhere; the 2026-09-18 small-basis-child experiment) and kept as a race arm; the
-    /// child prices on the inherited Devex frame. Inert unless
+    /// **Whether the small-basis child prices on the mirror of the shipped child's dual
+    /// steepest edge** ([`primal_steepest_edge`](Self::primal_steepest_edge) on the restricted
+    /// frame), seeded from the root's dual steepest-edge weights. Default **off**: the full-norm
+    /// frame was refused at rung 0 on the three tall dives (10% fewer pivots on sorrell3, 30–60%
+    /// more on istanbul-no-cutoff and rahue, a costlier pivot everywhere; the 2026-09-18
+    /// small-basis-child experiment); the restricted frame, its re-race, halves sorrell3 (0.3 s
+    /// against Devex's 0.6) and loses istanbul-no-cutoff and rahue on wall, so it stays a race arm
+    /// until the ratio-test tolerance read lands. The child otherwise prices on the inherited
+    /// Devex frame. Inert unless
     /// [`reopt_dual_form`](Self::reopt_dual_form) is on.
     pub reopt_dual_steepest_edge: bool,
+    /// **Whether the mirror's frame starts from unit weights** instead of the root's dual
+    /// steepest-edge weights — the projected steepest edge of Forrest and Goldfarb (1992), whose
+    /// reference frame is the first child's basis. The root's weights are the exact seed only
+    /// when the root and the children solve the same coordinates; the dive solves its root on
+    /// the scaled model and its children on the model as given, so where the scaler fired the
+    /// root's weights are a frame of their own. Default **off** (the root's weights). Inert
+    /// unless [`reopt_dual_steepest_edge`](Self::reopt_dual_steepest_edge) is on.
+    pub reopt_dual_steepest_unit_seed: bool,
     /// **The warm child's pivot budget** on the persistent handle. When set, a child priced on a
     /// fresh Devex framework ([`ReoptEdgeWeight::Devex`]) is given a pivot budget equal to the
     /// **root solve's own pivot count** (`LpReopt::set_root_pivots`); a child that spends it has
@@ -1869,6 +1882,7 @@ impl Default for Options {
             reopt_dual_inherit_weights: true,
             reopt_dual_perturb: true,
             reopt_dual_steepest_edge: false,
+            reopt_dual_steepest_unit_seed: false,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
             reopt_tau_guard: false,
@@ -2111,6 +2125,7 @@ mod tests {
             reopt_dual_inherit_weights,
             reopt_dual_perturb,
             reopt_dual_steepest_edge,
+            reopt_dual_steepest_unit_seed,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
             reopt_tau_guard,
@@ -2246,6 +2261,7 @@ mod tests {
         // off inside the small-basis child too: refused at rung 0, kept as a race arm.
         assert!(!primal_steepest_edge);
         assert!(!reopt_dual_steepest_edge);
+        assert!(!reopt_dual_steepest_unit_seed);
         // the warm child's pivot budget (a Devex child aborted at the root's pivot count and
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);

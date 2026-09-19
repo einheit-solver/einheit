@@ -241,8 +241,19 @@ impl DualDive {
         if fresh && (child_opts.primal_long_step || child_opts.primal_rhs_perturb_base > 0.0) {
             solver.set_primal_pairs(self.pairs.clone());
         }
-        if fresh && child_opts.primal_steepest_edge {
-            solver.set_primal_pse_weights(self.seed_pse_weights(root_edge_weight));
+        if child_opts.primal_steepest_edge {
+            // the mirror's frame: the norm over the basic positions the `y` columns hold is the
+            // primal's dual steepest-edge weight, so the child prices as the shipped child does.
+            // The mask is not persisted; the seed is, so it is written on the fresh solver only.
+            solver.set_primal_pse_mask(self.y_mask());
+            if fresh {
+                let seed = if opts.reopt_dual_steepest_unit_seed {
+                    vec![1.0; dual_ntot]
+                } else {
+                    self.seed_pse_weights(root_edge_weight)
+                };
+                solver.set_primal_pse_weights(seed);
+            }
         }
         let (dsol, persist) = solver.warm_run_primal_persist(dual_statement);
         let restore_abandoned = dsol.warm_restart_abandoned;
@@ -307,11 +318,31 @@ impl DualDive {
         Some(out)
     }
 
-    /// The dual form's exact primal steepest-edge seed from the root's dual steepest-edge weights
-    /// by variable: a nonbasic dual column's `‖B⁻¹a_k‖²` is the norm of the primal pivot row of the
-    /// row its primal counterpart is basic in, over the nonbasic columns — whose slack part is the
-    /// dual steepest-edge weight of that row — so `γ_k = 1 + w[counterpart]`, and `1.0` where the
-    /// root has no weight for it (a basic dual column, a dual-row logical, no weights given).
+    /// The restricted steepest-edge frame's `Y` columns: the dual form's `y` (row) columns, by
+    /// variable; the dual-row logicals are not.
+    fn y_mask(&self) -> Vec<bool> {
+        let nrows = self.form.lp.num_rows();
+        let mut out: Vec<bool> = self
+            .form
+            .cols
+            .iter()
+            .map(|kind| {
+                matches!(
+                    kind,
+                    DualCol::RowPlus(_) | DualCol::RowMinus(_) | DualCol::RowFree(_)
+                )
+            })
+            .collect();
+        out.extend(std::iter::repeat_n(false, nrows));
+        out
+    }
+
+    /// The dual form's steepest-edge seed from the root's dual steepest-edge weights by variable:
+    /// a nonbasic dual column's norm over the `y`-held basic positions is the primal pivot row of
+    /// the row its primal counterpart is basic in, over the nonbasic slacks — the dual
+    /// steepest-edge weight of that row (a slack's own unit entry included, as the `y` column's
+    /// is) — so `γ_k = w[counterpart]`, and `1.0` where the root has no weight for it (a basic
+    /// dual column, a dual-row logical, no weights given).
     fn seed_pse_weights(&self, root_edge_weight: &[f64]) -> Vec<f64> {
         let ncols = self.form.lp.num_cols();
         let ntot = ncols + self.form.lp.num_rows();
@@ -326,7 +357,7 @@ impl DualDive {
             };
             let w = root_edge_weight[counterpart];
             if w > 0.0 {
-                out[k] = 1.0 + w;
+                out[k] = w;
             }
         }
         out
@@ -687,6 +718,104 @@ mod tests {
         // a bound that turns infinite has a column the form must keep priced: refused.
         assert!(!dive.apply_bounds(&[(0, f64::NEG_INFINITY, 10.0)]));
         assert_eq!(dive.form.lp.obj, root_obj);
+    }
+
+    /// The mirror's frame is the shipped child's, weight for weight: after a child on the dual
+    /// form priced on the restricted steepest-edge frame, every nonbasic dual column's weight is
+    /// the dual steepest-edge weight of the row its primal counterpart is basic in at the child's
+    /// optimum — the exact norm a cold dual simplex on the same bounds maintains from its slack
+    /// basis. Two children, both with a unique nondegenerate optimum so the two sides meet at the
+    /// same basis: `x ≤ 2` (`y` and one slack basic — a real norm), then `x ≤ 2, y ≤ 1` (the slack
+    /// basis — unit weights).
+    #[test]
+    fn the_restricted_frame_is_the_primal_dual_steepest_edge_weight_exactly() {
+        let lp = branching_lp();
+        let opts = Options {
+            scale: false,
+            reopt_dual_form: ReoptDualForm::On,
+            reopt_dual_steepest_edge: true,
+            ..dual_opts()
+        };
+        let root = solve(&lp, &opts);
+        assert_eq!(root.status, Status::Optimal);
+        let ntot = lp.num_cols() + lp.num_rows();
+        // `LpReopt::set_root_edge_weights`: the root's weights by variable.
+        let mut root_edge_weight = vec![0.0; ntot];
+        for (&w, &v) in root
+            .dse_weights
+            .as_deref()
+            .expect("the dual carry reports its weights")
+            .iter()
+            .zip(&root.basic_vars)
+        {
+            root_edge_weight[v] = w;
+        }
+        let mut dive = DualDive::new(&lp);
+        let mut parent = root.var_status.clone();
+        let nodes: [&[(usize, f64, f64)]; 2] = [&[(0, 0.0, 2.0)], &[(0, 0.0, 2.0), (1, 0.0, 1.0)]];
+        for (k, bounds) in nodes.iter().enumerate() {
+            let warm = WarmStart {
+                basis: &parent,
+                bound_changes: bounds,
+            };
+            let child = dive
+                .reoptimize(&lp, &warm, &opts, &root_edge_weight)
+                .expect("the dual form carries the child");
+            assert_eq!(child.status, Status::Optimal, "child {k}");
+            parent = child.var_status.clone();
+            // the shipped side of the mirror: the cold dual simplex on the same bounds.
+            let mut bounded = lp.clone();
+            for &(j, lo, hi) in bounds.iter() {
+                bounded.col_lower[j] = lo;
+                bounded.col_upper[j] = hi;
+            }
+            let cold = solve(
+                &bounded,
+                &Options {
+                    scale: false,
+                    ..dual_opts()
+                },
+            );
+            assert_eq!(cold.status, Status::Optimal, "child {k}");
+            assert!(
+                (cold.objective - child.objective).abs() <= 1e-9 * (1.0 + cold.objective.abs()),
+                "child {k}: same optimum"
+            );
+            let persist = dive
+                .persist
+                .as_ref()
+                .expect("the child persisted its parts");
+            let weights = &persist.parts.primal_pse_weight;
+            let status = &persist.parts.status;
+            let cold_weights = cold.dse_weights.as_deref().expect("dual carry weights");
+            let mut checked = 0;
+            for (r, &v) in cold.basic_vars.iter().enumerate() {
+                let w = cold_weights[r];
+                let columns: [Option<usize>; 3] = if v < dive.n {
+                    [dive.zp[v], dive.zm[v], dive.sfree[v]]
+                } else {
+                    let i = v - dive.n;
+                    [dive.yp[i], dive.ym[i], dive.yfree[i]]
+                };
+                for col in columns.into_iter().flatten() {
+                    assert!(
+                        !matches!(status[col], VarStatus::Basic),
+                        "child {k}: the counterpart of a primal basic is nonbasic on the dual form"
+                    );
+                    assert!(
+                        (weights[col] - w).abs() <= 1e-9 * w.max(1.0),
+                        "child {k}, dual column {col} of primal variable {v}: mirror weight {} vs \
+                         dual steepest-edge weight {w}",
+                        weights[col]
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(
+                checked >= lp.num_rows(),
+                "child {k}: every primal basic was checked"
+            );
+        }
     }
 
     /// The race re-enters a child on the basis its round left it at: a child stopped at one
