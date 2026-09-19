@@ -166,7 +166,7 @@ fn the_armed_route_is_recorded_and_reaches_the_carry_optimum_on_qap10() {
 fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     for fixture in pool {
         let (carry, ok_a) = run_lp(fixture, &[]);
-        let (armed, ok_b) = run_lp(fixture, &["--adaptive-compound"]);
+        let (armed, ok_b) = run_lp(fixture, &["--set", "adaptive.compound=true"]);
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");
 
         let route = stat_opt(&armed, ROUTE_KEY)
@@ -218,7 +218,12 @@ fn armed_route_reaches_the_carry_over(pool: &[&str]) {
 fn the_route_can_be_disarmed_explicitly() {
     let (out, ok) = run_lp(
         "greenbea.mps",
-        &["--adaptive-compound", "--no-adaptive-compound"],
+        &[
+            "--set",
+            "adaptive.compound=true",
+            "--set",
+            "adaptive.compound=false",
+        ],
     );
     assert!(ok, "greenbea: solve failed:\n{out}");
     assert_eq!(
@@ -239,7 +244,12 @@ fn an_explicit_edge_weight_stands_the_route_down() {
     for (mode, want_devex) in [("devex", true), ("steepest", false), ("dantzig", false)] {
         let (out, ok) = run_lp(
             "greenbea.mps",
-            &["--adaptive-compound", "--edge-weight", mode],
+            &[
+                "--set",
+                "adaptive.compound=true",
+                "--set",
+                &format!("dual_simplex.pricing={mode}"),
+            ],
         );
         assert!(ok, "greenbea --edge-weight {mode}: solve failed:\n{out}");
         assert_eq!(
@@ -280,7 +290,7 @@ fn the_pool_exercises_both_compounds() {
     let mut seen_hard = false;
     let mut seen_soft = false;
     for fixture in POOL {
-        let (out, ok) = run_lp(fixture, &["--adaptive-compound"]);
+        let (out, ok) = run_lp(fixture, &["--set", "adaptive.compound=true"]);
         assert!(ok, "{fixture}: solve failed:\n{out}");
         match stat_opt(&out, ROUTE_KEY).as_deref() {
             Some("hard") => seen_hard = true,
@@ -389,7 +399,15 @@ fn the_five_increment_5_cells_route_as_measured() {
         // Resolution panics on an absent model — the first missing cell fails the arm right here,
         // before any cell is measured.
         let model = cell.resolve();
-        let (out, ok) = run_path(&model, &["--adaptive-compound", "--presolve", "on"]);
+        let (out, ok) = run_path(
+            &model,
+            &[
+                "--set",
+                "adaptive.compound=true",
+                "--set",
+                "presolve.mode=on",
+            ],
+        );
         assert!(ok, "{label}: solve failed:\n{out}");
         assert_eq!(
             stat_opt(&out, ROUTE_KEY).as_deref(),

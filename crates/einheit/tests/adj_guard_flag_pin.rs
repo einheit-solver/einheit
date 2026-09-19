@@ -38,7 +38,7 @@ fn run_lp(args: &[&str]) -> std::process::Output {
 /// flag-pinning rule guards against once the default carries both flags.
 #[test]
 fn orphan_adj_guard_consumption_is_rejected() {
-    let out = run_lp(&["--no-ft-update-column-u"]);
+    let out = run_lp(&["--set", "factorization.update_column_u=false"]);
     assert!(
         !out.status.success(),
         "--no-ft-update-column-u alone (guard still default-on) must exit non-zero — the guard is \
@@ -62,11 +62,19 @@ fn orphan_adj_guard_consumption_is_rejected() {
 #[test]
 fn both_directions_are_accepted() {
     for arm in [
-        &["--ft-update-column-u", "--adj-guard-consumption"][..],
         &[
-            "--no-ft-update-column-u",
-            "--no-adj-guard-consumption",
-            "--no-u-anchor",
+            "--set",
+            "factorization.update_column_u=true",
+            "--set",
+            "factorization.adj_guard_consumption=true",
+        ][..],
+        &[
+            "--set",
+            "factorization.update_column_u=false",
+            "--set",
+            "factorization.adj_guard_consumption=false",
+            "--set",
+            "factorization.u_anchor=false",
         ][..],
     ] {
         let out = run_lp(arm);

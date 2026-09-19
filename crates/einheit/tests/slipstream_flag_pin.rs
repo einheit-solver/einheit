@@ -75,7 +75,7 @@ fn stat_line(stdout: &str, key: &str) -> String {
 /// behaviour is pinned in `slipstream_route_gate`.
 #[test]
 fn slipstream_routes_its_member_set() {
-    let (stdout, stderr, ok) = run_lp(&["--slipstream-force"]);
+    let (stdout, stderr, ok) = run_lp(&["--set", "dual_simplex.slipstream.force=true"]);
     assert!(ok, "--slipstream-force must solve; stderr:\n{stderr}");
     assert!(
         stdout.contains("Model status: Optimal"),
@@ -100,9 +100,17 @@ fn slipstream_routes_its_member_set() {
 /// carry-vs-member comparison on any fixture rather than on this one.
 #[test]
 fn xfold_sparse_preserves_the_answer() {
-    let (carry, _, ok_a) = run_lp(&["--fingerprint", "--no-slipstream"]);
+    let (carry, _, ok_a) = run_lp(&[
+        "--fingerprint",
+        "--set",
+        "dual_simplex.slipstream.enabled=false",
+    ]);
     assert!(ok_a);
-    let (arm, _, ok_b) = run_lp(&["--fingerprint", "--xfold-sparse"]);
+    let (arm, _, ok_b) = run_lp(&[
+        "--fingerprint",
+        "--set",
+        "dual_simplex.slipstream.sparse_x_fold=true",
+    ]);
     assert!(ok_b);
     assert_eq!(
         stat_line(&carry, "fp.obj_bits"),
@@ -175,7 +183,10 @@ fn the_carry_takes_the_sparse_fold() {
          supports means the default was reverted, or the fold stopped firing"
     );
 
-    let (off, _, ok_off) = run_lp_on("80bau3b.mps", &["--no-xfold-sparse"]);
+    let (off, _, ok_off) = run_lp_on(
+        "80bau3b.mps",
+        &["--set", "dual_simplex.slipstream.sparse_x_fold=false"],
+    );
     assert!(ok_off, "the off-switch must solve");
     assert_eq!(
         stat(&off, "xfold_sparse_folds"),
@@ -191,7 +202,7 @@ fn the_carry_takes_the_sparse_fold() {
 /// what belongs here is that the switch reaches a distinct, member-free configuration at all.
 #[test]
 fn the_off_switch_reaches_the_pre_flip_carry() {
-    let (stdout, stderr, ok) = run_lp(&["--no-slipstream"]);
+    let (stdout, stderr, ok) = run_lp(&["--set", "dual_simplex.slipstream.enabled=false"]);
     assert!(ok, "the off-switch must solve; stderr:\n{stderr}");
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
@@ -203,12 +214,22 @@ fn the_off_switch_reaches_the_pre_flip_carry() {
 /// documented sugar-at-position semantics.
 #[test]
 fn explicit_member_flag_wins_by_position() {
-    let (stdout, _, ok) = run_lp(&["--slipstream", "--no-chuzr-set"]);
+    let (stdout, _, ok) = run_lp(&[
+        "--set",
+        "dual_simplex.slipstream.enabled=true",
+        "--set",
+        "dual_simplex.slipstream.candidate_set=false",
+    ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "1");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
 
-    let (stdout, _, ok) = run_lp(&["--no-chuzr-set", "--slipstream"]);
+    let (stdout, _, ok) = run_lp(&[
+        "--set",
+        "dual_simplex.slipstream.candidate_set=false",
+        "--set",
+        "dual_simplex.slipstream.enabled=true",
+    ]);
     assert!(ok);
     let scans: u64 = stat(&stdout, "chuzr_set_scans").parse().unwrap();
     assert!(scans > 0, "later --slipstream must re-enable the member");
@@ -221,12 +242,22 @@ fn explicit_member_flag_wins_by_position() {
 /// routed-out `2`, not `0`.
 #[test]
 fn the_last_slipstream_flag_on_the_argv_wins() {
-    let (stdout, _, ok) = run_lp(&["--slipstream", "--no-slipstream"]);
+    let (stdout, _, ok) = run_lp(&[
+        "--set",
+        "dual_simplex.slipstream.enabled=true",
+        "--set",
+        "dual_simplex.slipstream.enabled=false",
+    ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
 
-    let (stdout, _, ok) = run_lp(&["--no-slipstream", "--slipstream"]);
+    let (stdout, _, ok) = run_lp(&[
+        "--set",
+        "dual_simplex.slipstream.enabled=false",
+        "--set",
+        "dual_simplex.slipstream.enabled=true",
+    ]);
     assert!(ok);
     assert_eq!(
         stat(&stdout, "slipstream"),

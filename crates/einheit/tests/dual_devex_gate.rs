@@ -72,7 +72,10 @@ fn objective(stdout: &str) -> f64 {
 /// Solve `instance` under `mode`, insisting on Optimal, and return `(objective, iters, devex_iters,
 /// devex_resets)`.
 fn solved(instance: &str, mode: &str) -> (f64, u64, u64, u64) {
-    let (stdout, stderr, ok) = run_lp(instance, &["--edge-weight", mode]);
+    let (stdout, stderr, ok) = run_lp(
+        instance,
+        &["--set", &format!("dual_simplex.pricing={mode}")],
+    );
     assert!(
         ok,
         "{instance} under --edge-weight {mode} failed:\n{stderr}"
@@ -149,7 +152,7 @@ fn devex_runs_none_of_the_steepest_edge_machinery() {
     // Both sides of the `DSE_SUSTAIN_MIN_ROWS` bar: below it the refactorize-time recompute path is
     // live, above it sustain suppresses it, and the two reach the counters differently.
     for instance in ["afiro.mps", "adlittle.mps", "25fv47.mps"] {
-        let (stdout, _, ok) = run_lp(instance, &["--edge-weight", "devex"]);
+        let (stdout, _, ok) = run_lp(instance, &["--set", "dual_simplex.pricing=devex"]);
         assert!(ok, "{instance} must solve under devex");
         assert_eq!(
             stat_u64(&stdout, "dse_recomputes"),
@@ -220,10 +223,10 @@ fn the_default_run_is_still_steepest_edge() {
 /// help-drift discipline, checked against the binary rather than the doc comment.
 #[test]
 fn the_edge_weight_flag_lists_devex_when_it_rejects() {
-    let (_, stderr, ok) = run_lp("afiro.mps", &["--edge-weight", "nonsense"]);
+    let (_, stderr, ok) = run_lp("afiro.mps", &["--set", "dual_simplex.pricing=nonsense"]);
     assert!(!ok, "an unknown edge-weight value must fail the run");
     assert!(
-        stderr.contains("dantzig|steepest|devex"),
+        stderr.contains("wants one of: dantzig, steepest, devex"),
         "the rejection message must name every accepted value; got:\n{stderr}"
     );
 }

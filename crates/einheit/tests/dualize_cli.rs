@@ -20,8 +20,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("on");
+        .arg("--set")
+        .arg("presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -56,8 +56,8 @@ fn stat(stdout: &str, key: &str) -> String {
 #[test]
 fn the_dualize_arm_reaches_the_direct_optimum_and_is_echoed() {
     for fixture in ["afiro.mps", "25fv47.mps"] {
-        let (off, _, ok_off) = run_lp(fixture, &["--dualize", "off"]);
-        let (on, err, ok_on) = run_lp(fixture, &["--dualize", "on"]);
+        let (off, _, ok_off) = run_lp(fixture, &["--set", "simplex.dualize=off"]);
+        let (on, err, ok_on) = run_lp(fixture, &["--set", "simplex.dualize=on"]);
         assert!(ok_off && ok_on, "{fixture}: a solve failed:\n{err}");
         assert!(off.contains("Model status: Optimal") && on.contains("Model status: Optimal"));
         assert_eq!(stat(&off, "stats.dualized"), "0");
@@ -79,10 +79,10 @@ fn the_default_is_off() {
 
 #[test]
 fn a_malformed_value_is_refused() {
-    let (_, err, ok) = run_lp("afiro.mps", &["--dualize", "maybe"]);
+    let (_, err, ok) = run_lp("afiro.mps", &["--set", "simplex.dualize=maybe"]);
     assert!(!ok);
     assert!(
-        err.contains("invalid value 'maybe' for '--dualize <on|off>'"),
-        "{err}"
+        err.contains("--set simplex.dualize=maybe") && err.contains("wants one of: on, off"),
+        "the rejection must name the setting; stderr:\n{err}"
     );
 }

@@ -79,10 +79,12 @@ fn run_stats(fixture: &str, arm: Arm, pins: &[&str]) -> Stats {
     match arm {
         Arm::Default => {}
         Arm::On => {
-            cmd.arg("--dse-recompute-batched");
+            cmd.arg("--set")
+                .arg("dual_simplex.steepest_edge.recompute_batched=true");
         }
         Arm::Off => {
-            cmd.arg("--no-dse-recompute-batched");
+            cmd.arg("--set")
+                .arg("dual_simplex.steepest_edge.recompute_batched=false");
         }
     }
     let out = cmd
@@ -274,6 +276,11 @@ fn batched_recompute_fires_above_the_sustain_bar() {
     assert_firing_contract(
         "node-lp-root-sct2.mps",
         32,
-        &["--ft-scheme", "carry", "--dse-divergence-max", "30"],
+        &[
+            "--set",
+            "factorization.update_scheme=carry",
+            "--set",
+            "dual_simplex.steepest_edge.divergence_max=30",
+        ],
     );
 }

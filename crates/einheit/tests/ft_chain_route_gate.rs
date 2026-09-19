@@ -27,8 +27,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("on");
+        .arg("--set")
+        .arg("presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -83,7 +83,7 @@ fn the_route_is_off_by_default_and_records_nothing() {
 fn armed_it_records_a_class_reaches_the_same_optimum_and_a_deviation_moves_its_counter() {
     for fixture in POOL {
         let (carry, ok_a) = run_lp(fixture, &[]);
-        let (armed, ok_b) = run_lp(fixture, &["--adaptive-ft-chain"]);
+        let (armed, ok_b) = run_lp(fixture, &["--set", "adaptive.ft_chain=true"]);
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");
         let class = stat_u64(&armed, ROUTE_KEY);
         assert!(class <= 2, "{fixture}: unknown class {class}");
@@ -119,7 +119,12 @@ fn armed_it_records_a_class_reaches_the_same_optimum_and_a_deviation_moves_its_c
 fn the_route_can_be_disarmed_explicitly() {
     let (out, ok) = run_lp(
         "greenbea.mps",
-        &["--adaptive-ft-chain", "--no-adaptive-ft-chain"],
+        &[
+            "--set",
+            "adaptive.ft_chain=true",
+            "--set",
+            "adaptive.ft_chain=false",
+        ],
     );
     assert!(ok, "greenbea: solve failed:\n{out}");
     assert_eq!(
@@ -132,12 +137,12 @@ fn the_route_can_be_disarmed_explicitly() {
 #[test]
 fn an_explicit_pin_on_either_routed_knob_stands_the_route_down() {
     for pin in [
-        &["--refactor-clock", "off"][..],
-        &["--refactor-clock", "2.0"][..],
-        &["--ft-scheme", "carry"][..],
-        &["--ft-scheme", "append"][..],
+        &["--set", "factorization.refactor_clock=off"][..],
+        &["--set", "factorization.refactor_clock=2.0"][..],
+        &["--set", "factorization.update_scheme=carry"][..],
+        &["--set", "factorization.update_scheme=append"][..],
     ] {
-        let mut args = vec!["--adaptive-ft-chain"];
+        let mut args = vec!["--set", "adaptive.ft_chain=true"];
         args.extend_from_slice(pin);
         let (out, ok) = run_lp("adlittle.mps", &args);
         assert!(ok, "adlittle {pin:?}: solve failed:\n{out}");
@@ -151,7 +156,12 @@ fn an_explicit_pin_on_either_routed_knob_stands_the_route_down() {
     // …and the pins themselves still land: the scheme pin engages the append kernel.
     let (out, ok) = run_lp(
         "adlittle.mps",
-        &["--adaptive-ft-chain", "--ft-scheme", "append"],
+        &[
+            "--set",
+            "adaptive.ft_chain=true",
+            "--set",
+            "factorization.update_scheme=append",
+        ],
     );
     assert!(ok, "adlittle: solve failed:\n{out}");
     assert!(stat_u64(&out, "stats.append_updates") > 0);

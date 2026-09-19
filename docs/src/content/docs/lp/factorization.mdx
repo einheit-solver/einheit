@@ -44,30 +44,26 @@ stats.lu_fill_sum=22
 These are configured on the `SparseLu` object, not on `Options`. They sit outside the `Options::default()` carry pin, and two of them have a **library default that
 differs from the CLI default**. Folding them into a construction config is tracked as `TODO`.
 
-### Markowitz search <B k="carry">exact</B> · `--markowitz-limit N|exact`
+### Markowitz search <B k="carry">8</B> · `factorization.markowitz_limit = N | "exact"`
 
-The pivot search trades stability against speed. `SparseLu::new` runs the **exact bucketed** search:
-provably the same pivot an exhaustive sweep picks under the pinned `(score, row, col)` tie-break, but
-found through count buckets rather than a naive sweep.
-
-`--markowitz-limit N` opts into the **capped** mode — accept the best threshold-stable pivot once `N`
-candidates have been examined (`8` is the HiGHS-style value). The cap is faster per factorization but
-a capped ordering has been observed steering the dual into a singular mid-solve refactorize, so it
-stays opt-in.
+The pivot search trades stability against speed and fill. `SparseLu::new` caps it: it accepts the
+best threshold-stable pivot once 8 candidates have been examined. `factorization.markowitz_limit = N`
+changes the cap, and `"exact"` runs the exact bucketed search instead — provably the same pivot an
+exhaustive sweep picks under the pinned `(score, row, col)` tie-break, found through count buckets.
+The exact search was the default until it measured fill-adverse on dense bumps.
 
 ```console
-$ einheit lp model.mps --markowitz-limit 8     # capped
-$ einheit lp model.mps --markowitz-limit exact # explicit default
+$ einheit lp model.mps --set factorization.markowitz_limit=8      # the default, named
+$ einheit lp model.mps --set factorization.markowitz_limit=exact  # the exact search
 ```
 
 ```rust
-SparseLu::new(m)                    // exact bucketed  (the default)
-SparseLu::with_exact_search(m)      // the same, named
-SparseLu::with_search_limit(m, 8)   // capped at 8 candidates
-SparseLu::new(m).markowitz_cap(Some(8))  // chainable, composes with the others
+SparseLu::new(m)                    // capped at 8 candidates (the default)
+SparseLu::with_search_limit(m, 8)   // the same, named
+SparseLu::with_exact_search(m)      // the exact bucketed search
 ```
 
-### Eta budget <B k="carry">200</B> · `--eta-budget K`
+### Eta budget <B k="carry">200</B> · `factorization.eta_budget = K`
 
 The accumulated update count at which a from-scratch rebuild is forced regardless of any other
 signal — a memory ceiling and a hard stop if the drift check somehow lags. Clamped to ≥ 1.
@@ -76,13 +72,13 @@ signal — a memory ceiling and a hard stop if the drift check somehow lags. Cla
 SparseLu::new(m).eta_budget(120)
 ```
 
-### Refactorize clock <B k="carry">2.0</B> · `--refactor-clock A|off`
+### Refactorize clock <B k="carry">2.0</B> · `factorization.refactor_clock = A | "off"`
 
 Rebuild when the accumulated eta-file nonzeros exceed `A × base_fill`, where `base_fill` is the fill
 cached at the last rebuild. **Work units, not wall clocks** — deterministic and `O(1)` per pivot,
 so it does not make the solve timing-dependent.
 
-`--refactor-clock off` disarms it, leaving the count budget and the drift trigger as the only
+`factorization.refactor_clock = "off"` disarms it, leaving the count budget and the drift trigger as the only
 rebuild signals. That is the only route back to the pre-clock behaviour.
 
 ```rust
@@ -90,11 +86,12 @@ SparseLu::new(m).refactor_clock(3.0)
 SparseLu::new(m).refactor_clock_off()
 ```
 
-### INVERT backend <B k="carry">markowitz</B> · `--factorize-backend markowitz|flat_csc|bump`
+### INVERT backend <B k="carry">bump</B> · `factorization.backend = "bump" | "markowitz" | "flat_csc"`
 
-Which from-scratch factorization kernel runs. `markowitz` is the carry; `flat_csc` and `bump` are
-alternative kernels raced against it. An unknown name fails the run loudly rather than silently
-timing the carry.
+Which from-scratch factorization kernel runs. `bump` — a triangular peel followed by Markowitz on the
+remaining bump — is the default. `markowitz` and `flat_csc` are older kernels kept for measurement;
+they are several times slower on large models. An unknown name fails the run loudly rather than
+silently timing the default.
 
 ```rust
 SparseLu::new(m).invert_backend("bump").expect("known backend")
@@ -105,29 +102,29 @@ The chainable setter exists because a matched-basis benchmark — find the basis
 time a challenger kernel at that same basis — cannot express both arms through a once-per-process
 env var. See [Environment variables](/reference/env/).
 
-### BTRAN cost model <B k="off">off</B> · `--btran-cost-model` <B k="path">path change</B>
+### BTRAN cost model <B k="off">off</B> · `solves.btran_cost_model` <B k="path">path change</B>
 
 Route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate instead of the fixed
 density threshold. Re-routing changes how `‖ρ‖²` is summed, which feeds the DSE accept/reject
 decision, which changes the pivot order — hence the path-change classification. It only bites under
-`--edge-weight steepest`, where the validation-BTRAN traffic is heavy enough to matter.
+`dual_simplex.pricing = "steepest"`, where the validation-BTRAN traffic is heavy enough to matter.
 
-### Batched DSE recompute <B k="carry">on</B> · `--no-dse-recompute-batched` <B k="path">path change</B>
+### Batched DSE recompute <B k="carry">on</B> · `dual_simplex.steepest_edge.recompute_batched = false` <B k="path">path change</B>
 
 Compute the whole edge-weight vector through a blocked `B⁻ᵀ` row-norms kernel (one factor stream per
 tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and the CLI default this
 **on** — the flip shipped to both sides together, so an embedded solve and an `einheit lp` solve run
-the same kernel. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) restores
+the same kernel. `dual_simplex.steepest_edge.recompute_batched = false` (or `basis.set_dse_recompute_batched(false)`) restores
 the per-row carry.
 
-### Instance-adaptive DSE recompute <B k="off">off</B> · `--adaptive-dse-batch` <B k="path">path change</B>
+### Instance-adaptive DSE recompute <B k="off">off</B> · `adaptive.dse_batch` <B k="path">path change</B>
 
 Choose the batched kernel or the per-row carry **per instance**, from the solve-time model dimensions
 (rows, cols, nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and
 compiled in as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by
 default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` =
 per-row). Outside the training corpus's covered density range the route ships the static default
-rather than extrapolate. Only meaningful under `--edge-weight steepest`, like the knob it decides.
+rather than extrapolate. Only meaningful under `dual_simplex.pricing = "steepest"`, like the knob it decides.
 
 See [Adaptive routes](/lp/adaptive/). The precedence,
 strongest first:
@@ -143,14 +140,14 @@ takes the compiled default `adaptive::instance::DSE_BATCH_DEFAULT`; `Some(_)` pi
 with `Options::adaptive_dse_batch_enabled()` rather than reading the field, so the table above holds
 at every call site.
 
-### DSE batch tile <B k="carry">32</B> · `--dse-batch-tile N`
+### DSE batch tile <B k="carry">32</B> · `dual_simplex.steepest_edge.batch_tile = N`
 
 Unit-RHS lanes per blocked pass, dispatched to a const-generic kernel over {4, 8, 16, 32, 64}. Any
 other value falls back to the compiled default. Pure performance — the answer is tile-width-invariant.
 
 ## `Options` fields
 
-### `ft_update_column_u` <B k="carry">true</B> · `--no-ft-update-column-u` <B k="identical">byte-identical</B>
+### `ft_update_column_u` <B k="carry">true</B> · `factorization.update_column_u = false` <B k="identical">byte-identical</B>
 
 Drop the leaving column from the above-bump rows by enumerating the maintained **column** store,
 rather than scanning every above-window row: `O(nnz leaving column)` instead of `O(nnz above-window)`.
@@ -160,7 +157,7 @@ Everything else about the update — spike solve, bump elimination, rotation, bu
 untouched, and per-row content is preserved, so the flip is byte-identical. It falls back to the
 row-driven scan when the maintained store is stale.
 
-### `adj_guard_consumption` <B k="carry">true</B> · `--no-adj-guard-consumption` <B k="identical">byte-identical</B>
+### `adj_guard_consumption` <B k="carry">true</B> · `factorization.adj_guard_consumption = false` <B k="identical">byte-identical</B>
 
 Use a relaxed live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) for the decision to *patch* rather
 than *invalidate* the adjacency store, instead of the older `window_nnz × 3 ≤ arena length` form.
@@ -168,23 +165,24 @@ The older guard declined the mid-width band that is worth patching; under a colu
 store is consumed on every update, so each decline forced a fallback.
 
 <Aside type="danger" title="These two are a pair">
-`--adj-guard-consumption` is a **no-op without** `--ft-update-column-u`, and the CLI rejects the
+`factorization.adj_guard_consumption` is a **no-op without** `factorization.update_column_u`, and the CLI rejects the
 orphan form outright:
 
 ```console
-$ einheit lp m.mps --adj-guard-consumption --no-ft-update-column-u
-einheit lp: --adj-guard-consumption requires --ft-update-column-u — the relaxed patch
+$ einheit lp m.mps --set factorization.adj_guard_consumption=true --set factorization.update_column_u=false
+einheit lp: factorization.adj_guard_consumption requires factorization.update_column_u — the relaxed patch
 guard is tuned for that every-update consumer and is inert without it; …
 ```
 
 Silently accepting it would let a benchmark pin the guard alone and measure carry-vs-carry ≈ 1.00×.
-Both on, both off, or Commit-B-alone via `--ft-update-column-u --no-adj-guard-consumption`.
+Both on, both off, or the column-driven delete alone: `factorization.update_column_u = true` with
+`factorization.adj_guard_consumption = false`.
 </Aside>
 
 The non-vacuity observable is `stats.adj_guard_relaxed_patches` — patches the older guard would have
 declined. It is `> 0` on the default configuration and `== 0` only with both flags off.
 
-### `ftran_col_routing` <B k="carry">true</B> · `--no-ftran-col-routing` <B k="path">path change</B>
+### `ftran_col_routing` <B k="carry">true</B> · `solves.ftran_col_routing = false` <B k="path">path change</B>
 
 Solve the entering column seeded **sparse** straight from its `(row, value)` pairs and route
 hyper-sparse vs dense on that class's *own* result-density estimate, rather than sweeping dense
@@ -193,7 +191,7 @@ every time. The estimator is never shared across solve classes.
 The reachability solve reorders the triangular arithmetic, so this is a path change.
 `stats.col_ftran_sparse_routes` counts how often the sparse route was taken.
 
-### `drift_check_alpha` <B k="carry">true</B> · `--no-drift-check-alpha` <B k="path">path change</B>
+### `drift_check_alpha` <B k="carry">true</B> · `solves.drift_check_alpha = false` <B k="path">path change</B>
 
 Which per-pivot **drift signal** the dual loop uses:
 
@@ -205,7 +203,7 @@ Which per-pivot **drift signal** the dual loop uses:
 Dual-only. The primal loops FTRAN before the leaving row exists, so they keep the residual sweep
 either way. Recovery on a fired signal is the same rebuild in both cases.
 
-### `chuzr_set` <B k="off">false</B> · `--chuzr-set` <B k="identical">byte-identical</B>
+### `chuzr_set` <B k="off">false</B> · `dual_simplex.slipstream.candidate_set` <B k="identical">byte-identical</B>
 
 Scan a maintained candidate set of possibly-infeasible rows — membership fed by every `x_B` write's
 support, superset semantics, ascending scan with in-place compaction — instead of sweeping all `m`
@@ -215,13 +213,13 @@ Byte-identical to the sweep: same predicate, same floats, same ascending order a
 same strict-`>` argmax. The only question is whether `O(touched)` maintenance beats the
 `O(m − |set|)` scan saving. `stats.chuzr_set_scans` is the non-vacuity counter.
 
-### `u_back_colscatter` <B k="off">false</B> · `--u-back-colscatter` <B k="path">path change</B>
+### `u_back_colscatter` <B k="off">false</B> · `factorization.u_back_colscatter` <B k="path">path change</B>
 
 Run the dense FTRAN U-back-solve as a column-elimination scatter instead of the row dot-product
 form. The column-major accumulation reassociates the U-solve sum by ≤ 1 ulp per step, which can flip
 a ratio-test tie. Affects `SparseLu` only; the dense-inverse oracle ignores it.
 
-### `ft_scheme_append` <B k="off">carry</B> · `--ft-scheme carry|append|packed` <B k="path">path change</B>
+### `ft_scheme_append` <B k="off">carry</B> · `factorization.update_scheme = "carry" | "append" | "packed"` <B k="path">path change</B>
 
 Race an append-style update scheme against the carry's bump retriangularization. Per pivot: delete
 the pivotal row and column from the U stores, append the spike column at the end of the pivot
@@ -236,14 +234,14 @@ leg is already a column scatter). `stats.append_updates` is the non-vacuity coun
 A named value rather than a bare flag, deliberately: an unknown scheme then fails loudly instead of
 silently timing the carry.
 
-### `ft_scheme_packed` <B k="carry">packed</B> · `--ft-scheme carry` <B k="path">path change</B>
+### `ft_scheme_packed` <B k="carry">packed</B> · `factorization.update_scheme = "carry"` <B k="path">path change</B>
 
 The shipped update scheme: the append scheme's update on a **packed** column-wise U: the column store is built once per
 refactorize and only ever swap-deleted from or appended to, so no update patches or rebuilds it.
 The spike comes from the entering FTRAN's stash and the pivotal-row eta from the pivotal-row
 BTRAN's own `Uᵀ` leg, so the update does no triangular solve of its own. The dense FTRAN U leg is a
 column loop with a zero test — on a dense-factor basis it touches only the columns whose result
-entry is nonzero. `stats.packed_updates` is the non-vacuity counter. `--ft-scheme carry` is the
+entry is nonzero. `stats.packed_updates` is the non-vacuity counter. `factorization.update_scheme = "carry"` is the
 pre-flip bump retriangularization (the off-switch); an explicit `append` keeps precedence over the
 packed default.
 

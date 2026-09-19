@@ -24,16 +24,16 @@ scalar product, no extra solve.
 The compatibility partition is rebuilt on a cadence so its FTRAN amortises. It does not replace the
 steepest-edge ranking; it breaks near-ties toward a productive step.
 
-### `enabled` <B k="carry">true</B> · `--dual-positive-edge`
+### `enabled` <B k="carry">true</B> · `dual_simplex.ratio_test.positive_edge`
 
-### `psi` <B k="carry">Some(0.5)</B> · `--dual-positive-edge-psi F`
+### `psi` <B k="carry">Some(0.5)</B> · `dual_simplex.ratio_test.positive_edge_psi = F`
 
 The band factor `psi ∈ (0, 1]`. A compatible row is preferred whenever its merit clears
 `psi · best_incompatible` — a gated preference, not a tie-break. Smaller `psi` is more aggressive;
 `psi ≥ 1` disables the preference entirely, making the run bit-identical to off (the control arm the
 correctness gate uses).
 
-Passing `--dual-positive-edge-psi` implies `--dual-positive-edge`.
+Passing `dual_simplex.ratio_test.positive_edge_psi` implies `dual_simplex.ratio_test.positive_edge`.
 
 ```text
 stats.positive_edge_overrides=1   # committed pivots where the filter overrode the DSE choice
@@ -54,13 +54,13 @@ the filter rarely overrides and neither helps nor hurts measurably.
   <TabItem label="CLI">
     ```console
     # Explicit default.
-    $ einheit lp model.mps --dual-positive-edge --dual-positive-edge-psi 0.5 --stats
+    $ einheit lp model.mps --set dual_simplex.ratio_test.positive_edge=true --set dual_simplex.ratio_test.positive_edge_psi=0.5 --stats
 
     # More aggressive preference.
-    $ einheit lp model.mps --dual-positive-edge-psi 0.25 --stats | grep positive_edge
+    $ einheit lp model.mps --set dual_simplex.ratio_test.positive_edge_psi=0.25 --stats | grep positive_edge
 
     # The control arm: psi = 1 disables the preference bit-for-bit.
-    $ einheit lp model.mps --dual-positive-edge-psi 1 --stats
+    $ einheit lp model.mps --set dual_simplex.ratio_test.positive_edge_psi=1 --stats
     ```
   </TabItem>
   <TabItem label="Rust">

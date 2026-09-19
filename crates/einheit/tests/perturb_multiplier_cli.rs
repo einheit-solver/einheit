@@ -26,8 +26,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("off");
+        .arg("--set")
+        .arg("presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -72,7 +72,10 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
          to scale; stdout:\n{carry}"
     );
 
-    let (big, err, ok) = run_lp("25fv47.mps", &["--dual-perturb-multiplier", "100"]);
+    let (big, err, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.multiplier=100"],
+    );
     assert!(
         ok,
         "--dual-perturb-multiplier 100 must solve; stderr:\n{err}"
@@ -90,7 +93,10 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
          perturbation"
     );
 
-    let (same, _, ok) = run_lp("25fv47.mps", &["--dual-perturb-multiplier", "1"]);
+    let (same, _, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.multiplier=1"],
+    );
     assert!(ok);
     assert_eq!(
         stat(&same, "iters"),
@@ -102,14 +108,24 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
 #[test]
 fn a_non_positive_or_non_numeric_multiplier_is_rejected() {
     for bad in ["0", "-2", "abc", "inf"] {
-        let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-multiplier", bad]);
-        assert!(!ok, "--dual-perturb-multiplier {bad} must be rejected");
+        let (_, err, ok) = run_lp(
+            "afiro.mps",
+            &[
+                "--set",
+                &format!("dual_simplex.perturbation.multiplier={bad}"),
+            ],
+        );
+        assert!(!ok, "multiplier {bad} must be rejected");
         assert!(
-            err.contains("--dual-perturb-multiplier") && err.contains("wants a positive"),
+            err.contains("dual_simplex.perturbation.multiplier")
+                && err.contains("wants a positive"),
             "stderr for {bad}:\n{err}"
         );
     }
-    let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-multiplier"]);
+    let (_, err, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "dual_simplex.perturbation.multiplier="],
+    );
     assert!(!ok);
-    assert!(err.contains("a value is required"), "stderr:\n{err}");
+    assert!(err.contains("wants a positive"), "stderr:\n{err}");
 }

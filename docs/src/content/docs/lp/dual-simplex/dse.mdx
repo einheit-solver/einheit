@@ -23,14 +23,14 @@ cost of running DSE at all, which is what the maintenance knobs below manage.
 
 ## The selector
 
-### `edge_weight` <B k="carry">DualSteepestEdge</B> · `--edge-weight steepest|dantzig`
+### `edge_weight` <B k="carry">DualSteepestEdge</B> · `dual_simplex.pricing = "steepest" | "dantzig"`
 
 | Variant | What it does |
 | --- | --- |
 | `DualSteepestEdge` <B k="carry">carry</B> | Rank by `Δ² / wᵢ`, with `wᵢ` updated per pivot by the Forrest–Goldfarb recurrence and kept honest against exact recomputes. |
 | `DualDantzig` | Rank by raw `\|Δ\|`. No per-pivot weight state; this is the oracle DSE is measured against. |
 
-`--edge-weight` has no effect under the primal driver.
+`dual_simplex.pricing` has no effect under the primal driver.
 
 ## Weight maintenance
 
@@ -38,13 +38,13 @@ The recurrence accumulates round-off ("rot"). These knobs decide how aggressivel
 BTRANs correcting it. All live on `Options::dual::dse` and are read only under
 `Driver::Dual` + `EdgeWeightMode::DualSteepestEdge`.
 
-### `smart_refresh` <B k="carry">true</B> · `--no-dse-smart-refresh`
+### `smart_refresh` <B k="carry">true</B> · `dual_simplex.steepest_edge.smart_refresh = false`
 
 Recompute the whole weight vector exactly on a three-layer schedule: when a divergence ratio exceeds
 the bar, on a rare periodic floor, and once per from-scratch refactorize. The trigger fires mostly on
 real rot, so a well-behaved instance pays little.
 
-### `sustain` <B k="carry">true</B> · `--no-dse-sustain`
+### `sustain` <B k="carry">true</B> · `dual_simplex.steepest_edge.sustain = false`
 
 Trust the recurrence across refactorizes. When on (and `m ≥ 600`), the schedule above is reshaped:
 the refactorize-tied recompute and the periodic floor are disabled, leaving only the divergence
@@ -54,7 +54,7 @@ Write-back-on-select and the accept bar are untouched, so pricing quality stays 
 <B k="path">path change</B> — weight drift can flip a tie-adjacent pivot. Same optimum, possibly a
 different vertex.
 
-### `recompute_interval` <B k="off">None</B> · `--dse-recompute-interval N`
+### `recompute_interval` <B k="off">None</B> · `dual_simplex.steepest_edge.recompute_interval = N`
 
 The superseded fixed-cadence probe: recompute exactly every `N` accepted pivots. Kept as a
 measurement seam; `smart_refresh` replaced it.
@@ -63,12 +63,12 @@ measurement seam; `smart_refresh` replaced it.
 
 Four knobs override compiled constants. All default to `None`, meaning "use the constant".
 
-| Option | Flag | Constant | Value |
+| Option | Setting | Constant | Value |
 | --- | --- | --- | --- |
-| `accept_ratio` | `--dse-accept-ratio F` | `DSE_ACCEPT_RATIO` | `0.25` |
-| `divergence_max` | `--dse-divergence-max F` | `DSE_DIVERGENCE_RATIO_MAX` | `9.0` |
-| `max_rechoose_per_m` | `--dse-max-rechoose-per-m N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
-| `sustain_min_rows` | `--dse-sustain-min-rows N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
+| `accept_ratio` | `dual_simplex.steepest_edge.accept_ratio = F` | `DSE_ACCEPT_RATIO` | `0.25` |
+| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `9.0` |
+| `max_rechoose_per_m` | `dual_simplex.steepest_edge.max_rechoose_per_m = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
+| `sustain_min_rows` | `dual_simplex.steepest_edge.sustain_min_rows = N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
 
 - **`accept_ratio`** — during CHUZR a cheap (recurrence) edge weight is accepted iff
   `cheap ≥ ratio · exact`; otherwise the row is re-chosen against a freshly computed weight.
@@ -84,9 +84,9 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 The whole-vector recompute runs as a blocked `B⁻ᵀ` row-norms kernel (one factor stream per tile)
 instead of `m` separate per-row BTRANs. Both the library and the CLI default this **on**:
 
-- `set_dse_recompute_batched(false)` on the basis object, or `--no-dse-recompute-batched`, restores
+- `set_dse_recompute_batched(false)` on the basis object, or `dual_simplex.steepest_edge.recompute_batched = false`, restores
   the per-row kernel. <B k="path">path change</B>
-- `--dse-batch-tile N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
+- `dual_simplex.steepest_edge.batch_tile = N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
   values fall back to the default `32`. The answer is tile-width-invariant.
 - An instance-adaptive route can make this choice per model — see
   [Adaptive routes](/lp/adaptive/).
@@ -110,13 +110,13 @@ constants above exist to tune.
     Sweep the accept threshold on a storm-prone instance:
 
     ```console
-    $ einheit lp csched007.mps --dse-accept-ratio 0.1 --stats | grep dse_
+    $ einheit lp csched007.mps --set dual_simplex.steepest_edge.accept_ratio=0.1 --stats | grep dse_
     ```
 
     Run the Dantzig spine as the comparison arm:
 
     ```console
-    $ einheit lp model.mps --edge-weight dantzig --stats
+    $ einheit lp model.mps --set dual_simplex.pricing=dantzig --stats
     ```
   </TabItem>
   <TabItem label="Rust">

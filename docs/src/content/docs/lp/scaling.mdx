@@ -11,13 +11,13 @@ import { Aside } from '@astrojs/starlight/components';
 One `Options` field, one CLI flag — and one gate that makes the difference between a default worth
 shipping and one that regresses half your models.
 
-## `scale` <B k="carry">true</B> · `--scale` / `--no-scale` <B k="path">path change</B>
+## `scale` <B k="carry">true</B> · `scaling.enabled` / `scaling.enabled = false` <B k="path">path change</B>
 
 Apply iterated **geometric-mean** row and column scaling to the (presolved) model before the first
 factorization, and unscale the primal on return.
 
 ```console
-$ einheit lp model.mps --no-scale     # solve the model as given
+$ einheit lp model.mps --set scaling.enabled=false     # solve the model as given
 ```
 
 Scaling shrinks the coefficient-magnitude spread, which can cut both the iteration count and the
@@ -41,7 +41,7 @@ residual spread AFTER < residual spread BEFORE
 
 The `residual_bar` of `64` is the well-conditioned threshold. Instances whose spread stays
 ill-conditioned *after* scaling — the ones where scaling measured as a wall loss — are declined and
-run byte-for-byte as if `--no-scale` had been passed. Instances where it works keep the win.
+run byte-for-byte as if `scaling.enabled = false` had been passed. Instances where it works keep the win.
 
 ```rust
 use einheit::lp::{GeometricMean, Scaler};
@@ -84,16 +84,16 @@ factor computation and nothing else.
 
 ## Did it actually fire?
 
-A declined scaling and a disabled scaling look identical in the result, so a `--scale` run whose
+A declined scaling and a disabled scaling look identical in the result, so a `scaling.enabled` run whose
 gate declined proves nothing by itself. `--fingerprint` exposes the signal:
 
 ```console
-$ einheit lp model.mps --presolve off --fingerprint | grep scaling
+$ einheit lp model.mps --set presolve.mode=off --fingerprint | grep scaling
 fp.scaling_applied=1
 ```
 
 `1` means the scaler produced a non-identity scaling on the model handed to the solve; `0` means it
-declined (or `--scale` was off). It is exact under `--presolve off` and a proxy otherwise, since
+declined (or `scaling.enabled` was off). It is exact under `presolve.mode = "off"` and a proxy otherwise, since
 under presolve the scaler runs on the reduced model.
 
 ## Reference

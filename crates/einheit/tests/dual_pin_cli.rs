@@ -36,8 +36,8 @@ fn run_lp(instance: &str, extra: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_einheit"))
         .arg("lp")
         .arg(fixture_path(instance))
-        .arg("--presolve")
-        .arg("on")
+        .arg("--set")
+        .arg("presolve.mode=on")
         .arg("--stats")
         .args(extra)
         .output()
@@ -52,20 +52,20 @@ fn stat(stdout: &str, key: &str) -> Option<String> {
 
 #[test]
 fn both_flags_are_parsed_and_reject_an_invalid_value() {
-    for flag in ["--presolve-dual-pin", "--presolve-dual-pin-all-passes"] {
+    for key in ["presolve.dual_pin", "presolve.dual_pin_all_passes"] {
         for value in ["on", "off"] {
-            let out = run_lp("afiro.mps", &[flag, value]);
+            let out = run_lp("afiro.mps", &["--set", &format!("{key}={value}")]);
             assert!(
                 out.status.success(),
-                "{flag} {value} should be accepted: {}",
+                "{key}={value} should be accepted: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        let bad = run_lp("afiro.mps", &[flag, "yes"]);
+        let bad = run_lp("afiro.mps", &["--set", &format!("{key}=yes")]);
         assert!(
             !bad.status.success(),
-            "{flag} must REJECT an invalid value — accepting it means the value was swallowed as a \
-             positional argument instead of parsed, the `--presolve-dup-cols` defect"
+            "{key} must REJECT an invalid value — accepting it means the value was swallowed \
+             instead of parsed, the `--presolve-dup-cols` defect"
         );
     }
 }
@@ -91,7 +91,7 @@ fn the_shipped_default_pins_and_the_off_switch_reaches_the_rule() {
         Some("false")
     );
 
-    let off = run_lp("80bau3b.mps", &["--presolve-dual-pin", "off"]);
+    let off = run_lp("80bau3b.mps", &["--set", "presolve.dual_pin=off"]);
     assert!(off.status.success());
     let off_out = String::from_utf8(off.stdout).expect("utf-8");
     assert_eq!(

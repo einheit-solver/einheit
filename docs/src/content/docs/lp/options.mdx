@@ -20,7 +20,7 @@ this page exactly once.
 
 <div class="ein-tablewrap">
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `feasibility_tol` | — | <B k="carry">1e-7</B> | Primal feasibility tolerance. Matches HiGHS/SCIP. |
 | `optimality_tol` | — | <B k="carry">1e-7</B> | Reduced-cost (dual feasibility) tolerance. |
@@ -33,82 +33,82 @@ this page exactly once.
 
 ## Driver
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `driver` | `--driver primal\|dual` | <B k="carry">Dual</B> | Which simplex loop runs. The primal is a cross-check driver and the dual's cleanup path. |
+| `driver` | `simplex.driver = "primal" \| "dual"` | <B k="carry">Dual</B> | Which simplex loop runs. The primal is a cross-check driver and the dual's cleanup path. |
 
 [Full detail →](/lp/dual-simplex/) · [Primal simplex](/lp/primal-simplex/)
 
 ## Primal pricing
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| *(pricing type)* | `--pricer devex\|dantzig` | <B k="carry">devex</B> | The **primal** entering-variable rule. Ignored by the dual loop, which prices on `edge_weight`. |
+| *(pricing type)* | `primal_simplex.pricer = "devex" \| "dantzig"` | <B k="carry">devex</B> | The **primal** entering-variable rule. Ignored by the dual loop, which prices on `edge_weight`. |
 
 [Full detail →](/lp/primal-simplex/pricing/)
 
 ## Dual phase 1
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `dual_phase1` | `--dual-phase1 boundflip\|costshift` | <B k="carry">BoundFlip</B> | How the dual reaches dual feasibility from a cold start. `boundflip` solves a synthetic-bound subproblem at the true costs — no cost shift to unwind. |
-| `phase1_strategy` | `--phase1-strategy adaptive\|conservative` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
+| `dual_phase1` | `dual_simplex.phase1.method = "boundflip" \| "costshift"` | <B k="carry">BoundFlip</B> | How the dual reaches dual feasibility from a cold start. `boundflip` solves a synthetic-bound subproblem at the true costs — no cost shift to unwind. |
+| `phase1_strategy` | `dual_simplex.phase1.strategy = "adaptive" \| "conservative"` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
 
 [Full detail →](/lp/dual-simplex/phase-1/)
 
 ## Dual steepest-edge tuning — `dual.dse`
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `edge_weight` | `--edge-weight steepest\|dantzig` | <B k="carry">DualSteepestEdge</B> | The **dual** leaving-row rule. `dantzig` is the cheaper spine and the DSE oracle. |
-| `smart_refresh` | `--no-dse-smart-refresh` | <B k="carry">true</B> | Recompute edge weights exactly when a divergence ratio, a rare periodic floor, or a from-scratch refactorize says they have rotted. |
-| `sustain` | `--no-dse-sustain` | <B k="carry">true</B> | Trust the update recurrence across refactorizes: drop the refactorize-tied recompute and the periodic floor, keeping only the divergence trigger. Active at `m ≥ 600`. |
-| `recompute_interval` | `--dse-recompute-interval N` | <B k="off">None</B> | Superseded probe: recompute every `N` pivots on a fixed cadence. |
-| `accept_ratio` | `--dse-accept-ratio F` | <B k="off">None</B> → `0.25` | Override the CHUZR cheap-vs-exact accept threshold. |
-| `divergence_max` | `--dse-divergence-max F` | <B k="off">None</B> → `9.0` | Override the divergence ratio that triggers a full recompute. |
-| `max_rechoose_per_m` | `--dse-max-rechoose-per-m N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
-| `sustain_min_rows` | `--dse-sustain-min-rows N` | <B k="off">None</B> → `600` | Override the row count below which `sustain` stays inactive. |
+| `edge_weight` | `dual_simplex.pricing = "steepest" \| "dantzig"` | <B k="carry">DualSteepestEdge</B> | The **dual** leaving-row rule. `dantzig` is the cheaper spine and the DSE oracle. |
+| `smart_refresh` | `dual_simplex.steepest_edge.smart_refresh = false` | <B k="carry">true</B> | Recompute edge weights exactly when a divergence ratio, a rare periodic floor, or a from-scratch refactorize says they have rotted. |
+| `sustain` | `dual_simplex.steepest_edge.sustain = false` | <B k="carry">true</B> | Trust the update recurrence across refactorizes: drop the refactorize-tied recompute and the periodic floor, keeping only the divergence trigger. Active at `m ≥ 600`. |
+| `recompute_interval` | `dual_simplex.steepest_edge.recompute_interval = N` | <B k="off">None</B> | Superseded probe: recompute every `N` pivots on a fixed cadence. |
+| `accept_ratio` | `dual_simplex.steepest_edge.accept_ratio = F` | <B k="off">None</B> → `0.25` | Override the CHUZR cheap-vs-exact accept threshold. |
+| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | <B k="off">None</B> → `9.0` | Override the divergence ratio that triggers a full recompute. |
+| `max_rechoose_per_m` | `dual_simplex.steepest_edge.max_rechoose_per_m = N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
+| `sustain_min_rows` | `dual_simplex.steepest_edge.sustain_min_rows = N` | <B k="off">None</B> → `600` | Override the row count below which `sustain` stays inactive. |
 
 [Full detail →](/lp/dual-simplex/dse/)
 
 ## Dual ratio test — `dual.ratio`
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `bound_flip` | `--no-bound-flip-ratio` | <B k="carry">true</B> | The bound-flipping (long-step) ratio test: extend the dual step through boxed breakpoints instead of stopping at the first. Inert on models with no boxed columns. |
-| `pivot_growth` | `--dual-pivot-growth F` | <B k="off">None</B> | Harris-style relaxation: admit every breakpoint within a relative band of the minimum and enter the largest pivot among them. Disabled under the long step and under Bland. |
+| `bound_flip` | `dual_simplex.ratio_test.bound_flip = false` | <B k="carry">true</B> | The bound-flipping (long-step) ratio test: extend the dual step through boxed breakpoints instead of stopping at the first. Inert on models with no boxed columns. |
+| `pivot_growth` | `dual_simplex.ratio_test.pivot_growth = F` | <B k="off">None</B> | Harris-style relaxation: admit every breakpoint within a relative band of the minimum and enter the largest pivot among them. Disabled under the long step and under Bland. |
 
 [Full detail →](/lp/dual-simplex/ratio-test/)
 
 ## Positive edge — `dual.positive_edge`
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `enabled` | `--dual-positive-edge` | <B k="carry">true</B> | Overlay a degeneracy-compatibility filter on the DSE leaving-row merit, breaking near-ties toward a productive (non-degenerate) step. |
-| `psi` | `--dual-positive-edge-psi F` | <B k="carry">Some(0.5)</B> | The preference band. A compatible row wins when its merit clears `psi · best_incompatible`. Smaller is more aggressive; `psi ≥ 1` disables the preference. |
+| `enabled` | `dual_simplex.ratio_test.positive_edge` | <B k="carry">true</B> | Overlay a degeneracy-compatibility filter on the DSE leaving-row merit, breaking near-ties toward a productive (non-degenerate) step. |
+| `psi` | `dual_simplex.ratio_test.positive_edge_psi = F` | <B k="carry">Some(0.5)</B> | The preference band. A compatible row wins when its merit clears `psi · best_incompatible`. Smaller is more aggressive; `psi ≥ 1` disables the preference. |
 
 [Full detail →](/lp/dual-simplex/positive-edge/)
 
 ## Cost perturbation
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `dual.perturb` | `--dual-perturb` | <B k="off">false</B> | Anti-degeneracy cost perturbation before phase 2, stripped before the optimum is declared. Note: the DSE path enables it regardless, so it is effectively armed under the carry. |
+| `dual.perturb` | `dual_simplex.perturbation.enabled` | <B k="off">false</B> | Anti-degeneracy cost perturbation before phase 2, stripped before the optimum is declared. Note: the DSE path enables it regardless, so it is effectively armed under the carry. |
 
 [Full detail →](/lp/dual-simplex/perturbation/)
 
 ## Factorization — `Options` fields
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `ft_update_column_u` | `--no-ft-update-column-u` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
-| `adj_guard_consumption` | `--no-adj-guard-consumption` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `ft_update_column_u` is on** — the CLI rejects the orphan form loudly. |
-| `ftran_col_routing` | `--no-ftran-col-routing` | <B k="carry">true</B> <B k="path">path change</B> | Route the entering-column FTRAN hyper-sparse vs dense on its own result-density estimate instead of always sweeping dense. |
-| `drift_check_alpha` | `--no-drift-check-alpha` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
-| `chuzr_set` | `--chuzr-set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
-| `u_back_colscatter` | `--u-back-colscatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
-| `ft_scheme_append` | `--ft-scheme carry\|append\|packed` | <B k="off">carry</B> <B k="path">path change</B> | Race the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) in place of bump retriangularization — zero U fill per update. |
-| `ft_scheme_packed` | `--ft-scheme carry` | <B k="carry">packed</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `--ft-scheme carry` is the pre-flip bump retriangularization. |
+| `ft_update_column_u` | `factorization.update_column_u = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
+| `adj_guard_consumption` | `factorization.adj_guard_consumption = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `ft_update_column_u` is on** — the CLI rejects the orphan form loudly. |
+| `ftran_col_routing` | `solves.ftran_col_routing = false` | <B k="carry">true</B> <B k="path">path change</B> | Route the entering-column FTRAN hyper-sparse vs dense on its own result-density estimate instead of always sweeping dense. |
+| `drift_check_alpha` | `solves.drift_check_alpha = false` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
+| `chuzr_set` | `dual_simplex.slipstream.candidate_set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
+| `u_back_colscatter` | `factorization.u_back_colscatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
+| `ft_scheme_append` | `factorization.update_scheme = "carry" \| "append" \| "packed"` | <B k="off">carry</B> <B k="path">path change</B> | Race the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) in place of bump retriangularization — zero U fill per update. |
+| `ft_scheme_packed` | `factorization.update_scheme = "carry"` | <B k="carry">packed</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `factorization.update_scheme = "carry"` is the pre-flip bump retriangularization. |
 
 ## Factorization — basis setters
 
@@ -117,13 +117,13 @@ matching CLI flags).
 
 | Setting | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
-| Markowitz search | `--markowitz-limit N\|exact` | <B k="carry">exact</B> | Cap the Markowitz pivot-candidate scan at `N` candidates, or run the exact bucketed search. |
-| Eta budget | `--eta-budget K` | <B k="carry">200</B> | Accumulated update count that forces a from-scratch rebuild. |
-| Refactorize clock | `--refactor-clock A\|off` | <B k="carry">2.0</B> | Rebuild when accumulated eta fill exceeds `A × base fill`. Work units, not wall time — deterministic and `O(1)` per pivot. |
-| INVERT backend | `--factorize-backend markowitz\|flat_csc\|bump` | <B k="carry">markowitz</B> | Which from-scratch factorization kernel runs. |
-| BTRAN cost model | `--btran-cost-model` | <B k="off">off</B> <B k="path">path change</B> | Route each BTRAN sparse-vs-dense by a per-call cost estimate instead of a fixed density threshold. |
-| Batched DSE recompute | `--no-dse-recompute-batched` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
-| DSE batch tile | `--dse-batch-tile N` | <B k="carry">32</B> | Lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
+| Markowitz search | `factorization.markowitz_limit = N \| "exact"` | <B k="carry">8</B> | Cap the Markowitz pivot-candidate scan at `N` candidates, or run the exact bucketed search. |
+| Eta budget | `factorization.eta_budget = K` | <B k="carry">200</B> | Accumulated update count that forces a from-scratch rebuild. |
+| Refactorize clock | `factorization.refactor_clock = A \| "off"` | <B k="carry">2.0</B> | Rebuild when accumulated eta fill exceeds `A × base fill`. Work units, not wall time — deterministic and `O(1)` per pivot. |
+| INVERT backend | `factorization.backend = "bump" \| "markowitz" \| "flat_csc"` | <B k="carry">bump</B> | Which from-scratch factorization kernel runs. |
+| BTRAN cost model | `solves.btran_cost_model` | <B k="off">off</B> <B k="path">path change</B> | Route each BTRAN sparse-vs-dense by a per-call cost estimate instead of a fixed density threshold. |
+| Batched DSE recompute | `dual_simplex.steepest_edge.recompute_batched = false` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
+| DSE batch tile | `dual_simplex.steepest_edge.batch_tile = N` | <B k="carry">32</B> | Lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
 
 [Full detail →](/lp/factorization/)
 
@@ -133,7 +133,7 @@ Knobs decided once per solve from the model's shape, by a fitted tree compiled i
 Each ships off until it wins its benchmark gate. An explicit setting beats the compiled default in
 both directions, and a pin on the knob a route *decides* beats both.
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `adaptive_dse_batch` | `--[no-]adaptive-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
 | `adaptive_refactor_clock` | `--[no-]adaptive-refactor-clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
@@ -142,37 +142,37 @@ both directions, and a pin on the knob a route *decides* beats both.
 
 ## Presolve
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `presolve` | `--presolve on\|off\|auto` | <B k="carry">On</B> | Whether presolve runs. `auto` gates on a row-count threshold of 2 000 (the historical regime). |
-| *(presolver config)* | `--presolve-strict` | <B k="off">false</B> | Force the conservative doubleton-only reduction, ignoring the aggressive shipped configuration. |
-| `aggregator` | `--presolve-aggregator` | <B k="carry">true</B> | The longer aggregator / free-column equality substitution. |
-| `fill.cap` | `--presolve-fill-cap N` | <B k="carry">5</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`. |
-| `fill.max_row_fill` | `--presolve-row-fill N` | <B k="carry">20</B> | Maximum new nonzeros a substitution may add to any single row — the dense-row guard. Strict mode is `1`. |
-| `fill.doubleton_uncapped` | `--presolve-doubleton-uncapped` | <B k="off">false</B> | Exempt doubleton substitutions from the matrix-wide net-fill cap. |
-| `multi_substitution` | `--presolve-multi-sub` | <B k="carry">true</B> | Apply every eligible equality substitution per pass instead of one, collapsing the pass count. |
-| `aggregator_row_gate` | `--presolve-agg-gate F` | <B k="carry">Some(0.20)</B> | Keep the aggressive reduction only when its total row-reduction fraction clears `F`; otherwise revert to the conservative result. |
-| `drain_cursor` | `--presolve-drain cursor\|rescan` | <B k="carry">cursor</B> | Resume the substitution drain at the last substituted row instead of rescanning from row 0. |
-| `revert_multi_sub` | `--presolve-revert-sub multi\|single` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
-| `parallel_rows` | `--presolve-parallel-rows on\|off` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
-| `implied_width_bar` | `--presolve-implied-width-bar W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
+| `presolve` | `presolve.mode = "on" \| "off" \| "auto"` | <B k="carry">On</B> | Whether presolve runs. `auto` gates on a row-count threshold of 2 000 (the historical regime). |
+| *(presolver config)* | `presolve.strict` | <B k="off">false</B> | Force the conservative doubleton-only reduction, ignoring the aggressive shipped configuration. |
+| `aggregator` | `presolve.aggregator` | <B k="carry">true</B> | The longer aggregator / free-column equality substitution. |
+| `fill.cap` | `presolve.fill_cap = N` | <B k="carry">5</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`. |
+| `fill.max_row_fill` | `presolve.row_fill = N` | <B k="carry">20</B> | Maximum new nonzeros a substitution may add to any single row — the dense-row guard. Strict mode is `1`. |
+| `fill.doubleton_uncapped` | `presolve.doubleton_uncapped` | <B k="off">false</B> | Exempt doubleton substitutions from the matrix-wide net-fill cap. |
+| `multi_substitution` | `presolve.multi_sub` | <B k="carry">true</B> | Apply every eligible equality substitution per pass instead of one, collapsing the pass count. |
+| `aggregator_row_gate` | `presolve.agg_gate = F` | <B k="carry">Some(0.20)</B> | Keep the aggressive reduction only when its total row-reduction fraction clears `F`; otherwise revert to the conservative result. |
+| `drain_cursor` | `presolve.drain = "cursor" \| "rescan"` | <B k="carry">cursor</B> | Resume the substitution drain at the last substituted row instead of rescanning from row 0. |
+| `revert_multi_sub` | `presolve.revert_sub = "multi" \| "single"` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
+| `parallel_rows` | `presolve.parallel_rows = "on" \| "off"` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
+| `implied_width_bar` | `presolve.implied_width_bar = W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
 
 [Full detail →](/lp/presolve/)
 
 ## Scaling
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `scale` | `--no-scale` | <B k="carry">true</B> <B k="path">path change</B> | Iterated geometric-mean row/column scaling before the first factorization, gated on whether the result is actually well-conditioned. Declines leave the solve byte-identical. |
+| `scale` | `scaling.enabled = false` | <B k="carry">true</B> <B k="path">path change</B> | Iterated geometric-mean row/column scaling before the first factorization, gated on whether the result is actually well-conditioned. Declines leave the solve byte-identical. |
 
 [Full detail →](/lp/scaling/)
 
 ## Start bases & method routing
 
-| Option | CLI flag | Default | What it does |
+| Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `start_crash` | `--start-crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
-| `node_shape_select` | `--node-shape-select` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the dual carry. When on it **overrides** `--driver` / `--start-crash` per instance. |
+| `start_crash` | `primal_simplex.start_crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
+| `node_shape_select` | `simplex.node_shape_select` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the dual carry. When on it **overrides** `simplex.driver` / `primal_simplex.start_crash` per instance. |
 
 [Full detail →](/lp/routing/)
 

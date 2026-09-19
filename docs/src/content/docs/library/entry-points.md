@@ -202,7 +202,7 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
 
 `solve_with_scaler` scales and then solves with the default basis, pricer and ratio test.
 `solve_scaled` is the **choke point**: it lets you scale the model you hand to *your own* inner
-solve, which is what the CLI's `--scale` path does.
+solve, which is what the CLI's `scaling.enabled` path does.
 
 ```rust
 use einheit::lp::{Devex, GeometricMean, SparseLu};

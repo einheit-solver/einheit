@@ -39,12 +39,12 @@ something else:
   [primal simplex](/lp/primal-simplex/) solves the same model with different code and must
   agree on the objective.
 
-Select the driver explicitly with `--driver` (CLI) or `Options.driver` (library):
+Select the driver explicitly with `simplex.driver` (CLI) or `Options.driver` (library):
 
-| Variant | Flag value | Notes |
+| Variant | Setting | Notes |
 | --- | --- | --- |
-| `Driver::Dual` <B k="carry">carry</B> | `--driver dual` | The default. Warm-start capable. |
-| `Driver::Primal` | `--driver primal` | The secondary driver. |
+| `Driver::Dual` <B k="carry">carry</B> | `simplex.driver = "dual"` | The default. Warm-start capable. |
+| `Driver::Primal` | `simplex.driver = "primal"` | The secondary driver. |
 
 <Aside type="caution" title="`Driver::default()` is `Primal`">
 Every strategy enum derives `Default` to the historical baseline it was introduced against.
@@ -57,7 +57,7 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --driver dual
+    $ einheit lp afiro.mps --set simplex.driver=dual
     Running einheit-lp 0.3.0
     Model status: Optimal
     Objective value: -464.753142857143

@@ -17,7 +17,7 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 
 ## Whether it runs
 
-### `presolve` <B k="carry">On</B> · `--presolve on|off|auto`
+### `presolve` <B k="carry">On</B> · `presolve.mode = "on" | "off" | "auto"`
 
 | Mode | Behaviour |
 | --- | --- |
@@ -26,7 +26,7 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 | `Auto` | Presolve only when the model has ≥ **2 000** rows. The historical row-gated regime, superseded — the aggressive reduction set closed the medium-tier regression the gate existed to dodge. |
 
 ```console
-$ einheit lp model.mps --presolve off
+$ einheit lp model.mps --set presolve.mode=off
 ```
 
 <Aside type="caution">
@@ -48,7 +48,7 @@ DefaultPresolve::with_aggregator_fill(5, 20)   // aggregator on, fill cap 5, row
     // drain_cursor(true) comes from the constructor
 ```
 
-That is the configuration the shipped binary runs. `--presolve-strict` forces the conservative
+That is the configuration the shipped binary runs. `presolve.strict` forces the conservative
 `DefaultPresolve::default()` instead — doubletons only, strict fill rules.
 
 <Aside type="tip" title="Flags apply only when passed">
@@ -77,19 +77,19 @@ count is *not* the same as a wall win. That tension is what the fill discipline 
 
 ## Fill discipline
 
-### `fill.cap` <B k="carry">5</B> · `--presolve-fill-cap N`
+### `fill.cap` <B k="carry">5</B> · `presolve.fill_cap = N`
 
 Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode uses `0` (fill-neutral
 folds only), which throttles the aggregator to almost nothing.
 
-### `fill.max_row_fill` <B k="carry">20</B> · `--presolve-row-fill N`
+### `fill.max_row_fill` <B k="carry">20</B> · `presolve.row_fill = N`
 
 Maximum *new* nonzeros a substitution may add to any **single** row — the dense-row LU guard.
 Strict mode uses `1`. Defaults to `4 × cap` if you set only the cap.
 
-Either flag implies `--presolve-aggregator`.
+Either flag implies `presolve.aggregator`.
 
-### `fill.doubleton_uncapped` <B k="off">false</B> · `--presolve-doubleton-uncapped`
+### `fill.doubleton_uncapped` <B k="off">false</B> · `presolve.doubleton_uncapped`
 
 Exempt doubleton substitutions from the matrix-wide net-fill cap. A doubleton adds at most one
 nonzero per touched row by construction, so the dense-row pathology cannot occur — only the
@@ -97,13 +97,13 @@ matrix-wide cap ever rejected them. Applies on every path, including the gate's 
 
 ## Aggregator controls
 
-### `aggregator` <B k="carry">on</B> · `--presolve-aggregator`
+### `aggregator` <B k="carry">on</B> · `presolve.aggregator`
 
 The longer aggregator / free-column equality substitution, beyond doubletons. It is on in the
 shipped configuration; the flag matters when you have already selected a strict base and want it
 back.
 
-### `multi_substitution` <B k="carry">true</B> · `--presolve-multi-sub`
+### `multi_substitution` <B k="carry">true</B> · `presolve.multi_sub`
 
 Apply **every** currently-eligible equality substitution per outer pass instead of one. The
 one-per-pass fixpoint explodes the pass count on large models — measured 101 → 470 passes on one
@@ -113,14 +113,14 @@ handful.
 <B k="path">path change</B> when the fill cap is active: admissibility is state-dependent, so the
 reduction *order* changes and the reduced LP can differ by a reduction or two. Same objective.
 
-### `drain_cursor` <B k="carry">cursor</B> · `--presolve-drain cursor|rescan`
+### `drain_cursor` <B k="carry">cursor</B> · `presolve.drain = "cursor" | "rescan"`
 
 Resume the multi-substitution drain at the last substituted row instead of rescanning from row 0 on
 every acceptance. The rescan was an accidental quadratic — over a quarter of one instance's presolve
 wall. A row behind the cursor that a later cancellation makes eligible is caught by the next outer
 fixpoint pass, so the reduction power converges to the same family.
 
-### `aggregator_row_gate` <B k="carry">Some(0.20)</B> · `--presolve-agg-gate F`
+### `aggregator_row_gate` <B k="carry">Some(0.20)</B> · `presolve.agg_gate = F`
 
 **The per-instance safety gate**, and the reason aggressive presolve is safe as a default.
 
@@ -137,14 +137,14 @@ the win it protects.
 
 Only consulted when the aggregator is on. `None` leaves it ungated.
 
-### `revert_multi_sub` <B k="carry">multi</B> · `--presolve-revert-sub multi|single`
+### `revert_multi_sub` <B k="carry">multi</B> · `presolve.revert_sub = "multi" | "single"`
 
 Whether the gate's **revert arm** inherits the multi-substitution drain. With `single`, the revert
 arm re-runs a one-substitution-per-pass fixpoint — on one measured model that is a drip: 201 passes
 and 98.7 ms to drain 200 substitutions the aggressive arm drained in 2 passes. `multi` keeps the
 strict *fill* rules, so the revert arm's zero-fill-risk character is unchanged.
 
-### `parallel_rows` <B k="carry">on</B> · `--presolve-parallel-rows on|off`
+### `parallel_rows` <B k="carry">on</B> · `presolve.parallel_rows = "on" | "off"`
 
 Generalise the dependent-equation rule to **all** row types. Two live rows with identical support
 and proportional coefficients (`aᵢ = λ·aⱼ`) constrain the same linear form, so row `i` folds into row
@@ -158,7 +158,7 @@ pairs pays exactly one scan.
 The regime it was built for is models with many duplicated rows: one measured instance carries 523
 duplicate *inequality* pairs that an equality-only rule cannot see.
 
-### `implied_width_bar` <B k="off">None</B> · `--presolve-implied-width-bar W`
+### `implied_width_bar` <B k="off">None</B> · `presolve.implied_width_bar = W`
 
 Suppress **materialising** a propagation-derived bound that would turn a previously **infinite**
 column side finite while leaving a box wider than `W`.
@@ -194,19 +194,19 @@ keep small.
 
 ```console
 # The conservative pre-aggressive baseline.
-$ einheit lp m.mps --presolve-strict
+$ einheit lp m.mps --set presolve.strict=true
 
 # Aggressive but ungated — fire the aggregator everywhere it is enabled.
-$ einheit lp m.mps --presolve-agg-gate 0
+$ einheit lp m.mps --set presolve.agg_gate=0
 
 # HiGHS-grade fill, no gate, single substitution: the historical comparison arm.
-$ einheit lp m.mps --presolve-fill-cap 10 --presolve-row-fill 40 --presolve-agg-gate 0
+$ einheit lp m.mps --set presolve.fill_cap=10 --set presolve.row_fill=40 --set presolve.agg_gate=0
 
 # The equality-only pre-merge arm.
-$ einheit lp m.mps --presolve-parallel-rows off
+$ einheit lp m.mps --set presolve.parallel_rows=off
 
 # Solve the raw model — what a correctness gate and a fingerprint run want.
-$ einheit lp m.mps --presolve off --fingerprint
+$ einheit lp m.mps --set presolve.mode=off --fingerprint
 ```
 
 ## Reference

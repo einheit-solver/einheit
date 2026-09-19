@@ -26,8 +26,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("off");
+        .arg("--set")
+        .arg("presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -75,7 +75,10 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
         "the carry must perturb 25fv47 at the handoff, or the reads below are vacuous"
     );
 
-    let (armed, ok) = run_lp("25fv47.mps", &["--dual-perturb-before-phase1"]);
+    let (armed, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.before_phase1=true"],
+    );
     assert!(ok, "the armed solve must succeed:\n{armed}");
     assert!(armed.contains("Model status: Optimal"), "{armed}");
     assert!(
@@ -88,7 +91,10 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
         "the entry perturbation is carried through the handoff, never re-drawn there"
     );
 
-    let (off, ok) = run_lp("25fv47.mps", &["--no-dual-perturb-before-phase1"]);
+    let (off, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.before_phase1=false"],
+    );
     assert!(ok, "the explicit off-switch must be accepted:\n{off}");
     assert_eq!(stat(&off, "perturb_before_phase1_applied"), 0);
 

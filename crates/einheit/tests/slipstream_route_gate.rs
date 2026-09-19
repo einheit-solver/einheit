@@ -70,8 +70,8 @@ fn run(instance: &str, args: &[&str]) -> Vec<(String, String)> {
         .arg(fixture_path(instance))
         .arg("--stats")
         .arg("--fingerprint")
-        .arg("--presolve")
-        .arg("on");
+        .arg("--set")
+        .arg("presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -118,8 +118,16 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
         // re-measured on Tempo against the routed carry it reads 1.0015 vs null
         // [0.9925, 1.0076], p = 0.637. This test is about whether the route DECIDES honestly when
         // it is armed, which is still worth pinning for as long as `--slipstream` exists.
-        let carry = run(instance, &["--no-slipstream", "--no-xfold-sparse"]);
-        let routed = run(instance, &["--slipstream"]);
+        let carry = run(
+            instance,
+            &[
+                "--set",
+                "dual_simplex.slipstream.enabled=false",
+                "--set",
+                "dual_simplex.slipstream.sparse_x_fold=false",
+            ],
+        );
+        let routed = run(instance, &["--set", "dual_simplex.slipstream.enabled=true"]);
 
         assert_eq!(
             get(&carry, "stats.slipstream"),
@@ -189,7 +197,10 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
 /// declines, which is what makes this a test of the escape hatch rather than of the route.
 #[test]
 fn force_engages_below_the_break_even() {
-    let routed = run("afiro.mps", &["--slipstream"]);
+    let routed = run(
+        "afiro.mps",
+        &["--set", "dual_simplex.slipstream.enabled=true"],
+    );
     assert_eq!(
         get(&routed, "stats.slipstream"),
         "2",
@@ -197,13 +208,22 @@ fn force_engages_below_the_break_even() {
          has no lower bound"
     );
 
-    let forced = run("afiro.mps", &["--slipstream-force"]);
+    let forced = run(
+        "afiro.mps",
+        &["--set", "dual_simplex.slipstream.force=true"],
+    );
     assert_eq!(get(&forced, "stats.slipstream"), "1");
     let scans: u64 = get(&forced, "stats.chuzr_set_scans").parse().unwrap();
     assert!(scans > 0, "--slipstream-force must engage the members");
     assert_eq!(
         get(&forced, "fp.obj_bits"),
-        get(&run("afiro.mps", &["--no-slipstream"]), "fp.obj_bits"),
+        get(
+            &run(
+                "afiro.mps",
+                &["--set", "dual_simplex.slipstream.enabled=false"]
+            ),
+            "fp.obj_bits"
+        ),
         "the forced arm changed the optimum"
     );
 }
@@ -225,7 +245,15 @@ fn naming_a_member_disarms_the_route() {
     // precedence question — an explicit member knob outranks an armed route — and it needs the
     // route armed to mean anything. afiro is a model the route declines, so a pass cannot be the
     // route agreeing by coincidence.
-    let pinned = run("afiro.mps", &["--slipstream", "--chuzr-set"]);
+    let pinned = run(
+        "afiro.mps",
+        &[
+            "--set",
+            "dual_simplex.slipstream.enabled=true",
+            "--set",
+            "dual_simplex.slipstream.candidate_set=true",
+        ],
+    );
     assert_eq!(
         get(&pinned, "stats.slipstream"),
         "1",
@@ -239,7 +267,12 @@ fn naming_a_member_disarms_the_route() {
     // this router DOES engage — so a pass tests the pin rather than the route happening to agree.
     let pinned_off = run(
         "slipstream-engage-probe.mps",
-        &["--slipstream", "--no-chuzr-set"],
+        &[
+            "--set",
+            "dual_simplex.slipstream.enabled=true",
+            "--set",
+            "dual_simplex.slipstream.candidate_set=false",
+        ],
     );
     assert_eq!(get(&pinned_off, "stats.slipstream"), "1");
     assert_eq!(get(&pinned_off, "stats.chuzr_set_scans"), "0");

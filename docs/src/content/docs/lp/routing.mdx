@@ -21,7 +21,7 @@ The node-shape selector was **refused** on held-out falsification and both field
 default-off. They are documented because they are selectable — not because they are recommended.
 </Aside>
 
-## `start_crash` <B k="off">false</B> · `--start-crash` / `--no-start-crash`
+## `start_crash` <B k="off">false</B> · `primal_simplex.start_crash` / `primal_simplex.start_crash = false`
 
 Replace the all-logical starting basis (`B = −I`) with a nonsingular **structural crash basis** —
 a network spanning forest over pure 2-entry columns, built with union-find, bootstrapping a
@@ -32,7 +32,7 @@ far closer to feasible.
 byte-identical (the branch is not taken).
 
 ```console
-$ einheit lp network-root.mps --driver primal --start-crash --stats
+$ einheit lp network-root.mps --set simplex.driver=primal --set primal_simplex.start_crash=true --stats
 ```
 
 Same optimum by construction: a crash only changes the *starting vertex*, never the answer.
@@ -54,7 +54,7 @@ stats.singular_repairs=0     # rank-completion repairs — nonzero flags a non-t
 conclusion drawn from that run is vacuous.
 </Aside>
 
-## `node_shape_select` <B k="off">false</B> · `--node-shape-select` / `--no-node-shape-select`
+## `node_shape_select` <B k="off">false</B> · `simplex.node_shape_select` / `simplex.node_shape_select = false`
 
 The **routing policy**. When on, the default `solve` entry scans the model for network-likeness and
 routes:
@@ -68,7 +68,7 @@ This is a pure routing choice — the answer is the same whichever side runs it;
 differs.
 
 <Aside type="danger">
-When `--node-shape-select` is on it **overrides** `--driver` and `--start-crash` per instance. It is
+When `simplex.node_shape_select` is on it **overrides** `simplex.driver` and `primal_simplex.start_crash` per instance. It is
 the routing policy, so it has the last word. Turn it off if you want to pin an engine.
 </Aside>
 
@@ -93,7 +93,7 @@ crash win even after presolve reshapes the matrix. The crash itself still runs o
 ### Reading the decision
 
 ```console
-$ einheit lp model.mps --node-shape-select --stats | grep net_
+$ einheit lp model.mps --set simplex.node_shape_select=true --stats | grep net_
 stats.node_shape_route=carry     # off | carry | crash
 stats.net_2entry_share=0.6562
 stats.net_max_row_degree=9

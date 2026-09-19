@@ -14,7 +14,7 @@ The dual ratio test picks the **entering column** once the leaving row is fixed.
 
 ## The two approaches
 
-### `bound_flip` <B k="carry">true</B> · `--no-bound-flip-ratio`
+### `bound_flip` <B k="carry">true</B> · `dual_simplex.ratio_test.bound_flip = false`
 
 The **bound-flipping (long-step) ratio test**. Instead of stopping at the first breakpoint, extend
 the dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
@@ -30,7 +30,7 @@ stats.bound_flips=1        # total bound flips taken
 stats.bound_flip_steps=1   # long-step pivots
 ```
 
-### `pivot_growth` <B k="off">None</B> · `--dual-pivot-growth F`
+### `pivot_growth` <B k="off">None</B> · `dual_simplex.ratio_test.pivot_growth = F`
 
 A Harris-style relaxation. When `Some(τ)`, the ratio test runs a two-pass scheme: admit every
 breakpoint within a relative band `τ·(1 + t_min)` of the minimum, then enter the one with the
@@ -38,7 +38,7 @@ breakpoint within a relative band `τ·(1 + t_min)` of the minimum, then enter t
 stable pivots on degenerate rows.
 
 Disabled under Bland's rule and under the long step, so in practice you need
-`--no-bound-flip-ratio` for it to bite.
+`dual_simplex.ratio_test.bound_flip = false` for it to bite.
 
 ## When it matters
 
@@ -53,10 +53,10 @@ counters first to confirm numerics are actually the problem.
   <TabItem label="CLI">
     ```console
     # The comparison arm without the long step.
-    $ einheit lp model.mps --no-bound-flip-ratio --stats | grep bound_flip
+    $ einheit lp model.mps --set dual_simplex.ratio_test.bound_flip=false --stats | grep bound_flip
 
     # Harris-style relaxed pivot selection (requires the line above).
-    $ einheit lp model.mps --no-bound-flip-ratio --dual-pivot-growth 1e-2 --stats
+    $ einheit lp model.mps --set dual_simplex.ratio_test.bound_flip=false --set dual_simplex.ratio_test.pivot_growth=1e-2 --stats
     ```
   </TabItem>
   <TabItem label="Rust">

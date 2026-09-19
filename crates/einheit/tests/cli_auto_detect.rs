@@ -237,10 +237,10 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
     let out = stdout_of(&[
         "lp",
         arg(&path),
-        "--driver",
-        "primal",
-        "--presolve",
-        "off",
+        "--set",
+        "simplex.driver=primal",
+        "--set",
+        "presolve.mode=off",
         "--stats",
         "--fingerprint",
     ]);
@@ -254,7 +254,7 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
 #[test]
 fn auto_mode_hands_the_flags_to_the_detected_namespace() {
     let lp = write_fixture("cont.mps", CONTINUOUS_MPS);
-    let out = stdout_of(&["--presolve", "off", arg(&lp), "--stats"]);
+    let out = stdout_of(&["--set", "presolve.mode=off", arg(&lp), "--stats"]);
     assert_eq!(engine_of(&out), Engine::Lp);
     assert!(out.contains("stats.wall_secs="), "{out}");
 }

@@ -349,8 +349,8 @@ fn algorithm_flags_still_parse_but_are_not_listed() {
         "lp",
         afiro.to_str().unwrap(),
         "--stats",
-        "--presolve",
-        "off",
+        "--set",
+        "presolve.mode=off",
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!presolve_ran(&text(&out.stdout)));

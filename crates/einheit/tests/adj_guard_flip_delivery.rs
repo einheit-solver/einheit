@@ -90,8 +90,11 @@ fn packed_scheme_no_flag_delivery() {
              proof the packed-scheme default reached the binary; got 0"
         );
 
-        let (opt_carry, carry) =
-            run_stats_counter(f, &["--ft-scheme", "carry"], "stats.packed_updates=");
+        let (opt_carry, carry) = run_stats_counter(
+            f,
+            &["--set", "factorization.update_scheme=carry"],
+            "stats.packed_updates=",
+        );
         assert!(opt_carry, "{f}: --ft-scheme carry must reach Optimal");
         assert_eq!(
             carry, 0,
@@ -114,8 +117,11 @@ fn packed_scheme_no_flag_delivery() {
 #[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
 fn anchored_store_is_the_carry_scheme_default() {
     for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
-        let (opt_default, anchored) =
-            run_stats_counter(f, &["--ft-scheme", "carry"], "stats.anchor_updates=");
+        let (opt_default, anchored) = run_stats_counter(
+            f,
+            &["--set", "factorization.update_scheme=carry"],
+            "stats.anchor_updates=",
+        );
         assert!(opt_default, "{f}: --ft-scheme carry must reach Optimal");
         assert!(
             anchored > 0,
@@ -126,7 +132,12 @@ fn anchored_store_is_the_carry_scheme_default() {
 
         let (opt_off, off) = run_stats_counter(
             f,
-            &["--ft-scheme", "carry", "--no-u-anchor"],
+            &[
+                "--set",
+                "factorization.update_scheme=carry",
+                "--set",
+                "factorization.u_anchor=false",
+            ],
             "stats.anchor_updates=",
         );
         assert!(
@@ -163,7 +174,15 @@ fn anchored_store_is_the_carry_scheme_default() {
 #[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
 fn carry_scheme_delivers_the_guard() {
     for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
-        let (opt_default, fired) = run_stats(f, &["--ft-scheme", "carry", "--no-u-anchor"]);
+        let (opt_default, fired) = run_stats(
+            f,
+            &[
+                "--set",
+                "factorization.update_scheme=carry",
+                "--set",
+                "factorization.u_anchor=false",
+            ],
+        );
         assert!(
             opt_default,
             "{f}: --ft-scheme carry --no-u-anchor must reach Optimal"
@@ -178,11 +197,14 @@ fn carry_scheme_delivers_the_guard() {
         let (opt_carry, carry) = run_stats(
             f,
             &[
-                "--ft-scheme",
-                "carry",
-                "--no-ft-update-column-u",
-                "--no-adj-guard-consumption",
-                "--no-u-anchor",
+                "--set",
+                "factorization.update_scheme=carry",
+                "--set",
+                "factorization.update_column_u=false",
+                "--set",
+                "factorization.adj_guard_consumption=false",
+                "--set",
+                "factorization.u_anchor=false",
             ],
         );
         assert!(

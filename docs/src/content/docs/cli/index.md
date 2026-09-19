@@ -128,9 +128,8 @@ A non-optimal *solve* is not an error. A genuinely infeasible model exits `0` an
 $ einheit lp model.mps --typo
 error: unexpected argument '--typo' found
 
-$ einheit lp model.mps --presolve maybe
-error: invalid value 'maybe' for '--presolve <on|off|auto>'
-  [possible values: on, off, auto]
+$ einheit lp model.mps --set presolve.mode=maybe
+error: --set presolve.mode=maybe: wants one of: on, off, auto
 
 $ einheit lp model.mps --max-iters 0
 error: invalid value '0' for '--max-iters <N>': wants a positive integer

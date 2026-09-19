@@ -23,8 +23,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("on");
+        .arg("--set")
+        .arg("presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -62,7 +62,10 @@ fn objective(stdout: &str) -> f64 {
 fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
     for fixture in ["greenbea.mps", "degen3.mps", "25fv47.mps"] {
         // The pre-flip carry: the bar ADR 0029 (relax the DSE divergence trigger 9 → 30) set.
-        let (carry, err, ok) = run_lp(fixture, &["--dse-divergence-max", "30"]);
+        let (carry, err, ok) = run_lp(
+            fixture,
+            &["--set", "dual_simplex.steepest_edge.divergence_max=30"],
+        );
         assert!(
             ok,
             "{fixture}: the pre-flip carry must solve; stderr:\n{err}"
@@ -75,7 +78,10 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
             0,
             "{fixture}: the shipped default never fires the reset:\n{shipped}"
         );
-        let (off, err, ok) = run_lp(fixture, &["--dse-divergence-max", "off"]);
+        let (off, err, ok) = run_lp(
+            fixture,
+            &["--set", "dual_simplex.steepest_edge.divergence_max=off"],
+        );
         assert!(ok, "{fixture}: the off arm must solve; stderr:\n{err}");
         assert!(off.contains("Model status: Optimal"), "{fixture}:\n{off}");
         assert_eq!(
@@ -94,11 +100,20 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
 
 #[test]
 fn the_numeric_form_still_parses_and_a_malformed_value_is_refused() {
-    let (out, err, ok) = run_lp("greenbea.mps", &["--dse-divergence-max", "30"]);
+    let (out, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--set", "dual_simplex.steepest_edge.divergence_max=30"],
+    );
     assert!(ok, "the numeric form must parse; stderr:\n{err}");
     assert!(out.contains("Model status: Optimal"));
-    let (_out, err, ok) = run_lp("greenbea.mps", &["--dse-divergence-max", "bogus"]);
+    let (_out, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--set", "dual_simplex.steepest_edge.divergence_max=bogus"],
+    );
     assert!(!ok, "a malformed value must be refused; stderr:\n{err}");
-    let (_out, err, ok) = run_lp("greenbea.mps", &["--dse-divergence-max", "0.5"]);
+    let (_out, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--set", "dual_simplex.steepest_edge.divergence_max=0.5"],
+    );
     assert!(!ok, "a ratio below 1 must be refused; stderr:\n{err}");
 }

@@ -58,11 +58,12 @@ fn run_dive(model: &PathBuf, dive: &PathBuf, args: &[&str]) -> (String, bool) {
     cmd.arg("lp")
         .arg(model)
         .arg("--stats")
-        .arg("--presolve")
-        .arg("off")
+        .arg("--set")
+        .arg("presolve.mode=off")
         // the perturbation itself, so the arm under test is its *timing* and not whether the
         // perturbation runs at all.
-        .arg("--dual-perturb")
+        .arg("--set")
+        .arg("dual_simplex.perturbation.enabled=true")
         .arg("--dive")
         .arg(dive);
     for a in args {
@@ -121,7 +122,11 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
          child:\n{carry}"
     );
 
-    let (armed, ok) = run_dive(&model, &dive, &["--dual-perturb-warm-entry"]);
+    let (armed, ok) = run_dive(
+        &model,
+        &dive,
+        &["--set", "dual_simplex.perturbation.warm_entry=true"],
+    );
     assert!(ok, "the armed dive must succeed:\n{armed}");
     assert_eq!(
         (
@@ -133,7 +138,11 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
          carry-vs-carry:\n{armed}"
     );
 
-    let (off, ok) = run_dive(&model, &dive, &["--no-dual-perturb-warm-entry"]);
+    let (off, ok) = run_dive(
+        &model,
+        &dive,
+        &["--set", "dual_simplex.perturbation.warm_entry=false"],
+    );
     assert!(ok, "the explicit off-switch must be accepted:\n{off}");
     assert_eq!(
         (

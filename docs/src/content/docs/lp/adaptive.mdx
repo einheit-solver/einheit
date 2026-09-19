@@ -25,7 +25,7 @@ Chooses between the [batched DSE recompute kernel](/lp/dual-simplex/dse/#batched
 and the per-row carry **per instance**, from the model's shape (rows, columns, nonzeros, density).
 The decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` = per-row). Outside the
 training corpus's covered density range the route ships the static default rather than extrapolate.
-Only meaningful under `--edge-weight steepest`.
+Only meaningful under `dual_simplex.pricing = "steepest"`.
 
 Library: `Options::adaptive_dse_batch`, an `Option<bool>` — resolve it with
 `Options::adaptive_dse_batch_enabled()` rather than reading the field.
@@ -34,7 +34,7 @@ Library: `Options::adaptive_dse_batch`, an `Option<bool>` — resolve it with
 
 Chooses the synthetic [refactorize clock](/lp/factorization/)'s α per
 instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as
-`stats.adaptive.refactor_clock`. A pin on `--refactor-clock A|off` outranks it.
+`stats.adaptive.refactor_clock`. A pin on `factorization.refactor_clock = A | "off"` outranks it.
 
 ## Precedence
 
@@ -60,7 +60,7 @@ solve decided is readable off the output rather than reconstructed from the comm
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp model.mps --adaptive-dse-batch --stats | grep adaptive
+    $ einheit lp model.mps --set adaptive.dse_batch=true --stats | grep adaptive
     stats.adaptive.dse_batch=1        # 1 = batched kernel chosen for this model
     ```
   </TabItem>

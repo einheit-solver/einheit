@@ -25,8 +25,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("off");
+        .arg("--set")
+        .arg("presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -78,7 +78,10 @@ fn the_cap_runs_its_budgeted_pass_on_wide_ties_and_never_on_the_carry() {
         "off: nobody is budgeted"
     );
 
-    let (cap, err, ok) = run_lp("greenbea.mps", &["--dual-crossing-cap"]);
+    let (cap, err, ok) = run_lp(
+        "greenbea.mps",
+        &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
+    );
     assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
@@ -106,7 +109,10 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
     );
     assert_eq!(stat(&carry, "crossing_cap_wide_ties"), 0);
 
-    let (cap, err, ok) = run_lp("25fv47.mps", &["--dual-crossing-cap"]);
+    let (cap, err, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
+    );
     assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(

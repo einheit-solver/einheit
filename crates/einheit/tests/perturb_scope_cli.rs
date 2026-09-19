@@ -26,8 +26,8 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
     cmd.arg("lp")
         .arg(fixture_path(fixture))
         .arg("--stats")
-        .arg("--presolve")
-        .arg("off");
+        .arg("--set")
+        .arg("presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -74,7 +74,10 @@ fn published_scope_fires_and_the_default_is_the_carry() {
         "the compiled default is the nonbasic-only scope: no basic cost is ever perturbed"
     );
 
-    let (all, err, ok) = run_lp("25fv47.mps", &["--dual-perturb-scope", "all"]);
+    let (all, err, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.scope=all"],
+    );
     assert!(ok, "--dual-perturb-scope all must solve; stderr:\n{err}");
     assert!(all.contains("Model status: Optimal"), "stdout:\n{all}");
     assert!(
@@ -92,7 +95,10 @@ fn published_scope_fires_and_the_default_is_the_carry() {
 /// **`nonbasic` spells the carry.** Accepted, and byte-for-byte the no-flag path.
 #[test]
 fn nonbasic_is_accepted_and_is_the_carry() {
-    let (out, err, ok) = run_lp("25fv47.mps", &["--dual-perturb-scope", "nonbasic"]);
+    let (out, err, ok) = run_lp(
+        "25fv47.mps",
+        &["--set", "dual_simplex.perturbation.scope=nonbasic"],
+    );
     assert!(
         ok,
         "--dual-perturb-scope nonbasic must solve; stderr:\n{err}"
@@ -109,12 +115,16 @@ fn nonbasic_is_accepted_and_is_the_carry() {
 /// **An invalid value is rejected** — what proves the flag is parsed, not swallowed.
 #[test]
 fn an_invalid_scope_is_rejected() {
-    let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-scope", "published"]);
+    let (_, err, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "dual_simplex.perturbation.scope=published"],
+    );
     assert!(!ok, "an unknown scope must fail the run");
     assert!(
-        err.contains("invalid value 'published' for '--dual-perturb-scope"),
-        "the rejection must name the flag; stderr:\n{err}"
+        err.contains("--set dual_simplex.perturbation.scope=published")
+            && err.contains("wants one of: nonbasic, all"),
+        "the rejection must name the setting; stderr:\n{err}"
     );
-    let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-scope"]);
+    let (_, err, ok) = run_lp("afiro.mps", &["--set", "dual_simplex.perturbation.scope="]);
     assert!(!ok, "a missing value must fail the run; stderr:\n{err}");
 }

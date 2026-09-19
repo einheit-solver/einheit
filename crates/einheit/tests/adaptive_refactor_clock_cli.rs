@@ -45,7 +45,7 @@ const KEY: &str = "stats.adaptive.refactor_clock=";
 
 #[test]
 fn the_flag_surfaces_the_routed_alpha_on_stats() {
-    let stdout = run_lp(&["--adaptive-refactor-clock"]);
+    let stdout = run_lp(&["--set", "adaptive.refactor_clock=true"]);
     let line = stdout
         .lines()
         .find(|l| l.starts_with(KEY))
@@ -71,7 +71,12 @@ fn the_router_is_off_by_default() {
 
 #[test]
 fn the_off_switch_switches_it_off() {
-    let stdout = run_lp(&["--adaptive-refactor-clock", "--no-adaptive-refactor-clock"]);
+    let stdout = run_lp(&[
+        "--set",
+        "adaptive.refactor_clock=true",
+        "--set",
+        "adaptive.refactor_clock=false",
+    ]);
     assert!(!stdout.contains(KEY), "--no- must win as the later flag");
 }
 
@@ -79,8 +84,11 @@ fn the_off_switch_switches_it_off() {
 fn an_explicit_knob_pin_outranks_the_router() {
     // A user who pinned `--refactor-clock` pinned the knob: the router stands down entirely
     // rather than fighting the pin, and records nothing.
-    for pin in [["--refactor-clock", "1.5"], ["--refactor-clock", "off"]] {
-        let stdout = run_lp(&["--adaptive-refactor-clock", pin[0], pin[1]]);
+    for pin in [
+        ["--set", "factorization.refactor_clock=1.5"],
+        ["--set", "factorization.refactor_clock=off"],
+    ] {
+        let stdout = run_lp(&["--set", "adaptive.refactor_clock=true", pin[0], pin[1]]);
         assert!(
             !stdout.contains(KEY),
             "{pin:?} must outrank --adaptive-refactor-clock, got:\n{stdout}"

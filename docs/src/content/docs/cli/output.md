@@ -189,7 +189,7 @@ rebuilds forced by budget exhaustion or a singular update.
 stats.col_ftran_sparse_routes=0    # entering-column FTRANs taking the sparse route
 stats.adj_guard_relaxed_patches=1  # patches the older, stricter guard would have declined
 stats.append_updates=0             # append-scheme firings (0 under the default)
-stats.packed_updates=17            # packed-scheme firings (0 under --ft-scheme carry|append)
+stats.packed_updates=17            # packed-scheme firings (0 under update_scheme carry or append)
 stats.chuzr_set_scans=0            # candidate-set CHUZR scans (0 under the default)
 ```
 
@@ -245,8 +245,8 @@ loop grinding, not a primal phase.
 
 ### Presolve footprint
 
-Emitted **only when presolve actually ran** — absent under `--presolve off`, and absent under
-`--presolve auto` on a model below the row threshold.
+Emitted **only when presolve actually ran** — absent under `presolve.mode = "off"`, and absent under
+`presolve.mode = "auto"` on a model below the row threshold.
 
 ```text
 stats.presolve.rows_before=27      stats.presolve.rows_after=21
@@ -279,15 +279,15 @@ This exists so two binaries can be compared field-for-field. The objective is pi
 rather than printed to 12 decimals, because a 12-decimal print would miss a last-ulp reassociation —
 which is exactly the drift a byte-identity check must catch.
 
-:::note[Use it with `--presolve off`]
+:::note[Use it with `presolve.mode = "off"`]
 Under presolve the reported `x` is post-solved into original coordinates while `basic_vars` is the
 *reduced* basis, so the pair is only coherent with presolve off. That is also the configuration a
 correctness comparison wants for other reasons.
 :::
 
-`fp.scaling_applied` is the non-vacuity signal for scaling: without it, a `--scale` run whose
+`fp.scaling_applied` is the non-vacuity signal for scaling: without it, a `scaling.enabled` run whose
 conditioning gate declined would trivially "preserve the optimum" and make a same-optimum check
-meaningless. It is exact under `--presolve off` and a proxy otherwise.
+meaningless. It is exact under `presolve.mode = "off"` and a proxy otherwise.
 
 ## MILP
 

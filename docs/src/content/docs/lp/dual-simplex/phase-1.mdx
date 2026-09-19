@@ -15,7 +15,7 @@ a warm-started solve, where the parent basis is already dual-feasible.
 
 ## The two approaches
 
-### `dual_phase1` <B k="carry">BoundFlip</B> · `--dual-phase1 boundflip|costshift`
+### `dual_phase1` <B k="carry">BoundFlip</B> · `dual_simplex.phase1.method = "boundflip" | "costshift"`
 
 | Variant | How it reaches dual feasibility |
 | --- | --- |
@@ -27,7 +27,7 @@ column has gone basic, the unshift cascades. On one Netlib instance two shifts p
 violations and an 8 130-pivot primal cleanup — roughly 44% of that solve's wall time. Bound-flip
 removes the cascade structurally.
 
-### `phase1_strategy` <B k="carry">Adaptive</B> · `--phase1-strategy adaptive|conservative`
+### `phase1_strategy` <B k="carry">Adaptive</B> · `dual_simplex.phase1.strategy = "adaptive" | "conservative"`
 
 When bound-flip phase 1 hands off to the true-bounds loop, a degenerate root can grind without
 converging. This selector sets the **abandon window** — how many post-handoff iterations are allowed
@@ -66,10 +66,10 @@ cost-shift arm remains available as a comparison and as the automatic fallback.
   <TabItem label="CLI">
     ```console
     # Explicit default.
-    $ einheit lp model.mps --dual-phase1 boundflip --phase1-strategy adaptive --stats
+    $ einheit lp model.mps --set dual_simplex.phase1.method=boundflip --set dual_simplex.phase1.strategy=adaptive --stats
 
     # The cost-shift arm, for comparison.
-    $ einheit lp model.mps --dual-phase1 costshift --stats
+    $ einheit lp model.mps --set dual_simplex.phase1.method=costshift --stats
 
     # Did the abandon window trip?
     $ einheit lp model.mps --stats | grep bound_flip

@@ -67,7 +67,10 @@ const FIRING_FIXTURE: &str = "node-lp-root-neos-5107597-kakapo.mps";
 /// framework.
 #[test]
 fn the_switch_fires_and_devex_takes_over() {
-    let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--dse-abandon"]);
+    let (stdout, ok) = run_lp(
+        FIRING_FIXTURE,
+        &["--set", "dual_simplex.steepest_edge.abandon=true"],
+    );
     assert!(ok, "the arm must solve; stdout:\n{stdout}");
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "1");
     let at: u64 = stat(&stdout, "stats.dse_abandon_iter").parse().unwrap();
@@ -95,7 +98,10 @@ fn the_switch_fires_and_devex_takes_over() {
 fn the_fired_arm_reaches_the_carry_optimum() {
     let (carry, ok_a) = run_lp(FIRING_FIXTURE, &[]);
     assert!(ok_a);
-    let (arm, ok_b) = run_lp(FIRING_FIXTURE, &["--dse-abandon"]);
+    let (arm, ok_b) = run_lp(
+        FIRING_FIXTURE,
+        &["--set", "dual_simplex.steepest_edge.abandon=true"],
+    );
     assert!(ok_b);
     assert_eq!(stat(&carry, "fp.status"), "Optimal");
     assert_eq!(stat(&arm, "fp.status"), "Optimal");
@@ -120,7 +126,10 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
     for fixture in ["greenbea.mps", "degen3.mps", "25fv47.mps", "80bau3b.mps"] {
         let (carry, ok_a) = run_lp(fixture, &[]);
         assert!(ok_a, "{fixture} carry must solve");
-        let (arm, ok_b) = run_lp(fixture, &["--dse-abandon"]);
+        let (arm, ok_b) = run_lp(
+            fixture,
+            &["--set", "dual_simplex.steepest_edge.abandon=true"],
+        );
         assert!(ok_b, "{fixture} arm must solve");
         assert_eq!(
             stat(&arm, "stats.dse_abandoned"),
@@ -147,7 +156,15 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
 #[test]
 fn the_switch_is_inert_under_the_other_pricers() {
     for mode in ["dantzig", "devex"] {
-        let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--dse-abandon", "--edge-weight", mode]);
+        let (stdout, ok) = run_lp(
+            FIRING_FIXTURE,
+            &[
+                "--set",
+                "dual_simplex.steepest_edge.abandon=true",
+                "--set",
+                &format!("dual_simplex.pricing={mode}"),
+            ],
+        );
         assert!(ok, "--edge-weight {mode} must solve");
         assert_eq!(
             stat(&stdout, "stats.dse_abandoned"),
@@ -164,13 +181,24 @@ fn the_switch_is_inert_under_the_other_pricers() {
 /// forces that decision to be re-argued against the run page rather than made silently.
 #[test]
 fn the_switch_is_off_by_default_and_out_of_the_slipstream_set() {
-    let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--dse-abandon", "--no-dse-abandon"]);
+    let (stdout, ok) = run_lp(
+        FIRING_FIXTURE,
+        &[
+            "--set",
+            "dual_simplex.steepest_edge.abandon=true",
+            "--set",
+            "dual_simplex.steepest_edge.abandon=false",
+        ],
+    );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "0");
 
     // `--slipstream-force`, not `--slipstream`: what is being pinned is the member SET, and the
     // routed flag would let a size decision — not the set's composition — decide the assertion.
-    let (stdout, ok) = run_lp(FIRING_FIXTURE, &["--slipstream-force"]);
+    let (stdout, ok) = run_lp(
+        FIRING_FIXTURE,
+        &["--set", "dual_simplex.slipstream.force=true"],
+    );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.slipstream"), "1");
     assert_eq!(

@@ -39,7 +39,7 @@ gates; the CLI's primal path runs the carry composition.
     The CLI runs the carry (`Standard`) composition. To compare arms, use the Rust entry point:
 
     ```console
-    $ einheit lp model.mps --driver primal --stats | grep '^Simplex'
+    $ einheit lp model.mps --set simplex.driver=primal --stats | grep '^Simplex'
     ```
   </TabItem>
   <TabItem label="Rust">
