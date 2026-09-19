@@ -1,12 +1,22 @@
 # einheit-lp
 
-Einheit's sparse LP solver: a primal and dual simplex over a sparse LU factorization, with
-presolve, warm start, and steepest-edge pricing.
+The linear programming engine of [Einheit](https://crates.io/crates/einheit): a primal and dual
+simplex over a sparse LU factorization, with presolve, warm start, and steepest-edge pricing.
 
-This is the engine, packaged on its own. Most people want
-[`einheit`](https://crates.io/crates/einheit) instead — the umbrella crate re-exports everything
-here as `einheit::lp` and adds the command-line tool. Depend on `einheit-lp` when you want the LP
-solver and nothing else.
+This crate is the engine on its own, with no dependencies. The
+[`einheit`](https://crates.io/crates/einheit) crate re-exports it as `einheit::lp` and adds the
+command-line tool. Both paths name the same types: `einheit::lp::simplex::Options` and
+`einheit_lp::simplex::Options` are one type. The documentation is written against `einheit::lp`.
+Depend on `einheit-lp` directly when you want the solver library and nothing else in your
+dependency tree.
+
+## Install
+
+```sh
+cargo add einheit-lp
+```
+
+Requires Rust 1.96 or newer.
 
 ## Getting a model in
 
@@ -39,9 +49,11 @@ assert!((solution.objective - 12.0).abs() < 1e-6);
 presolve. `simplex::solve_as` goes further: it names a strategy composition as a type, so a
 pricing rule or ratio test of your own can take one of its seats without forking the crate.
 
-## Documentation
+## Links
 
-<https://docs.einheit.tech> — the guides, the option reference, and the API docs.
+- Documentation: <https://docs.einheit.tech> — installation, guides, the option reference, and the
+  API reference
+- Website: <https://einheit.tech>
 
 ## License
 

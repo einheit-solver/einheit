@@ -1,8 +1,30 @@
 # einheit (Python)
 
-Python bindings for [Einheit](https://github.com/einheit-solver/einheit), a racing LP/MIP
-solver. A thin [PyO3](https://pyo3.rs) wrapper over the Rust core — the solver runs
-native; Python just drives it.
+Python bindings for Einheit, a linear programming solver written in Rust. The solver runs as
+native code inside the package; Python builds the model and reads the result. The package also
+works as a solver backend for PuLP and Pyomo.
+
+Einheit solves linear programs today. Mixed-integer programming is in development: a
+branch-and-bound search that races its work across cores. It is not part of a release yet.
+
+## Install
+
+```sh
+pip install einheit
+```
+
+To use Einheit as a PuLP or Pyomo solver, install the matching extra:
+
+```sh
+pip install "einheit[pulp]"
+pip install "einheit[pyomo]"
+```
+
+Requires Python 3.11 or newer. Wheels are published for Linux x86_64, macOS arm64, and Windows
+x86_64. They include the compiled solver, so no Rust toolchain is needed. There is no source
+distribution, so pip cannot install Einheit on other platforms yet.
+
+## Quick start
 
 ```python
 import einheit
@@ -61,41 +83,12 @@ lp = b.build()                                   # raises ValueError on bad boun
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
   `is_optimal`, `objective`, `x`, `iterations`.
 
-## Install
+## Links
 
-```sh
-pip install einheit
-pip install "einheit[pulp,pyomo]"   # with the libraries the PuLP and Pyomo backends need
-```
+- Documentation: <https://docs.einheit.tech> — installation, the PuLP and Pyomo guides, and the
+  API reference
+- Website: <https://einheit.tech>
 
-Requires Python 3.11 or newer. Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) bundle
-the compiled core, so no Rust toolchain is required. Other platforms build from source (below).
+## License
 
-## Install from a GitHub Release
-
-The same wheels attach to every
-[GitHub Release](https://github.com/einheit-solver/einheit/releases):
-
-```sh
-# Replace <tag> with a tag from the Releases page.
-pip install einheit \
-  --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
-```
-
-## Build from source
-
-Built with [maturin](https://www.maturin.rs) (needs a Rust toolchain):
-
-```sh
-cd crates/einheit-py
-uv run maturin develop      # build + install into the uv env (editable)
-uv run pytest               # run the tests
-```
-
-Or from the repo root:
-
-```sh
-just python-build   # editable install into the uv dev env
-just python-test    # build + run pytest
-just python-wheel   # build a release wheel into crates/einheit-py/target/wheels/
-```
+MIT License. Copyright (c) 2026 Dennis Cost and the Einheit contributors.

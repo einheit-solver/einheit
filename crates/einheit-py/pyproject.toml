@@ -1,10 +1,15 @@
 [project]
 name = "einheit"
 version = "0.4.0"
-description = "Einheit — a racing LP/MIP solver. Python bindings over the Rust core (PyO3)."
+description = "Python bindings for Einheit, a linear programming solver written in Rust."
 requires-python = ">=3.11"
 dependencies = []
 readme = "README.md"
+license = "MIT"
+
+[project.urls]
+Homepage = "https://einheit.tech"
+Documentation = "https://docs.einheit.tech"
 
 # Optional modeling-layer backends. `pip install einheit[pyomo]` pulls Pyomo so
 # `import einheit.pyomo` registers the SolverFactory("einheit") backend;

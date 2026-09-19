@@ -1,23 +1,22 @@
 # einheit-good-lp
 
-Solve [`good_lp`](https://crates.io/crates/good_lp) models with Einheit.
+Solve [`good_lp`](https://crates.io/crates/good_lp) models with Einheit, a linear programming
+solver written in Rust.
 
-`good_lp` is a modelling layer that writes your problem once and hands it to a solver backend.
-This crate is one of those backends.
+`good_lp` is a modelling layer: you write a problem once and hand it to a solver backend. This
+crate is Einheit's backend, for projects that already model with `good_lp`. To call Einheit
+directly, use [`einheit`](https://crates.io/crates/einheit) for the library and the command line,
+or [`einheit-lp`](https://crates.io/crates/einheit-lp) for the library alone.
 
-**You want this crate only if you already use `good_lp`.** To use Einheit directly, take
-[`einheit`](https://crates.io/crates/einheit) — the umbrella crate and command line — or
-[`einheit-lp`](https://crates.io/crates/einheit-lp) for the LP engine alone.
+## Install
 
-## Usage
-
-```toml
-[dependencies]
-einheit-good-lp = "0.3"
-good_lp = "1"
+```sh
+cargo add einheit-good-lp
 ```
 
-The integration is on by default; there is no feature to enable.
+Requires Rust 1.96 or newer. The integration is on by default; there is no feature to enable.
+
+## Usage
 
 ```rust
 use einheit_good_lp::einheit;
@@ -52,9 +51,11 @@ it cannot read an objective or a constraint directly. This one uses `good_lp`'s 
 adaptor: the model is serialized to LP-format text, captured here, parsed with Einheit's own
 reader, and solved. The same text-bridge approach the Python bindings use for PuLP and Pyomo.
 
-## Documentation
+## Links
 
-<https://docs.einheit.tech> — the guides, the option reference, and the API docs.
+- Documentation: <https://docs.einheit.tech> — installation, guides, the option reference, and the
+  API reference
+- Website: <https://einheit.tech>
 
 ## License
 

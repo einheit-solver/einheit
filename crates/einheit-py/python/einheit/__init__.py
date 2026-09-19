@@ -1,4 +1,4 @@
-"""Einheit — a racing LP/MIP solver, exposed to Python over its Rust core.
+"""Einheit — a linear programming solver, exposed to Python over its Rust core.
 
 Thin wrapper over the compiled ``einheit._einheit`` extension (PyO3). Parse a model,
 solve it, and read the result::
