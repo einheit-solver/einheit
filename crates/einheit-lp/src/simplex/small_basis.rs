@@ -169,6 +169,41 @@ impl DualDive {
         self.run_child(lp, warm, opts, &dual_statement, root_edge_weight, true)
     }
 
+    /// The root on the dual form: the model's slack basis with every structural at the bound its
+    /// minimisation cost favours (the shipped root's own start) mapped onto the form — one `z`
+    /// column per dual row, primal feasible there by construction — and the maintained primal
+    /// loop from it, so no phase 1 runs. A structural whose favoured bound is infinite sits at
+    /// its finite one (the form is then primal infeasible on that row and the loop's own phase 1
+    /// repairs it); a free structural has no `z` and its row's logical takes the seat. `None`
+    /// when the statement does not seat or the dual form cannot classify the result.
+    pub(super) fn solve_root(&mut self, lp: &Lp, opts: &Options) -> Option<Solution> {
+        debug_assert_eq!(lp.num_cols(), self.n);
+        debug_assert_eq!(lp.num_rows(), self.m);
+        if self.m == 0 || self.n == 0 {
+            return None;
+        }
+        let maximize = lp.sense == Sense::Maximize;
+        let mut statement = vec![BasisStatus::Basic; self.n + self.m];
+        for (j, seat) in statement.iter_mut().enumerate().take(self.n) {
+            let cost = if maximize { -lp.obj[j] } else { lp.obj[j] };
+            let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+            *seat = match (cost >= 0.0, lo.is_finite(), hi.is_finite()) {
+                (true, true, _) | (false, true, false) => BasisStatus::NonbasicLower,
+                (false, _, true) | (true, false, true) => BasisStatus::NonbasicUpper,
+                (_, false, false) => BasisStatus::NonbasicFree,
+            };
+        }
+        if !self.apply_bounds(&[]) {
+            return None;
+        }
+        let dual_statement = self.dual_statement(&statement)?;
+        let warm = WarmStart {
+            basis: &statement,
+            bound_changes: &[],
+        };
+        self.run_child(lp, &warm, opts, &dual_statement, &[], true)
+    }
+
     /// Re-enter the child the last call left at its iteration limit, on the basis it stopped
     /// at (the persisted parts' own statement, so nothing is restored or refactorized), under
     /// `opts.max_iters` more pivots. The node's bounds are already on the form. `None` when
@@ -647,6 +682,13 @@ impl<
         self.core.phases.primal2 = self.phase_delta(snap);
         self.finish_persist(status)
     }
+}
+
+/// [`super::solve_dual_form_primal`]: the root on the dual form by the maintained primal loop
+/// from the `z` basis, on a dive of its own.
+pub(super) fn solve_root(lp: &Lp, opts: &Options) -> Option<Solution> {
+    let mut dive = DualDive::new(lp);
+    dive.solve_root(lp, opts)
 }
 
 #[cfg(test)]

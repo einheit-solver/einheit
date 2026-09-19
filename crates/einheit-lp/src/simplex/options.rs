@@ -82,6 +82,15 @@ pub enum ReoptEdgeWeight {
     Auto,
 }
 
+/// **Which loop solves the dual form** when the dualizer takes it ([`Options::dualize_loop`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualizeLoop {
+    /// The dual simplex on the dual form from its slack basis (the arm measured first).
+    Dual,
+    /// The small-basis child's maintained primal loop from the `z` basis (no phase 1).
+    Primal,
+}
+
 /// **The form a warm child on the persistent handle is re-solved in** ([`Options::reopt_dual_form`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptDualForm {
@@ -1476,6 +1485,17 @@ pub struct Options {
     /// per-instance decision. **Default `false`** — a rung-1 static variant, default-off until a
     /// forge-fitted route wins the ship-gate; `--dualize on` is the arm.
     pub dualize: bool,
+    /// **Which loop solves the dual form** when [`dualize`](Self::dualize) (or its route) takes
+    /// it. `Dual` (the default, the arm measured so far): the dual simplex on the dual form from
+    /// its slack basis, which needs a dual phase 1 — the bound-flip method on a form with nothing
+    /// to flip, abandoned after tens of thousands of pivots on support10. `Primal`: the
+    /// maintained primal loop of the small-basis child from the `z` basis — one `z` column per
+    /// dual row, `z⁺_j` where the minimisation cost is nonnegative and `z⁻_j` otherwise — which is
+    /// primal feasible for the dual form by construction and, by complementarity, the shipped
+    /// root's own slack-basis start seen from the other side: the same pivots on a basis of `n`
+    /// rows, no phase 1. A `z` basis the form cannot seat, or a solve the dual form cannot
+    /// classify, falls back to the `Dual` loop.
+    pub dualize_loop: DualizeLoop,
     /// Whether to apply iterated geometric-mean matrix [scaling](crate::scaling) before the first
     /// factorization. **Default `true`** since the promotion — the historical
     /// default solved unscaled even though the whole open-source field scales (HiGHS equilibration,
@@ -2017,6 +2037,7 @@ impl Default for Options {
             // presolver is `DefaultPresolve::shipped()` (aggressive + gate), see `solve_with_presolve`.
             presolve: PresolveMode::On,
             dualize: false,
+            dualize_loop: DualizeLoop::Dual,
             // the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
             // (default-on) — promoted on a verified Sprint cross-section win (researcher's ON B/A
             // wall SGM 0.8069, 19% faster; the win entirely csched007's ~4× at 6034→2638 iters,
@@ -2208,6 +2229,7 @@ mod tests {
                 },
             presolve,
             dualize,
+            dualize_loop,
             scale,
             start_crash,
             node_shape_select,
@@ -2440,6 +2462,7 @@ mod tests {
         // field-by-field in `shipped_default_matches_measured_b_arm`).
         assert_eq!(presolve, PresolveMode::On);
         assert!(!dualize); // the dualizer is a default-off rung-1 variant
+        assert_eq!(dualize_loop, DualizeLoop::Dual);
         assert!(scale); // residual-gated scaling armed in the carry (default-on, verified)
         // the primal start-construction crash is a default-off race component (carry sacrosanct).
         assert!(!start_crash);

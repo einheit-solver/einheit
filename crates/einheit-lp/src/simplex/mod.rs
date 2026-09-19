@@ -408,11 +408,35 @@ const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 /// `simplex::Options` / `simplex::Driver` keep their original paths.
 mod options;
 pub use dualize::{dual_form, solve_dualized};
+
+/// Solve `lp` on its dual form with the loop [`Options::dualize_loop`] names: the `Dual` loop is
+/// [`solve_dualized`] with `run` as the inner solve; the `Primal` loop is the small-basis child's
+/// maintained primal simplex from the `z` basis ([`solve_dual_form_primal`]), falling back to the
+/// `Dual` loop when that basis cannot be seated or the dual form cannot classify the result.
+pub fn solve_dual_form<F: Fn(&Lp) -> Solution>(lp: &Lp, opts: &Options, run: F) -> Solution {
+    if opts.dualize_loop == DualizeLoop::Primal
+        && let Some(sol) = solve_dual_form_primal(lp, opts)
+    {
+        return sol;
+    }
+    dualize::solve_dualized(lp, run)
+}
+
+/// The dual-form root by the small-basis child's maintained primal loop from the `z` basis — one
+/// `z` column per dual row, primal feasible for the dual form by construction and the shipped
+/// root's slack-basis start seen from the other side, so no phase 1 runs. `None` when the form
+/// cannot seat that basis or cannot classify the result (infeasible against unbounded); the
+/// caller then solves the model another way. The solution is mapped back onto `lp`
+/// (`Solution::dualized` is set).
+#[must_use]
+pub fn solve_dual_form_primal(lp: &Lp, opts: &Options) -> Option<Solution> {
+    small_basis::solve_root(lp, opts)
+}
 pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
-    DualPhase1Mode, DualRatioConfig, EdgeWeightMode, Options, PRESOLVE_AUTO_ROWS_THRESHOLD,
-    PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode, REOPT_PIVOT_BUDGET_RATIO,
-    REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm, ReoptEdgeWeight,
+    DualPhase1Mode, DualRatioConfig, DualizeLoop, EdgeWeightMode, Options,
+    PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
+    REOPT_PIVOT_BUDGET_RATIO, REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -580,7 +604,7 @@ fn solve_pipeline<C: Composition>(
         let to_dual = use_opts.dualize
             || matches!(routed, Some(crate::adaptive::instance::DualizeRoute::Dual));
         let mut sol = if to_dual {
-            dualize::solve_dualized(model, run)
+            solve_dual_form(model, use_opts, run)
         } else {
             run(model)
         };

@@ -706,6 +706,15 @@ pub(crate) static FLAGS: &[Flag] = &[
         negate: None,
         default: |s| Some(on_off(s.dualize)),
     },
+    choice!(
+        "dualize-loop",
+        Some("simplex.dualize_loop"),
+        group::METHOD,
+        "With --dualize on, which loop solves the dual form: the dual simplex from its slack \
+         basis, or the small-basis child's primal loop from the z basis (no phase 1)",
+        opts.dualize_loop,
+        ["dual" => simplex::DualizeLoop::Dual, "primal" => simplex::DualizeLoop::Primal]
+    ),
     toggle!(
         "start-crash",
         Some("primal_simplex.start_crash"),

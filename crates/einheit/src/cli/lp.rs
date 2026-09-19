@@ -166,6 +166,14 @@
 //! - `--dualize on|off`: **the dualizer** — solve the LP dual of the presolved model and map
 //!   the solution back; the basis is one row per primal column, the mechanism GLOP's dualizer uses.
 //!   Default `off` (a rung-1 static variant, measured per cell); `stats.dualized` echoes the arm.
+//! - `--dualize-loop dual|primal`: with `--dualize on` (or the route), **which loop solves the
+//!   dual form**. `dual` (default): the dual simplex from the form's slack basis, which needs a
+//!   dual phase 1 — on a form with nothing to flip the bound-flip method is abandoned after tens
+//!   of thousands of pivots (support10). `primal`: the small-basis child's maintained primal loop
+//!   from the `z` basis (one `z` column per dual row, primal feasible by construction — the
+//!   shipped root's slack-basis start seen from the other side), so no phase 1 runs; a `z` basis
+//!   the form cannot seat falls back to `dual`. Default `dual` — a rung-0 read of the dualizer's
+//!   root, measured on istanbul-no-cutoff and support10 (the 2026-09-19 dual-form-root experiment).
 //! - `--presolve-implied-lone-infinite on|off`: with the implied column-bound layer on, record a
 //!   member's implied bound even when that member is its row's one unbounded contributor on
 //!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
@@ -963,7 +971,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
                 });
                 let to_dual = dualize || matches!(routed, Some(DualizeRoute::Dual));
                 let mut s = if to_dual {
-                    simplex::solve_dualized(&result.model, solve_fn)
+                    simplex::solve_dual_form(&result.model, &opts, solve_fn)
                 } else {
                     solve_fn(&result.model)
                 };
@@ -990,7 +998,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
             ))
         });
         let mut sol = if dualize || matches!(routed, Some(DualizeRoute::Dual)) {
-            simplex::solve_dualized(&lp, solve_fn)
+            simplex::solve_dual_form(&lp, &opts, solve_fn)
         } else {
             simplex::solve_with_presolve(&lp, false, solve_fn)
         };
