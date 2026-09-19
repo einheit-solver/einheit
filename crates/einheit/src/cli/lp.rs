@@ -778,6 +778,14 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         },
         _ => opts.clone(),
     };
+    // The live status line, set only for a pretty solve on a terminal: every other run keeps the
+    // unset hook. A solve that may run on the LP dual reports the dual form's objective, not the
+    // model's, so the line leaves the objective out there.
+    let may_dualize = dualize || adaptive_dualize.unwrap_or(DUALIZE_DEFAULT);
+    let eff_opts = simplex::Options {
+        progress: reporter.progress_hook(!may_dualize),
+        ..eff_opts
+    };
 
     // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
     // own basis from the model it is handed (presolve choke-point contract).

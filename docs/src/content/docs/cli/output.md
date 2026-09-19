@@ -26,6 +26,22 @@ einheit 0.4.0  afiro.mps
              total 0.78 ms
 ```
 
+While the simplex runs, the Solve row is a live status line, redrawn in place and replaced by the
+final row when the solve ends. It shows the running phase, the pivots so far, the objective and the
+infeasibility the phase is driving to zero (`-` where the phase does not track it), and the time.
+A snapshot, part way through 25fv47:
+
+```text
+  Solve      dual phase 2 · 2,727 it · obj 5454.14 · inf 1463046  110.4 ms
+```
+
+Under the dual simplex the objective is the dual objective, which approaches the optimum from the
+other side. The line leaves the objective out when the solve may run on the LP dual
+(`simplex.dualize`), since that objective is the dual form's, not the model's. The line appears
+only on a terminal: `--display pretty` into a pipe prints the summary without it. A solve
+that reports no progress shows no line: a `--dive`'s warm re-solves, and the dual form solved
+by the primal loop (`simplex.dualize_loop = "primal"`).
+
 `--display plain` prints the plain report on a terminal too, and `--display pretty` prints the
 summary into a pipe (without colour). Colour is also off when `NO_COLOR` is set or `TERM=dumb`.
 The `sol.*`, `fp.*` and `stats.*` blocks follow either form unchanged.
