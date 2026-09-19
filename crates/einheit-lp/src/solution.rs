@@ -221,6 +221,9 @@ pub struct Solution {
     /// whatever this is); it lets a test assert the drift trigger demonstrably fired on an
     /// ill-conditioned instance, and feeds the Forrest–Tomlin refactorize-frequency telemetry.
     pub residual_refactorizes: u64,
+    /// Refactorizes the periodic `x_B` resync's measured drift asked for (the drift-triggered
+    /// rebuild, off by default): each is one rebuild the count budget would otherwise have timed.
+    pub drift_refactorizes: u64,
     /// **`Options::pivot_threshold_escalation` firing observable** — how many times the LU's
     /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
     /// within a few updates of a rebuild; the same escalation HiGHS runs). `0` under the carry
@@ -1060,6 +1063,7 @@ impl Solution {
             x: Vec::new(),
             iters: 0,
             residual_refactorizes: 0,
+            drift_refactorizes: 0,
             pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,

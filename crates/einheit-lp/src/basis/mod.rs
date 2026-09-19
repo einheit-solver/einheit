@@ -474,6 +474,16 @@ pub trait Basis {
     /// its budget, or accuracy/age limit). The driver checks this each iteration.
     fn needs_refactorize(&self) -> bool;
 
+    /// Ask for a rebuild before the next pivot on evidence the factorization cannot see itself —
+    /// the driver's periodic `x_B` resync measuring drift above the quiet bar
+    /// (`Options::eta_drift_rebuild`). Cleared by the refactorize it causes. Nothing for a
+    /// factorization without an eta chain.
+    fn request_refactorize(&self) {}
+
+    /// Move the eta-count budget (`eta_budget`) after construction — the driver raises it to a
+    /// memory guard when the drift-triggered rebuild is armed; `None` leaves it where it is.
+    fn set_eta_budget_hint(&self, _k: Option<usize>) {}
+
     /// Number of product-form updates accumulated since the last refactorize. The driver uses it to
     /// skip its residual check while the chain is too short to have drifted. Defaults to `0` for
     /// factorizations without an eta chain (e.g. the dense inverse).

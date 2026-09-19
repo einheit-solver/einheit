@@ -29,6 +29,8 @@ impl Basis for SparseLu {
     }
 
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
+        // a rebuild the driver asked for on drift is answered by this one.
+        self.drift_rebuild.set(false);
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
         // singular, retry once with **exact** search before believing it — a false singular from the
         // cap's worse pivot order (fill/cancellation to numerical zero) factors fine under exact (the
@@ -507,7 +509,7 @@ impl Basis for SparseLu {
     }
 
     fn needs_refactorize(&self) -> bool {
-        if self.ft_etas.len() >= self.eta_budget {
+        if self.drift_rebuild.get() || self.ft_etas.len() >= self.eta_budget.get() {
             return true;
         }
         // synthetic clock (default None = the shipped count-budget carry): rebuild when the
@@ -524,7 +526,17 @@ impl Basis for SparseLu {
     }
 
     fn eta_budget(&self) -> usize {
-        self.eta_budget
+        self.eta_budget.get()
+    }
+
+    fn request_refactorize(&self) {
+        self.drift_rebuild.set(true);
+    }
+
+    fn set_eta_budget_hint(&self, k: Option<usize>) {
+        if let Some(k) = k {
+            self.eta_budget.set(k.max(1));
+        }
     }
 
     fn base_lu_nnz(&self) -> usize {

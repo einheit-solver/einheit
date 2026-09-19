@@ -966,7 +966,10 @@ pub struct SparseLu {
     /// Eta-file budget: refactorize once the file reaches this many updates. Bounding the eta chain
     /// keeps FTRAN/BTRAN accurate — drift in the chain misleads the ratio test and can drive the
     /// basis numerically singular (basis-factorization, lp-numerics).
-    eta_budget: usize,
+    eta_budget: std::cell::Cell<usize>,
+    /// A rebuild the driver asked for on measured drift ([`Basis::request_refactorize`]);
+    /// cleared by the refactorize it causes.
+    drift_rebuild: std::cell::Cell<bool>,
     /// **Hyper-sparse routing thresholds** — the result-density above which a solve takes the dense
     /// `0..m` sweep instead of the reachability path. Compiled defaults are `K_HYPER_FTRAN` /
     /// `K_HYPER_BTRAN`, mirrored from HiGHS's own FTRAN/BTRAN switch points.
@@ -2641,7 +2644,8 @@ impl SparseLu {
             pk_rho_hits: std::cell::Cell::new(0),
             #[cfg(feature = "iter-profile")]
             pk_rho_misses: std::cell::Cell::new(0),
-            eta_budget: k.max(1),
+            eta_budget: std::cell::Cell::new(k.max(1)),
+            drift_rebuild: std::cell::Cell::new(false),
             hyper_ftran: K_HYPER_FTRAN,
             ft_spike_reuse: true,
             spike_stash: std::cell::RefCell::new(Vec::new()),
@@ -3314,8 +3318,8 @@ impl SparseLu {
     /// while and have since made refactorizes materially cheaper, moving the optimum
     /// down. `k` is clamped to ≥ 1 exactly as construction does.
     #[must_use]
-    pub fn eta_budget(mut self, k: usize) -> Self {
-        self.eta_budget = k.max(1);
+    pub fn eta_budget(self, k: usize) -> Self {
+        self.eta_budget.set(k.max(1));
         self
     }
 
@@ -3624,6 +3628,37 @@ mod btran_cost_model_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drift_rebuild_tests {
+    use super::SparseLu;
+    use crate::basis::Basis;
+
+    /// A rebuild asked for on drift is a rebuild the driver sees at its next check, and the
+    /// eta-budget hint moves the count budget the way the builder does.
+    #[test]
+    fn a_requested_rebuild_is_seen_and_the_hint_moves_the_budget() {
+        let lu = SparseLu::new(3);
+        assert!(
+            !lu.needs_refactorize(),
+            "a fresh factorization asks for nothing"
+        );
+        lu.request_refactorize();
+        assert!(
+            lu.needs_refactorize(),
+            "the request is the next check's answer"
+        );
+        assert_eq!(Basis::eta_budget(&lu), super::DEFAULT_ETA_BUDGET);
+        lu.set_eta_budget_hint(Some(4000));
+        assert_eq!(Basis::eta_budget(&lu), 4000);
+        lu.set_eta_budget_hint(None);
+        assert_eq!(
+            Basis::eta_budget(&lu),
+            4000,
+            "`None` leaves the budget where it is"
+        );
     }
 }
 

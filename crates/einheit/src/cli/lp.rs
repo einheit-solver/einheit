@@ -304,6 +304,12 @@
 //!   `SparseLu::invert_backend_name` — **`stats.composition` does NOT name the INVERT kernel** (it
 //!   reports the basis *type* plus the pricer / ratio-test / phase-1 tuple, so it reads identically
 //!   under all three backends). Pinned by `factorize_documented_defaults_pin`.
+//! - `factorization.eta_drift_rebuild = true|false`: **the drift-triggered rebuild** — the periodic
+//!   `x_B` resync (every 64 pivots) requests the next pivot's refactorize when the drift it measured
+//!   is above the quiet bar (`feasibility_tol / 64`), and the eta-count cap rises to a memory guard
+//!   (4000) so a chain on a near-diagonal factor is no longer cut every 200 pivots. Default `false`;
+//!   an explicit `factorization.eta_budget` wins over the guard. `stats.drift_refactorizes` counts
+//!   the rebuilds it asked for.
 //! - `factorization.eta_budget = K`: the eta-count backstop at which a rebuild is forced regardless of the
 //!   residual trigger; compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
 //!   the direction never measured.
@@ -785,6 +791,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         // the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
+            None if eff_opts.eta_drift_rebuild => basis.eta_budget(simplex::ETA_CHAIN_GUARD),
             None => basis,
         };
         let basis = match hyper_ftran {
@@ -1196,6 +1203,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         println!("stats.wall_secs={wall_secs:.6}");
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
+        println!("stats.drift_refactorizes={}", sol.drift_refactorizes);
         println!(
             "stats.pivot_threshold_escalations={}",
             sol.pivot_threshold_escalations

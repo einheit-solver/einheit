@@ -305,6 +305,7 @@ impl<
             x,
             iters: 0,
             residual_refactorizes: 0,
+            drift_refactorizes: 0,
             pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
@@ -498,6 +499,7 @@ impl<
             x,
             iters: self.core.iters,
             residual_refactorizes: self.core.residual_refactorizes,
+            drift_refactorizes: self.core.drift_refactorizes,
             pivot_threshold_escalations: self.core.pivot_threshold_escalations,
             eta_budget_refactorizes: self.core.eta_budget_refactorizes,
             refactorizes: self.core.refactorizes,
@@ -1259,6 +1261,16 @@ impl<
                     } else {
                         self.core.xb_periodic_resyncs += 1;
                         self.core.recompute_basic_values();
+                        if self.core.opts.eta_drift_rebuild
+                            && self.core.xb_last_drift
+                                > self.core.opts.feasibility_tol * XB_ADAPTIVE_QUIET_FRACTION
+                        {
+                            // The drift-triggered rebuild: the chain has drifted past the quiet bar
+                            // (ADR 0091 (the long-chain x_B guard fires on measured drift)), so the next pivot rebuilds instead of riding the count budget
+                            // to its guard.
+                            self.core.basis_fact.request_refactorize();
+                            self.core.drift_refactorizes += 1;
+                        }
                         if self.core.opts.xb_periodic_adaptive {
                             self.core.note_periodic_drift();
                         }
@@ -1942,6 +1954,7 @@ impl<
                     x,
                     iters: self.core.iters,
                     residual_refactorizes: self.core.residual_refactorizes,
+                    drift_refactorizes: self.core.drift_refactorizes,
                     pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
@@ -2136,6 +2149,7 @@ impl<
                     x: self.core.x[..self.core.n].to_vec(),
                     iters: self.core.iters,
                     residual_refactorizes: self.core.residual_refactorizes,
+                    drift_refactorizes: self.core.drift_refactorizes,
                     pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,

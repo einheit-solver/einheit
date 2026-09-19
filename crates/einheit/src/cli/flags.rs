@@ -1590,6 +1590,14 @@ pub(crate) static FLAGS: &[Flag] = &[
                 .map(|m| m.map_or_else(|| "exact".to_string(), |n| n.to_string()))
         },
     },
+    toggle!(
+        "",
+        Some("factorization.eta_drift_rebuild"),
+        group::FACTOR,
+        "Rebuild the factorization when the periodic x_B resync measures drift above the quiet \
+         bar, and raise the eta-count cap to a memory guard",
+        opts.eta_drift_rebuild
+    ),
     Flag {
         long: "eta-budget",
         key: Some("factorization.eta_budget"),

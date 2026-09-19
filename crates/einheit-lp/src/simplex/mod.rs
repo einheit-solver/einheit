@@ -96,6 +96,16 @@ const PIVOT_ESCALATION_UPDATE_WINDOW: usize = 10;
 /// floor — the same floor HiGHS holds its own weights to. (`dual-driver-design`, the DSE recurrence.)
 const DSE_MIN_WEIGHT: f64 = 1e-4;
 
+/// **The eta-chain memory guard** the count budget becomes when the drift-triggered rebuild is
+/// armed (`Options::eta_drift_rebuild`): a bound on the eta file's length, not a cadence — the
+/// rebuild is decided by the synthetic clock (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)) and by the periodic `x_B` resync's
+/// measured drift, and this guard only stops a chain that neither has stopped. The field's
+/// update limit is of this order (HiGHS refactorizes after 5000 updates at the latest). The
+/// shipped count budget (`DEFAULT_ETA_BUDGET`, 200) stays where the arm is off: the June 2026
+/// read found it load-bearing on ill-conditioned bases as a de-facto drift bound, which is the
+/// bound the drift trigger makes explicit.
+pub const ETA_CHAIN_GUARD: usize = 4000;
+
 /// **Dual steepest-edge** weight-acceptance ratio for the CHUZR **write-back-on-select** drift control,
 /// the same ratio HiGHS accepts a candidate row's cheap weight at. When a candidate leaving row `p` is chosen, its cheap weight is
 /// validated against the **exact** `‖B⁻ᵀeₚ‖² = ρᵀρ` formed from the selection BTRAN (already computed —
@@ -1070,6 +1080,10 @@ fn route_instance<B: Basis>(
     // armed together this is the α that lands), the scheme half is an `Options` member and goes
     // through the amended copy exactly as the slipstream route's do. A `Carry` route amends
     // nothing and hints the compiled default, so it is the shipped pair, not a copy of it.
+    if opts.eta_drift_rebuild {
+        // the drift-triggered rebuild decides the chain's end; the count budget is a memory guard.
+        basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
+    }
     let predicted_chain =
         if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_ft_chain_enabled()) {
             let route = crate::adaptive::instance::ft_chain(dims);
@@ -2027,6 +2041,7 @@ impl<
                     std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)
                 }),
                 residual_refactorizes: 0,
+                drift_refactorizes: 0,
                 pivot_threshold_escalations: 0,
                 eta_budget_refactorizes: 0,
                 refactorizes: 0,

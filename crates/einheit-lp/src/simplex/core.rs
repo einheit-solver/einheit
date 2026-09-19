@@ -289,6 +289,10 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// assert the drift trigger *demonstrably fired*  and feeds Forrest–Tomlin's
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
+    /// Refactorizes the periodic `x_B` resync's measured drift asked for
+    /// (`Options::eta_drift_rebuild`): the resync replaced a drift above the quiet bar and
+    /// requested the next pivot's rebuild. Surfaced on [`Solution::drift_refactorizes`].
+    pub(super) drift_refactorizes: u64,
     /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
     /// numerical trouble (`Options::pivot_threshold_escalation`, the same escalation HiGHS
     /// runs): the α cross-check fired within

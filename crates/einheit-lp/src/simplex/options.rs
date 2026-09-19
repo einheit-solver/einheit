@@ -1700,6 +1700,18 @@ pub struct Options {
     ///
     /// Default-off race arm until the ship-gate reads it.
     pub xb_periodic_adaptive: bool,
+    /// **The drift-triggered rebuild.** Off (the carry): the eta chain ends on the synthetic
+    /// clock or on the 200-eta count budget (`DEFAULT_ETA_BUDGET`), whichever first — on a
+    /// near-diagonal factor the count fires every 200 pivots while the clock never trips (337 of
+    /// 339 rebuilds on stormg2-125, a quarter of its wall). On: the periodic `x_B` resync, which
+    /// measures the drift it replaces (ADR 0091 (the long-chain x_B guard fires on measured drift)), requests the next pivot's rebuild when
+    /// that drift is above the quiet bar (`feasibility_tol / 64`, the cadence's own constant),
+    /// and the count budget rises to the memory guard `ETA_CHAIN_GUARD`. The June 2026 read that
+    /// refused a global cap of 500 (greenbea +28% pivots, 25fv47 +59%) found the 200 cap
+    /// load-bearing as a de-facto drift bound; this arm makes the bound the measured drift
+    /// itself. Default off, a race arm until the gate reads it; an explicit `--eta-budget` wins
+    /// over the guard.
+    pub eta_drift_rebuild: bool,
     /// **— the instance-adaptive DSE-recompute route.** When armed, the solve entry decides,
     /// per instance, whether the batched B⁻ᵀ row-norms DSE recompute (the kernel) should run
     /// or the per-row BTRAN carry should — a decision tree fitted offline on a forge tuning corpus
@@ -2094,6 +2106,7 @@ impl Default for Options {
             xb_adaptive_quiet_fraction: None,
             xb_adaptive_skip_cap: None,
             xb_periodic_adaptive: false,
+            eta_drift_rebuild: false,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -2270,6 +2283,7 @@ mod tests {
             xb_adaptive_quiet_fraction,
             xb_adaptive_skip_cap,
             xb_periodic_adaptive,
+            eta_drift_rebuild,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -2535,6 +2549,7 @@ mod tests {
         // The periodic trigger's drift-gated form is a race arm until its Tempo ship-gate reads it;
         // the carry's periodic refresh is unconditional (every `XB_RESYNC_PERIOD` pivots).
         assert!(!xb_periodic_adaptive);
+        assert!(!eta_drift_rebuild); // the drift-triggered rebuild is a default-off race arm
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());
