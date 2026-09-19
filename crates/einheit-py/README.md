@@ -91,4 +91,4 @@ lp = b.build()                                   # raises ValueError on bad boun
 
 ## License
 
-MIT License. Copyright (c) 2026 Dennis Cost and the Einheit contributors.
+MIT License. Copyright (c) 2026 Dennis Cost.
