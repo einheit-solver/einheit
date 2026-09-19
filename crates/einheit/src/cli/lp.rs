@@ -415,7 +415,8 @@
 //!   parent's basis carried onto that form by complementarity; a primal bound change is a cost
 //!   change there, so the child is a primal simplex phase 2 on a basis of `n` rows — the
 //!   mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with. Default
-//!   `off` (a rung-1 static variant, default-off until the route wins the ship-gate). `auto` is
+//!   `auto` (the route, ADR 0105 (a warm child on a tall model is raced onto the dual form); `off`
+//!   is the off-switch). `auto` is
 //!   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
 //!   the first child is **raced** — the two forms interleaved in rounds, the shipped child `c`
 //!   pivots and the dual form `ceil(c · m / n)` (the same spend under the law that a pivot costs

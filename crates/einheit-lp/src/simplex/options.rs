@@ -921,11 +921,14 @@ pub struct Options {
     /// Default off; the child arms it (`reopt_dual_steepest_edge`).
     pub primal_steepest_edge: bool,
     /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
-    /// Defaults to [`ReoptDualForm::Off`], the shipped child on the model as given; `On` is the
-    /// small-basis child — the parent's basis carried onto the model's LP dual and the child a
-    /// primal simplex phase 2 on a basis of `n` rows (the mechanism SoPlex's row representation
-    /// and GLOP's dualizer win the tall cells with). A rung-1 static variant, default-off until a
-    /// forge-fitted route wins the ship-gate; selected by `--reopt-dual-form`.
+    /// Defaults to [`ReoptDualForm::Auto`] — the route (ADR 0105 (a warm child on a tall model is
+    /// raced onto the dual form)): on a model with more rows than columns the dive's first child
+    /// is raced on both forms and the winner takes the dive; `Off` is the shipped child on the
+    /// model as given, `On` the small-basis child unconditionally — the parent's basis carried
+    /// onto the model's LP dual and the child a primal simplex phase 2 on a basis of `n` rows (the
+    /// mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with). The
+    /// Tempo ABBA of `auto` against the carry read 0.9300 (node leg 0.8424); selected by
+    /// `--reopt-dual-form`.
     pub reopt_dual_form: ReoptDualForm,
     /// **Whether the small-basis child runs the long-step ratio test** over its `z±` pairs
     /// ([`primal_long_step`](Self::primal_long_step)). Default on; `off` is the read of what the
@@ -1906,7 +1909,7 @@ impl Default for Options {
             primal_inherit_weights: false,
             primal_rhs_perturb_base: 0.0,
             primal_steepest_edge: false,
-            reopt_dual_form: ReoptDualForm::Off,
+            reopt_dual_form: ReoptDualForm::Auto,
             reopt_dual_long_step: true,
             reopt_dual_inherit_weights: true,
             reopt_dual_perturb: true,
@@ -2271,7 +2274,7 @@ mod tests {
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Inherit);
         // the warm child's form — the model as given; the small-basis child (the parent's basis
         // carried onto the LP dual) is a rung-1 variant behind `--reopt-dual-form on`.
-        assert_eq!(reopt_dual_form, ReoptDualForm::Off);
+        assert_eq!(reopt_dual_form, ReoptDualForm::Auto); // the route — ADR 0105 (a warm child on a tall model is raced onto the dual form)
         // the primal driver's maintained pricing — off on the carry (its primal cleanup runs the
         // recompute-per-pivot path); the small-basis child arms it for its own solves.
         assert!(!primal_price_maintained);
