@@ -153,6 +153,13 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// the entering-column buffer pool (one slot — the pivot loop holds at most one column
     /// at a time). Filled by [`recycle_col`](SimplexCore::recycle_col); never zeroed.
     pub(super) col_pool: Vec<f64>,
+    /// Whether [`col_out_buf`](Self::col_out_buf)'s `values` are out on loan as the column
+    /// [`ftran_col`](Self::ftran_col) last returned. The routed solve's dual-form image is handed
+    /// to the caller by moving the vector, not by an `m`-length copy; the support stays behind in
+    /// `col_out_buf.index`, so when [`recycle_col`](Self::recycle_col) brings the same buffer home
+    /// the next solve's `clear()` zeroes exactly those positions. A column that never comes home
+    /// costs one fresh zeroed buffer on the next call, like the pool it rides beside.
+    pub(super) col_out_lent: bool,
     /// Dense pivot-row scratch `α_j = ρᵀ a_j`, length `ntot`; reused and zeroed in `O(touched)` via
     /// [`alpha_touched`](Self::alpha_touched) so the projection never allocates or sweeps `ntot`.
     pub(super) alpha_buf: Vec<f64>,
@@ -1057,6 +1064,12 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // (no dual-form scatter, no extra copy — the first ABBA measured that fallback overhead at
         // +3–11% wall on the never-firing cells), with a subsampled estimator feed so a parked
         // class can still un-park.
+        // the routed image never came home (a caller returned early): its support in
+        // `col_out_buf.index` describes a buffer we no longer hold, so start from a clean one.
+        if self.col_out_lent {
+            self.col_out_buf = SparseVec::zeros(self.m);
+            self.col_out_lent = false;
+        }
         if self.opts.ftran_col_routing && self.basis_fact.col_route_sparse(self.col_csc.col_len(q))
         {
             self.col_rhs_buf.clear();
@@ -1069,10 +1082,16 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 &self.col_rhs_buf,
                 &mut self.col_out_buf,
             );
-            // fill a pooled column instead of cloning — the dual-form `values` IS the
-            // dense image; same bytes, no allocation.
-            let mut col = self.take_col_buf();
-            col.copy_from_slice(&self.col_out_buf.values);
+            // the dual-form `values` IS the dense image: move it out instead of copying `m`
+            // doubles into a pooled column. `col_out_buf.index` keeps its support, and
+            // `recycle_col` brings the same buffer home for the next solve's `clear()` to zero
+            // over that support alone — O(nnz) a pivot where the copy was O(m).
+            debug_assert!(
+                !self.col_out_buf.is_dense(),
+                "the routed image lists its support"
+            );
+            let col = std::mem::take(&mut self.col_out_buf.values);
+            self.col_out_lent = true;
             // arm the support for the DSE sweep. The solve already computed it; the carry
             // threw it away and then re-derived it by scanning all `m`.
             self.col_support.clear();
@@ -1123,7 +1142,15 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// dual spine and both primal loops recycle; a skipped hand-back merely costs one fresh
     /// allocation on the next pivot).
     pub(super) fn recycle_col(&mut self, col: Vec<f64>) {
-        self.col_pool = col;
+        if self.col_out_lent {
+            // the routed image comes home: `col_out_buf.index` still lists its support, so the
+            // next routed solve's `clear()` zeroes exactly those positions and nothing else.
+            debug_assert_eq!(col.len(), self.m);
+            self.col_out_buf.values = col;
+            self.col_out_lent = false;
+        } else {
+            self.col_pool = col;
+        }
     }
 
     /// The FTRAN residual `‖B·col − a_q‖∞` for the entering column `q` and its FTRAN image `col`.

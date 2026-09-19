@@ -2002,6 +2002,7 @@ impl<
                 col_support_valid: false,
                 col_seed_buf: Vec::new(),
                 col_pool: Vec::new(),
+                col_out_lent: false,
                 alpha_buf: vec![0.0; ntot],
                 row_view,
                 col_csc,
