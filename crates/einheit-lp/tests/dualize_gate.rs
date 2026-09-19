@@ -2,7 +2,7 @@
 //! as the direct solve, at a primal-feasible point, on every fixture — and the row duals a direct
 //! `Optimal` solve now reports are the length of the model.
 //!
-//! `--dualize on` is a default-off rung-1 variant; this gate is what lets it be raced. A wrong
+//! `simplex.dualize = "on"` is a default-off rung-1 variant; this gate is what lets it be raced. A wrong
 //! optimum here is a wrong answer, never a slower one.
 
 mod common;

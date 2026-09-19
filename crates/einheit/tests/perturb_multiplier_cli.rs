@@ -1,4 +1,4 @@
-//! **flag-pinning — `--dual-perturb-multiplier` is parsed, and its value reaches the perturbation.**
+//! **flag-pinning — `dual_simplex.perturbation.multiplier` is parsed, and its value reaches the perturbation.**
 //! A probe knob has the same trap as a scope selector: a swallowed flag does not crash, it runs
 //! the carry in both arms and the ABBA reads 1.00×. Pinned on the real binary: a positive value is
 //! accepted, a non-positive or non-numeric one is **rejected** (the proof the flag is parsed
@@ -78,7 +78,7 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
     );
     assert!(
         ok,
-        "--dual-perturb-multiplier 100 must solve; stderr:\n{err}"
+        "--set dual_simplex.perturbation.multiplier=100 must solve; stderr:\n{err}"
     );
     assert!(big.contains("Model status: Optimal"), "stdout:\n{big}");
     let (oc, ob) = (objective(&carry), objective(&big));

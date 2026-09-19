@@ -101,7 +101,7 @@ impl DualRatioTest for DualBfrtRatio {
 /// variable that cannot move imposes no dual sign condition and so cannot legitimately bound the dual
 /// step. Default-off: the carry stays [`DualBfrtRatio`], which monomorphizes exactly as before.
 ///
-/// Selected by `--dual-movability-screen on`. See
+/// Selected by `dual_simplex.ratio_test.movability_screen = "on"`. See
 /// 2026-08-05-movability-screen (The movability screen) for the ship-gate and
 /// 2026-08-05-cruise-census (MEASURED (binary bf24ab88). Fixed nonbasics take the MINIMUM RATIO on roughly one BFRT call in seven on greenbea (14.3%) and 80bau3b (14.4%), and one in ten on csched007 and scfxm2 — so the spurious wall does not merely lengthen a list, it binds the dual step. The registered prediction that the win rate would be much SMALLER than the share is REFUTED: on csched007 and 80bau3b fixed variables win the minimum MORE often than their share of the list, because a fixed variable's reduced cost is unconstrained in sign and can sit arbitrarily near zero where a dual-feasible nonbasic's cannot. Share and win rate are genuinely decoupled (25fv47: 23.8% share, 2.2% wins; binkar10_1: 12.9% and ZERO), so no single number characterises the roster. The null control failed first and the diagnosis widened the population: fixed nonbasics come from FX-bounded structural columns as well as equality-row logicals — 80bau3b has zero equality rows and still reads a 14.4% win rate, entirely structural. Instrumentation gate GREEN both ways.) for the measured prize.
 #[derive(Debug, Default, Clone, Copy)]

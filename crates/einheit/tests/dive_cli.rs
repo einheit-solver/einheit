@@ -235,7 +235,7 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
 fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factorize_per_node() {
     // The dive replays through the persistent handle by default (the carry since 2026-09-02):
     // every child is warm-started from the basis the handle already holds, so no re-solve
-    // factorizes at entry. `--no-reopt-handle` is the stateless control. Same statuses and
+    // factorizes at entry. `warm_start.handle = false` is the stateless control. Same statuses and
     // objectives on both, and the observable that separates them — the second node's
     // `refactorizes` — reads 0 on the handle against the stateless entry's one.
     let dive = write("chain-handle", "dive", DIVE);

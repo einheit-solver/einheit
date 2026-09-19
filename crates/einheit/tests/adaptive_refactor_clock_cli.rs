@@ -3,12 +3,12 @@
 //! the optimum in-process; this test proves the flags reach the **binary** and the routed α
 //! surfaces on `stats.adaptive.refactor_clock`:
 //!
-//!   * `--adaptive-refactor-clock --stats` → the key is present (the α itself, or `0` for
+//!   * `adaptive.refactor_clock --stats` → the key is present (the α itself, or `0` for
 //!     disarmed — which α is the fitted tree's business, not this test's);
 //!   * default (no flag) → absent (the router is default-off, so plain einheit is unchanged);
-//!   * `--adaptive-refactor-clock --no-adaptive-refactor-clock` → absent (last flag wins, and the
+//!   * `--set adaptive.refactor_clock=true --set adaptive.refactor_clock=false` → absent (last flag wins, and the
 //!     off-switch really switches off);
-//!   * `--adaptive-refactor-clock --refactor-clock 1.5` → absent — an explicit pin on the routed
+//!   * `--set adaptive.refactor_clock=true --set factorization.refactor_clock=1.5` → absent — an explicit pin on the routed
 //!     knob itself always wins over the router (the precedence contract in the CLI docs).
 
 use std::path::PathBuf;
@@ -82,7 +82,7 @@ fn the_off_switch_switches_it_off() {
 
 #[test]
 fn an_explicit_knob_pin_outranks_the_router() {
-    // A user who pinned `--refactor-clock` pinned the knob: the router stands down entirely
+    // A user who pinned `factorization.refactor_clock` pinned the knob: the router stands down entirely
     // rather than fighting the pin, and records nothing.
     for pin in [
         ["--set", "factorization.refactor_clock=1.5"],
@@ -91,7 +91,7 @@ fn an_explicit_knob_pin_outranks_the_router() {
         let stdout = run_lp(&["--set", "adaptive.refactor_clock=true", pin[0], pin[1]]);
         assert!(
             !stdout.contains(KEY),
-            "{pin:?} must outrank --adaptive-refactor-clock, got:\n{stdout}"
+            "{pin:?} must outrank --set adaptive.refactor_clock=true, got:\n{stdout}"
         );
     }
 }

@@ -3,10 +3,10 @@
 //! routes and preserves the optimum in-process; this test proves the flags reach the **binary**
 //! and the routed decision surfaces on `stats.adaptive.dse_batch`:
 //!
-//!   * `--adaptive-dse-batch --stats` → the key is present (0 or 1 — the route itself is the
+//!   * `adaptive.dse_batch --stats` → the key is present (0 or 1 — the route itself is the
 //!     fitted tree's business, not this test's);
 //!   * default (no flag) → absent (the predictor is default-off);
-//!   * `--adaptive-dse-batch --no-dse-recompute-batched` → absent — an explicit knob pin always
+//!   * `--set adaptive.dse_batch=true --set dual_simplex.steepest_edge.recompute_batched=false` → absent — an explicit knob pin always
 //!     wins over the predictor (the precedence contract in the CLI docs).
 
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ fn explicit_knob_pin_wins_over_the_predictor() {
     ]);
     assert!(
         !stdout.contains("stats.adaptive.dse_batch="),
-        "an explicit --no-dse-recompute-batched must stand the predictor down; stdout:\n{stdout}"
+        "an explicit --set dual_simplex.steepest_edge.recompute_batched=false must stand the predictor down; stdout:\n{stdout}"
     );
 }
 
@@ -83,6 +83,6 @@ fn no_predict_off_switch_cancels_the_flag() {
     ]);
     assert!(
         !stdout.contains("stats.adaptive.dse_batch="),
-        "--no-adaptive-dse-batch must cancel a preceding --adaptive-dse-batch; stdout:\n{stdout}"
+        "--set adaptive.dse_batch=false must cancel a preceding --set adaptive.dse_batch=true; stdout:\n{stdout}"
     );
 }

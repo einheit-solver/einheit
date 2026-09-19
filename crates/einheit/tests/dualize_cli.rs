@@ -1,4 +1,4 @@
-//! `--dualize on|off` on the CLI: the arm is echoed on `stats.dualized`, the optimum is
+//! `simplex.dualize = "on" | "off"` on the CLI: the arm is echoed on `stats.dualized`, the optimum is
 //! the direct solve's, and a malformed value is refused.
 
 use std::path::PathBuf;

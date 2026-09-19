@@ -22,7 +22,7 @@
 //! Where it sits: inside presolve (the dual form is built from the reduced primal — the dual's own
 //! presolve is weaker on the same information) and outside scaling (the inner solve scales
 //! whichever form it is handed). Default-off, a rung-1 static variant: `Options::dualize`,
-//! `--dualize on`. Measured per cell, never by shape — the offline reads of 2026-09-04 (the
+//! `simplex.dualize = "on"`. Measured per cell, never by shape — the offline reads of 2026-09-04 (the
 //! support10 per-pivot experiment) put four of seven tall Tempo cells ahead and three behind.
 
 use crate::model::{Lp, Sense, VarType};

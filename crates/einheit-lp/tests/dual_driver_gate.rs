@@ -309,7 +309,7 @@ fn gate1_dual_matches_known_optima_hard_tier() {
 //
 // The real bug — a dual degeneracy *cycle* that only a specific large-instance floating-point
 // stream reaches (25fv47 under the *exact* Markowitz order) — is **not reproducible on `main`**:
-// measured cold `--driver dual` iteration counts stay BELOW the production Bland trigger
+// measured cold `simplex.driver = "dual"` iteration counts stay BELOW the production Bland trigger
 // (`ntot·8 + 200`) on every Netlib instance (25fv47 14169 < 19336, greenbea 25840 < 62576), and
 // small synthetic degenerate LPs solve in <40 dual pivots (our dual is robust in the small). So the
 // Bland path is unreachable from outside without a seam.
@@ -503,7 +503,7 @@ fn gate3_dual_reports_infeasible_as_a_proof() {
 /// This is the committed, host-independent analog of the proven-bogus greenbea ray
 /// (`farkas_ray_is_valid` = false at the dual+steepest Infeasible @ 8311 —
 /// `experiments/2026-06-11-greenbea-bogus-ray (**the independent verification**: `greenbea --driver dual --edge-weight steepest` declares `Infeasible` @ **8 311** iters, but `farkas_ray_is_valid` on its ray is **false** — a **bogus** certificate (greenbea is feasible; dual+Dantzig solves it `Optimal` @ 25 177). DSE-specific (Dantzig is fine), so it's the premature-declaration defect × the DSE weight clamp. This is the proven-red the fix must flip to `Optimal`, the provenance of the task- gate, and the reason greenbea dual+DSE must score **FAIL** (never a win) in the broad-9 scoreboard until lands.).md`): the live greenbea reproduction needs the
-/// `--edge-weight steepest` build (see `gate3c` below), but the oracle *property* it depends on is
+/// `dual_simplex.pricing = "steepest"` build (see `gate3c` below), but the oracle *property* it depends on is
 /// gated right here, today.
 #[test]
 fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
@@ -544,7 +544,7 @@ fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
 // =================================================================================================
 
 /// **Gate 3c — greenbea under the dual must reach Optimal, never a false Infeasible.** The
-/// proven red is greenbea `--driver dual --edge-weight steepest` → `Infeasible` @ 8311 on a
+/// proven red is greenbea `--set simplex.driver=dual --set dual_simplex.pricing=steepest` → `Infeasible` @ 8311 on a
 /// *bogus* ray (`farkas_ray_is_valid` = false; greenbea is feasible —
 /// `experiments/2026-06-11-greenbea-bogus-ray (**the independent verification**: `greenbea --driver dual --edge-weight steepest` declares `Infeasible` @ **8 311** iters, but `farkas_ray_is_valid` on its ray is **false** — a **bogus** certificate (greenbea is feasible; dual+Dantzig solves it `Optimal` @ 25 177). DSE-specific (Dantzig is fine), so it's the premature-declaration defect × the DSE weight clamp. This is the proven-red the fix must flip to `Optimal`, the provenance of the task- gate, and the reason greenbea dual+DSE must score **FAIL** (never a win) in the broad-9 scoreboard until lands.).md`). The safeguard makes that solve
 /// refactorize-validate-taboo instead of declaring, so it reaches the published optimum.
@@ -584,7 +584,7 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
     assert_eq!(
         dual.status,
         Status::Optimal,
-        "greenbea --driver dual+Dantzig must reach Optimal, never a false Infeasible ",
+        "greenbea under the dual driver with Dantzig pricing must reach Optimal, never a false Infeasible ",
     );
     assert!(
         (dual.objective - GREENBEA_OPT).abs() <= band,
@@ -1139,7 +1139,7 @@ fn dual_cold_start_never_false_optimal() {
     }
 }
 
-/// **bug 2 — `--driver dual` on 25fv47 must not panic, and must reach the known optimum.** Before
+/// **bug 2 — `simplex.driver = "dual"` on 25fv47 must not panic, and must reach the known optimum.** Before
 /// the spine panicked `index out of bounds (len 820, index 820)` in `btran_sparse`
 /// (`sparse_lu.rs`, via `compute_pivot_row → notify_pricer`) — a real off-by-one in the dual's BTRAN
 /// pivot-row path, independent of phase 1. The fix must (a) not panic and (b) reach 25fv47's known
@@ -1165,7 +1165,7 @@ fn dual_25fv47_no_panic_correct_optimum() {
     assert_eq!(
         dual.status,
         Status::Optimal,
-        "25fv47 under --driver dual must reach Optimal (no panic, no false status)",
+        "25fv47 under --set simplex.driver=dual must reach Optimal (no panic, no false status)",
     );
     assert_close(
         dual.objective,

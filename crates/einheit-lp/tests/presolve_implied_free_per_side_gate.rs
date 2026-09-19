@@ -1,5 +1,5 @@
 //! **per-side implied-free admission — correctness gate.** The lever
-//! ([`FillRules::implied_free_per_side`] / `--presolve-implied-free-per-side`) judges each side of
+//! ([`FillRules::implied_free_per_side`] / `presolve.implied_free_per_side`) judges each side of
 //! a substitution pivot's box on its own: a side is implied when the deps' activity bounds it at
 //! least as tightly as the explicit bound, *or* the explicit bound on that side is infinite and
 //! needs nothing. The two-sided carry refused any candidate whose deps' activity was unbounded on
@@ -19,7 +19,7 @@
 //!   does), the per-side form substitutes the singleton, drops its row, fixes the emptied column,
 //!   and reports `per_side_pivots > 0`; the carry reports `0`.
 //! * **Default pinning** — `default()` stays two-sided; `shipped()` carries the per-side form and
-//!   `shipped().implied_free_per_side(false)` (`--presolve-implied-free-two-sided`) is the
+//!   `shipped().implied_free_per_side(false)` (`presolve.implied_free_two_sided`) is the
 //!   pre-flip carry; the fixture distinguishes the two, so an ABBA's A arm cannot silently become
 //!   the lever.
 
@@ -243,7 +243,7 @@ fn the_empty_column_rule_respects_the_favoured_bound() {
 /// **Default pinning.** `default()` stays the two-sided carry (explicit `false` is byte-identical
 /// to it); `shipped()` carries the per-side form — explicit `true` is byte-identical to
 /// `shipped()`, and `shipped().implied_free_per_side(false)` (the CLI's
-/// `--presolve-implied-free-two-sided`) is the pre-flip carry, which the fixture distinguishes.
+/// `presolve.implied_free_two_sided`) is the pre-flip carry, which the fixture distinguishes.
 #[test]
 fn flag_off_is_the_carry() {
     let lp = one_sided_lp(Sense::Minimize);

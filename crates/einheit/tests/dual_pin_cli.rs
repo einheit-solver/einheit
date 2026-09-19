@@ -1,12 +1,12 @@
 //! **dual-pin CLI plumbing** — the binary-level complement to the einheit-lp gate
 //! (`presolve_dual_pin_gate.rs`), the same split as the pair: the unit gate proves the rule
-//! is sound and fires in-process; this proves the flags reach the **binary** and that the shipped
+//! is sound and fires in-process; this proves the settings reach the **binary** and that the shipped
 //! default is what the gate thinks it is.
 //!
 //! Why a CLI test and not just the library pin: a flag can be wired in the library and still be
 //! parsed wrongly. When the parser was hand-written, a value-taking flag missing from its
 //! `VALUE_FLAGS` list had its `on`/`off` swallowed as a positional argument, which in auto-mode was
-//! read as the *instance path* — the exact defect shipped with `--presolve-dup-cols`. That failure
+//! read as the *instance path* — the exact defect shipped with the former `--presolve-dup-cols` flag. That failure
 //! is invisible to every library-level test, because the library never sees an argv. So:
 //!
 //!   * both flags **accept** `on`/`off` and the run succeeds;
@@ -15,7 +15,7 @@
 //!     consume its value as a path. Only rejecting a bad value proves the parser saw the flag at
 //!     all. And this arm is unwritable in `einheit-lp` — not merely unwritten: the library never
 //!     receives an argv, so no amount of diligence at that level can catch it;
-//!   * `--presolve-dual-pin on` moves `stats.presolve.pinned_rows` off zero on an instance that
+//!   * `presolve.dual_pin = "on"` moves `stats.presolve.pinned_rows` off zero on an instance that
 //!     pins, so the flag is wired to the rule and not merely accepted;
 //!   * the no-flag default leaves it at zero (the lever ships OFF), and `pin_fallback` is `false`.
 
@@ -65,7 +65,7 @@ fn both_flags_are_parsed_and_reject_an_invalid_value() {
         assert!(
             !bad.status.success(),
             "{key} must REJECT an invalid value — accepting it means the value was swallowed \
-             instead of parsed, the `--presolve-dup-cols` defect"
+             instead of parsed, the former `--presolve-dup-cols` defect"
         );
     }
 }

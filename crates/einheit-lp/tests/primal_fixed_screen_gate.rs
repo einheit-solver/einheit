@@ -99,6 +99,6 @@ fn primal_fixed_screen_same_optimum_and_fires() {
 fn primal_fixed_screen_default_pin() {
     assert!(
         Options::default().primal_fixed_screen,
-        "primal_fixed_screen is the shipped default (ADR 0076 (the primal pricing screens fixed nonbasics)) — `--no-primal-fixed-screen` is the pre-flip carry"
+        "primal_fixed_screen is the shipped default (ADR 0076 (the primal pricing screens fixed nonbasics)) — `--set primal_simplex.fixed_screen=false` is the pre-flip carry"
     );
 }

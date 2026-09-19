@@ -1,4 +1,4 @@
-//! **flag-pinning — `--dual-perturb-before-phase1` is parsed, and demonstrably fires.** The
+//! **flag-pinning — `dual_simplex.perturbation.before_phase1` is parsed, and demonstrably fires.** The
 //! trap for a race-arm flag is the usual one: a renamed or swallowed flag does not crash, it
 //! silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this test pins,
 //! on the real binary: the no-flag solve is the carry (`stats.perturb_before_phase1_applied=0`,
@@ -83,7 +83,7 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
     assert!(armed.contains("Model status: Optimal"), "{armed}");
     assert!(
         stat(&armed, "perturb_before_phase1_applied") > 0,
-        "--dual-perturb-before-phase1 must move the guard-only counter:\n{armed}"
+        "--set dual_simplex.perturbation.before_phase1=true must move the guard-only counter:\n{armed}"
     );
     assert_eq!(
         stat(&armed, "perturb_bound_flip_applied"),

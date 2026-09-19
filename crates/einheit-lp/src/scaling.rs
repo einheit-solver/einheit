@@ -164,7 +164,7 @@ impl GeometricMean {
     /// The **ungated** geometric-mean scaler: keep any strict spread narrowing, with no residual
     /// gate (`residual_bar = ∞`). This is the raw substrate; it fires on every non-balanced
     /// matrix (including the ones the gate declines as still-ill-conditioned). Kept for research
-    /// reproducibility and A/B characterization — the shipped `--scale` path uses the gated default.
+    /// reproducibility and A/B characterization — the shipped `scaling.enabled` path uses the gated default.
     #[must_use]
     pub fn ungated() -> Self {
         Self {

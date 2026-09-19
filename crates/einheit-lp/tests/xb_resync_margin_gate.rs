@@ -1,5 +1,5 @@
 //! **x_B resync-margin seam — correctness gate.** The `xb_resync_margin` Option seam
-//! (`--xb-resync-margin N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
+//! (`resync.margin = N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
 //! pre-flip carry): the long-chain guard recomputes the basic values from scratch on every pivot
 //! whose eta count is within `margin` of the eta budget.
 //!

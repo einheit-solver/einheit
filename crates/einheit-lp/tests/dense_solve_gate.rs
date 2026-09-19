@@ -82,7 +82,7 @@ fn the_lean_path_is_on_by_default_and_the_off_path_never_fires_it() {
     assert!(
         sol.dense_solve_lean_solves > 0,
         "the lean dense FTRAN is the default (Tempo 0.9889, ADR 0099 (the dense FTRAN touches only what carries a value)); \
-         `--no-dense-solve-lean` is the off switch"
+         `--set solves.dense_lean=false` is the off switch"
     );
     let off = solve_arm(&lp, false, |_| {});
     assert_eq!(off.status, Status::Optimal);

@@ -69,7 +69,7 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
 /// the verified Sprint ABBA (v2 bar-600, ON B/A 0.9202, all same-optimum, tester-certified) promoted the
 /// trusted-recurrence schedule to the compiled carry. The guard now pins the *intended* default
 /// loudly — a careless flip back to the recompute schedule fails here. The choice stays pluggable
-/// (`--no-dse-sustain` selects the pre-schedule).
+/// (`dual_simplex.steepest_edge.sustain = false` selects the pre-schedule).
 #[test]
 fn sustain_is_on_by_default() {
     assert!(

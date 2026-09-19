@@ -1,7 +1,7 @@
-//! CLI gate for the instance-adaptive **FT-chain route** (`--adaptive-ft-chain`): default-off and
+//! CLI gate for the instance-adaptive **FT-chain route** (`adaptive.ft_chain`): default-off and
 //! silent, armed it records the class it chose and reaches the carry's optimum, an explicit
-//! `--no-adaptive-ft-chain` disarms it, and an explicit pin on either routed knob
-//! (`--refactor-clock`, `--ft-scheme`) stands it down. Where the recorded class deviates from the
+//! `adaptive.ft_chain = false` disarms it, and an explicit pin on either routed knob
+//! (`factorization.refactor_clock`, `factorization.update_scheme`) stands it down. Where the recorded class deviates from the
 //! carry, the counter that class names must move — a route is a firing canary only.
 
 use std::path::PathBuf;
@@ -130,7 +130,7 @@ fn the_route_can_be_disarmed_explicitly() {
     assert_eq!(
         stat_opt(&out, ROUTE_KEY),
         None,
-        "--no-adaptive-ft-chain left the route armed"
+        "--set adaptive.ft_chain=false left the route armed"
     );
 }
 

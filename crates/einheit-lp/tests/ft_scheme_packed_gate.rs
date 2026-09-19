@@ -24,7 +24,7 @@
 //! * **Default pin** — the no-flag default is the packed scheme —
 //!   ADR 0074 (the packed FT-update scheme is the shipped default) —
 //!   bit-identical to an explicit `packed` arm and firing;
-//!   `ft_scheme_packed: false` (`--ft-scheme carry`) is the off-switch and reaches the carry;
+//!   `ft_scheme_packed: false` (`factorization.update_scheme = "carry"`) is the off-switch and reaches the carry;
 //!   an unknown scheme name fails loudly; an explicit `append` keeps precedence over the
 //!   packed default.
 //!

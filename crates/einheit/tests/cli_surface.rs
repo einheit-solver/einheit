@@ -341,24 +341,6 @@ fn einheit_config_prints_the_settings() {
     assert!(live.lines().any(|l| l == "pricing = \"devex\""), "{live}");
 }
 
-/// The algorithm flags are still accepted while callers move to `--set`, but no longer listed.
-#[test]
-fn algorithm_flags_still_parse_but_are_not_listed() {
-    let afiro = fixture("afiro.mps");
-    let out = einheit(&[
-        "lp",
-        afiro.to_str().unwrap(),
-        "--stats",
-        "--set",
-        "presolve.mode=off",
-    ]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!presolve_ran(&text(&out.stdout)));
-    let help = text(&einheit(&["lp", "--help"]).stdout);
-    assert!(!help.contains("--dse-abandon"), "{help}");
-    assert!(help.contains("--set"), "{help}");
-}
-
 // ---------------------------------------------------------------------------------------------
 // Display: the plain report when piped, a readable summary on request
 // ---------------------------------------------------------------------------------------------
@@ -442,4 +424,28 @@ fn pretty_display_names_a_limit() {
     let stdout = text(&out.stdout);
     assert!(stdout.contains("✘ Iteration limit"), "{stdout}");
     assert!(stdout.contains("iteration cap reached"), "{stdout}");
+}
+
+/// A former algorithm flag is refused, and the refusal names the setting that replaced it.
+#[test]
+fn a_former_flag_is_refused_with_its_setting() {
+    let afiro = fixture("afiro.mps");
+    for (argv, hint) in [
+        (
+            vec!["--presolve", "off"],
+            "`--presolve` is now the solver setting `presolve.mode`",
+        ),
+        (vec!["--no-scale"], "pass `--set scaling.enabled=false`"),
+        (
+            vec!["--dse-abandon"],
+            "pass `--set dual_simplex.steepest_edge.abandon=true`",
+        ),
+    ] {
+        let mut args = vec!["lp", afiro.to_str().unwrap()];
+        args.extend(argv.iter().copied());
+        let out = einheit(&args);
+        assert_eq!(out.status.code(), Some(2), "{argv:?} was accepted");
+        let err = text(&out.stderr);
+        assert!(err.contains(hint), "{argv:?}:\n{err}");
+    }
 }

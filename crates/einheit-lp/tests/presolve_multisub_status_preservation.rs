@@ -3,7 +3,7 @@
 //! fixpoint only changes the *order* in which individually-sound equality substitutions are
 //! applied, never the feasible set or the recession cone. So the end-to-end
 //! `presolve → solve(reduced) → postsolve` pipeline MUST return the *same* status under
-//! `--presolve-multi-sub` as under the carry's one-per-pass fixpoint — it may never turn an
+//! `presolve.multi_sub` as under the carry's one-per-pass fixpoint — it may never turn an
 //! infeasible model into a bogus "optimal", nor an unbounded one into a false proof (the soul's
 //! *honest and exact*). Modeled on the scaling status-preservation test, which exists for
 //! the same reason: the campaign gate only exercises `Optimal` instances.

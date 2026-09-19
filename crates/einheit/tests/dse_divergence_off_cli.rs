@@ -1,7 +1,7 @@
 //! The DSE divergence reset is off by default — ADR 0083: the DSE divergence reset is removed: the field's weight schedule. No divergence-triggered exact recompute
 //! (HiGHS never recomputes mid-solve); the per-CHUZR exact write and the refactorize sweep stay.
-//! Two-arm gate: the shipped default and `--dse-divergence-max off` report zero divergence
-//! recomputes and reach the same optimum as the pre-flip carry (`--dse-divergence-max 30`); a
+//! Two-arm gate: the shipped default and `dual_simplex.steepest_edge.divergence_max = "off"` report zero divergence
+//! recomputes and reach the same optimum as the pre-flip carry (`dual_simplex.steepest_edge.divergence_max = 30`); a
 //! malformed value is refused; the numeric form still parses.
 
 use std::path::PathBuf;

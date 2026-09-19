@@ -8,7 +8,7 @@
 //! **Flags apply in command-line order.** clap validates the command line; the occurrences are
 //! then replayed onto [`Settings::default`] in the order they were typed. A later flag overrides an
 //! earlier one exactly as it would when read left to right, including the flags that set several
-//! fields at once (`--slipstream`, `--no-slipstream`, `--presolve-fill-cap`).
+//! fields at once (`dual_simplex.slipstream.enabled`, `presolve.fill_cap`).
 //!
 //! **Every default is the shipped configuration.** [`Settings::default`] seeds the solver options
 //! from `Options::default()`, and the `[default: …]` that `--help` prints is read off that same
@@ -67,7 +67,7 @@ pub(crate) struct Settings {
     pub(crate) dse_explicit: bool,
     pub(crate) dualize_explicit: bool,
     pub(crate) ft_scheme_explicit: bool,
-    /// A slipstream member knob (`--[no-]chuzr-set`, `--[no-]xfold-sparse`) was named.
+    /// A slipstream member knob (`dual_simplex.slipstream.candidate_set`, `dual_simplex.slipstream.sparse_x_fold`) was named.
     pub(crate) member_pinned: bool,
     /// The slipstream arm identity reported on `stats.slipstream`.
     pub(crate) slipstream: bool,
@@ -87,7 +87,7 @@ pub(crate) struct Settings {
     pub(crate) adj_warm_on_cold: bool,
     pub(crate) abover_touched_only: bool,
     pub(crate) factorize_backend: Option<String>,
-    /// `Some(None)` is `--refactor-clock off`, the disarmed clock.
+    /// `Some(None)` is `factorization.refactor_clock = "off"`, the disarmed clock.
     pub(crate) refactor_clock: Option<Option<f64>>,
     pub(crate) btran_cost_model: bool,
     pub(crate) recip_pivots: bool,
@@ -284,7 +284,10 @@ pub(crate) enum Shape {
 
 /// One `einheit lp` option.
 pub(crate) struct Flag {
-    /// The long name, without the leading `--`.
+    /// The long name, without the leading `--`. For a run-level option this is its flag; for a
+    /// solver setting it is the flag the setting replaced, no longer accepted: the reference page
+    /// lists it beside the setting, and an old command line that still spells it is told the
+    /// setting to use. Empty for a setting that never had a flag.
     pub(crate) long: &'static str,
     /// The setting's key in a config file and in `--set` (`section.name`), or `None` for a
     /// run-level option, which is a command-line flag only.
@@ -537,7 +540,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         key: None,
         group: group::OUTPUT,
         help: "Append a behaviour fingerprint to stdout as an `fp.*=value` block: the objective's \
-               bits and hashes of the vertex and basis (meaningful with --presolve off)",
+               bits and hashes of the vertex and basis (meaningful with presolve.mode = off)",
         common: false,
         shape: Shape::Switch(|s| s.fingerprint = true),
         negate: None,
@@ -726,7 +729,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "dualize-loop",
         Some("simplex.dualize_loop"),
         group::METHOD,
-        "With --dualize on, which loop solves the dual form: the dual simplex from its slack \
+        "With simplex.dualize on, which loop solves the dual form: the dual simplex from its slack \
          basis, or the small-basis child's primal loop from the z basis (no phase 1)",
         opts.dualize_loop,
         ["dual" => simplex::DualizeLoop::Dual, "primal" => simplex::DualizeLoop::Primal]
@@ -743,7 +746,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("simplex.node_shape_select"),
         group::METHOD,
         "Route network-like models to primal simplex with a crash basis and the rest to the \
-         dual; overrides --driver and --start-crash",
+         dual; overrides simplex.driver and primal_simplex.start_crash",
         opts.node_shape_select
     ),
     // -------------------------------------------------------------------------------- Presolve
@@ -1074,7 +1077,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         long: "dse-sustain-min-rows",
         key: Some("dual_simplex.steepest_edge.sustain_min_rows"),
         group: group::DSE,
-        help: "Row count below which --dse-sustain stays inactive; 0 keeps it always active",
+        help: "Row count below which `sustain` stays inactive; 0 keeps it always active",
         common: false,
         shape: Shape::Value {
             name: "N",
@@ -1265,7 +1268,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         long: "dual-positive-edge-psi",
         key: Some("dual_simplex.ratio_test.positive_edge_psi"),
         group: group::RATIO,
-        help: "Positive edge's preference factor in (0, 1]; implies --dual-positive-edge",
+        help: "Positive edge's preference factor in (0, 1]; implies `positive_edge = true`",
         common: false,
         shape: Shape::Value {
             name: "PSI",
@@ -1434,7 +1437,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         key: Some("dual_simplex.slipstream.enabled"),
         group: group::CHUZR,
         help: "The slipstream configuration: sparse row choice and sparse basic-solution update, \
-               engaged by model size; --no-slipstream returns both to their defaults",
+               engaged by model size; `false` returns both to their defaults",
         common: false,
         shape: Shape::Switch(|s| {
             s.slipstream = true;
@@ -2036,37 +2039,37 @@ pub(crate) static FLAGS: &[Flag] = &[
         "adaptive-dse-batch",
         Some("adaptive.dse_batch"),
         group::ADAPTIVE,
-        "Choose the batched or per-row weight recompute per model; --[no-]dse-recompute-batched \
-         outranks it",
+        "Choose the batched or per-row weight recompute per model; \
+         dual_simplex.steepest_edge.recompute_batched outranks it",
         opts.adaptive_dse_batch
     ),
     tristate!(
         "adaptive-refactor-clock",
         Some("adaptive.refactor_clock"),
         group::ADAPTIVE,
-        "Choose the refactorization clock per model; --refactor-clock outranks it",
+        "Choose the refactorization clock per model; factorization.refactor_clock outranks it",
         opts.adaptive_refactor_clock
     ),
     tristate!(
         "adaptive-compound",
         Some("adaptive.compound"),
         group::ADAPTIVE,
-        "Choose steepest edge or Devex per model; --edge-weight outranks it",
+        "Choose steepest edge or Devex per model; dual_simplex.pricing outranks it",
         opts.adaptive_compound
     ),
     tristate!(
         "adaptive-dualize",
         Some("adaptive.dualize"),
         group::ADAPTIVE,
-        "Choose per model whether to solve the dual; --dualize outranks it",
+        "Choose per model whether to solve the dual; simplex.dualize outranks it",
         opts.adaptive_dualize
     ),
     tristate!(
         "adaptive-ft-chain",
         Some("adaptive.ft_chain"),
         group::ADAPTIVE,
-        "Choose the refactorization clock and update scheme per model; --refactor-clock and \
-         --ft-scheme outrank it",
+        "Choose the refactorization clock and update scheme per model; \
+         factorization.refactor_clock and factorization.update_scheme outrank it",
         opts.adaptive_ft_chain
     ),
     // ------------------------------------------------------------------------------------- Dive
@@ -2075,7 +2078,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         key: None,
         group: group::DIVE,
         help: "After the root solve, re-solve each node in PATH (lines of `col lo hi` bounds) \
-               warm from the previous one; needs --presolve off and the dual driver",
+               warm from the previous one; needs presolve.mode = off and the dual driver",
         common: false,
         shape: Shape::Value {
             name: "PATH",
@@ -2126,7 +2129,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "reopt-dual-long-step",
         Some("warm_start.dual_long_step"),
         group::DIVE,
-        "With --reopt-dual-form on, run the long-step ratio test over the dual form's paired \
+        "With warm_start.dual_form on, run the long-step ratio test over the dual form's paired \
          columns",
         opts.reopt_dual_long_step,
         ["on" => true, "off" => false]
@@ -2135,7 +2138,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "reopt-dual-inherit-weights",
         Some("warm_start.dual_inherit_weights"),
         group::DIVE,
-        "With --reopt-dual-form on, carry the Devex reference frame from one dive node to the next",
+        "With warm_start.dual_form on, carry the Devex reference frame from one dive node to the next",
         opts.reopt_dual_inherit_weights,
         ["on" => true, "off" => false]
     ),
@@ -2143,7 +2146,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "reopt-dual-perturb",
         Some("warm_start.dual_perturb"),
         group::DIVE,
-        "With --reopt-dual-form on, perturb the dual form's right-hand sides at entry against \
+        "With warm_start.dual_form on, perturb the dual form's right-hand sides at entry against \
          degeneracy",
         opts.reopt_dual_perturb,
         ["on" => true, "off" => false]
@@ -2152,7 +2155,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "reopt-dual-steepest-edge",
         Some("warm_start.dual_steepest_edge"),
         group::DIVE,
-        "With --reopt-dual-form on, price the dual form on exact primal steepest edge seeded \
+        "With warm_start.dual_form on, price the dual form on exact primal steepest edge seeded \
          from the root's weights instead of the Devex frame",
         opts.reopt_dual_steepest_edge,
         ["on" => true, "off" => false]
@@ -2161,7 +2164,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "reopt-dual-steepest-unit-seed",
         Some("warm_start.dual_steepest_unit_seed"),
         group::DIVE,
-        "With --reopt-dual-steepest-edge on, start the mirror's frame from unit weights instead \
+        "With warm_start.dual_steepest_edge on, start the mirror's frame from unit weights instead \
          of the root's dual steepest-edge weights",
         opts.reopt_dual_steepest_unit_seed,
         ["on" => true, "off" => false]
@@ -2223,6 +2226,31 @@ fn value_name(shape: &Shape) -> String {
     }
 }
 
+/// For an argument clap refused: if it is a flag a solver setting replaced, the line that says
+/// which setting to use instead.
+pub(crate) fn former_flag_hint(arg: &str) -> Option<String> {
+    let spelling = arg.split('=').next().unwrap_or(arg);
+    let bare = spelling.strip_prefix("--")?;
+    for flag in FLAGS.iter().filter(|f| !f.long.is_empty()) {
+        let Some(key) = flag.key else { continue };
+        let with = if bare == flag.long {
+            match flag.shape {
+                Shape::Switch(_) => format!("--set {key}=true"),
+                Shape::Value { .. } => format!("--set {key}=VALUE"),
+            }
+        } else if flag.negate.is_some() && bare == negated_id(flag.long) {
+            format!("--set {key}=false")
+        } else {
+            continue;
+        };
+        return Some(format!(
+            "note: `{spelling}` is now the solver setting `{key}`: pass `{with}`, or put it in a \
+             --config file (`einheit config` lists every setting)"
+        ));
+    }
+    None
+}
+
 /// The clap id of a flag's `--no-` form.
 fn negated_id(long: &str) -> String {
     format!("no-{long}")
@@ -2244,15 +2272,13 @@ fn help_line(flag: &Flag, defaults: &Settings) -> String {
 fn args() -> Vec<Arg> {
     let defaults = Settings::default();
     let mut out = Vec::with_capacity(FLAGS.len() * 2);
-    for flag in FLAGS {
-        // An algorithm setting is set with `--config` / `--set`; its flag is still accepted, so
-        // benchmark arms keep working, but no longer listed.
+    // An algorithm setting is set with `--config` / `--set` only; its entry registers no flag.
+    for flag in FLAGS.iter().filter(|f| f.key.is_none()) {
         let arg = Arg::new(flag.long)
             .long(flag.long)
             .help_heading(flag.group)
             .help(help_line(flag, &defaults))
-            .hide_short_help(!flag.common)
-            .hide(flag.key.is_some());
+            .hide_short_help(!flag.common);
         let arg = match flag.shape {
             // `Append` with no values records every occurrence's position, which the replay
             // needs; `SetTrue` would keep only the last.
@@ -2535,6 +2561,19 @@ fn cell(text: &str) -> String {
 
 /// The reference as Markdown: the command-line options, then every solver setting, one table per
 /// TOML table. The docs site's CLI reference page is generated from this, so it lists exactly
+/// The reference's "former flag" cell: the flag a setting replaced, or `—` for a setting that
+/// never had one.
+fn former_cell(flag: &Flag) -> String {
+    if flag.long.is_empty() {
+        return "—".to_string();
+    }
+    let mut former = format!("`--{}`", flag.long);
+    if flag.negate.is_some() {
+        let _ = write!(former, "<br>`--no-{}`", flag.long);
+    }
+    former
+}
+
 /// what the binary accepts.
 pub(crate) fn reference_markdown() -> String {
     let defaults = Settings::default();
@@ -2611,10 +2650,7 @@ pub(crate) fn reference_markdown() -> String {
                 _ => format!("`{d}`"),
             },
         );
-        let mut former = format!("`--{}`", flag.long);
-        if flag.negate.is_some() {
-            let _ = write!(former, "<br>`--no-{}`", flag.long);
-        }
+        let former = former_cell(flag);
         let _ = writeln!(
             out,
             "| `{name}` | {values} | {default} | {} | {former} |",
@@ -2661,7 +2697,7 @@ mod tests {
     #[test]
     fn every_spelling_is_unique() {
         let mut seen = std::collections::HashSet::new();
-        for flag in FLAGS {
+        for flag in FLAGS.iter().filter(|f| !f.long.is_empty()) {
             assert!(seen.insert(flag.long.to_string()), "--{} twice", flag.long);
             if flag.negate.is_some() {
                 assert!(
@@ -2673,60 +2709,105 @@ mod tests {
         }
     }
 
+    /// A run-level option is its flag, so it has a spelling. A setting added after the flags
+    /// were retired has none: no hint names it, and the reference shows no former flag.
+    #[test]
+    fn only_a_setting_may_lack_a_former_flag() {
+        for flag in FLAGS.iter().filter(|f| f.key.is_none()) {
+            assert!(
+                !flag.long.is_empty(),
+                "a run-level option without a spelling"
+            );
+        }
+        let new_setting = toggle!(
+            "",
+            Some("simplex.example"),
+            group::METHOD,
+            "a new setting",
+            opts.scale
+        );
+        assert_eq!(former_cell(&new_setting), "—");
+        assert!(former_flag_hint("--").is_none());
+        let old = FLAGS.iter().find(|f| f.long == "scale").unwrap();
+        assert_eq!(former_cell(old), "`--scale`<br>`--no-scale`");
+    }
+
     #[test]
     fn no_flags_is_the_default() {
         let s = parse(&["m.mps"]).unwrap();
         assert_eq!(format!("{s:?}"), format!("{:?}", Settings::default()));
     }
 
-    /// Flags apply left to right: the later of `--x` / `--no-x` wins, in either order.
+    /// Settings apply left to right: the later of two `--set`s of one key wins, in either order,
+    /// and a later `--set` overrides the file before it.
     #[test]
-    fn a_later_flag_overrides_an_earlier_one() {
+    fn a_later_setting_overrides_an_earlier_one() {
+        let on = ["--set", "scaling.enabled=true"];
+        let off = ["--set", "scaling.enabled=false"];
         assert!(
-            !parse(&["m.mps", "--scale", "--no-scale"])
+            !parse(&[&["m.mps"][..], &on, &off].concat())
                 .unwrap()
                 .opts
                 .scale
         );
         assert!(
-            parse(&["m.mps", "--no-scale", "--scale"])
+            parse(&[&["m.mps"][..], &off, &on].concat())
                 .unwrap()
                 .opts
                 .scale
         );
-        // A multi-field flag followed by a member pin: the pin wins for its member only.
-        let s = parse(&["m.mps", "--slipstream", "--no-chuzr-set"]).unwrap();
+        // A setting that sets several fields, followed by a member: the member wins for itself.
+        let s = parse(&[
+            "m.mps",
+            "--set",
+            "dual_simplex.slipstream.enabled=true",
+            "--set",
+            "dual_simplex.slipstream.candidate_set=false",
+        ])
+        .unwrap();
         assert!(!s.opts.chuzr_set && s.opts.xfold_sparse && s.member_pinned);
-        let s = parse(&["m.mps", "--no-chuzr-set", "--slipstream"]).unwrap();
+        let s = parse(&[
+            "m.mps",
+            "--set",
+            "dual_simplex.slipstream.candidate_set=false",
+            "--set",
+            "dual_simplex.slipstream.enabled=true",
+        ])
+        .unwrap();
         assert!(s.opts.chuzr_set);
     }
 
-    /// A repeated switch keeps every occurrence: the position of the FIRST `--scale` must not
-    /// stand in for the last.
+    /// Every occurrence of a repeated `--set` is replayed at its own position: the first must
+    /// not stand in for the last.
     #[test]
-    fn every_occurrence_of_a_repeated_switch_is_replayed() {
-        let s = parse(&["m.mps", "--scale", "--no-scale", "--scale"]).unwrap();
-        assert!(s.opts.scale);
-        let s = parse(&["m.mps", "--no-scale", "--scale", "--no-scale"]).unwrap();
-        assert!(!s.opts.scale);
+    fn every_occurrence_of_a_repeated_setting_is_replayed() {
+        let set = |v: &str| ["--set".to_string(), format!("scaling.enabled={v}")];
+        let argv: Vec<String> = std::iter::once("m.mps".to_string())
+            .chain(set("true"))
+            .chain(set("false"))
+            .chain(set("true"))
+            .collect();
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        assert!(parse(&argv).unwrap().opts.scale);
     }
 
     #[test]
     fn choices_accept_aliases_and_any_case() {
-        let s = parse(&["m.mps", "--edge-weight", "dse"]).unwrap();
+        let s = parse(&["m.mps", "--set", "dual_simplex.pricing=dse"]).unwrap();
         assert_eq!(
             s.opts.edge_weight,
             simplex::EdgeWeightMode::DualSteepestEdge
         );
         assert!(s.edge_weight_explicit);
-        let s = parse(&["m.mps", "--presolve", "OFF"]).unwrap();
+        let s = parse(&["m.mps", "--set", "presolve.mode=OFF"]).unwrap();
         assert_eq!(s.presolve, PresolveMode::Off);
     }
 
     #[test]
-    fn invalid_values_are_refused_naming_the_flag() {
-        let e = parse(&["m.mps", "--edge-weight", "dvex"]).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::InvalidValue);
+    fn invalid_values_are_refused_naming_the_option() {
+        let e = parse(&["m.mps", "--set", "dual_simplex.pricing=dvex"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::ValueValidation);
+        assert!(e.to_string().contains("dual_simplex.pricing=dvex"), "{e}");
         let e = parse(&["m.mps", "--max-iters", "0"]).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::ValueValidation);
         assert!(e.to_string().contains("--max-iters"), "{e}");
@@ -2734,10 +2815,27 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::UnknownArgument);
     }
 
+    /// A former algorithm flag is refused: settings are set with `--set` or `--config` only.
+    #[test]
+    fn former_algorithm_flags_are_refused() {
+        for flag in FLAGS
+            .iter()
+            .filter(|f| f.key.is_some() && !f.long.is_empty())
+        {
+            let spelling = format!("--{}", flag.long);
+            let e = parse(&["m.mps", &spelling]).unwrap_err();
+            assert_eq!(
+                e.kind(),
+                ErrorKind::UnknownArgument,
+                "{spelling} still parses"
+            );
+        }
+    }
+
     /// A negative number is a value, not a flag (the fill cap may be negative).
     #[test]
     fn a_negative_value_is_read_as_a_value() {
-        let s = parse(&["m.mps", "--presolve-fill-cap", "-1"]).unwrap();
+        let s = parse(&["m.mps", "--set", "presolve.fill_cap=-1"]).unwrap();
         assert_eq!(s.presolve_flags.fill, Some((-1, 0)));
         assert!(s.presolve_flags.aggregator);
     }
@@ -2765,7 +2863,7 @@ mod tests {
                         "{key} missing from the reference"
                     );
                     assert!(
-                        reference.contains(&format!("`{spelling}`")),
+                        flag.long.is_empty() || reference.contains(&format!("`{spelling}`")),
                         "{spelling} not mapped in the reference"
                     );
                     let listed = help
@@ -2844,46 +2942,32 @@ mod tests {
         settings(&mut cmd, &matches).map_err(|_| ())
     }
 
-    /// **Every setting means the same from all three inputs.** For every keyed entry and every
-    /// sample value, the flag, `--set key=value` and a file holding `key = value` give identical
-    /// settings, or all three refuse it; and a `--no-` form matches `false`.
+    /// **A setting means the same from a file and from `--set`.** For every setting and every
+    /// sample value, `--set key=value` and a file holding `key = value` give identical settings,
+    /// or both refuse it.
     #[test]
-    fn flag_set_and_file_are_the_same_setting() {
+    fn set_and_file_are_the_same_setting() {
         let debug = |r: Result<Settings, ()>| r.map(|s| format!("{s:?}"));
         let mut checked = 0;
         for flag in FLAGS {
             let Some(key) = flag.key else { continue };
             let (section, name) = key.rsplit_once('.').unwrap();
-            let mut cases: Vec<(Vec<String>, String, String)> = Vec::new();
+            let mut cases: Vec<(String, String)> = Vec::new();
             for v in samples(flag) {
                 match v {
-                    None => cases.push((
-                        vec![format!("--{}", flag.long)],
-                        format!("{key}=true"),
-                        "true".to_string(),
-                    )),
-                    Some(v) => cases.push((
-                        vec![format!("--{}", flag.long), v.clone()],
-                        format!("{key}={v}"),
-                        toml_literal(&v),
-                    )),
+                    None => cases.push(("true".to_string(), "true".to_string())),
+                    Some(v) => {
+                        let literal = toml_literal(&v);
+                        cases.push((v, literal));
+                    }
                 }
             }
-            if flag.negate.is_some() {
-                cases.push((
-                    vec![format!("--no-{}", flag.long)],
-                    format!("{key}=false"),
-                    "false".to_string(),
-                ));
-            }
-            for (flag_args, assignment, literal) in cases {
-                let mut argv = vec!["m.mps".to_string()];
-                argv.extend(flag_args.iter().cloned());
-                let by_flag = debug(parse_owned(&argv));
+            cases.push(("false".to_string(), "false".to_string()));
+            for (value, literal) in cases {
                 let by_set = debug(parse_owned(&[
                     "m.mps".to_string(),
                     "--set".to_string(),
-                    assignment.clone(),
+                    format!("{key}={value}"),
                 ]));
                 let mut s = Settings::default();
                 let file = format!("[{section}]\n{name} = {literal}\n");
@@ -2892,14 +2976,7 @@ mod tests {
                         .map(|()| s)
                         .map_err(|_| ()),
                 );
-                assert_eq!(by_set, by_file, "--set {assignment} vs file {file:?}");
-                // The flag keeps the old parser's spelling: it takes a choice name or a number,
-                // and its off form is `--no-…`. A setting also takes `true`/`false` for on/off and
-                // `off` for a value setting's off form.
-                let value = assignment.split_once('=').map_or("", |(_, v)| v);
-                if by_flag.is_ok() || !matches!(value, "true" | "false" | "off") {
-                    assert_eq!(by_flag, by_set, "{flag_args:?} vs --set {assignment}");
-                }
+                assert_eq!(by_set, by_file, "--set {key}={value} vs file {file:?}");
                 checked += 1;
             }
         }

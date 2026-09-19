@@ -1,5 +1,5 @@
 //! **The hyper-sparse cancel — correctness gate.** The lever (`SparseLu::set_hyper_cancel` /
-//! `--hyper-cancel F|off`) lets every input-sparse FTRAN and BTRAN attempt the reachability pass
+//! `solves.hyper_cancel = F | "off"`) lets every input-sparse FTRAN and BTRAN attempt the reachability pass
 //! under a budget of `F·m` marked steps and fall back to the dense sweep when the closure turns
 //! out dense, and drops the chain/class density estimates that gated the sparse path. Two
 //! properties must hold whatever the budget does:

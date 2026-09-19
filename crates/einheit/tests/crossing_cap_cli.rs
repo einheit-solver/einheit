@@ -1,4 +1,4 @@
-//! **flag-pinning — `--dual-crossing-cap` is parsed, fires, and keeps the optimum.** The cap is a
+//! **flag-pinning — `dual_simplex.ratio_test.crossing_cap` is parsed, fires, and keeps the optimum.** The cap is a
 //! race arm on the dual ratio test's tie window: a candidate already across its sign is budgeted
 //! only the remaining tolerance. Pinned on the real binary: the no-flag solve reports zero clamps
 //! (the carry never budgets), the flag reports clamps on a degenerate fixture (the value reached
@@ -82,7 +82,10 @@ fn the_cap_runs_its_budgeted_pass_on_wide_ties_and_never_on_the_carry() {
         "greenbea.mps",
         &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
     );
-    assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
+    assert!(
+        ok,
+        "--set dual_simplex.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
+    );
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
         stat(&cap, "crossing_cap_wide_ties") > 0,
@@ -113,7 +116,10 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
         "25fv47.mps",
         &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
     );
-    assert!(ok, "--dual-crossing-cap must solve; stderr:\n{err}");
+    assert!(
+        ok,
+        "--set dual_simplex.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
+    );
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
         (objective(&cap) - objective(&carry)).abs() <= 1e-6 * objective(&carry).abs().max(1.0),
@@ -125,10 +131,14 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
 
 #[test]
 fn an_unknown_spelling_is_rejected() {
-    let (_, err, ok) = run_lp("afiro.mps", &["--dual-crossing-caps"]);
-    assert!(!ok, "a misspelt flag must not be swallowed as a positional");
+    let (_, err, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "dual_simplex.ratio_test.crossing_caps=true"],
+    );
+    assert!(!ok, "a misspelt setting must not be ignored");
     assert!(
-        err.contains("unexpected argument '--dual-crossing-caps'"),
+        err.contains("unknown setting `dual_simplex.ratio_test.crossing_caps`")
+            && err.contains("did you mean `dual_simplex.ratio_test.crossing_cap`"),
         "stderr:\n{err}"
     );
 }

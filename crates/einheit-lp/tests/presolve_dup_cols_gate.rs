@@ -1,5 +1,5 @@
 //! **Duplicate-column merge — correctness gate.** HiGHS rule 13's *column* half
-//! ([`DefaultPresolve::dup_cols`] / `--presolve-dup-cols`): same-support proportional column pairs
+//! ([`DefaultPresolve::dup_cols`] / `presolve.dup_cols`): same-support proportional column pairs
 //! whose objectives are proportional by the same scalar fold into one combined direction with
 //! Minkowski-summed bounds (greenbea carries ~160 such pairs;
 //! `greenbea-presolve-951-vs-1851-mining`). Same-optimum class, two-arm gate:

@@ -1,5 +1,5 @@
 //! **sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
-//! (`--dse-sustain-min-rows N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
+//! (`dual_simplex.steepest_edge.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
 //! (`None` is the byte-identical carry) + non-vacuity (bar=0 activates sustain on a sub-600 solve —
 //! the public `dse_recomputes` counter drops) + same-optimum. The lever's verdict is DEAD
 //! (`sustain-min-rows-1122`); the seam ships default-`None` as a constructible axis.

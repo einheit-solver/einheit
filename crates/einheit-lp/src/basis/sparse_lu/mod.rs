@@ -115,7 +115,7 @@ const DEFAULT_SEARCH_LIMIT: usize = 8;
 ///
 /// Purely a layout choice — entry values and order are untouched, so every setting is
 /// **bit-identical** in results. Promoted from the `1` carry on Sprint 0.9965 / Cruise 0.9939
-/// (2026-08-03-small-wins-recovered (The campaign's gate was mis-set. `benchmark` refused levers outside a FIXED [0.99, 1.01] band, but the measured 8-cycle split-half A/A null is [0.9962, 1.0039] — the band was 2.5x too wide, and discarded everything real between 0.4% and 1%. Re-analysing all twelve stored campaign ABBAs (the raw per-solve samples are in every JSON, so the floor costs no box time) flags two refusals as wrong. Re-measured at 20 cycles both are real and they COMPOSE: `--u-row-growth 2` Sprint 0.9965 / Cruise 0.9939, `--bfrt-flip-sparse` Sprint 0.9972 / Cruise 0.9902, together Sprint 0.9938 / Cruise 0.9871 — 1.29% of Cruise wall, from two levers already banked as dead. Same optimum on all 8 cells. Supersedes the refusals in 2026-08-02-u-row-growth-refused and 2026-08-02-flip-fold-two-negatives.) (The campaign's gate was mis-set. `benchmark` refused levers outside a FIXED [0.99, 1.01] band, but the measured 8-cycle split-half A/A null is [0.9962, 1.0039] — the band was 2.5x too wide, and discarded everything real between 0.4% and 1%. Re-analysing all twelve stored campaign ABBAs (the raw per-solve samples are in every JSON, so the floor costs no box time) flags two refusals as wrong. Re-measured at 20 cycles both are real and they COMPOSE: `--u-row-growth 2` Sprint 0.9965 / Cruise 0.9939, `--bfrt-flip-sparse` Sprint 0.9972 / Cruise 0.9902, together Sprint 0.9938 / Cruise 0.9871 — 1.29% of Cruise wall, from two levers already banked as dead. Same optimum on all 8 cells. Supersedes the refusals in 2026-08-02-u-row-growth-refused (The initial (too-wide-band) refusal of raising `--u-row-growth` to 2 — later found real and shipped; see 2026-08-03-small-wins-recovered.) and 2026-08-02-flip-fold-two-negatives (The initial (too-wide-band) refusal of `--bfrt-flip-sparse` — later found real and shipped; see 2026-08-03-small-wins-recovered.).)).
+/// (2026-08-03-small-wins-recovered (The campaign's gate was mis-set. `benchmark` refused levers outside a FIXED [0.99, 1.01] band, but the measured 8-cycle split-half A/A null is [0.9962, 1.0039] — the band was 2.5x too wide, and discarded everything real between 0.4% and 1%. Re-analysing all twelve stored campaign ABBAs (the raw per-solve samples are in every JSON, so the floor costs no box time) flags two refusals as wrong. Re-measured at 20 cycles both are real and they COMPOSE: `--u-row-growth 2` Sprint 0.9965 / Cruise 0.9939, `--bfrt-flip-sparse` Sprint 0.9972 / Cruise 0.9902, together Sprint 0.9938 / Cruise 0.9871 — 1.29% of Cruise wall, from two levers already banked as dead. Same optimum on all 8 cells. Supersedes the refusals in 2026-08-02-u-row-growth-refused and 2026-08-02-flip-fold-two-negatives.) (The campaign's gate was mis-set. `benchmark` refused levers outside a FIXED [0.99, 1.01] band, but the measured 8-cycle split-half A/A null is [0.9962, 1.0039] — the band was 2.5x too wide, and discarded everything real between 0.4% and 1%. Re-analysing all twelve stored campaign ABBAs (the raw per-solve samples are in every JSON, so the floor costs no box time) flags two refusals as wrong. Re-measured at 20 cycles both are real and they COMPOSE: `factorization.u_row_growth = 2` Sprint 0.9965 / Cruise 0.9939, `dual_simplex.ratio_test.flip_sparse` Sprint 0.9972 / Cruise 0.9902, together Sprint 0.9938 / Cruise 0.9871 — 1.29% of Cruise wall, from two levers already banked as dead. Same optimum on all 8 cells. Supersedes the refusals in 2026-08-02-u-row-growth-refused (The initial (too-wide-band) refusal of raising `--u-row-growth` to 2 — later found real and shipped; see 2026-08-03-small-wins-recovered.) and 2026-08-02-flip-fold-two-negatives (The initial (too-wide-band) refusal of `--bfrt-flip-sparse` — later found real and shipped; see 2026-08-03-small-wins-recovered.).)).
 const U_ROW_GROWTH_DEFAULT: u32 = 2;
 
 /// The **Forrest–Tomlin row-eta file** — the "R matrix" of the FT [`update`](Basis::update) chain,
@@ -682,7 +682,7 @@ impl FlatLists {
 /// Which **FT-update scheme** a [`SparseLu`] runs (dual-store phase 3) — the pluggable
 /// racing seam for the per-pivot basis update, selected at construction and fixed for the solve.
 ///
-/// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `--ft-scheme carry`
+/// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `factorization.update_scheme = "carry"`
 ///   at the solver level): the bump retriangularization
 ///   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
 ///   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
@@ -983,7 +983,7 @@ pub struct SparseLu {
     /// the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
     /// never does: the FT update receives `aq` already solved. **Default `true` since ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)** —
     /// promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
-    /// bit-identical. `--no-ft-spike-reuse` restores the recompute.
+    /// bit-identical. `factorization.spike_reuse = false` restores the recompute.
     ft_spike_reuse: bool,
     /// The stashed intermediate, and whether it is live. `armed` is set by
     /// [`Basis::arm_spike_stash`] before the entering solve; the dense FTRAN consumes the arm,
@@ -1551,7 +1551,7 @@ pub struct SparseLu {
     /// the sort's `O(n log n)`. Byte-identical: the numeric passes run in the same order.
     /// **Default `true`** — ADR 0095 (the packed sparse solves order their reached set by a
     /// mark-walk and reach in place): promoted 2026-09-14 on a Tempo cross-section of 0.9855
-    /// at identical pivot paths on 39/39 cells. `--no-solve-mark-walk` /
+    /// at identical pivot paths on 39/39 cells. `solves.mark_walk = false` /
     /// [`set_solve_mark_walk`](Self::set_solve_mark_walk) reaches the sort.
     solve_mark_walk: std::cell::Cell<bool>,
     /// **seam — the packed sparse solves' reach DFS walks each node's packed run in place**
@@ -1559,7 +1559,7 @@ pub struct SparseLu {
     /// set is identical (same children, same order), and its finish order feeds the same sort
     /// or mark-walk. **Default `true`** — ADR 0095 (the packed sparse solves order their reached
     /// set by a mark-walk and reach in place), promoted with the mark-walk.
-    /// `--no-solve-reach-in-place` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
+    /// `solves.reach_in_place = false` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
     /// reaches the copying pass.
     solve_reach_in_place: std::cell::Cell<bool>,
     /// Legs the mark-walk ordered (a reached set of at least `MARK_WALK_MIN_NODES` under
@@ -1571,20 +1571,20 @@ pub struct SparseLu {
     /// the kernel on every refactorize. **Default `true`** — ADR 0096 (the inversion builds its
     /// working set in one pass and keeps it across inverts): promoted 2026-09-14 on a Tempo
     /// cross-section of 0.9964 at identical pivot paths on 39/39 cells.
-    /// `--no-invert-single-pass` / [`set_invert_single_pass`](Self::set_invert_single_pass)
+    /// `factorization.invert_single_pass = false` / [`set_invert_single_pass`](Self::set_invert_single_pass)
     /// reaches the callback build.
     invert_single_pass: std::cell::Cell<bool>,
     /// **seam — the inversion's working set persists across inverts** (the bump kernel's; see
     /// its doc): sized in place instead of allocated, first-touched and freed per call.
     /// **Default `true`** — ADR 0096 (the inversion builds its working set in one pass and keeps
-    /// it across inverts), promoted with the single-pass build. `--no-invert-persist` /
+    /// it across inverts), promoted with the single-pass build. `factorization.invert_persist = false` /
     /// [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
     invert_persist: std::cell::Cell<bool>,
     /// **seam — the elimination's column-statistics repair walks the dirty columns' adjacency**
     /// (the bump kernel's; see its doc) instead of every row flag and every live row per dirty
     /// step. **Default `true`** — ADR 0098 (the elimination's column-statistics repair walks
     /// the dirty columns' adjacency): promoted 2026-09-14 on a Tempo cross-section of 0.9945 at
-    /// identical pivot paths on 39/39 cells. `--no-invert-col-repair` /
+    /// identical pivot paths on 39/39 cells. `factorization.invert_col_repair = false` /
     /// [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
     invert_col_repair: std::cell::Cell<bool>,
     /// **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`
@@ -1595,7 +1595,7 @@ pub struct SparseLu {
     /// operation stays in its order, so the result is the carry's bits. **Default `true`** —
     /// ADR 0099 (the dense FTRAN touches only what carries a value): promoted 2026-09-14 on a
     /// Tempo cross-section of 0.9889 at identical pivot paths on 39/39 cells.
-    /// `--no-dense-solve-lean` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) reaches
+    /// `solves.dense_lean = false` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) reaches
     /// the carry's two-store form with its final copy and the listing fallback.
     dense_solve_lean: std::cell::Cell<bool>,
     /// Dense FTRANs the lean path ran (the seam's firing observable; `0` under the carry).
@@ -1626,7 +1626,7 @@ pub struct SparseLu {
     /// (allocated on first batched recompute; empty and free when the routing is off).
     dse_batch_block: std::cell::RefCell<Vec<f64>>,
     /// Tile width (unit-RHS lanes per blocked pass) for the batched recompute — the sizing knob
-    /// (`--dse-batch-tile`, default [`DSE_BATCH_LANES`]). Dispatched to a const-generic kernel, so
+    /// (`dual_simplex.steepest_edge.batch_tile`, default [`DSE_BATCH_LANES`]). Dispatched to a const-generic kernel, so
     /// only the compiled-in widths are reachable; any other value falls back to the default.
     dse_batch_tile: std::cell::Cell<usize>,
 
@@ -1650,7 +1650,7 @@ const K_COL_OBS_STRIDE: u64 = 8;
 
 /// **batched DSE-recompute default tile width** — the number of unit-`e_i` RHS solved together
 /// in one cache-blocked transposed pass ([`SparseLu::btran_row_norms_batched`]) when
-/// `--dse-batch-tile` is not overridden. The factor (`L`/`U`/etas) is streamed once per tile instead
+/// `dual_simplex.steepest_edge.batch_tile` is not overridden. The factor (`L`/`U`/etas) is streamed once per tile instead
 /// of once per row, and the `B`-lane inner loops vectorize. Larger `B` streams the factor fewer times
 /// but grows the working block (`m·B` f64); the sweet spot keeps the block cache-resident. Tuned by
 /// the tile-size sweep; re-measure if the cache changes. The runtime knob dispatches over
@@ -2566,7 +2566,7 @@ impl SparseLu {
     /// 1.49×), and the June-2026 counter-evidence (25fv47 3.6× fill explosion) died with
     /// the pre-ADR-0016 (The default INVERT backend is the peel+bump kernel) bump kernel — on the flat_csc carry 25fv47 reads ~1.01–1.07× with FEWER
     /// iterations. The **exact** bucketed mode ([`with_exact_search`](Self::with_exact_search),
-    /// `--markowitz-limit exact`) remains the oracle/debug configuration and the A arm of any
+    /// `factorization.markowitz_limit = "exact"`) remains the oracle/debug configuration and the A arm of any
     /// re-race; both modes pick threshold-stable pivots — they differ only in fill-merit
     /// tie-break, never in stability.
     #[must_use]

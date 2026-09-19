@@ -65,8 +65,8 @@ const GATE_MAX_ITERS: u64 = 200_000;
 const GREEN_TIME_LIMIT_S: f64 = 600.0;
 
 /// Solve a node-LP root fixture under the **shipped carry**, presolve pinned **off**
-/// (the node-LP engine measures the presolve-off relaxation; design §3 / `--presolve
-/// off` in the gate), under the given iteration + wall caps. Every other knob is the
+/// (the node-LP engine measures the presolve-off relaxation; design §3 / `presolve.mode =
+/// "off"` in the gate), under the given iteration + wall caps. Every other knob is the
 /// compiled default (`Options::default()` — dual + DSE + BFRT + positive-edge), i.e.
 /// exactly the arm the gate ran when it dropped these three.
 fn solve_root_lp_carry(

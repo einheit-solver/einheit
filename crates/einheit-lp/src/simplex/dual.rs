@@ -3771,7 +3771,7 @@ impl<
     ///
     /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
     /// after a dense sweep — either way no BTRAN and no per-column dots.
-    /// `--dual-absorb-crossings`: walk the pivot row's support the update just touched and shift
+    /// `dual_simplex.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
     /// every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
     /// tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
     /// the end with the perturbation. A crossing is what the ratio test's tie window allows a

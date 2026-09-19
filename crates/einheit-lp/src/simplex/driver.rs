@@ -188,7 +188,7 @@ impl<
             // the PERTURBATION strip's tail, not the phase-1 shift's (the census: mcsched
             // shifts one column and ground 296 988 primal pivots to the cap). The rounds leave
             // `shift` all-zero and `perturb` empty, so the one-shot strips below are then no-ops;
-            // with the off-switch (`--no-costshift-dual-strip`) they are the whole strip, unchanged.
+            // with the off-switch (`dual_simplex.phase1.cost_shift_strip = false`) they are the whole strip, unchanged.
             if status == Status::Optimal
                 && (had_shift || !self.dual.perturb.is_empty())
                 && self.core.opts.costshift_dual_strip

@@ -188,6 +188,13 @@ fn resolve(
 /// with status 2 — and return its exit status.
 fn exit_with(e: &clap::Error) -> ExitCode {
     let _ = e.print();
+    if e.kind() == clap::error::ErrorKind::UnknownArgument
+        && let Some(clap::error::ContextValue::String(arg)) =
+            e.get(clap::error::ContextKind::InvalidArg)
+        && let Some(hint) = flags::former_flag_hint(arg)
+    {
+        eprintln!("\n{hint}");
+    }
     ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
 }
 

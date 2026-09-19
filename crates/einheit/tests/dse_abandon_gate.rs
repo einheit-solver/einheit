@@ -165,16 +165,16 @@ fn the_switch_is_inert_under_the_other_pricers() {
                 &format!("dual_simplex.pricing={mode}"),
             ],
         );
-        assert!(ok, "--edge-weight {mode} must solve");
+        assert!(ok, "--set dual_simplex.pricing={mode} must solve");
         assert_eq!(
             stat(&stdout, "stats.dse_abandoned"),
             "0",
-            "--edge-weight {mode} has no steepest-edge to abandon"
+            "--set dual_simplex.pricing={mode} has no steepest-edge to abandon"
         );
     }
 }
 
-/// **`--no-dse-abandon` reaches the carry, and the flag is not a `--slipstream` member.** The
+/// **`dual_simplex.steepest_edge.abandon = false` reaches the carry, and the flag is not a `dual_simplex.slipstream.enabled` member.** The
 /// second half is a deliberate pin, not an omission: the switch was built as a candidate member and
 /// excluded on measurement (entering Devex mid-solve costs 11.2× on fastxgemm-n2r6s0t2 while
 /// entering it from pivot 0 wins at 0.80×). If a later change adds it to the set, this fails and
@@ -193,7 +193,7 @@ fn the_switch_is_off_by_default_and_out_of_the_slipstream_set() {
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "0");
 
-    // `--slipstream-force`, not `--slipstream`: what is being pinned is the member SET, and the
+    // `dual_simplex.slipstream.force`, not `dual_simplex.slipstream.enabled`: what is being pinned is the member SET, and the
     // routed flag would let a size decision — not the set's composition — decide the assertion.
     let (stdout, ok) = run_lp(
         FIRING_FIXTURE,

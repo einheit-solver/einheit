@@ -1,4 +1,4 @@
-//! **flag-pinning — `--dual-perturb-warm-entry` is parsed, and demonstrably fires.** The trap for a
+//! **flag-pinning — `dual_simplex.perturbation.warm_entry` is parsed, and demonstrably fires.** The trap for a
 //! race-arm flag is the usual one: a renamed or swallowed flag does not crash, it silently runs the
 //! carry in both arms and the ABBA reads a beautiful 1.00×. The arm lives on the *warm* entry, so
 //! the fixture is a `--dive` replay: a cold solve never reaches the entry point at all.
@@ -134,7 +134,7 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
             stat(&armed, "dive.perturb_warm_entry_declined"),
         ),
         (resolves, 0),
-        "--dual-perturb-warm-entry must invert the pair, or every wall read on this arm is \
+        "--set dual_simplex.perturbation.warm_entry=true must invert the pair, or every wall read on this arm is \
          carry-vs-carry:\n{armed}"
     );
 

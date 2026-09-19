@@ -1,4 +1,4 @@
-//! **flag-pinning — `--dual-perturb-scope` is parsed, and the published scope demonstrably
+//! **flag-pinning — `dual_simplex.perturbation.scope` is parsed, and the published scope demonstrably
 //! fires.** The trap for a scope selector is the usual one: a renamed or swallowed flag does not
 //! crash, it silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this
 //! test pins, on the real binary: both values are accepted, an invalid value is **rejected** (the
@@ -78,7 +78,10 @@ fn published_scope_fires_and_the_default_is_the_carry() {
         "25fv47.mps",
         &["--set", "dual_simplex.perturbation.scope=all"],
     );
-    assert!(ok, "--dual-perturb-scope all must solve; stderr:\n{err}");
+    assert!(
+        ok,
+        "--set dual_simplex.perturbation.scope=all must solve; stderr:\n{err}"
+    );
     assert!(all.contains("Model status: Optimal"), "stdout:\n{all}");
     assert!(
         stat(&all, "perturb_basic_applied") > 0,
@@ -101,7 +104,7 @@ fn nonbasic_is_accepted_and_is_the_carry() {
     );
     assert!(
         ok,
-        "--dual-perturb-scope nonbasic must solve; stderr:\n{err}"
+        "--set dual_simplex.perturbation.scope=nonbasic must solve; stderr:\n{err}"
     );
     assert_eq!(stat(&out, "perturb_basic_applied"), 0);
     let (carry, _, _) = run_lp("25fv47.mps", &[]);

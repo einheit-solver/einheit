@@ -150,7 +150,7 @@ fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
 }
 
 /// `vol1` in the **engine-isolation** view: scaling on (it is armed in the carry), presolve off.
-/// This is what `--presolve off` runs, and the pass every ABBA takes beside the decisive one.
+/// This is what `presolve.mode = "off"` runs, and the pass every ABBA takes beside the decisive one.
 fn solve_scaled_only(lp: &Lp, opts: &Options) -> Solution {
     solve_scaled(lp, &GeometricMean::default(), |m| {
         solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())

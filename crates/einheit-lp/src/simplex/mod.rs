@@ -61,7 +61,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 /// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
 /// [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
 /// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
-/// the residual sweep remains the primal loops' guard and the dual's `--no-drift-check-alpha` A-arm.
+/// the residual sweep remains the primal loops' guard and the dual's `solves.drift_check_alpha = false` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
 /// Don't bother measuring the residual until the eta chain is at least this long — a freshly
@@ -128,7 +128,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// threshold effect, not a pivot-path roll. `60` is past the plateau: `25fv47` regresses there
 /// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
 /// triggers anyway, more expensively. 30 is the conservative end of the flat region.
-/// `--dse-divergence-max 9` reaches the pre-flip carry.
+/// `dual_simplex.steepest_edge.divergence_max = 9` reaches the pre-flip carry.
 ///
 /// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
 /// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
@@ -137,7 +137,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// gone woodw solves in 0.040 s from 0.291 s at 3% more pivots; pilot87, where its 28 firings were
 /// paying, takes 7% longer (the filed debt). Tempo ABBA 0.9920 against the run's own null
 /// [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
-/// the refactorize sweep are the whole schedule. `--dse-divergence-max 30` reaches the pre-flip
+/// the refactorize sweep are the whole schedule. `dual_simplex.steepest_edge.divergence_max = 30` reaches the pre-flip
 /// carry; the constant stays a sweep seam.
 const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 
@@ -244,7 +244,7 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 ///
 /// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
 /// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
-/// iterations that drift would otherwise cost. `--xb-resync-margin N` overrides it; `50` reaches the
+/// iterations that drift would otherwise cost. `resync.margin = N` overrides it; `50` reaches the
 /// pre-flip carry.
 const XB_RESYNC_MARGIN: usize = 10;
 
@@ -1137,7 +1137,7 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
 ///
 /// This is the single choke point where scaling enters the solve, keeping the solver itself
 /// scaling-agnostic (it only ever sees a better-conditioned `Lp`). Public so a caller composing its
-/// own basis/pricer/presolve (e.g. the CLI's `--scale` path) can scale the model it hands the
+/// own basis/pricer/presolve (e.g. the CLI's `scaling.enabled` path) can scale the model it hands the
 /// inner solve without going through [`solve_with_scaler`]'s fixed `SparseLu`/`Devex` choice.
 #[must_use]
 pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
@@ -1233,7 +1233,7 @@ fn column_hash(col: usize) -> u64 {
 ///   absolute drop of every `|z_j| ≤ feas_tol` erased exactly these terms — on a badly scaled model
 ///   whose ray comes through an ill-conditioned basis, hundreds of `z_j ∈ (1e-9, 1e-7)` on
 ///   one-sided columns were dropped and a bounded "interval" was manufactured (pilot87 →
-///   `Infeasible` after 3975 pivots under `--dual-perturb-bound-flip`; a feasible LP).
+///   `Infeasible` after 3975 pivots under `dual_simplex.perturbation.bound_flip`; a feasible LP).
 /// - Every sum — `z = Aᵀy`, the two interval ends — is **compensated** (Neumaier), the f64
 ///   analogue of the compensated-arithmetic type HiGHS uses for the same `Aᵀy` product: the gap
 ///   test is absolute in
@@ -2071,7 +2071,7 @@ impl<
                 factorize_samples: Vec::new(),
                 singular_basis: false,
                 infeasible_point: false,
-                crash_seated: 0, // set by construct_crash_start when --start-crash arms it
+                crash_seated: 0, // set by construct_crash_start when primal_simplex.start_crash arms it
                 startup_no_repair: false, // armed only around a donated-basis startup factorize
                 crash_abandoned: false, // set if a singular crash basis is abandoned
                 warm_restart_abandoned: false, // set if a singular warm restore is abandoned

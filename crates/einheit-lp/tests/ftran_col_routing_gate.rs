@@ -97,7 +97,7 @@ fn routing_fires_and_holds_the_optimum_on_a_banded_lp() {
 /// **Default-pinning (ADR 0019 (the class-routed entering-column FTRAN is the default)).** The no-flag default must be the class-routed arm —
 /// bit-identical to an explicit `ftran_col_routing: true` and with the guard counter firing — so
 /// a silent re-default cannot make an ABBA's two arms the same lever (the default-flip drift
-/// trap). `--no-ftran-col-routing` / an explicit `false` remains the A-arm of history, pinned
+/// trap). `solves.ftran_col_routing = false` / an explicit `false` remains the A-arm of history, pinned
 /// dark by the counter.
 #[test]
 fn no_flag_default_is_the_class_routed_arm() {

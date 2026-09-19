@@ -10,7 +10,7 @@
 //! public `price_accumulate_projections` counter.
 //!
 //! * **PA-1 — the compiled default** ([`price_accumulate_default_is_pinned`]): ON since ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75)
-//!   (Cruise 0.9241); a flip back lands here deliberately, `--no-price-accumulate` stays the
+//!   (Cruise 0.9241); a flip back lands here deliberately, `dual_simplex.price_accumulate = false` stays the
 //!   pre-flip carry.
 //! * **PA-2 — same optimum + fires** ([`price_accumulate_fires_and_reaches_same_optimum`]): on
 //!   25fv47 (whose ρ comes back dense — both the tracked and the untracked arm are exercised, and
@@ -55,7 +55,7 @@ fn gate(name: &str, band: FeasBand) {
 }
 
 /// **PA-1.** The shipped default is `true` (ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — Cruise 0.9241, Sprint 0.9456, 22/22 same
-/// optimum). A flip back lands here deliberately; `--no-price-accumulate` is the pre-flip carry.
+/// optimum). A flip back lands here deliberately; `dual_simplex.price_accumulate = false` is the pre-flip carry.
 #[test]
 fn price_accumulate_default_is_pinned() {
     assert!(

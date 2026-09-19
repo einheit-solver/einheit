@@ -1,6 +1,6 @@
 //! Per-pass absorption of boxed crossings — the carry since ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute): on by default, greenbea's
 //! dual (whose passes cross on boxed columns) shifts some at the pass; under
-//! `--no-dual-absorb-crossings` none is ever shifted; the optimum is the same either way.
+//! `dual_simplex.ratio_test.absorb_crossings = false` none is ever shifted; the optimum is the same either way.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -88,10 +88,14 @@ fn crossings_are_absorbed_at_the_pass_by_default_and_never_under_the_off_switch(
 
 #[test]
 fn an_unknown_spelling_is_rejected() {
-    let (_out, err, ok) = run_lp("afiro.mps", &["--no-dual-absorb-crossing"]);
-    assert!(!ok);
+    let (_out, err, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "dual_simplex.ratio_test.absorb_crossing=false"],
+    );
+    assert!(!ok, "a misspelt setting must not be ignored");
     assert!(
-        err.contains("unexpected argument '--no-dual-absorb-crossing'"),
+        err.contains("unknown setting `dual_simplex.ratio_test.absorb_crossing`")
+            && err.contains("did you mean `dual_simplex.ratio_test.absorb_crossings`"),
         "stderr:\n{err}"
     );
 }
@@ -134,7 +138,7 @@ fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it
         objective(&carry)
     );
 
-    // `--no-dual-absorb-crossings` wins over the gate: nothing is absorbed, armed or not.
+    // `dual_simplex.ratio_test.absorb_crossings = false` wins over the gate: nothing is absorbed, armed or not.
     let (off, err, ok) = run_lp(
         "greenbea.mps",
         &[

@@ -11,7 +11,7 @@
 //! on the **PE + dense-LU-scatter-fuse carry** and promoted it to the **compiled default** — a verified
 //! broad-9 wall win (within-run B/A 0.958×, ~4.2% faster, all-9 Optimal), greenbea the sole regressor
 //! (1.22×) but rock-steady, shipped **UNGATED** (the boxed-fraction auto-gate was falsified). The lever
-//! stays pluggable (ADR 0002 (Pluggable strategies): `--no-bound-flip-ratio` turns it off). This gate is the correctness floor
+//! stays pluggable (ADR 0002 (Pluggable strategies): `dual_simplex.ratio_test.bound_flip = false` turns it off). This gate is the correctness floor
 //! under the lever; it does **not** assert iteration counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars wall/iter asserts) —
 //! only that the lever is **on by default**, that turning it on **reaches the same optimum** as the
 //! standard ratio test on a boxed LP that genuinely flips, and that its load-bearing **bit-identity

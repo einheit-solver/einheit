@@ -1,7 +1,7 @@
 //! The dualize route's plumbing gate — the instance-adaptive form choice.
 //!
 //! What this gate is for. The route changes which *form* the solve runs on and must not change
-//! the answer; an unarmed solve records no route at all; an explicit `--dualize` pin stands the
+//! the answer; an unarmed solve records no route at all; an explicit `simplex.dualize` pin stands the
 //! route down; and while the tree is the pre-fit placeholder the CLI refuses to arm it, so a
 //! placeholder can never be mistaken for a decision. With the tree fitted, a tall probe (a
 //! road-attribute regression at the forge's sprint rung, inside the fitted leaf's support box)
@@ -72,7 +72,7 @@ fn arming_the_route_on_the_placeholder_tree_is_refused() {
 
 #[test]
 fn an_explicit_dualize_pin_stands_the_route_down() {
-    // `--dualize on` with the route asked for: the pin wins, the solve runs on the dual, and no
+    // `simplex.dualize = "on"` with the route asked for: the pin wins, the solve runs on the dual, and no
     // route decision is recorded (Some(false) is an explicit stand-down, not a route).
     let (out, err, ok) = run_lp(
         "afiro.mps",

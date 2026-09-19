@@ -98,7 +98,7 @@ fn the_lean_list_is_on_by_default_and_the_plain_list_never_refreshes() {
     assert!(
         Options::default().chuzr_list_lean,
         "the merit-cutoff list is kept lean by default (Tempo 0.9924, ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve)); \
-         `--no-chuzr-list-lean` is the off switch"
+         `--set dual_simplex.row_choice.lean_list=false` is the off switch"
     );
     let sol = solve_arm(&load("25fv47.mps"), false, |_| {});
     assert_eq!(sol.status, Status::Optimal);

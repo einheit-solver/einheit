@@ -83,7 +83,7 @@ fn the_sparse_collection_is_on_by_default_and_never_fires_off() {
     assert!(
         Options::default().dual.absorb_collect_sparse,
         "ADR 0101: the absorption walks only what can have crossed by default; \
-         `--no-dual-absorb-collect-sparse` reaches the carry's support walks"
+         `--set dual_simplex.ratio_test.absorb_collect_sparse=false` reaches the carry's support walks"
     );
     let sol = solve_arm(&load("80bau3b.mps"), false, |_| {});
     assert_eq!(sol.status, Status::Optimal);

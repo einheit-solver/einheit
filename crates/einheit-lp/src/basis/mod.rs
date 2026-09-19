@@ -666,7 +666,7 @@ pub trait Basis {
     /// `0` (any factorization without the store) — the guard-only counter shape the gate's
     /// non-vacuity arm asserts on. Surfaced on
     /// [`Solution::anchor_updates`](crate::solution::Solution). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip the store is
-    /// the DEFAULT, so the polarity inverts: the assertion is `default > 0 && --no-u-anchor == 0`.
+    /// the DEFAULT, so the polarity inverts: the assertion is `default > 0`, and `== 0` under `factorization.u_anchor = false`.
     fn anchor_update_count(&self) -> u64 {
         0
     }

@@ -60,7 +60,7 @@ use einheit_lp::solution::{Solution, Status};
 // Construction + invocation helpers.
 // =================================================================================================
 
-/// The divergence bar the guard ran on before the reset was removed — `--dse-divergence-max 30`, the
+/// The divergence bar the guard ran on before the reset was removed — `dual_simplex.steepest_edge.divergence_max = 30`, the
 /// pre-flip carry of ADR 0083 (the DSE divergence reset is removed: the field's weight schedule). See [`dual_dse`].
 const DIVERGENCE_MAX_PRE_FLIP: f64 = 30.0;
 

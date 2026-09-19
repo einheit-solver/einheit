@@ -186,7 +186,7 @@ impl Composition for Carry {
     // ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)): the
     // movability screen was promoted, so the carry's dual ratio test is the screened arm.
     // `DualBfrtRatio` remains the unscreened composition, reachable via
-    // `--dual-movability-screen off` on the facade or `WithDualRatioTest<Carry, DualBfrtRatio>` here.
+    // `dual_simplex.ratio_test.movability_screen = "off"` on the facade or `WithDualRatioTest<Carry, DualBfrtRatio>` here.
     type DualRatioTest = DualBfrtScreenedRatio;
     type DualPhase1 = BoundFlipPhase1;
     type Scaler = GeometricMean;

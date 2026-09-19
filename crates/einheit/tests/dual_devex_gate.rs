@@ -6,7 +6,7 @@
 //! `0` under every other edge-weight mode and equals the number of priced pivots under this one, so
 //! the pair `devex > 0 && carry == 0` is the non-vacuity arm (`lever-gate`).
 //!
-//! The other half is the carry: `--edge-weight devex` is default-off, and a run that does not ask for
+//! The other half is the carry: `dual_simplex.pricing = "devex"` is default-off, and a run that does not ask for
 //! it must be indistinguishable from before the pricer existed — same composition, no Devex state, no
 //! Devex counters.
 //!
@@ -78,11 +78,11 @@ fn solved(instance: &str, mode: &str) -> (f64, u64, u64, u64) {
     );
     assert!(
         ok,
-        "{instance} under --edge-weight {mode} failed:\n{stderr}"
+        "{instance} under --set dual_simplex.pricing={mode} failed:\n{stderr}"
     );
     assert!(
         stdout.contains("Model status: Optimal"),
-        "{instance} under --edge-weight {mode} did not reach Optimal:\n{stdout}"
+        "{instance} under --set dual_simplex.pricing={mode} did not reach Optimal:\n{stdout}"
     );
     (
         objective(&stdout),
@@ -113,14 +113,14 @@ fn devex_reaches_the_same_optimum_as_the_carry() {
     }
 }
 
-/// **Non-vacuity.** `--edge-weight devex` must actually price with the new rule, and no other mode may
+/// **Non-vacuity.** `dual_simplex.pricing = "devex"` must actually price with the new rule, and no other mode may
 /// touch it. Without this the same-optimum test above passes on a build where Devex is dead code.
 #[test]
 fn devex_fires_only_under_its_own_flag() {
     let (_, iters, devex_iters, _) = solved("adlittle.mps", "devex");
     assert!(
         devex_iters > 0,
-        "the Devex recurrence never ran under --edge-weight devex (devex_iters == 0)"
+        "the Devex recurrence never ran under --set dual_simplex.pricing=devex (devex_iters == 0)"
     );
     assert!(
         devex_iters <= iters,
@@ -130,11 +130,11 @@ fn devex_fires_only_under_its_own_flag() {
         let (_, _, devex_iters, devex_resets) = solved("adlittle.mps", carry);
         assert_eq!(
             devex_iters, 0,
-            "--edge-weight {carry} ran the Devex recurrence ({devex_iters} updates)"
+            "--set dual_simplex.pricing={carry} ran the Devex recurrence ({devex_iters} updates)"
         );
         assert_eq!(
             devex_resets, 0,
-            "--edge-weight {carry} rebuilt a Devex framework ({devex_resets} resets)"
+            "--set dual_simplex.pricing={carry} rebuilt a Devex framework ({devex_resets} resets)"
         );
     }
 }

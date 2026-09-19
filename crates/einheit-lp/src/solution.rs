@@ -302,7 +302,7 @@ pub struct Solution {
     pub xfold_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
     /// (compiled 64) from-scratch basic-values recompute off the margin window above. The
-    /// `--xb-resync-period` sweep seam's non-vacuity observable: an arm that claims to change the
+    /// `resync.period` sweep seam's non-vacuity observable: an arm that claims to change the
     /// cadence must move this counter. Diagnostics only.
     pub xb_periodic_resyncs: u64,
     /// **Adaptive periodic cadence — periodic firing opportunities passed over**
@@ -364,13 +364,13 @@ pub struct Solution {
     /// **packed FT update scheme** — how many per-pivot basis updates ran the packed-store
     /// kernel under [`Options::ft_scheme_packed`](crate::simplex::Options::ft_scheme_packed).
     /// The shipped default since ADR 0074 (the packed FT-update scheme is the shipped default),
-    /// so this reads `> 0` on a normal solve and `0` only under `--ft-scheme carry` or `append`;
+    /// so this reads `> 0` on a normal solve and `0` only under `factorization.update_scheme = "carry"` or `append`;
     /// the packed gate's non-vacuity arm asserts that polarity. Diagnostics only.
     pub packed_updates: u64,
     /// **anchored column store** — how many per-pivot FT commits ran under the anchored
     /// discipline (base-row labels, unordered lists, swap-with-last delete). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip
     /// the store is the **default**, so this reads `> 0` on a normal solve and `0` only under
-    /// `--no-u-anchor`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
+    /// `factorization.u_anchor = false`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
     pub anchor_updates: u64,
     /// **shifted-row append off elim's walk** — how many FT updates read the elimination's
     /// list of shifted-row spike nonzeros instead of re-gathering the bump window. A guard-only
@@ -417,7 +417,7 @@ pub struct Solution {
     /// Diagnostics only.
     pub dse_recomputes: u64,
     /// **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
-    /// above, how many ran through the blocked B⁻ᵀ row-norms kernel (`--dse-recompute-batched`) rather
+    /// above, how many ran through the blocked B⁻ᵀ row-norms kernel (`dual_simplex.steepest_edge.recompute_batched`) rather
     /// than the `m`-BTRAN per-row carry. `0` under the carry, `> 0` only when the batched path fired:
     /// the discriminating non-vacuity observable for the same-optimum gate + Sprint ABBA (the event
     /// counter `dse_recomputes` bumps for either kernel, so it can't tell them apart). Diagnostics only.
@@ -425,7 +425,7 @@ pub struct Solution {
     /// **sustain — sweeps across rebuilds (non-vacuity for sustain change *a*).** How many
     /// refactorized pivots ran the full Forrest–Goldfarb sweep where the carry's schedule skips it.
     /// `0` under the carry (and below the sustain m-bar); ≈ the DSE-phase rebuild count when
-    /// `--dse-sustain` is armed. Diagnostics only.
+    /// `dual_simplex.steepest_edge.sustain` is armed. Diagnostics only.
     pub dse_refactor_sweeps: u64,
     /// **Exact-on-accept — accepted leaving rows whose stored DSE weight was replaced by the exact
     /// `ρᵀρ` before the recurrence consumed it** (`DseConfig::exact_on_accept`, the same write HiGHS makes in its own row-choice step).
@@ -474,33 +474,33 @@ pub struct Solution {
     /// ratio test budgeted below a full tolerance because they had already crossed their sign.
     /// `0` by construction with the cap off; the same-optimum gate's non-vacuity arm.
     pub crossing_cap_clamps: u64,
-    /// **The pre-heap absorption stop's firing observable** (`--bfrt-g1-absorb-skip`): BFRT calls
+    /// **The pre-heap absorption stop's firing observable** (`dual_simplex.ratio_test.g1_absorb_skip`): BFRT calls
     /// whose first group's absorption was decided before the heap (predicted in every build;
     /// skipped in release). `0` under the carry.
     pub bfrt_g1_absorb_skips: u64,
-    /// `--dual-crossing-cap`: the BFRT collects whose tie was wide enough for the cap to run its
+    /// `dual_simplex.ratio_test.crossing_cap`: the BFRT collects whose tie was wide enough for the cap to run its
     /// budgeted pass (`CROSSING_CAP_TIE_WIDTH` or more breakpoints in the tie band). `0` off.
     pub crossing_cap_wide_ties: u64,
-    /// `--dual-absorb-crossings`: sign crossings shifted back to zero at the pass. `0` off.
+    /// `dual_simplex.ratio_test.absorb_crossings`: sign crossings shifted back to zero at the pass. `0` off.
     pub absorbed_crossings: u64,
-    /// **The sparse candidate collection's firing observable** (`--dual-absorb-collect-sparse`):
+    /// **The sparse candidate collection's firing observable** (`dual_simplex.ratio_test.absorb_collect_sparse`):
     /// absorption passes that walked the update's collected candidates instead of the touched
     /// support. `0` under the carry.
     pub absorb_sparse_candidate_walks: u64,
-    /// **The standing-candidate walk's firing observable** (`--dual-absorb-collect-sparse`):
+    /// **The standing-candidate walk's firing observable** (`dual_simplex.ratio_test.absorb_collect_sparse`):
     /// absorption passes on a zero dual step that walked the standing candidates instead of the
     /// support. `0` under the carry.
     pub absorb_standing_walks: u64,
     /// The pivot at which a from-scratch recompute read the flip storm (it flipped more boxed
     /// columns than the pivots since the previous recompute); `None` when no recompute did.
-    /// Read on every dual solve — under `--dual-absorb-gate storm` it is the pivot the
+    /// Read on every dual solve — under `dual_simplex.ratio_test.absorb_gate = "storm"` it is the pivot the
     /// absorption armed at, under `always` and the off switch a diagnostic of whether the storm
     /// signature fired.
     pub absorb_armed_at: Option<u64>,
-    /// `--dual-absorb-once`: crossings left standing for the recompute because their column had
+    /// `dual_simplex.ratio_test.absorb_once`: crossings left standing for the recompute because their column had
     /// already been absorbed in this recompute interval. `0` off.
     pub absorb_once_deferred: u64,
-    /// `--dual-absorb-bounded`: crossings left standing for the recompute because their column's
+    /// `dual_simplex.ratio_test.absorb_bounded`: crossings left standing for the recompute because their column's
     /// accumulated absorbed shift had reached the optimality tolerance. `0` off.
     pub absorb_bounded_deferred: u64,
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
@@ -555,7 +555,7 @@ pub struct Solution {
     /// ratio tests whose chosen pivot sat below `rel · max|α_p·|` of its own row and were
     /// re-selected with every such candidate excluded. The mechanism's firing observable: zero
     /// on a solve whose chosen pivots are all genuine row entries, and zero under
-    /// `--dual-small-pivot-rel off`. Non-zero is the unbounded-ray regime of an infeasible LP
+    /// `dual_simplex.ratio_test.small_pivot_rel = "off"`. Non-zero is the unbounded-ray regime of an infeasible LP
     /// (`vol1`), where the floor turns a singular-repair loop into the no-entering signal the
     /// Farkas-verified declaration consumes. Diagnostics only.
     pub dual_small_pivot_rejects: u64,
@@ -577,7 +577,7 @@ pub struct Solution {
     /// Inversions the bump kernel's single-pass build ran (`SparseLu::set_invert_single_pass`)
     /// — the seam's firing observable (`0` disarmed).
     pub invert_single_pass_inverts: u64,
-    /// **The lean dense FTRAN's firing observable** (`--dense-solve-lean`): dense FTRANs the lean
+    /// **The lean dense FTRAN's firing observable** (`solves.dense_lean`): dense FTRANs the lean
     /// path ran. `0` under the carry.
     pub dense_solve_lean_solves: u64,
     /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
@@ -585,7 +585,7 @@ pub struct Solution {
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
     /// one-sided/free nonbasics re-shifted by the rounds. Guard-only observables: all zero under
     /// the bound-flip carry (phase-1 costs are never shifted there), under
-    /// `--no-costshift-dual-strip`, and on a cost-shift solve whose strip exposed nothing — the
+    /// `dual_simplex.phase1.cost_shift_strip = false`, and on a cost-shift solve whose strip exposed nothing — the
     /// same-optimum gate's non-vacuity arm. Diagnostics only.
     pub dual_strip_rounds: u64,
     pub dual_strip_flips: u64,
@@ -604,7 +604,7 @@ pub struct Solution {
     /// **DSE abandonment — did the switch fire?** `true` when the affordability criterion was
     /// sustained long enough that the solve gave up on steepest-edge and priced the rest of its
     /// pivots with the Devex reference framework. A guard-only observable: `false` whenever
-    /// `--dse-abandon` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
+    /// `dual_simplex.steepest_edge.abandon` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
     /// a switch that never engaged. Diagnostics only.
     pub dse_abandoned: bool,
     /// **** the iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
@@ -841,7 +841,7 @@ pub struct Solution {
     pub max_stall_since_commit: u64,
     /// **/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause)** how many times the synthetic phase-1 stall budget fired. The two-sided
     /// non-vacuity observable: `> 0` on a grinding cell, `== 0` on the same cell under
-    /// `--no-phase1-stall-budget`. Since the promotion the budget is the **compiled default**, so a
+    /// `dual_simplex.phase1.stall_budget = false`. Since the promotion the budget is the **compiled default**, so a
     /// non-zero reading here is the shipped behaviour rather than a lever arm; `0` means either a
     /// healthy solve (the overwhelming majority — the healthy high-water stall is 1) or the
     /// carry-escape.
@@ -996,7 +996,7 @@ pub struct Solution {
     pub adaptive_refactor_clock: Option<crate::adaptive::instance::RefactorClockRoute>,
     /// **increment 6 — how the slipstream size route decided this solve.** `None` unless the
     /// route was armed ([`Options::slipstream_route`](crate::simplex::Options::slipstream_route),
-    /// i.e. `--slipstream`); `Some(true)` means the members engaged, `Some(false)` that the model
+    /// i.e. `dual_simplex.slipstream.enabled`); `Some(true)` means the members engaged, `Some(false)` that the model
     /// sat below the break-even and the solve ran the carry.
     ///
     /// The route's own non-vacuity observable — a gate proves the route fired, and decided *both*
@@ -1015,7 +1015,7 @@ pub struct Solution {
     /// `edge_weight`, so a route that answers `Hard` everywhere (which the placeholder tree
     /// does by construction) reports a fired unit and a byte-identical carry solve. A gate must
     /// pair this with [`devex_iters`](Self::devex_iters) — nonzero on a `Soft` solve, zero on a
-    /// `Hard` one (the only other way that counter moves is the default-off `--dse-abandon` switch)
+    /// `Hard` one (the only other way that counter moves is the default-off `dual_simplex.steepest_edge.abandon` switch)
     /// — to claim the pricer actually moved, the same non-vacuity rule the training labels are
     /// screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
     pub adaptive_compound: Option<crate::adaptive::instance::CompoundRoute>,

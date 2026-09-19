@@ -11,7 +11,7 @@
 //! recovery (restoring a *stale* degenerate vertex), which was a measured dead-end and never merged. Main
 //! instead adopted **basis repair** (rank-completion with logicals on a singular refactorize), which
 //! recovers from the *current* good-progress basis and **never re-enters** the degenerate vertex the dual
-//! cycled on. Confirmed: `25fv47 --driver dual --markowitz-limit 8` reaches Optimal (5501.8458883) in
+//! cycled on. Confirmed: `25fv47 --set simplex.driver=dual --set factorization.markowitz_limit=8` reaches Optimal (5501.8458883) in
 //! ~3387 iters on `main` — the false `IterationLimit` and the cycle are both gone.
 //!
 //! THE OPEN QUESTION this file probes. Is the dual Bland rule itself a **complete** anti-cycling rule

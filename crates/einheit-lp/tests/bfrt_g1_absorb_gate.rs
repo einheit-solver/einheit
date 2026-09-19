@@ -85,7 +85,7 @@ fn the_absorb_skip_is_on_by_default_and_never_fires_off() {
     assert!(
         Options::default().dual.ratio.g1_absorb_skip,
         "the first group's absorption stop is decided before the heap by default; \
-         `--no-bfrt-g1-absorb-skip` reaches the carry's walk"
+         `--set dual_simplex.ratio_test.g1_absorb_skip=false` reaches the carry's walk"
     );
     let sol = solve_arm(&load("80bau3b.mps"), false, |_| {});
     assert_eq!(sol.status, Status::Optimal);

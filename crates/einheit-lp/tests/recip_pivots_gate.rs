@@ -1,4 +1,4 @@
-//! **Reciprocal pivots — correctness gate.** `SparseLu::set_recip_pivots(true)` (`--recip-pivots`)
+//! **Reciprocal pivots — correctness gate.** `SparseLu::set_recip_pivots(true)` (`solves.recip_pivots`)
 //! finalizes every U pivot as `acc * (1/diag)` instead of `acc / diag`, taking the divide's latency
 //! off the back-solve's row-to-row dependency chain. Two properties:
 //!

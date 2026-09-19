@@ -547,7 +547,7 @@ pub enum FtChainRoute {
 }
 
 impl FtChainRoute {
-    /// The routed synthetic-clock α — `None` disarms the clock, exactly as `--refactor-clock off`.
+    /// The routed synthetic-clock α — `None` disarms the clock, exactly as `factorization.refactor_clock = "off"`.
     #[must_use]
     pub fn alpha(self) -> Option<f64> {
         match self {

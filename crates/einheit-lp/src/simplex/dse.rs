@@ -285,7 +285,7 @@ impl<
     /// row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
     /// alike, the same write HiGHS makes in its own row-choice step — so `γ_new = w[p]/α_p²` is formed from the exact value every
     /// pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
-    /// `--no-dse-exact-on-accept` the pre-flip behaviour returns: the value is written back only on
+    /// `dual_simplex.steepest_edge.exact_on_accept = false` the pre-flip behaviour returns: the value is written back only on
     /// a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
     /// above — is consumed as-is and propagated to every touched row.) Either way there is no
     /// post-pivot honest check and no failure counting here: the only weight validation is at
@@ -422,7 +422,7 @@ impl<
     /// stop storming (perf/). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
     ///
-    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`--dse-recompute-batched`);
+    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`dual_simplex.steepest_edge.recompute_batched`);
     /// the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
     /// observable the caller folds into [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes) — the
     /// event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell

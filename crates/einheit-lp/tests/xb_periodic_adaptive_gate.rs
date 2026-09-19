@@ -61,7 +61,7 @@ fn the_cadence_is_off_by_default_and_the_carry_skips_nothing() {
     assert!(
         !Options::default().xb_periodic_adaptive,
         "the periodic refresh is unconditional in the carry until its Tempo ship-gate reads the \
-         drift-gated form; `--xb-periodic-adaptive` is the race arm"
+         drift-gated form; `--set resync.periodic_adaptive=true` is the race arm"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(

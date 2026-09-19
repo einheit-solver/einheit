@@ -120,6 +120,13 @@ benchmark compare the default against itself.
 
 ## Settings and the former flags
 
-Each setting used to be a flag of `einheit lp`, and the flags are still accepted while callers move
-to `--set`. They are no longer listed in `--help`. The [option reference](/cli/reference/#solver-settings)
-shows the flag beside each setting, for reading older command lines.
+Each setting used to be a flag of `einheit lp`. Those flags are gone: passing one is refused, and
+the error names the setting that replaced it, so an old script stops on its first run instead of
+solving with the default:
+
+```text
+note: `--edge-weight` is now the solver setting `dual_simplex.pricing`: pass `--set dual_simplex.pricing=VALUE`, or put it in a --config file (`einheit config` lists every setting)
+```
+
+The [option reference](/cli/reference/#solver-settings) shows the former flag beside each setting,
+for reading older command lines; a setting added since has none and shows `—`.

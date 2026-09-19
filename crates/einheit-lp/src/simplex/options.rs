@@ -235,7 +235,7 @@ pub enum Phase1Strategy {
     /// `max(ntot, HANDOFF_ABANDON_FLOOR=20000)` — set far above any healthy post-handoff envelope so a
     /// converging bound-flip run is *never* abandoned; only an unbounded degenerate grind (assignment /
     /// QAP roots) trips it. No longer the compiled default (see [`Adaptive`](Phase1Strategy::Adaptive)),
-    /// but kept selectable via `--phase1-strategy conservative` so the wide window stays available.
+    /// but kept selectable via `dual_simplex.phase1.strategy = "conservative"` so the wide window stays available.
     Conservative,
     /// **The default.** Abandon window `max(ntot, ADAPTIVE_ABANDON_FLOOR=5000)` — the same
     /// shape with a tighter small-instance floor. Every `Flats` post-handoff loop still converges
@@ -321,7 +321,7 @@ pub enum PresolveMode {
 pub enum ChuzrSweep {
     /// Per row, gather `basis[i] → x[b], lo[b], hi[b]`, test the taboo masks, branch on the side
     /// of the violation, then form `viol²/wᵢ` — four dependent loads and two mask reads per row.
-    /// The pre-flip carry (`--chuzr-sweep gather`), the A arm of any re-race.
+    /// The pre-flip carry (`dual_simplex.row_choice.sweep = "gather"`), the A arm of any re-race.
     Gather,
     /// Read a **maintained per-row violation array** beside the edge weight — the signed bound
     /// gap derived inside the dense `x_B` folds from the value they just wrote (and kept by the
@@ -426,7 +426,7 @@ pub struct DseConfig {
     /// exists to reset. The exact value is already in hand (the CHUZR BTRAN), so this costs one store
     /// per pivot. **Armed in the carry** (`true` — promoted on the Cruise ship-gate 0.8670 / Sprint
     /// 0.8095, 22/22 same optimum; rechooses and mid-solve recomputes fall to zero on the large-`m`
-    /// cells). `false` (`--no-dse-exact-on-accept`) is the pre-flip carry, the A arm of any re-race.
+    /// cells). `false` (`dual_simplex.steepest_edge.exact_on_accept = false`) is the pre-flip carry, the A arm of any re-race.
     /// Not bit-identical across the flip (it changes the pivot path).
     pub exact_on_accept: bool,
 }
@@ -512,7 +512,7 @@ pub struct DualRatioConfig {
     /// we exclude every candidate under the floor in one retry pass, and the no-entering path's
     /// fresh refactorize plus the Farkas proof stand in for the refinement — a spurious
     /// no-entering never declares. `None` switches the floor off
-    /// (`--dual-small-pivot-rel off`), the pre-fix carry. Zero cost where it never fires: the row's
+    /// (`dual_simplex.ratio_test.small_pivot_rel = "off"`), the pre-fix carry. Zero cost where it never fires: the row's
     /// largest entry is scanned only when the chosen pivot is below `1e-2` (a larger pivot could
     /// be refused only by a row whose largest entry exceeds `1e7`), so a healthy ratio test pays
     /// one compare.
@@ -535,7 +535,7 @@ pub struct DualRatioConfig {
     /// taken, the entering is the deferred standard pick. A sum inside the margin runs the walk.
     /// Byte-identical by construction; debug builds run the walk and assert the prediction.
     /// Observable: `Solution::bfrt_g1_absorb_skips`. `false` reaches the carry's walk
-    /// (`--no-bfrt-g1-absorb-skip`).
+    /// (`dual_simplex.ratio_test.g1_absorb_skip = false`).
     pub g1_absorb_skip: bool,
 }
 
@@ -544,7 +544,7 @@ pub const DUAL_SMALL_PIVOT_REL: f64 = 1e-9;
 
 /// The default [`Options::reopt_pivot_budget_ratio`]: the warm child's pivot budget as a fraction
 /// of the dive root's own pivot count. **Fitted on the forge corpus**, never on a benchmark suite
-/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). `1.0` — one whole root — is the value ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `--reopt-pivot-budget on`
+/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). `1.0` — one whole root — is the value ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `warm_start.pivot_budget = "on"`
 /// with, and is what this constant holds until the forge sweep replaces it.
 pub const REOPT_PIVOT_BUDGET_RATIO: f64 = 1.0;
 
@@ -632,7 +632,7 @@ pub enum AbsorbGate {
     Always,
     /// Absorb only after a recompute has flipped more boxed columns than the pivots since the
     /// previous recompute — the storm signature, read live and latched for the solve. Before
-    /// that the crossings are the recompute's, as under `--no-dual-absorb-crossings`.
+    /// that the crossings are the recompute's, as under `dual_simplex.ratio_test.absorb_crossings = false`.
     AfterStorm,
 }
 
@@ -660,7 +660,7 @@ pub struct DualConfig {
     /// perturbs every dual solve at start. When `true`, the same perturbation is applied at the
     /// bound-flip handoff (before the true-bounds phase 2; the basis is dual-feasible there, so the
     /// placement-keyed sign is right) and stripped before the primal cleanup, mirroring the cost-shift
-    /// path. **Default `true` — ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)** (`--no-dual-perturb-bound-flip` is the pre-flip carry):
+    /// path. **Default `true` — ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)** (`dual_simplex.perturbation.bound_flip = false` is the pre-flip carry):
     /// the ship-gate read Cruise 0.9246 within-run against the ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) carry (dense 0.9221, node
     /// 0.8899, degenerate 0.9378 WIN; sparse 1.0794 at its null's edge), Sprint 0.9978, every cell
     /// at the same optimum; traininstance6 1582 → 117 pivots, neos-662469 0.96 → 0.64 s. Firing
@@ -715,13 +715,13 @@ pub struct DualConfig {
     /// at the pass instead of left to become a primal flip at the recompute. On the all-boxed
     /// tied node relaxations the flips were the storm (neos-957323's child: 212k flips, 149k
     /// pivots → 5k and 18k). Non-boxed crossings stay the recompute's. The entering choice is
-    /// untouched. Tempo ABBA 0.8571 at the same optimum on every cell. `--no-dual-absorb-crossings`
+    /// untouched. Tempo ABBA 0.8571 at the same optimum on every cell. `dual_simplex.ratio_test.absorb_crossings = false`
     /// is the pre-promotion carry; observable `Solution::absorbed_crossings`.
     pub absorb_crossings: bool,
     /// When the absorption is live ([`AbsorbGate`]): from the first pass (the carry), or only
-    /// after a recompute has read a flip storm. A race arm (`--dual-absorb-gate storm`).
+    /// after a recompute has read a flip storm. A race arm (`dual_simplex.ratio_test.absorb_gate = "storm"`).
     pub absorb_gate: AbsorbGate,
-    /// **Absorb each boxed column at most once per recompute interval** (`--dual-absorb-once`).
+    /// **Absorb each boxed column at most once per recompute interval** (`dual_simplex.ratio_test.absorb_once`).
     /// The absorption's named loss is re-absorption: on support10 the same boxed columns are
     /// shifted 700k times over 54k pivots and the accumulated shifts cost 57% more pivots. Under
     /// this arm a column's first crossing since the last from-scratch recompute is absorbed as
@@ -730,7 +730,7 @@ pub struct DualConfig {
     /// observable `Solution::absorb_once_deferred`.
     pub absorb_once: bool,
     /// **Absorb a boxed column only while its accumulated absorbed shift stays within
-    /// `optimality_tol`** (`--dual-absorb-bounded`). What the absorption hides per column is the
+    /// `optimality_tol`** (`dual_simplex.ratio_test.absorb_bounded`). What the absorption hides per column is the
     /// sum of the shifts it recorded; inside the tolerance the column is still within tolerance
     /// of feasible at the true costs, past it the column is genuinely infeasible and wants its
     /// other bound — its crossing is left standing for the recompute's flip. The bound is the
@@ -749,7 +749,7 @@ pub struct DualConfig {
     /// construction; debug builds check every column the support walk would absorb against the
     /// list before the walk. Observables: `Solution::absorb_sparse_candidate_walks`,
     /// `Solution::absorb_standing_walks`. `false` reaches the carry's support walks
-    /// (`--no-dual-absorb-collect-sparse`).
+    /// (`dual_simplex.ratio_test.absorb_collect_sparse = false`).
     pub absorb_collect_sparse: bool,
 }
 
@@ -864,7 +864,7 @@ pub struct Options {
     /// exactly on a restored entry). `Devex` is the off-switch — ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh Devex framework
     /// on every child; `Auto` starts a child on Devex only when the parent's τ-density sensor read
     /// steepest-edge's `τ = B⁻¹ρ` solve dense (a refused race arm, kept for the read). Selected by
-    /// `--reopt-edge-weight`.
+    /// `warm_start.edge_weight`.
     pub reopt_edge_weight: ReoptEdgeWeight,
     /// **The primal driver prices from maintained reduced costs.** Off (the carry): every
     /// primal pricing call BTRANs `y`, recomputes every nonbasic reduced cost over the column
@@ -928,7 +928,7 @@ pub struct Options {
     /// onto the model's LP dual and the child a primal simplex phase 2 on a basis of `n` rows (the
     /// mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with). The
     /// Tempo ABBA of `auto` against the carry read 0.9300 (node leg 0.8424); selected by
-    /// `--reopt-dual-form`.
+    /// `warm_start.dual_form`.
     pub reopt_dual_form: ReoptDualForm,
     /// **Whether the small-basis child runs the long-step ratio test** over its `z±` pairs
     /// ([`primal_long_step`](Self::primal_long_step)). Default on; `off` is the read of what the
@@ -970,7 +970,7 @@ pub struct Options {
     /// basis on exact steepest-edge weights, and the handle prices every later child on
     /// steepest-edge. No fitted constant: the bar is 1× the root's pivots. `Solution::
     /// reopt_budget_abort` records the abort and the pivots it discarded. Off by default until
-    /// the Tempo ABBA decides; selected by `--reopt-pivot-budget`.
+    /// the Tempo ABBA decides; selected by `warm_start.pivot_budget`.
     pub reopt_pivot_budget: bool,
     /// **How much of the root's pivot count the warm child's budget is** — the budget is
     /// `ceil(ratio x root_pivots)`, so `1.0` is one whole root and `0.0` aborts the first Devex
@@ -985,7 +985,7 @@ pub struct Options {
     /// dive onto steepest-edge, so the value is two-sided and fitted on the forge corpus
     /// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate): the benchmark suites are the test set, never the instrument).
     ///
-    /// Selected by `--reopt-pivot-budget-ratio`.
+    /// Selected by `warm_start.pivot_budget_ratio`.
     pub reopt_pivot_budget_ratio: f64,
     /// **The warm child's τ-cost guard** on the persistent handle. A child priced on its parent's
     /// inherited steepest-edge weights ([`ReoptEdgeWeight::Inherit`]) watches what its `τ = B⁻¹ρ`
@@ -998,7 +998,7 @@ pub struct Options {
     /// where steepest-edge's extra solve is dense (a tall, slack-heavy basis — neos-1122047's
     /// child: 0.54 ms of a 1.45 ms pivot) without giving up the inherited weights everywhere
     /// else. `Solution::reopt_tau_abort` records the abort and the pivots it discarded. Read only
-    /// on a steepest-edge child the handle has not latched; selected by `--reopt-tau-guard`.
+    /// on a steepest-edge child the handle has not latched; selected by `warm_start.tau_guard`.
     ///
     /// **Off by default — a race arm, not the carry.** Measured per node on the fourteen Tempo
     /// node seats and the eight cells ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework) was decided on, no density criterion separates the
@@ -1068,7 +1068,7 @@ pub struct Options {
     /// solves' U legs together. **Default `true`** since
     /// ADR 0074 (the packed FT-update scheme is the shipped default):
     /// promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994, every leg
-    /// winning, the same optimum on every cell. `--ft-scheme carry` (`ft_scheme_packed: false`)
+    /// winning, the same optimum on every cell. `factorization.update_scheme = "carry"` (`ft_scheme_packed: false`)
     /// is the pre-flip carry, the A arm of any re-race. NOT bit-identical to that carry (column
     /// scatters reassociate), same-optimum-gated. An explicit `ft_scheme_append` wins over this
     /// default when both are set. Affects only [`SparseLu`].
@@ -1083,7 +1083,7 @@ pub struct Options {
     /// the paired `u_row_growth` flip this is **not** bit-identical: folding over the support
     /// reassociates the sum, so a ratio-test tie can break the other way (`sctap2` 815 -> 841
     /// iterations at the same objective). Every gate cell reaches the same optimum. The dense route
-    /// stays reachable as an A arm via `--no-bfrt-flip-sparse`.
+    /// stays reachable as an A arm via `dual_simplex.ratio_test.flip_sparse = false`.
     pub bfrt_flip_sparse: bool,
     /// **— visit the entering column's SUPPORT in the DSE weight sweep instead of scanning
     /// `0..m`.** The carry scans every row and tests `alpha_i == 0.0`, skipping the body but not
@@ -1097,7 +1097,7 @@ pub struct Options {
     ///
     /// **Default `true` — the shipped carry since ADR 0032 (the DSE weight sweep rides the entering column's support instead of scanning `0..m`).** Sprint 0.9967 at 40 cycles with all
     /// four legs winning, Cruise 0.9933; 94-98% of the scan removed. The scanning route stays
-    /// reachable as an A arm via `--no-dse-sweep-sparse`.
+    /// reachable as an A arm via `dual_simplex.steepest_edge.sweep_sparse = false`.
     pub dse_sweep_sparse: bool,
     /// **Row-wise PRICE by plain accumulation** (the same row-wise PRICE shape HiGHS runs, with
     /// or without its density-based switch to column-wise).
@@ -1118,7 +1118,7 @@ pub struct Options {
     /// gated (Category-B). **Armed in the carry** (`true` — ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75), promoted on the Cruise
     /// ship-gate 0.9241 / Sprint 0.9456, 22/22 same optimum: neos-662469 0.7738, ship08l 0.6536,
     /// sctap2 0.7210, loue 0.8632, air05 0.9189; PRICE 249 → 30 µs/iter on neos-662469).
-    /// `--no-price-accumulate` is the pre-flip carry (rank-ordered scatter to 12.5%, the sweep
+    /// `dual_simplex.price_accumulate = false` is the pre-flip carry (rank-ordered scatter to 12.5%, the sweep
     /// above), the A arm of any re-race.
     pub price_accumulate: bool,
     /// **slipstream member 2 — the sparse `x_B` fold.** When `true`, the pivot-commit primal
@@ -1135,7 +1135,7 @@ pub struct Options {
     /// route is not carried): the fold rides `col_support`, a byproduct the entering-column FTRAN
     /// already computes, so it has no fixed per-pivot cost and no crossing to gate on. Tempo 0.9722
     /// against a null of [0.9932, 1.0062], 39/39 the same optimum at identical iteration counts.
-    /// `--no-xfold-sparse` is the pre-flip carry. Non-vacuity observable:
+    /// `dual_simplex.slipstream.sparse_x_fold = false` is the pre-flip carry. Non-vacuity observable:
     /// [`Solution::xfold_sparse_folds`].
     pub xfold_sparse: bool,
     /// **Column-driven FT-update delete bookkeeping.** When `true`, the carry FT update drops the
@@ -1163,14 +1163,14 @@ pub struct Options {
     /// **SUPERSEDED ON THE DEFAULT PATH BY [ADR 0036 (the maintained column store is labelled by anchor, not by U-position)]** — since the anchored column store
     /// ([`u_anchor`](Self::u_anchor)) became the default, the FT commit's `patch_adj` has **no width
     /// term to trade**, so it never evaluates this guard at all. That makes this flag **inert** in
-    /// the shipped configuration; it is live only under `--no-u-anchor`, and
+    /// the shipped configuration; it is live only under `factorization.u_anchor = false`, and
     /// `Solution::adj_guard_relaxed_patches` reads `0` on a default solve by construction rather
     /// than because the guard declined.
     ///
     /// **Carry scheme only.** The guard is a step of the carry FT update. Since
     /// ADR 0074 (the packed FT-update scheme is the shipped default) the default update is the packed
     /// scheme, which runs none of it, so the guard is live only under
-    /// `--ft-scheme carry --no-u-anchor` (`ft_scheme_packed: false, u_anchor: false`).
+    /// `--set factorization.update_scheme=carry --set factorization.u_anchor=false` (`ft_scheme_packed: false, u_anchor: false`).
     ///
 
     /// [`ft_update_column_u`]: Self::ft_update_column_u
@@ -1187,12 +1187,12 @@ pub struct Options {
     /// the intra-list order move, and neither reaches the arithmetic (the colscatter scatters to
     /// distinct rows; the sparse U reachability sorts `topo` before the numeric pass).
     /// **Default `true`** since ADR 0036 (the maintained column store is labelled by anchor, not by U-position);
-    /// `--no-u-anchor` is the sorted U-position store it replaced. Affects only [`SparseLu`].
+    /// `factorization.u_anchor = false` is the sorted U-position store it replaced. Affects only [`SparseLu`].
     ///
     /// **Carry scheme only.** The store is the carry FT update's maintained column store. Since
     /// ADR 0074 (the packed FT-update scheme is the shipped default) the default update is the packed
     /// scheme, which keeps its own column-wise U, so this flag decides nothing unless
-    /// `--ft-scheme carry` (`ft_scheme_packed: false`) is also set; `Solution::anchor_updates` reads
+    /// `factorization.update_scheme = "carry"` (`ft_scheme_packed: false`) is also set; `Solution::anchor_updates` reads
     /// `0` on a default solve by construction.
     pub u_anchor: bool,
     /// **The shifted-row append rides the elimination's walk**. The FT update gathers the
@@ -1211,13 +1211,13 @@ pub struct Options {
     /// **Default `true` since [ADR 0038 (the shifted-row append rides the elimination's walk)]** — promoted on the two-tier ship-gate: Cruise **0.9936**
     /// and Sprint **0.9967** against each run's own split-half A/A null, no leg reading LOSS, and
     /// the iteration counts identical on all 26 cells (bit-identity leaves no pivot-path lottery in
-    /// the ABBA at all). The old window-gather carry is `--no-ft-shift-rides-elim`.
+    /// the ABBA at all). The old window-gather carry is `factorization.shift_rides_elim = false`.
     /// Affects only [`SparseLu`].
     ///
     /// **Carry scheme only.** The append pass belongs to the carry FT update's bump
     /// retriangularization. Since ADR 0074 (the packed FT-update scheme is the shipped default) the
     /// default update is the packed scheme, which has no such pass, so this flag decides nothing
-    /// unless `--ft-scheme carry` (`ft_scheme_packed: false`) is also set.
+    /// unless `factorization.update_scheme = "carry"` (`ft_scheme_packed: false`) is also set.
     ///
 
     ///
@@ -1252,7 +1252,7 @@ pub struct Options {
     ///
     /// **Default `true`** — ADR 0094 (the dual leaving-row choice reads a merit-cutoff list):
     /// promoted 2026-09-13 on a Tempo cross-section of 0.9586 presolve-on at identical pivot
-    /// paths on 39/39 cells. `--no-chuzr-cutoff-list` reaches the maintained sweep it replaced; an explicit
+    /// paths on 39/39 cells. `dual_simplex.row_choice.cutoff_list = false` reaches the maintained sweep it replaced; an explicit
     /// [`chuzr_set`](Self::chuzr_set) wins over it. Dual-only.
     pub chuzr_cutoff_list: bool,
     /// **the lean merit-cutoff list** — three byte-identical changes to how the list is kept:
@@ -1264,7 +1264,7 @@ pub struct Options {
     /// are held in a reserve sorted by merit that the scan walks only as far as `psi` times the
     /// list's best. **Default `true`** — ADR 0097 (the merit-cutoff list refreshes at an epoch,
     /// keeps its ties by index and its band in a reserve): promoted 2026-09-14 on a Tempo
-    /// cross-section of 0.9924 at identical pivot paths on 39/39 cells. `--no-chuzr-list-lean`
+    /// cross-section of 0.9924 at identical pivot paths on 39/39 cells. `dual_simplex.row_choice.lean_list = false`
     /// reaches the list as ADR 0094 (the dual leaving-row choice reads a merit-cutoff list) shipped it; read only with
     /// [`chuzr_cutoff_list`](Self::chuzr_cutoff_list). Dual-only.
     pub chuzr_list_lean: bool,
@@ -1274,7 +1274,7 @@ pub struct Options {
     /// **Default [`ChuzrSweep::Maintained`]** —
     /// ADR 0075 (the maintained-violation CHUZR sweep is the shipped default):
     /// Tempo B/A 0.9722, every leg under 1.00, iteration counts identical on all 37 cells.
-    /// `--chuzr-sweep gather` reaches the pre-flip carry. Not a slipstream
+    /// `dual_simplex.row_choice.sweep = "gather"` reaches the pre-flip carry. Not a slipstream
     /// member: naming it on the CLI does **not** pin the size route. Dual-only; the primal
     /// driver never reads it.
     pub chuzr_sweep: ChuzrSweep,
@@ -1289,7 +1289,7 @@ pub struct Options {
     /// **Default `true`** (/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) — Sprint 0.8208, Cruise 0.8765, no leg a formal LOSS).
     /// It changes the answer path on cells that abandon, so it carries a same-optimum gate, not a
     /// byte-identity one; on cells that commit it must be byte-identical, which is the sharper arm.
-    /// `--no-phase1-stall-budget` reaches the pre-flip carry.
+    /// `dual_simplex.phase1.stall_budget = false` reaches the pre-flip carry.
     pub phase1_stall_budget: bool,
     /// **synthetic-seat resync.** Distinct from the pivot-loop `xb_resync_*` guard below: this fires once at phase-1 entry, not periodically during the solve. When `true`, `dual_phase1_bound_flip` recomputes
     /// `x_B` immediately after re-seating every nonbasic to synthetic value 0, instead of relying on
@@ -1308,7 +1308,7 @@ pub struct Options {
     /// post-handoff true-bounds loop walks 8158 pivots into the abandon cap before the
     /// cost-shift retry) and traininstance6 (117 → 1616 pivots) pay, filed as the loss class. It
     /// changes the answer PATH (different `x_B` ⇒ different CHUZR choices), so it carries a
-    /// same-optimum gate rather than a byte-identity one. `--no-phase1-seat-resync` is the pre-flip
+    /// same-optimum gate rather than a byte-identity one. `dual_simplex.phase1.seat_resync = false` is the pre-flip
     /// carry, the A arm of any re-race. Its August refusal
     /// (2026-08-13-phase1-seat-resync (Hypothesis — the seat resync pays on wall, or its guarded form does)) was on the node leg alone.
     pub phase1_seat_resync: bool,
@@ -1335,7 +1335,7 @@ pub struct Options {
     /// trip's failure mode is benign: converging cells it reroutes (multicommodity-flow /
     /// production-planning draws) land the same optimum at ~1.0 wall — cost-shift is a fine
     /// destination — and the mcf class's mid-loop pinf_n RISE means no signal could separate it
-    /// anyway. `--no-phase1-pace-check` is the pre-flip carry, the A arm of any re-race.
+    /// anyway. `dual_simplex.phase1.pace_check = false` is the pre-flip carry, the A arm of any re-race.
     pub phase1_pace_check: bool,
     /// **peak-armed pace window.** When `true`, the pace check's judged region opens
     /// `PACE_CHECK_WINDOW_PEAK` (500) pivots after the primal-infeasibility census peak stops
@@ -1352,7 +1352,7 @@ pub struct Options {
     /// 0.8315, csched007 0.9586 (1913 → 252 pivots), 25fv47 0.9477 (3075 → 998), degen3 0.9754 —
     /// while the forge streams stay clean (tuning 0.9839 / held-out 1.0531, zero disqualifications).
     /// mcsched (1.1278 on its suite node) and loue (1.0251) pay where the earlier trip hands
-    /// cost-shift a worse basis; filed as debt. `--no-phase1-pace-peak-arming` is the pre-flip
+    /// cost-shift a worse basis; filed as debt. `dual_simplex.phase1.pace_peak_arming = false` is the pre-flip
     /// carry, the A arm of any re-race.
     pub phase1_pace_peak_arming: bool,
     /// **Route phase 1 by the cold-start census**. `Some(bar)`: the solve takes the
@@ -1381,9 +1381,9 @@ pub struct Options {
     /// **scaled** solve — the shipped CLI composition (geometric-mean scaling); the unscaled
     /// library `solve()` converges the same cell either way, which mid-diagnosis masqueraded as
     /// the incident having self-resolved under/. **Default `true`.** Touches only
-    /// the cost-shift path (`--dual-phase1 costshift`, the census route, and the
+    /// the cost-shift path (`dual_simplex.phase1.method = "costshift"`, the census route, and the
     /// fall-back retry) — the bound-flip carry returns before this seam, so the default solve
-    /// path is byte-identical either way. `--no-costshift-dual-strip` is the pre-one-shot
+    /// path is byte-identical either way. `dual_simplex.phase1.cost_shift_strip = false` is the pre-one-shot
     /// strip, the A arm of any re-race. Firing observable [`Solution::dual_strip_rounds`].
     pub costshift_dual_strip: bool,
     /// **the primal pricing's movability screen.** When `true`, a FIXED nonbasic (`lo == hi`)
@@ -1404,7 +1404,7 @@ pub struct Options {
     /// 0.9905 at 16 cycles within-run against the ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) carry (sparse 0.9819, degenerate
     /// 0.9696, dense 1.0005, node 0.9995), Sprint 0.9884, every cell the same optimum; dfl001
     /// 19 791 → 19 010 pivots, greenbea 2 399 → 2 234, degen3 769 → 695.
-    /// `--no-primal-fixed-screen` is the pre-flip carry, the A arm of any re-race.
+    /// `primal_simplex.fixed_screen = false` is the pre-flip carry, the A arm of any re-race.
     pub primal_fixed_screen: bool,
     /// **class-routed entering-column FTRAN.** When `true`, `ftran_col` solves through
     /// [`Basis::ftran_sparse_col`](crate::basis::Basis::ftran_sparse_col) — the entering column
@@ -1415,7 +1415,7 @@ pub struct Options {
     /// 0.876 both runs — the first race read 1.0078 only because every fired solve dragged an
     /// O(nnz U) adjacency rebuild behind it). NOT bit-identical — the reachability solve reorders
     /// the triangular-solve arithmetic (a same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
-    /// `--no-ftran-col-routing` is the A-arm off-switch (the default-flip drift-trap discipline).
+    /// `solves.ftran_col_routing = false` is the A-arm off-switch (the default-flip drift-trap discipline).
     pub ftran_col_routing: bool,
     /// **sampled col-class density observation.** Feed the entering-column class's density
     /// estimator on **every** dense-routed solve, from a `1/K_COL_OBS_STRIDE` strided sample of
@@ -1451,7 +1451,7 @@ pub struct Options {
     /// < 1, iteration-identical everywhere except 25fv47 (whose lone residual firing reads
     /// below-tolerance at the pivot element — the eta-budget rebuild absorbs it, same optimum).
     /// NOT bit-identical on instances where either signal fires (refactorize timing moves — a
-    /// same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). `--no-drift-check-alpha` is the A-arm
+    /// same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). `solves.drift_check_alpha = false` is the A-arm
     /// off-switch (the default-flip drift-trap discipline). Dual-only: the primal loops FTRAN
     /// before the leaving row exists, so they keep the residual sweep either way.
     pub drift_check_alpha: bool,
@@ -1495,7 +1495,7 @@ pub struct Options {
     /// off). Measured per cell, not by shape: four of seven tall Tempo cells win offline (fastxgemm
     /// 0.09, bnatt400 0.35, support10 0.78) and three lose (supportcase40 13.8), so the route is a
     /// per-instance decision. **Default `false`** — a rung-1 static variant, default-off until a
-    /// forge-fitted route wins the ship-gate; `--dualize on` is the arm.
+    /// forge-fitted route wins the ship-gate; `simplex.dualize = "on"` is the arm.
     pub dualize: bool,
     /// **Which loop solves the dual form** when [`dualize`](Self::dualize) (or its route) takes
     /// it. `Dual` (the default, the arm measured so far): the dual simplex on the dual form from
@@ -1525,7 +1525,7 @@ pub struct Options {
     /// **not bit-identical**: the power-of-two factors add zero round-off, but the rebalanced reduced
     /// costs change the pivot path (a same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — never a wrong
     /// answer; the solution is unscaled on return so the reported `x`/objective are in original
-    /// units). Gated off until the Sprint ABBA earns it. The CLI exposes `--scale`/`--no-scale`.
+    /// units). Gated off until the Sprint ABBA earns it. The CLI setting is `scaling.enabled`.
     /// Composes with presolve: the reduced model is scaled, so both run.
     pub scale: bool,
     /// **primal start-construction (crash).** When `true` **and** the [`Driver::Primal`] driver
@@ -1540,7 +1540,7 @@ pub struct Options {
     /// carry never reads it and the no-crash primal is byte-identical (the branch is not taken). A
     /// crash basis can be singular, unlike `B = −I`; the existing rank-completion repair is the
     /// correctness safety net. Same-optimum by construction — the crash only changes the starting
-    /// vertex, never the answer (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The CLI exposes `--start-crash`. Ignored by the
+    /// vertex, never the answer (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The CLI exposes `primal_simplex.start_crash`. Ignored by the
     /// dual driver.
     pub start_crash: bool,
     /// **increment 2 — the node-shape method selector.** When `true`, the default [`solve`]
@@ -1555,7 +1555,7 @@ pub struct Options {
     /// with **zero false positives** on the validated corpus. **Default `false`** (opt-in, carry
     /// sacrosanct): off, the selector never runs and the shipped path is byte-identical. The routing
     /// decision is surfaced on [`Solution::node_shape_route`](crate::solution::Solution::node_shape_route)
-    /// (the non-vacuity / carry-tax observable) and the CLI `--node-shape-select`. Honored only by the
+    /// (the non-vacuity / carry-tax observable) and the CLI `simplex.node_shape_select`. Honored only by the
     /// default [`solve`] entry (and the CLI); the `solve_with*` strategy entries run the composition
     /// they are handed.
     pub node_shape_select: bool,
@@ -1573,7 +1573,7 @@ pub struct Options {
     /// `O(1)` compare per re-solve at entry — the pivot loop never sees it. The MIP CLI exposes
     /// `--dse-reopt-per-row-below M`; non-vacuity is observable on the aggregated node-stream
     /// counters (`MipSolution::lp_dse_batched_recomputes` pinned to 0 below the bar). Only
-    /// meaningful under `--edge-weight steepest` (like the knob it routes).
+    /// meaningful under `dual_simplex.pricing = "steepest"` (like the knob it routes).
     pub dse_reopt_per_row_below: Option<usize>,
     /// **x_B resync-cadence sweep seams** — override the two hand-picked constants that decide how
     /// often the long-chain guard calls `recompute_basic_values` (an `O(nnz(A))` nonbasic sweep plus
@@ -1647,7 +1647,7 @@ pub struct Options {
     ///
     /// Exposed so the value can be **swept without rebuilding** — it is a fitted value owed to the
     /// forge (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)), and the corpus to fit it on only became available on 2026-09-12, so a
-    /// sweep needs to vary it per solve rather than per binary. (`--refactor-clock` is the same
+    /// sweep needs to vary it per solve rather than per binary. (`factorization.refactor_clock` is the same
     /// idea reached a different way: its α is a runtime setter on the `Basis`, not an option, which
     /// is why the carry pin below cannot see it.)
     pub xb_adaptive_quiet_fraction: Option<f64>,
@@ -1704,9 +1704,9 @@ pub struct Options {
     /// [`crate::adaptive::instance::DSE_BATCH_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
     /// setting that outranks it. Read it through
     /// [`adaptive_dse_batch_enabled`](Self::adaptive_dse_batch_enabled), never directly. The CLI
-    /// exposes `--adaptive-dse-batch` / `--no-adaptive-dse-batch`, and an explicit
-    /// `--dse-recompute-batched` / `--no-dse-recompute-batched` (a pin on the routed knob itself)
-    /// always wins over the route. Only meaningful under `--edge-weight steepest` (like the knob it
+    /// exposes `adaptive.dse_batch`, and an explicit
+    /// `dual_simplex.steepest_edge.recompute_batched` (a pin on the routed knob itself)
+    /// always wins over the route. Only meaningful under `dual_simplex.pricing = "steepest"` (like the knob it
     /// routes).
     pub adaptive_dse_batch: Option<bool>,
     /// **— the instance-adaptive refactorize-clock route.** When armed, the solve entry
@@ -1730,8 +1730,8 @@ pub struct Options {
     /// [`crate::adaptive::instance::REFACTOR_CLOCK_DEFAULT`]. `Some(true)`/`Some(false)` is an
     /// explicit setting that outranks it. Read it through
     /// [`adaptive_refactor_clock_enabled`](Self::adaptive_refactor_clock_enabled), never directly.
-    /// The CLI exposes `--adaptive-refactor-clock` / `--no-adaptive-refactor-clock`, and an
-    /// explicit `--refactor-clock` (a pin on the routed knob itself) always wins over the route.
+    /// The CLI exposes `adaptive.refactor_clock`, and an
+    /// explicit `factorization.refactor_clock` (a pin on the routed knob itself) always wins over the route.
     pub adaptive_refactor_clock: Option<bool>,
     /// **— the instance-adaptive dual-pricer route (`compound`).** When armed, the solve entry
     /// decides, per instance, which pricer this model runs under: the hard compound
@@ -1755,7 +1755,7 @@ pub struct Options {
     /// [`crate::adaptive::instance::COMPOUND_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
     /// setting that outranks it. Read it through
     /// [`adaptive_compound_enabled`](Self::adaptive_compound_enabled), never directly. The CLI
-    /// exposes `--adaptive-compound` / `--no-adaptive-compound`, and an explicit `--edge-weight` (a
+    /// exposes `adaptive.compound`, and an explicit `dual_simplex.pricing` (a
     /// pin on the routed knob itself) always wins over the route.
     pub adaptive_compound: Option<bool>,
     /// **The instance-adaptive dualize route.** When armed, the solve pipeline decides, per
@@ -1788,8 +1788,8 @@ pub struct Options {
     /// [`crate::adaptive::instance::FT_CHAIN_DEFAULT`]. `Some(true)`/`Some(false)` is an explicit
     /// setting that outranks it. Read it through
     /// [`adaptive_ft_chain_enabled`](Self::adaptive_ft_chain_enabled), never directly. The CLI
-    /// exposes `--adaptive-ft-chain` / `--no-adaptive-ft-chain`, and an explicit `--refactor-clock`
-    /// or `--ft-scheme` (a pin on a routed knob itself) always wins over the route. Armed beside
+    /// exposes `adaptive.ft_chain`, and an explicit `factorization.refactor_clock`
+    /// or `factorization.update_scheme` (a pin on a routed knob itself) always wins over the route. Armed beside
     /// [`adaptive_refactor_clock`](Self::adaptive_refactor_clock), this route's α is the one that
     /// lands: it is applied after the clock route's.
     pub adaptive_ft_chain: Option<bool>,
@@ -1815,11 +1815,11 @@ pub struct Options {
     /// **Default `false` (ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried)).** The route is not carried:
     /// re-measured on Tempo against the routed carry it reads 1.0015 vs that run's own split-half
     /// null [0.9925, 1.0076], p = 0.637 — a wash. Its win had been member 2, which now ships
-    /// unconditionally and sits outside the route entirely. `--slipstream` arms it for an A/B arm.
-    /// `--no-slipstream` returns both members to their compiled defaults, which is NO LONGER the
-    /// pre-flip carry — member 2's default is now `true`, so that is spelled `--no-xfold-sparse`.
-    /// `--slipstream-force` runs the unrouted arm (the A/B arm of the increment-1..5 gates), and an
-    /// explicit member flag (`--chuzr-set`, `--xfold-sparse`, or either negation) pins the knob and
+    /// unconditionally and sits outside the route entirely. `dual_simplex.slipstream.enabled` arms it for an A/B arm.
+    /// `dual_simplex.slipstream.enabled = false` returns both members to their compiled defaults, which is NO LONGER the
+    /// pre-flip carry — member 2's default is now `true`, so that is spelled `dual_simplex.slipstream.sparse_x_fold = false`.
+    /// `dual_simplex.slipstream.force` runs the unrouted arm (the A/B arm of the increment-1..5 gates), and an
+    /// explicit member flag (`dual_simplex.slipstream.candidate_set`, `dual_simplex.slipstream.sparse_x_fold`, or either negation) pins the knob and
     /// disarms the route, the same explicit-knob-wins rule the other instance-adaptive units hold.
     ///
     /// **Not tri-state**, unlike the two `adaptive_*` units above, and deliberately so: those route
@@ -1935,7 +1935,7 @@ impl Default for Options {
             // otherwise.
             ft_scheme_append: false,
             // ADR 0074 (the packed FT-update scheme is the shipped default);
-            // `--ft-scheme carry` is the pre-flip carry.
+            // `factorization.update_scheme = "carry"` is the pre-flip carry.
             ft_scheme_packed: true,
             // Commit B + consumption-aware guard: PROMOTED together as one configuration
             // (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)). The paired config won the ship-gate two-binary ABBA — Sprint B/A 0.9957,
@@ -1943,18 +1943,18 @@ impl Default for Options {
             // (ran14x18-disj-8 +5.8% → wash). Both are byte-identical to the prior carry (the
             // refactor-gate full tier certifies the goldens are unchanged), so this flip is a pure
             // mechanical win. The old carry stays reachable for a future A-arm via
-            // `--no-ft-update-column-u --no-adj-guard-consumption` (default-flip-drift-trap-16).
+            // `--set factorization.update_column_u=false --set factorization.adj_guard_consumption=false` (default-flip-drift-trap-16).
             // / ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry): the BFRT flip FTRAN routes sparsely. Promoted with the paired
             // `u_row_growth = 2` on Sprint 0.9938 / Cruise 0.9871 together, each also winning
             // alone. NOT byte-identical (support-order fold reassociates); same optimum on every
-            // gate cell. Old carry: `--no-bfrt-flip-sparse`.
+            // gate cell. Old carry: `dual_simplex.ratio_test.flip_sparse = false`.
             bfrt_flip_sparse: true,
             // / ADR 0032 (the DSE weight sweep rides the entering column's support instead of scanning `0..m`): the DSE weight sweep visits the entering column's support instead
             // of scanning 0..m. Bit-identical — objective AND iteration count match, goldens
-            // unchanged. Old carry: `--no-dse-sweep-sparse`.
+            // unchanged. Old carry: `dual_simplex.steepest_edge.sweep_sparse = false`.
             dse_sweep_sparse: true,
             // ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75): row-wise accumulate PRICE, column sweep only above 0.75 (the same density
-            // switch HiGHS uses to pick its own PRICE technique). Old carry: `--no-price-accumulate`.
+            // switch HiGHS uses to pick its own PRICE technique). Old carry: `dual_simplex.price_accumulate = false`.
             price_accumulate: true,
             // slipstream member 2: the sparse x_B fold, PROMOTED to the default and no longer
             // routed. Tempo 0.9722 vs the run's own split-half null [0.9932, 1.0062], p = 0.000,
@@ -1968,14 +1968,14 @@ impl Default for Options {
             // was denying it on every model below member 1's break-even. Measured three ways on
             // the same tier: fold alone everywhere 0.9722, both members everywhere 0.9921, and
             // neither with the route armed 1.0015 (a wash, p = 0.637).
-            // `--no-xfold-sparse` is the pre-flip carry, the A arm of any re-race.
+            // `dual_simplex.slipstream.sparse_x_fold = false` is the pre-flip carry, the A arm of any re-race.
             xfold_sparse: true,
             // The slipstream size route, DISARMED in the carry. It was promoted on a Cruise
             // 0.9841 cross-section when it gated both members together; re-measured on Tempo
             // against today's carry it reads 1.0015 vs null [0.9925, 1.0076], p = 0.637 — a wash,
             // earning nothing. Its win had been member 2, which now ships unconditionally above,
             // and what remains to route is member 1, whose fixed per-pivot cost the route was
-            // built to gate. `--slipstream` re-arms it; `--chuzr-set` pins member 1 alone.
+            // built to gate. `dual_simplex.slipstream.enabled` re-arms it; `dual_simplex.slipstream.candidate_set` pins member 1 alone.
             //
             // The route was fitted 2026-08-12 and the carry has moved underneath it since,
             // including in the x_B path its members touch. A break-even is a statement about the
@@ -1988,12 +1988,12 @@ impl Default for Options {
             // / ADR 0036 (the maintained column store is labelled by anchor, not by U-position): the anchored column store is PROMOTED to the default.
             // Bit-identical (iteration counts identical on all 26 ABBA cells), Sprint 0.9710 and
             // Cruise 0.9659, both p=0.000 against the run's own split-half null, no leg a LOSS.
-            // Old carry: `--no-u-anchor`.
+            // Old carry: `factorization.u_anchor = false`.
             u_anchor: true,
             // / ADR 0038 (the shifted-row append rides the elimination's walk): the shifted-row append off elim's walk is PROMOTED to the default.
             // Bit-identical (iteration counts identical on all 26 ABBA cells), Cruise 0.9936 and
             // Sprint 0.9967 against each run's own split-half null, no leg reading LOSS.
-            // Old carry: `--no-ft-shift-rides-elim`.
+            // Old carry: `factorization.shift_rides_elim = false`.
             ft_shift_rides_elim: true,
             // index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
@@ -2005,39 +2005,39 @@ impl Default for Options {
             // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
             // — the full-scan sweep reads the maintained gap array beside the weight. Byte-identical
             // to the gather sweep; Tempo B/A 0.9722 with every leg under 1.00.
-            // Old carry: `--chuzr-sweep gather`.
+            // Old carry: `dual_simplex.row_choice.sweep = "gather"`.
             chuzr_sweep: ChuzrSweep::Maintained,
             // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause): the synthetic phase-1 stall budget is PROMOTED to the default.
             // Sprint 0.8208 and Cruise 0.8765 within-run against the shipped carry, no leg a formal
             // LOSS at either tier, every cell Optimal, and the non-grinding cells byte-identical.
-            // Old carry: `--no-phase1-stall-budget`.
+            // Old carry: `dual_simplex.phase1.stall_budget = false`.
             phase1_stall_budget: true,
             phase1_seat_resync: true, // ADR 0048 (the phase-1 seat resync is the default)
             // / ADR 0049: the post-handoff pace check is the default (Cruise 0.9199,
-            // Sprint 0.9493, 22/22 obj_ok). Old carry: `--no-phase1-pace-check`.
+            // Sprint 0.9493, 22/22 obj_ok). Old carry: `dual_simplex.phase1.pace_check = false`.
             phase1_pace_check: true,
             // / ADR 0050 (the pace check's window arms off the census peak): the peak-armed window is the default (Cruise 0.9172, Sprint
-            // 0.9721, 22/22 obj_ok). Old carry: `--no-phase1-pace-peak-arming`.
+            // 0.9721, 22/22 obj_ok). Old carry: `dual_simplex.phase1.pace_peak_arming = false`.
             phase1_pace_peak_arming: true,
             // census route — off in the carry until it wins the ship-gate.
             phase1_route_shift_share: None,
             // the cost-shift path strips its shift dual-side. Cost-shift-path-only — the
-            // bound-flip carry never shifts phase-1 costs. `--no-costshift-dual-strip` is the
+            // bound-flip carry never shifts phase-1 costs. `dual_simplex.phase1.cost_shift_strip = false` is the
             // pre-one-shot strip.
             costshift_dual_strip: true,
             // ADR 0076 (the primal pricing screens fixed nonbasics): Tempo 0.9905 at 16 cycles,
-            // Sprint 0.9884, same optimum everywhere. Old carry: `--no-primal-fixed-screen`.
+            // Sprint 0.9884, same optimum everywhere. Old carry: `primal_simplex.fixed_screen = false`.
             primal_fixed_screen: true,
             // / ADR 0019 (the class-routed entering-column FTRAN is the default): the class-routed entering-column FTRAN is ARMED — promoted on the
             // post-re-race (Sprint ship-gate B/A 0.9955/0.9945 across two independent runs,
-            // node leg 0.876). `--no-ftran-col-routing` reaches the pre-flip carry.
+            // node leg 0.876). `solves.ftran_col_routing = false` reaches the pre-flip carry.
             ftran_col_routing: true,
             // Sampled col-class observation is OFF: the time-strided carry ships until the
             // sampled scheme wins the gate. Same scan budget, so the arms differ only in which
             // direction the stride runs.
             col_obs_sampled: false,
             // / ADR 0020 (the alpha cross-check is the dual spine's drift signal): the alpha cross-check drift signal is ARMED — promoted on the
-            // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `--no-drift-check-alpha`
+            // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `solves.drift_check_alpha = false`
             // reaches the pre-flip residual-sweep carry.
             drift_check_alpha: true,
             // Threshold-pivoting escalation on numerical trouble — off until it wins the ship-gate.
@@ -2056,12 +2056,12 @@ impl Default for Options {
             // same optimum). The gate (`GeometricMean` residual bar 64) fires only where scaling
             // delivers a well-conditioned matrix — csched007 + the node-LP members — and DECLINES
             // the rest (greenbea/25fv47/scfxm2/degen3/…) **byte-identical to the unscaled carry**, so
-            // the flip moves no Flats fingerprint (refactor-gate stays green). `--no-scale` is the
+            // the flip moves no Flats fingerprint (refactor-gate stays green). `scaling.enabled = false` is the
             // explicit off-switch. The The carry-identity guard — pins scaling on as the default because it declines (byte-identical, no fingerprint move) on every instance where it would otherwise help (the page was never written). pins this default on.
             scale: true,
             // the primal start-construction crash is a default-off race component (the
             // node-shape method race, charter). The dual carry never reads it; the no-crash
-            // primal is byte-identical. `--start-crash` arms it under `--driver primal`.
+            // primal is byte-identical. `primal_simplex.start_crash` arms it under `simplex.driver = "primal"`.
             start_crash: false,
             // increment 2: the node-shape selector is a default-off routing policy (carry
             // sacrosanct). Off, `solve` never scans and dispatches exactly as before.
@@ -2273,7 +2273,7 @@ mod tests {
         // fresh Devex framework on every child.
         assert_eq!(reopt_edge_weight, ReoptEdgeWeight::Inherit);
         // the warm child's form — the model as given; the small-basis child (the parent's basis
-        // carried onto the LP dual) is a rung-1 variant behind `--reopt-dual-form on`.
+        // carried onto the LP dual) is a rung-1 variant behind `warm_start.dual_form = "on"`.
         assert_eq!(reopt_dual_form, ReoptDualForm::Auto); // the route — ADR 0105 (a warm child on a tall model is raced onto the dual form)
         // the primal driver's maintained pricing — off on the carry (its primal cleanup runs the
         // recompute-per-pivot path); the small-basis child arms it for its own solves.
@@ -2300,12 +2300,12 @@ mod tests {
         // re-entered on steepest-edge) — off until the Tempo ABBA decides it.
         assert!(!reopt_pivot_budget);
         // the budget's size, as a fraction of the root's own pivot count; 1.0 is the ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)
-        // shipped meaning of `--reopt-pivot-budget on`.
+        // shipped meaning of `warm_start.pivot_budget = "on"`.
         assert_eq!(reopt_pivot_budget_ratio, REOPT_PIVOT_BUDGET_RATIO);
         // the warm child's τ-cost guard — off: measured on the 22 dives, no density criterion
         // separates the one cell it exists for (neos-1122047, Devex 2.3× cheaper at the same
         // path) from the cells inherited steepest-edge wins by 2–5× with the same τ densities;
-        // it stays a race arm behind `--reopt-tau-guard on`. Its settle is the sensor's own.
+        // it stays a race arm behind `warm_start.tau_guard = "on"`. Its settle is the sensor's own.
         assert!(!reopt_tau_guard);
         assert_eq!(reopt_tau_guard_min_pivots, REOPT_TAU_GUARD_MIN_PIVOTS);
         assert_eq!(dual_phase1, DualPhase1Mode::BoundFlip);
@@ -2323,20 +2323,20 @@ mod tests {
         assert!(!abandon);
         // ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) exact-on-accept — the accepted row's weight replaced by its exact norm before
         // the recurrence consumes it (the same write HiGHS makes in its own row-choice step). PROMOTED on the Cruise ship-gate
-        // (0.8670, 22/22 same optimum); `--no-dse-exact-on-accept` selects the pre-flip carry.
+        // (0.8670, 22/22 same optimum); `dual_simplex.steepest_edge.exact_on_accept = false` selects the pre-flip carry.
         assert!(exact_on_accept);
         // Dual ratio test — BFRT armed, large-alpha band off.
         assert!(bound_flip); // /BFRT armed
         assert_eq!(pivot_growth, None);
         // relative small-pivot rejection — the carry: a chosen pivot below 1e-9 of its
-        // row's largest entry is refused (the relative pivot-growth floor). `--dual-small-pivot-rel
-        // off` is the pre-fix carry (vol1's 16-repair loop).
+        // row's largest entry is refused (the relative pivot-growth floor). `dual_simplex.ratio_test.small_pivot_rel =
+        // "off"` is the pre-fix carry (vol1's 16-repair loop).
         assert_eq!(small_pivot_rel, Some(DUAL_SMALL_PIVOT_REL));
-        // the crossing cap — a default-off race arm (`--dual-crossing-cap`); the carry lets a
+        // the crossing cap — a default-off race arm (`dual_simplex.ratio_test.crossing_cap`); the carry lets a
         // passed candidate cross by a full tolerance per pivot.
         assert!(!crossing_cap);
         // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop is decided before the heap is built;
-        // `--no-bfrt-g1-absorb-skip` reaches the carry's walk.
+        // `dual_simplex.ratio_test.g1_absorb_skip = false` reaches the carry's walk.
         assert!(g1_absorb_skip);
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers
         // (Sprint 0.9099, Cruise 0.9452, every cell obj_ok); the first lever in the factor-1.3
@@ -2354,53 +2354,53 @@ mod tests {
         // that shadowed it was presolve's, not this lever's.
         assert!(perturb_bound_flip);
         // the perturbation's timing — the carry perturbs at the handoff; perturbing before the
-        // synthetic phase 1 (the published timing, `--dual-perturb-before-phase1`) races default-off.
+        // synthetic phase 1 (the published timing, `dual_simplex.perturbation.before_phase1`) races default-off.
         assert!(!perturb_before_phase1);
         // the entry-time WARM perturbation — the carry gates it on the child's distance from
-        // optimality; applying it unconditionally (`--dual-perturb-warm-entry`) races default-off.
+        // optimality; applying it unconditionally (`dual_simplex.perturbation.warm_entry`) races default-off.
         assert!(!perturb_warm_at_entry);
         // the perturbation's scope — the carry is the seat-directed nonbasic-only form; the
-        // published every-structural form (`--dual-perturb-scope all`) races behind the seam.
+        // published every-structural form (`dual_simplex.perturbation.scope = "all"`) races behind the seam.
         assert_eq!(perturb_scope, PerturbScope::Nonbasic);
         // the perturbation magnitude probe — the carry is HiGHS's base, multiplier 1.
         assert_eq!(perturb_multiplier, 1.0);
         // per-pass absorption of BOXED crossings — PROMOTED to the carry (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute), Tempo 0.8571,
-        // every cell the same optimum). `--no-dual-absorb-crossings` is the pre-promotion arm.
+        // every cell the same optimum). `dual_simplex.ratio_test.absorb_crossings = false` is the pre-promotion arm.
         assert!(absorb_crossings);
-        // the storm gate on the absorption — a default-off race arm (`--dual-absorb-gate storm`)
+        // the storm gate on the absorption — a default-off race arm (`dual_simplex.ratio_test.absorb_gate = "storm"`)
         assert_eq!(absorb_gate, AbsorbGate::Always);
-        // absorb-once — a default-off race arm (`--dual-absorb-once`)
+        // absorb-once — a default-off race arm (`dual_simplex.ratio_test.absorb_once`)
         assert!(!absorb_once);
         assert!(!absorb_bounded);
         // ADR 0101: the absorption walks only what can have crossed;
-        // `--no-dual-absorb-collect-sparse` reaches the carry's support walks.
+        // `dual_simplex.ratio_test.absorb_collect_sparse = false` reaches the carry's support walks.
         assert!(absorb_collect_sparse);
         // factorization lever — opt-in, off (still flat; Q2 fold pending).
         assert!(!u_back_colscatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);
         // packed FT-update scheme — PROMOTED: ADR 0074 (the packed FT-update scheme is the shipped default).
-        // Tempo 0.9340 / Sprint 0.8994, every leg, same optimum on every cell; `--ft-scheme
-        // carry` is the pre-flip carry.
+        // Tempo 0.9340 / Sprint 0.8994, every leg, same optimum on every cell; `factorization.update_scheme =
+        // "carry"` is the pre-flip carry.
         assert!(ft_scheme_packed);
         // Commit B + consumption-aware guard — PROMOTED to the default as one
         // configuration (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), won the ship-gate two-binary ABBA). The old carry is
-        // `--no-ft-update-column-u --no-adj-guard-consumption`.
+        // `--set factorization.update_column_u=false --set factorization.adj_guard_consumption=false`.
         // / ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry) — the sparse BFRT flip route is PROMOTED to the default. Old carry:
-        // `--no-bfrt-flip-sparse`.
+        // `dual_simplex.ratio_test.flip_sparse = false`.
         // / ADR 0032 (the DSE weight sweep rides the entering column's support instead of scanning `0..m`) — the sparse DSE weight sweep is PROMOTED to the default (bit-identical;
-        // Sprint 0.9967 at 40 cycles, all four legs). Old carry: `--no-dse-sweep-sparse`.
+        // Sprint 0.9967 at 40 cycles, all four legs). Old carry: `dual_simplex.steepest_edge.sweep_sparse = false`.
         assert!(dse_sweep_sparse);
         // ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — row-wise accumulate PRICE PROMOTED to the default (Cruise 0.9241, 22/22 same
-        // optimum). Old carry: `--no-price-accumulate`.
+        // optimum). Old carry: `dual_simplex.price_accumulate = false`.
         assert!(price_accumulate);
         assert!(bfrt_flip_sparse);
         assert!(ft_update_column_u);
         assert!(adj_guard_consumption);
-        // / ADR 0036 (the maintained column store is labelled by anchor, not by U-position) — the anchored column store is the default. Old carry: `--no-u-anchor`.
+        // / ADR 0036 (the maintained column store is labelled by anchor, not by U-position) — the anchored column store is the default. Old carry: `factorization.u_anchor = false`.
         assert!(u_anchor);
         // / ADR 0038 (the shifted-row append rides the elimination's walk) — the shifted-row append rides elim's walk by default.
-        // Old carry: `--no-ft-shift-rides-elim`.
+        // Old carry: `factorization.shift_rides_elim = false`.
         assert!(ft_shift_rides_elim);
         // / ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) — the slipstream size route is the shipped default, and the two members
         // it routes keep their own defaults `false`. That trio is ONE assertion in three parts, and
@@ -2415,40 +2415,40 @@ mod tests {
         // cross-section of 0.9924 at identical pivot paths (ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve) carries the numbers).
         assert!(chuzr_list_lean);
         // ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — the full-scan
-        // sweep reads the maintained gap array. Old carry: `--chuzr-sweep gather`.
+        // sweep reads the maintained gap array. Old carry: `dual_simplex.row_choice.sweep = "gather"`.
         assert_eq!(chuzr_sweep, ChuzrSweep::Maintained);
         // member 2 — the sparse x_B fold — is PROMOTED and unrouted (Tempo 0.9722, p = 0.000).
         // It is deliberately NOT part of the trio above any more: nothing restores it, because
         // nothing routes it.
         assert!(xfold_sparse);
         // / ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) — the synthetic phase-1 stall budget is the default. The same pin that
-        // held it off through its ABBA now holds the promotion: `--no-phase1-stall-budget` is the A
+        // held it off through its ABBA now holds the promotion: `dual_simplex.phase1.stall_budget = false` is the A
         // arm of any re-race, and it only reaches the pre-flip carry while this default is `true`.
         assert!(phase1_stall_budget);
         // seat resync — refused in August on the node leg alone, re-raced under ADR 0046 (the suite decides, not a leg or a cell; the verdict tier is the goal's) and
-        // promoted (ADR 0048 (the phase-1 seat resync is the default): Cruise 0.9901 / 0.9934, Sprint 0.9080). `--no-phase1-seat-resync` is
+        // promoted (ADR 0048 (the phase-1 seat resync is the default): Cruise 0.9901 / 0.9934, Sprint 0.9080). `dual_simplex.phase1.seat_resync = false` is
         // the pre-flip carry.
         assert!(phase1_seat_resync);
         // / ADR 0049 — the post-handoff pace check is the default (Cruise 0.9199 vs null
-        // [0.9986, 1.0014], Sprint 0.9493). `--no-phase1-pace-check` is the pre-flip carry, the A
+        // [0.9986, 1.0014], Sprint 0.9493). `dual_simplex.phase1.pace_check = false` is the pre-flip carry, the A
         // arm of any re-race.
         assert!(phase1_pace_check);
         // / ADR 0050 (the pace check's window arms off the census peak) — the peak-armed window is the default (Cruise 0.9172 vs null
-        // [0.9988, 1.0012], Sprint 0.9721). `--no-phase1-pace-peak-arming` is the pre-flip carry.
+        // [0.9988, 1.0012], Sprint 0.9721). `dual_simplex.phase1.pace_peak_arming = false` is the pre-flip carry.
         assert!(phase1_pace_peak_arming);
         // census route — off in the carry until it wins the ship-gate.
         assert_eq!(phase1_route_shift_share, None);
         // — the cost-shift path's dual-side strip is on (cost-shift-path-only; the bound-flip
-        // carry never shifts phase-1 costs). `--no-costshift-dual-strip` is the pre-arm.
+        // carry never shifts phase-1 costs). `dual_simplex.phase1.cost_shift_strip = false` is the pre-arm.
         assert!(costshift_dual_strip);
         // ADR 0076 (the primal pricing screens fixed nonbasics) — the movability screen is the
-        // default (Tempo 0.9905 at 16 cycles, Sprint 0.9884). `--no-primal-fixed-screen` is the
+        // default (Tempo 0.9905 at 16 cycles, Sprint 0.9884). `primal_simplex.fixed_screen = false` is the
         // pre-flip carry, the A arm of any re-race.
         assert!(primal_fixed_screen);
         // The slipstream size route is DISARMED in the carry. Measured on Tempo against the
         // routed carry, removing the route and both members reads 1.0015 vs null
-        // [0.9925, 1.0076], p = 0.637 — it earns nothing, so it is not carried. `--slipstream`
-        // re-arms it for an A/B arm; member 1 remains reachable by `--chuzr-set`.
+        // [0.9925, 1.0076], p = 0.637 — it earns nothing, so it is not carried. `dual_simplex.slipstream.enabled`
+        // re-arms it for an A/B arm; member 1 remains reachable by `dual_simplex.slipstream.candidate_set`.
         assert!(!slipstream_route);
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
@@ -2505,7 +2505,7 @@ mod tests {
         // the long-chain guard fires on the DRIFT IT LAST REPLACED, not on position in the eta
         // window — promoted 2026-09-12 on a Tempo cross-section of 0.9017 with the forge-fitted
         // skip cap, six of seven legs WIN against their own nulls (ADR 0091 (the long-chain x_B guard fires on measured drift) carries the numbers).
-        // The positional arm keeps an off switch, `--no-xb-resync-adaptive`: a promotion whose
+        // The positional arm keeps an off switch, `resync.adaptive = false`: a promotion whose
         // predecessor cannot be re-run leaves a debt nobody can re-read.
         assert!(xb_resync_adaptive);
         // Both None: the carry reads the compiled constants, which is what makes an unflagged

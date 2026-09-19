@@ -9,7 +9,7 @@
 //! (~every 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
 //! `O(1)` flag read per leaving candidate, no per-candidate solve. It does **not** replace the DSE
 //! ranking — it breaks DSE's near-ties toward a productive step via a `psi ∈ (0, 1]` gated preference —
-//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `--dual-positive-edge`, default
+//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `dual_simplex.ratio_test.positive_edge`, default
 //! **off** (`positive-edge-design`).
 //!
 //! Turning it on **changes the pivot sequence** (which leaving row CHUZR picks) — so this is an

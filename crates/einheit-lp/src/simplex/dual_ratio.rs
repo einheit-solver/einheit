@@ -30,7 +30,7 @@ const K_BFRT_G1_ABSORB_MARGIN: f64 = 1e-8;
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
 
-/// The tie width from which the crossing cap applies (`--dual-crossing-cap`): the number of
+/// The tie width from which the crossing cap applies (`dual_simplex.ratio_test.crossing_cap`): the number of
 /// breakpoints inside the carry's tie band at the smallest ratio. Sixteen is a mechanism
 /// constant — the tied-candidate storm is ~100-way, a generic degenerate vertex two- or
 /// four-way — chosen before any suite cell was read and not tuned on one.

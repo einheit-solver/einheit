@@ -213,7 +213,7 @@ fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     }
 }
 
-/// `--no-adaptive-compound` disarms the unit even where it would otherwise be armed.
+/// `adaptive.compound = false` disarms the unit even where it would otherwise be armed.
 #[test]
 fn the_route_can_be_disarmed_explicitly() {
     let (out, ok) = run_lp(
@@ -229,11 +229,11 @@ fn the_route_can_be_disarmed_explicitly() {
     assert_eq!(
         stat_opt(&out, ROUTE_KEY),
         None,
-        "--no-adaptive-compound left the route armed"
+        "--set adaptive.compound=false left the route armed"
     );
 }
 
-/// **Explicit-knob-wins.** A user who pins `--edge-weight` has decided the thing the route decides,
+/// **Explicit-knob-wins.** A user who pins `dual_simplex.pricing` has decided the thing the route decides,
 /// so the route stands down — and it stands down *explicitly*, recording nothing rather than
 /// handing the choice back to the compiled default.
 ///
@@ -251,22 +251,27 @@ fn an_explicit_edge_weight_stands_the_route_down() {
                 &format!("dual_simplex.pricing={mode}"),
             ],
         );
-        assert!(ok, "greenbea --edge-weight {mode}: solve failed:\n{out}");
+        assert!(
+            ok,
+            "greenbea --set dual_simplex.pricing={mode}: solve failed:\n{out}"
+        );
         assert_eq!(
             stat_opt(&out, ROUTE_KEY),
             None,
-            "--edge-weight {mode} did not stand the route down — an explicit pin on the routed \
+            "--set dual_simplex.pricing={mode} did not stand the route down — an explicit pin on the routed \
              knob must outrank the unit"
         );
         // Non-vacuity for the pin itself: the flag the user gave actually took effect, so this
-        // test cannot be passed by a binary that ignores `--edge-weight` altogether.
+        // test cannot be passed by a binary that ignores `dual_simplex.pricing` altogether.
         let devex_iters: u64 = stat(&out, "stats.devex_iters").parse().unwrap_or_else(|e| {
-            panic!("greenbea --edge-weight {mode}: could not parse stats.devex_iters: {e}")
+            panic!(
+                "greenbea --set dual_simplex.pricing={mode}: could not parse stats.devex_iters: {e}"
+            )
         });
         assert_eq!(
             devex_iters > 0,
             want_devex,
-            "--edge-weight {mode}: devex_iters={devex_iters} contradicts the pricer asked for"
+            "--set dual_simplex.pricing={mode}: devex_iters={devex_iters} contradicts the pricer asked for"
         );
     }
 }

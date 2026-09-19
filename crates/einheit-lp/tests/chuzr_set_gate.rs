@@ -84,7 +84,7 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
 
 /// **Member-default pin.** `Options::chuzr_set` stays `false`, and since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) nothing turns it on
 /// by default: the route that used to decide it per solve is no longer carried. So member 1 is
-/// simply absent from the carry, reachable only by `--chuzr-set` or by arming `--slipstream`.
+/// simply absent from the carry, reachable only by `dual_simplex.slipstream.candidate_set` or by arming `dual_simplex.slipstream.enabled`.
 ///
 /// On adlittle the default solve must therefore be bit-identical to an explicit `chuzr_set: false`
 /// and leave the counter at zero — which is now true of every model, not just the ones the route
@@ -94,7 +94,7 @@ fn the_member_default_is_off_and_the_route_owns_it() {
     assert!(
         !Options::default().chuzr_set,
         "ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): member 1 is not in the carry — \
-         only `--chuzr-set` or an armed `--slipstream` turns it on"
+         only `--set dual_simplex.slipstream.candidate_set=true` or an armed `--set dual_simplex.slipstream.enabled=true` turns it on"
     );
     assert!(
         !Options::default().slipstream_route,

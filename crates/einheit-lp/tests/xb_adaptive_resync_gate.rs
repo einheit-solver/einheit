@@ -59,7 +59,7 @@ fn solve_fixture(name: &str, adaptive: bool) -> Solution {
 }
 
 /// **ADP-1.** Promoted 2026-09-12: the cadence is the DEFAULT, and turning it off is what now
-/// needs a flag. The positional arm is still reachable (`--no-xb-resync-adaptive`) and is still
+/// needs a flag. The positional arm is still reachable (`resync.adaptive = false`) and is still
 /// the thing the measured cadence is measured against, so this case keeps both halves — it just
 /// swapped which one is the default.
 #[test]
@@ -67,7 +67,7 @@ fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
     assert!(
         Options::default().xb_resync_adaptive,
         "the long-chain guard fires on the drift it last replaced by default (Tempo 0.9017, \
-         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--no-xb-resync-adaptive` is the off switch"
+         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--set resync.adaptive=false` is the off switch"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(

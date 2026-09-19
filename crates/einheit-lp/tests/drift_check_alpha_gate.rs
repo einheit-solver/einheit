@@ -64,7 +64,7 @@ fn quiet_check_leaves_the_path_untouched() {
 /// **Default-pinning (ADR 0020 (the alpha cross-check is the dual spine's drift signal)).** The no-flag default must be the alpha cross-check arm —
 /// bit-identical to an explicit `drift_check_alpha: true` — so a silent re-default cannot make
 /// an ABBA's two arms the same lever (the default-flip drift trap). An explicit `false` /
-/// `--no-drift-check-alpha` remains the A-arm of history (the residual sweep), still reachable.
+/// `solves.drift_check_alpha = false` remains the A-arm of history (the residual sweep), still reachable.
 #[test]
 fn no_flag_default_is_the_alpha_arm() {
     assert!(

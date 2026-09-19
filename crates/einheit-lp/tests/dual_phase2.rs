@@ -202,7 +202,7 @@ fn dual_detects_primal_infeasible_via_an_unbounded_dual_step() {
 // the solve continues. See `Dual infeasibility declaration — the safeguard against false Infeasible — design input from a source trace of HiGHS's dual infeasibility declaration path (ERGO-Code, read via gh api).`.
 //
 // COVERAGE BOUNDARY (honest, per the session's process lesson). The PROVEN end-to-end repro is
-// `greenbea --driver dual --edge-weight steepest` declaring Infeasible@8311 on a bogus ray — but
+// `greenbea --set simplex.driver=dual --set dual_simplex.pricing=steepest` declaring Infeasible@8311 on a bogus ray — but
 // `EdgeWeightMode::DualSteepestEdge` is NOT on main (it lands with DSE), so the bogus-ray
 // taboo→continue→Optimal *path* cannot be exercised end-to-end from this main-based branch. That
 // end-to-end gate lands with the DSE PR (and the tester's independent gate). What IS

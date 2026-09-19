@@ -1,5 +1,5 @@
 //! **dominated columns — correctness gate.** The lever (`DefaultPresolve::dominated_cols` /
-//! `--presolve-dominated-cols on|off`) fixes a column whose reduced cost cannot change sign over
+//! `presolve.dominated_cols = "on" | "off"`) fixes a column whose reduced cost cannot change sign over
 //! the implied row-dual box at the bound that sign favours (Achterberg, Bixby, Gu, Rothberg &
 //! Weninger 2020 §4.4; Andersen & Andersen 1995). The box is read off one-sided columns' dual
 //! constraints, so the rule has two ways to be wrong that the fixture arms pin:
@@ -12,7 +12,7 @@
 //!   would look non-negative and `p` would be fixed at 0 on a model whose optimum needs `p = 3`.
 //!   The rule must leave that model untouched.
 //! * **Default pinning** — `default()` stays off; `shipped()` carries the rule and
-//!   `shipped().dominated_cols(false)` (`--presolve-dominated-cols off`) is the pre-flip carry.
+//!   `shipped().dominated_cols(false)` (`presolve.dominated_cols = "off"`) is the pre-flip carry.
 //! * **The incident cell (nightly, cache-only)** — maros-r7 reaches the field's `2152 × 6605`
 //!   (835 dominated columns after the per-side substitutions) at the published optimum.
 
@@ -207,7 +207,7 @@ fn a_witness_never_reads_its_own_bound() {
 
 /// **Default pinning.** `default()` stays off (explicit `false` is byte-identical to it);
 /// `shipped()` carries the rule — explicit `true` is byte-identical to `shipped()`, and
-/// `shipped().dominated_cols(false)` (`--presolve-dominated-cols off`) is the pre-flip carry,
+/// `shipped().dominated_cols(false)` (`presolve.dominated_cols = "off"`) is the pre-flip carry,
 /// which the fixture distinguishes.
 #[test]
 fn flag_off_is_the_carry() {

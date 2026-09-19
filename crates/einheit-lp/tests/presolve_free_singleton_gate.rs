@@ -1,5 +1,5 @@
 //! **The implied-free column singleton in an inequality row** (`DefaultPresolve::free_singleton`,
-//! `--presolve-free-singleton on|off`). A singleton column with a cost whose box the row implies
+//! `presolve.free_singleton = "on" | "off"`). A singleton column with a cost whose box the row implies
 //! has an equation for its dual constraint, `y_r = c / a`, so the row's dual sign is known and the
 //! row binds at the side that sign picks; it becomes an equality there and the column is
 //! eliminated with no fill. The gate pins the four cases the rule must tell apart:

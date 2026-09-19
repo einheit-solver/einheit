@@ -85,7 +85,7 @@ fn warm_start_runs_the_carry_ratio_test_under_default_options() {
     );
 }
 
-/// **The non-vacuity arm.** Switching the screen off (`--dual-movability-screen off`) must still
+/// **The non-vacuity arm.** Switching the screen off (`dual_simplex.ratio_test.movability_screen = "off"`) must still
 /// steer the warm path to the unscreened `DualBfrtRatio` — and the two boundaries must still
 /// agree — so the pin above can only be green because the selector really is read on the warm
 /// path, not because the reporter returns a constant.

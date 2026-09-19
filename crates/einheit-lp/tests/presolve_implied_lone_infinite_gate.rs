@@ -1,5 +1,5 @@
 //! **lone-infinite implied bounds — correctness gate.** `DefaultPresolve::implied_lone_infinite`
-//! / `--presolve-implied-lone-infinite`: with the implied column-bound layer on, the layer records
+//! / `presolve.implied_lone_infinite`: with the implied column-bound layer on, the layer records
 //! a member's implied bound even when that member is its row's ONE unbounded contributor on that
 //! side (HiGHS's single-infinite-contributor rule). The carry's residual reads `−∞` the moment
 //! any member, itself included, is unbounded, so a `[0, ∞)` column whose lower bound is implied

@@ -145,7 +145,7 @@ struct Golden {
 /// stays as the backstop for the τ/α round-off rot the accept-side write does not touch). afiro, adlittle, scfxm2, czprob and ship08l are byte-identical (their
 /// weights never rotted). **Worst objective drift 4.0e-15 relative** (ganges; 25fv47 3.3e-16, the
 /// other four bit-identical) — last-bit noise from a different pivot order, not a moved optimum.
-/// Same-optimum certified by `dse_exact_on_accept_gate`; `--no-dse-exact-on-accept` keeps the
+/// Same-optimum certified by `dse_exact_on_accept_gate`; `dual_simplex.steepest_edge.exact_on_accept = false` keeps the
 /// pre-flip carry reachable.
 /// (Prior: **the slack-absorption default flip**,: zero-cost singleton columns are now folded into their
 /// row's bounds, so every instance carrying them solves a narrower model — **8 of 11 goldens move on
@@ -153,7 +153,7 @@ struct Golden {
 /// 80bau3b 3313 → 3282, scfxm2 797 → 766, ganges 896 → 878, plus **adlittle and czprob whose
 /// ITERATIONS AND OBJECTIVE ARE UNCHANGED while a hash moves** — compare all four fields, not two).
 /// afiro, ship08l and degen3 are byte-identical. **Worst objective drift 1.5e-15 relative** —
-/// last-bit noise from a shorter path, not a moved optimum; `--presolve-absorb-slack off` keeps the
+/// last-bit noise from a shorter path, not a moved optimum; `presolve.absorb_slack = "off"` keeps the
 /// pre-flip carry reachable.
 /// (Prior: **the movability-screen default flip**, ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)): the screen refuses ratio-test candidacy to fixed
 /// nonbasics, which changes the entering pick and therefore the path on any instance that has them —
@@ -164,18 +164,18 @@ struct Golden {
 /// from a different pivot order, not a moved optimum; a re-capture that accepted a genuinely changed
 /// objective would be the failure this table exists to prevent. Same-optimum certified by
 /// `movability_screen_gate` (two boundary fixtures, firing pair, mutation-validated) and a 7,999-LP
-/// differential fuzz; `--dual-movability-screen off` keeps the pre-flip carry reachable.
+/// differential fuzz; `dual_simplex.ratio_test.movability_screen = "off"` keeps the pre-flip carry reachable.
 /// (Prior: **the duplicate-column merge default flip**, ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor): the merge folds objective-consistent
 /// duplicate-column pairs on instances at or above the `DUP_COLS_MIN_ROWS = 1200` floor, so exactly
 /// the three goldens with merges move — greenbea (141 merges, iters 3665 → 3326), 80bau3b
 /// (3986 → 3930), ganges (916 → 909) — while degen3 (above the floor, zero duplicate pairs) and
 /// every below-floor instance are byte-identical to the prior capture. Same-optimum certified by
-/// `presolve_dup_cols_gate` (incl. the postsolve-totality arm); `--presolve-dup-cols off` keeps the
+/// `presolve_dup_cols_gate` (incl. the postsolve-totality arm); `presolve.dup_cols = "off"` keeps the
 /// pre-flip carry reachable. (Prior: ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0)) drain-cursor flip — order-dependent fill-cap
 /// admissibility moved ganges 7 rows further reduced, certified by `presolve_drain_gate`,
-/// `--presolve-drain rescan` the escape; ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) synthetic-clock flip — the eta-nnz-vs-fill
+/// `presolve.drain = "rescan"` the escape; ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) synthetic-clock flip — the eta-nnz-vs-fill
 /// refactorize clock at α=2 re-times the rebuild cadence, certified by `refactor_clock_gate`,
-/// `--refactor-clock off` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
+/// `factorization.refactor_clock = "off"` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
 /// presolve-regime flip, sustain, batched-DSE-recompute.)))))
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
 /// **Re-captured at the boxed-crossing absorption, 2026-09-03** (ADR 0080 (a boxed candidate's
@@ -186,7 +186,7 @@ struct Golden {
 /// 25fv47 1645 → 1635 pivots with `bound_flips` 3561 → 3559 (two crossings absorbed instead of
 /// flipped), greenbea 2399 → 2405 with `obj_bits` 4 ULPs (the ABBA read 2234 → 2405 with presolve
 /// on); `goldens_match_published_optima` anchors both. The other nine are byte-identical: no boxed
-/// column of theirs crosses. `--no-dual-absorb-crossings` keeps the pre-flip path reachable.
+/// column of theirs crosses. `dual_simplex.ratio_test.absorb_crossings = false` keeps the pre-flip path reachable.
 /// (Prior: **re-captured at the packed FT-update scheme, 2026-08-30** (ADR 0074 (the packed FT-update scheme is the shipped default):
 /// the per-pivot update runs on a column-wise U packed once per refactorize, and its dense FTRAN
 /// U leg is a column scatter with a zero test — a different association of the back-solve sums,
@@ -196,7 +196,7 @@ struct Golden {
 /// 640 → 636, degen3 1962 → 769, 25fv47 2612 → 1645, 80bau3b 2961 → 2908, greenbea 2363 → 2399
 /// — the same B-arm counts the promotion ABBA read; afiro (3 pivots) and ganges keep theirs.
 /// `obj_bits` within 4 ULPs everywhere (80bau3b 1, degen3 2, 25fv47 1, greenbea 4);
-/// `goldens_match_published_optima` anchors them. `--ft-scheme carry` keeps the pre-flip path
+/// `goldens_match_published_optima` anchors them. `factorization.update_scheme = "carry"` keeps the pre-flip path
 /// reachable.)
 /// (Prior: **re-captured at the dominated-column rule, 2026-08-29** (ADR 0071 (the dominated-column rule is the shipped presolve default): a column whose reduced
 /// cost cannot change sign over the implied row-dual box is fixed at the bound that sign
@@ -241,7 +241,7 @@ struct Golden {
 ///   (the drift a skip leaves behind moves ratio-test ties): 1912 → 1943 pivots, `xb_resyncs` 82 → 6,
 ///   fill, flips and both hashes with it, at unchanged `obj_bits`. afiro, adlittle, sctap2 and
 ///   czprob never fire the long-chain guard. With `xb_resync_adaptive: false`
-///   (`--no-xb-resync-adaptive`, the positional carry) ten of the eleven prior entries reproduce
+///   (`resync.adaptive = false`, the positional carry) ten of the eleven prior entries reproduce
 ///   bit for bit on today's tree.
 /// - ADR 0092 (the forcing-row rule is removed as redundant): greenbea.mps `x_hash` moves under
 ///   both settings. A bisect over the library's commits puts it at the rule's removal, and the
