@@ -61,14 +61,23 @@ lp = b.build()                                   # raises ValueError on bad boun
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
   `is_optimal`, `objective`, `x`, `iterations`.
 
-## Install from a GitHub Release
-
-Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) attach to every
-[GitHub Release](https://github.com/einheit-solver/einheit/releases). No Rust toolchain required —
-the compiled core is bundled inside the wheel.
+## Install
 
 ```sh
-# Replace <tag> with the release tag, e.g. v0.1.0.
+pip install einheit
+pip install "einheit[pulp,pyomo]"   # with the libraries the PuLP and Pyomo backends need
+```
+
+Requires Python 3.11 or newer. Pre-built wheels (Linux x86_64, macOS arm64, Windows x86_64) bundle
+the compiled core, so no Rust toolchain is required. Other platforms build from source (below).
+
+## Install from a GitHub Release
+
+The same wheels attach to every
+[GitHub Release](https://github.com/einheit-solver/einheit/releases):
+
+```sh
+# Replace <tag> with a tag from the Releases page.
 pip install einheit \
   --find-links https://github.com/einheit-solver/einheit/releases/expanded_assets/<tag>
 ```
