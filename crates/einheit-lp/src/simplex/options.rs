@@ -1857,6 +1857,14 @@ pub struct Options {
     /// a single flip of THIS field with both member defaults left at `false`: the shipped
     /// configuration is "let the route decide", and the members stay reachable as explicit pins.
     pub slipstream_route: bool,
+    /// **The progress hook** ([`ProgressHook`]): called with a [`Progress`] report at every
+    /// refactorization of a running simplex phase and once at the end of each phase, never per
+    /// pivot. `None` (the default) reports nothing, and the solve pays one `Option` test per
+    /// refactorization and phase boundary. A report only reads the solver's state, so a solve
+    /// takes the same pivots to the same answer whether the hook is set or not. Warm re-solves on
+    /// the persistent handle do not report. Functional API for a caller's display, not a
+    /// measurement counter, so it is not behind a feature.
+    pub progress: Option<ProgressHook>,
 }
 
 impl Options {
@@ -2115,6 +2123,8 @@ impl Default for Options {
             adaptive_compound: None,
             adaptive_dualize: None,
             adaptive_ft_chain: None,
+            // no hook: a solve reports nothing.
+            progress: None,
         }
     }
 }
@@ -2290,6 +2300,7 @@ mod tests {
             adaptive_dualize,
             adaptive_ft_chain,
             slipstream_route,
+            progress,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -2484,6 +2495,8 @@ mod tests {
         // [0.9925, 1.0076], p = 0.637 — it earns nothing, so it is not carried. `dual_simplex.slipstream.enabled`
         // re-arms it for an A/B arm; member 1 remains reachable by `dual_simplex.slipstream.candidate_set`.
         assert!(!slipstream_route);
+        // No progress hook: the shipped solve reports nothing.
+        assert!(progress.is_none());
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

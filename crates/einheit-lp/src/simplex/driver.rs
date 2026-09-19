@@ -122,6 +122,7 @@ impl<
             let route_costshift = self.phase1_route_costshift();
             self.dual.phase1_routed_costshift = route_costshift;
             if H::USES_BOUND_FLIP && !route_costshift {
+                self.progress_phase(Some(ProgressPhase::DualPhase1));
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.core.phases.phase1 = self.phase_delta(snap);
@@ -133,6 +134,9 @@ impl<
                 // instead of surfacing a false IterationLimit. Reset the cold all-logical basis
                 // (refactorize + re-seat) so the cost-shift path starts clean, then fall through to it.
                 if self.dual.bound_flip_phase1_fell_back {
+                    // the abandoned attempt's phase (the post-handoff loop, when its budget
+                    // tripped) ends here, before the reset below rewrites the state it reports.
+                    self.progress_phase(None);
                     // capture the abandoned attempt BEFORE the reset below erases it. This is
                     // the only instant at which both halves are still live — `phases.phase1` was set
                     // three lines up and spans exactly this attempt, and `core.iters` is its pivot
@@ -168,6 +172,9 @@ impl<
                     return self.finish(status);
                 }
             }
+            // the cost-shifting phase 1 — the routed choice, or the retry of an abandoned
+            // bound-flip attempt, whose phase this boundary ends.
+            self.progress_phase(Some(ProgressPhase::DualPhase1));
             let snap = self.phase_snap();
             let mut shift = self.dual_phase1();
             self.core.phases.phase1 = self.phase_delta(snap);
@@ -178,6 +185,7 @@ impl<
             if perturbed {
                 self.dual.dual_d_valid = false;
             }
+            self.progress_phase(Some(ProgressPhase::DualPhase2));
             let snap = self.phase_snap();
             let mut status = self.dual_phase2();
             let had_shift = shift.iter().any(|&s| s != 0.0);
@@ -229,6 +237,7 @@ impl<
                 if std::env::var_os("EINHEIT_ITER_TRACE").is_some() {
                     self.trace_cleanup_entry();
                 }
+                self.progress_phase(Some(ProgressPhase::Cleanup));
                 let snap = self.phase_snap();
                 let status = self.phase2();
                 self.core.phases.primal2 = self.phase_delta(snap);
@@ -249,6 +258,7 @@ impl<
         }
 
         // Phase 1: minimize the sum of bound infeasibilities until primal feasible.
+        self.progress_phase(Some(ProgressPhase::PrimalPhase1));
         let snap = self.phase_snap();
         let early = self.phase1();
         self.core.phases.phase1 = self.phase_delta(snap);
@@ -256,6 +266,7 @@ impl<
             return self.finish(status);
         }
         // Phase 2: optimize the true objective from a feasible basis.
+        self.progress_phase(Some(ProgressPhase::PrimalPhase2));
         let snap = self.phase_snap();
         let status = self.phase2();
         self.core.phases.primal2 = self.phase_delta(snap);
@@ -716,6 +727,9 @@ impl<
     /// startup and whenever the factorization asks to refactorize (eta budget / accuracy) or an
     /// update reports a singular pivot.
     pub(super) fn refactorize_basis(&mut self) {
+        // the progress hook's periodic report, taken on the state the factorization is about to
+        // be rebuilt from.
+        self.progress_refactorization();
         let view = BasisView {
             cols: &self.core.col_csc,
             basis: &self.core.basis,
@@ -1577,6 +1591,8 @@ impl<
     }
 
     fn finish_solution(&mut self, status: Status) -> Solution {
+        // the running phase ends here, whichever exit the solve took.
+        self.progress_phase(None);
         // τ-tax wall attribution: total nanos in the DSE `τ = B⁻¹ρ` FTRAN. Divide by the solve's
         // `stats.wall_secs` for the τ-FTRAN's fraction of wall (the prize-size the density profile can't
         // give). Printed alongside the `ftran-profile` histogram; compiles out of a default build.

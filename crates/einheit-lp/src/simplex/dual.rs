@@ -1123,6 +1123,8 @@ impl<
                 break;
             }
         }
+        // the subproblem's rounds are over: its phase ends here, on its own bounds and costs.
+        self.progress_phase(None);
         // attribution: term F, the exit restore.
         #[cfg(feature = "iter-profile")]
         let p1bf_t = std::time::Instant::now();
@@ -1346,6 +1348,7 @@ impl<
                     self.dual.perturb.iter().filter(|p| **p != 0.0).count() as u64;
             }
         }
+        self.progress_phase(Some(ProgressPhase::DualPhase2));
         let snap = self.phase_snap();
         self.note_phase1_stale_entry();
         let status = self.dual_phase2();
@@ -1424,6 +1427,7 @@ impl<
         if self.final_dual_infeasibility_count() == 0 {
             return Status::Optimal; // genuinely optimal: primal- and dual-feasible at the true costs
         }
+        self.progress_phase(Some(ProgressPhase::Cleanup));
         let snap = self.phase_snap();
         let status = self.phase2();
         self.core.phases.primal2 = self.phase_delta(snap);

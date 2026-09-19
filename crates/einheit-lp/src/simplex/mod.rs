@@ -506,6 +506,10 @@ pub use reopt::{LpReopt, WarmStart, reoptimize};
 /// (`Options::reopt_dual_form`).
 mod small_basis;
 
+/// Live progress from a solve: the hook on [`Options::progress`] and the report it is handed.
+mod progress;
+pub use progress::{Progress, ProgressEvent, ProgressHook, ProgressPhase};
+
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.
 mod composition;
@@ -1695,6 +1699,11 @@ struct Solver<
     /// bookkeeping). `DualSimplex<DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1>` is the shipped
     /// carry composition, named as one type.
     dual: DualSimplex<DP, DR, H>,
+
+    /// The progress hook's solver-side state ([`progress`]) — `None` unless
+    /// [`Options::progress`] is set. Declared last: it is cold, and a solve without a hook reads
+    /// it only at a refactorization or a phase boundary.
+    progress: Option<progress::ProgressState>,
 }
 
 impl<
@@ -2492,6 +2501,10 @@ impl<
                 absorb_sparse_candidate_walks: 0,
                 absorb_standing_walks: 0,
             },
+            progress: opts
+                .progress
+                .as_ref()
+                .map(|_| progress::ProgressState::new()),
         }
     }
 
