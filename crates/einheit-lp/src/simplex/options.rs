@@ -1312,6 +1312,21 @@ pub struct Options {
     /// carry, the A arm of any re-race. Its August refusal
     /// (2026-08-13-phase1-seat-resync (Hypothesis — the seat resync pays on wall, or its guarded form does)) was on the node leg alone.
     pub phase1_seat_resync: bool,
+    /// **Phase 1 recomputes the reduced costs after a round strips its shifts.** The bound-flip
+    /// phase 1's correct-and-resolve loop strips every recorded cost shift at the end of a
+    /// synthetic-optimal round, and once more on exit, before it judges the residual at the true
+    /// costs. The strip changes costs, but the carry keeps the maintained `d̄` marked valid. So the
+    /// next round's `dual_phase2` runs on reduced costs of the stripped costs until its next
+    /// from-scratch refactorize, and so does the true-bounds phase 2 after the handoff when the
+    /// handoff does not perturb. Meanwhile the round's correction chooses its flips on fresh
+    /// reduced costs. When `true`, a strip that changed a cost under a valid `d̄` marks it stale,
+    /// and the next loop recomputes it: the same bulk removal HiGHS performs (strip, recompute the
+    /// duals from scratch, re-enter the loop). Observables: `Solution::dual_phase1_stale_entries`
+    /// (loops that started on reduced costs predating a strip: the carry's defect, `0` with the
+    /// lever on) and `Solution::dual_phase1_strip_recomputes` (the strips this arm answered with a
+    /// recompute). **Default `false`**, the carry, until it wins the ship-gate. It
+    /// changes the answer path, so it carries a same-optimum gate, not a byte-identity one.
+    pub phase1_strip_recompute: bool,
     /// **post-handoff pace check.** When `true`, the true-bounds post-handoff loop (the
     /// abandon window armed by `dual_phase1_bound_flip`) samples its basic-value primal-infeasibility
     /// count every `PACE_CHECK_PERIOD` committed pivots and trips the existing cost-shift fallback
@@ -2013,6 +2028,8 @@ impl Default for Options {
             // Old carry: `dual_simplex.phase1.stall_budget = false`.
             phase1_stall_budget: true,
             phase1_seat_resync: true, // ADR 0048 (the phase-1 seat resync is the default)
+            // Off in the carry until it wins the ship-gate.
+            phase1_strip_recompute: false,
             // / ADR 0049: the post-handoff pace check is the default (Cruise 0.9199,
             // Sprint 0.9493, 22/22 obj_ok). Old carry: `dual_simplex.phase1.pace_check = false`.
             phase1_pace_check: true,
@@ -2222,6 +2239,7 @@ mod tests {
             chuzr_sweep,
             phase1_stall_budget,
             phase1_seat_resync,
+            phase1_strip_recompute,
             phase1_pace_check,
             phase1_pace_peak_arming,
             phase1_route_shift_share,
@@ -2429,6 +2447,8 @@ mod tests {
         // promoted (ADR 0048 (the phase-1 seat resync is the default): Cruise 0.9901 / 0.9934, Sprint 0.9080). `dual_simplex.phase1.seat_resync = false` is
         // the pre-flip carry.
         assert!(phase1_seat_resync);
+        // phase-1 strip recompute — off in the carry until it wins the ship-gate.
+        assert!(!phase1_strip_recompute);
         // / ADR 0049 — the post-handoff pace check is the default (Cruise 0.9199 vs null
         // [0.9986, 1.0014], Sprint 0.9493). `dual_simplex.phase1.pace_check = false` is the pre-flip carry, the A
         // arm of any re-race.

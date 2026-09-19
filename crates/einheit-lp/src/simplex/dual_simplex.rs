@@ -507,6 +507,15 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) strip_rounds: u64,
     pub(super) strip_flips: u64,
     pub(super) strip_reshifts: u64,
+    /// Set when a phase-1 strip changes a cost and the maintained reduced costs stay marked valid
+    /// (the carry); cleared by the next from-scratch recompute. A loop that starts while it is set
+    /// prices on reduced costs of the costs before the strip.
+    pub(super) d_predates_strip: bool,
+    /// Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (the
+    /// carry's stale entries; `0` with `Options::phase1_strip_recompute` on), and the strips the
+    /// lever answered by marking the reduced costs stale. The lever's observables.
+    pub(super) phase1_stale_entries: u64,
+    pub(super) phase1_strip_recomputes: u64,
 
     /// **Per-row edge weights**, one per basis **row** `i` (length `m`) — what the weighted leaving
     /// rules divide `Δᵢ²` by. Empty (never allocated) under [`EdgeWeightMode::DualDantzig`], so Dantzig

@@ -1370,6 +1370,13 @@ pub(crate) static FLAGS: &[Flag] = &[
         opts.phase1_seat_resync
     ),
     toggle!(
+        "phase1-strip-recompute",
+        Some("dual_simplex.phase1.strip_recompute"),
+        group::PHASE1,
+        "Recompute the reduced costs after a phase-1 round strips its cost shifts",
+        opts.phase1_strip_recompute
+    ),
+    toggle!(
         "phase1-pace-check",
         Some("dual_simplex.phase1.pace_check"),
         group::PHASE1,

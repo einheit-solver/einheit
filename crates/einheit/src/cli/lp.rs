@@ -1399,6 +1399,17 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         println!("stats.dual_strip_rounds={}", sol.dual_strip_rounds);
         println!("stats.dual_strip_flips={}", sol.dual_strip_flips);
         println!("stats.dual_strip_reshifts={}", sol.dual_strip_reshifts);
+        // phase-1 rounds / handoff phase 2s that started on reduced costs predating a strip (the
+        // carry), and the strips the lever answered with a recompute (0 unless
+        // dual_simplex.phase1.strip_recompute).
+        println!(
+            "stats.dual_phase1_stale_entries={}",
+            sol.dual_phase1_stale_entries
+        );
+        println!(
+            "stats.dual_phase1_strip_recomputes={}",
+            sol.dual_phase1_strip_recomputes
+        );
         // positive-edge: how many committed pivots the compatibility filter overrode the base DSE
         // leaving choice (0 unless dual_simplex.ratio_test.positive_edge with effective psi < 1). The non-vacuity signal.
         println!(

@@ -2343,6 +2343,9 @@ impl<
                 strip_rounds: 0,
                 strip_flips: 0,
                 strip_reshifts: 0,
+                d_predates_strip: false,
+                phase1_stale_entries: 0,
+                phase1_strip_recomputes: 0,
                 dse_weight,
                 // The `τ` scratch is steepest-edge's alone: Devex has no second solve to hold.
                 dse_tau: SparseVec::zeros(if dse_enabled { m } else { 0 }),

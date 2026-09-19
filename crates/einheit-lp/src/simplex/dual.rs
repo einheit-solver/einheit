@@ -782,6 +782,32 @@ impl<
         self.dual.absorbed_shift.clear();
     }
 
+    /// The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round,
+    /// or the true-bounds phase 2 after the handoff). A strip that changes a cost while the
+    /// maintained reduced costs are marked valid leaves them describing the costs before the
+    /// strip. Under [`Options::phase1_strip_recompute`] they are marked stale, so the next loop
+    /// recomputes them from scratch; the carry keeps them and records that they predate the strip.
+    fn dual_strip_perturbation_in_phase1(&mut self) {
+        let changes_a_cost = self.dual.perturb.iter().any(|&p| p != 0.0);
+        self.dual_strip_perturbation();
+        if changes_a_cost && self.dual.dual_d_valid {
+            if self.core.opts.phase1_strip_recompute {
+                self.dual.dual_d_valid = false;
+                self.dual.phase1_strip_recomputes += 1;
+            } else {
+                self.dual.d_predates_strip = true;
+            }
+        }
+    }
+
+    /// Before a phase-1 round or the handoff's phase 2 starts: count it when it is about to price
+    /// on reduced costs that predate a strip (still marked valid, no recompute since).
+    fn note_phase1_stale_entry(&mut self) {
+        if self.dual.dual_d_valid && self.dual.d_predates_strip {
+            self.dual.phase1_stale_entries += 1;
+        }
+    }
+
     /// **Bound-flipping dual phase 1** (— the structural fix). Reaches dual feasibility at the
     /// **true** costs by running the dual simplex itself on a **synthetic-bound subproblem**, instead
     /// of the [`dual_phase1`](Self::dual_phase1) cost-shift that strands the basis and pays a primal
@@ -1034,6 +1060,7 @@ impl<
                     .unwrap_or(crate::simplex::options::PHASE1_STALL_CAP)
             });
             self.core.stall_since_commit = 0;
+            self.note_phase1_stale_entry();
             synth_status = self.dual_phase2();
             self.dual.phase1_stall_cap = None;
             #[cfg(feature = "iter-profile")]
@@ -1083,7 +1110,7 @@ impl<
             // the perturbation rides through the handoff (the published form enters phase 2 still
             // perturbed when the phase-1 objective is zero); the carry strips here.
             if !p1_perturb_live {
-                self.dual_strip_perturbation();
+                self.dual_strip_perturbation_in_phase1();
             }
             let residual = self.bound_flip_count_dual_infeasibilities();
             #[cfg(feature = "iter-profile")]
@@ -1105,7 +1132,7 @@ impl<
         // (with the entry perturbation live on a clean synthetic optimum it stays on: the handoff
         // below is dual-feasible at the perturbed costs, and the true-bounds phase 2's exits strip.)
         if !(p1_perturb_live && !self.core.singular_basis && synth_status == Status::Optimal) {
-            self.dual_strip_perturbation();
+            self.dual_strip_perturbation_in_phase1();
             p1_perturb_live = false;
         }
         // Restore the true bounds before interpreting the synthetic outcome.
@@ -1320,6 +1347,7 @@ impl<
             }
         }
         let snap = self.phase_snap();
+        self.note_phase1_stale_entry();
         let status = self.dual_phase2();
         self.core.phases.primal2 = self.phase_delta(snap);
         #[cfg(feature = "phase1-probe")]
@@ -3714,6 +3742,7 @@ impl<
         }
         self.core.cost = cost;
         self.dual.dual_d_valid = true;
+        self.dual.d_predates_strip = false;
         // trace: the dual-infeasibility census over the nonbasics at every from-scratch
         // recompute — how far the maintained duals had drifted wrong-signed since the last one.
         #[cfg(feature = "iter-profile")]

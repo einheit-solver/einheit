@@ -590,6 +590,14 @@ pub struct Solution {
     pub dual_strip_rounds: u64,
     pub dual_strip_flips: u64,
     pub dual_strip_reshifts: u64,
+    /// **Phase 1's stale reduced costs** (`Options::phase1_strip_recompute`).
+    /// `dual_phase1_stale_entries`: phase-1 rounds and handoff phase 2s that started pricing on
+    /// reduced costs computed before a strip changed the costs (the carry's defect; `0` with the
+    /// lever on). `dual_phase1_strip_recomputes`: the strips the lever answered by marking the
+    /// reduced costs stale (`0` with it off). The same-optimum gate's mechanism and non-vacuity
+    /// arms read both. Diagnostics only.
+    pub dual_phase1_stale_entries: u64,
+    pub dual_phase1_strip_recomputes: u64,
     /// **dual Devex — weight updates taken.** How many pivots ran the reference-framework
     /// recurrence, i.e. how many pivots the Devex pricer actually priced. A guard-only observable:
     /// `0` under every other edge-weight mode, so a same-optimum gate's non-vacuity arm can assert
@@ -1130,6 +1138,8 @@ impl Solution {
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
             dual_strip_reshifts: 0,
+            dual_phase1_stale_entries: 0,
+            dual_phase1_strip_recomputes: 0,
             devex_iters: 0,
             devex_resets: 0,
             dse_abandoned: false,
