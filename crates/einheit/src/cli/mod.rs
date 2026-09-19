@@ -4,14 +4,18 @@
 //! einheit afiro.mps                       # classify, then solve the LP
 //! einheit air03.mps                       # integer markers: refused, not relaxed
 //! einheit lp air03.mps                    # force the LP engine: solve the relaxation
-//! einheit lp model.mps --presolve off --solution-file model.sol
-//! einheit lp --help                       # every option, grouped, with its default
+//! einheit lp model.mps --set presolve.mode=off --solution-file model.sol
+//! einheit model.mps --config tuned.toml   # solver settings from a file
+//! einheit config                          # every setting with its default, as TOML
 //! ```
 //!
 //! Parsing is [clap](https://docs.rs/clap)'s, driven by one table: `cli::flags` declares every
-//! option once — its spelling, `--help` heading, description, default and effect — and the clap
-//! command, the help text and the generated option reference ([`reference_markdown`]) are all
-//! built from it. Flags apply left to right, so a later flag overrides an earlier one.
+//! option once — its spelling, config key, `--help` heading, description, default and effect —
+//! and the clap command, the help text, `einheit config` and the generated reference
+//! ([`reference_markdown`]) are all built from it. Run-level options (input, output, limits) are
+//! flags; every solver setting is a key set in a TOML file (`--config`) or with
+//! `--set section.key=value` (`cli::config`). They apply left to right, so a later one overrides
+//! an earlier one.
 //!
 //! The MILP engine is the separate `einheit-mip` binary. It is not published while the MILP
 //! crate is not, and a published crate cannot depend on an unpublished one.
@@ -35,6 +39,7 @@ use std::process::ExitCode;
 use einheit_lp::model::Lp;
 use einheit_lp::{lp_format, mps};
 
+mod config;
 mod flags;
 pub mod lp;
 mod solution_file;
@@ -116,6 +121,18 @@ pub fn run(args: &[String]) -> ExitCode {
                 Err(code) => return code,
             };
             lp::run(settings, &path, None)
+        }
+        Some(("config", sub)) => {
+            let cfg = cmd
+                .find_subcommand_mut("config")
+                .expect("`config` is a declared subcommand");
+            match flags::resolve(cfg, sub) {
+                Ok((settings, applied)) => {
+                    print!("{}", config::render(&settings, &applied));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => exit_with(&e),
+            }
         }
         // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
         // It was a subcommand here until the MILP engine moved to its own binary, and a bare

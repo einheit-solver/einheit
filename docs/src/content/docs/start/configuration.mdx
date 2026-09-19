@@ -8,8 +8,9 @@ sidebar:
 import B from '../../../components/B.astro';
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
 
-einheit's option surface is large — around ninety knobs across five config structs, sixty-odd CLI
-flags, a dozen compile-time features, and a handful of environment variables. Read this page once
+einheit's option surface is large — around ninety knobs across five config structs, about 135
+solver settings the CLI reads from a TOML file, a dozen compile-time features, and a handful of
+environment variables. Read this page once
 and the rest of the reference becomes a lookup table.
 
 ## What ships
@@ -39,57 +40,59 @@ Those values are pinned by a test, `carry_identity_is_pinned`, that fails if any
 
     [Every option at a glance →](/lp/options/)
   </Card>
-  <Card title="3. Command line" icon="laptop">
-    Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
-    on. `einheit lp --help` lists them all with their defaults.
+  <Card title="3. Settings file" icon="laptop">
+    The CLI reads the same options as settings: a TOML file with one table per part of the solver
+    (`--config`), or one setting at a time (`--set`). `einheit config` prints them all with their
+    defaults.
 
-    [`einheit lp` →](/cli/lp/)
+    [Solver settings →](/cli/config/)
   </Card>
 </CardGrid>
 
 ### The CLI never hardcodes a default
 
-`einheit lp` starts from `Options::default()` and applies each flag as an override of one field. So
-`einheit lp model.mps` with no flags runs **exactly** the compiled configuration. The defaults that
-`einheit lp --help` prints are read from that same value, so the help text cannot name a default
-the binary does not run. Hardcoding CLI defaults once let the library default and the binary drift
+`einheit lp` starts from `Options::default()` and applies each setting as an override of one field. So
+`einheit lp model.mps` with no settings runs **exactly** the compiled configuration. The defaults that
+`einheit config` prints are read from that same value, so it cannot name a default the binary does
+not run. Hardcoding CLI defaults once let the library default and the binary drift
 apart, so a default flip in the library changed nothing about what the binary measured.
 
 <Aside type="caution" title="Some factorization and presolve knobs sit outside Options">
 Not everything lives on `Options`. Some factorization knobs are setters on the basis object, and the
-presolve rules are set on the presolver. The CLI applies these only when you name the option, so
-with no flag each keeps its compiled library default. `--help` shows no default for them.
+presolve rules are set on the presolver. The CLI applies these only when you set them, so with no
+setting each keeps its compiled library default. `einheit config` shows no default for them.
 
-- **Batched DSE recompute** — on by default. `--no-dse-recompute-batched` (or
-  `basis.set_dse_recompute_batched(false)`) runs the per-row recompute.
+- **Batched DSE recompute** — on by default. `dual_simplex.steepest_edge.recompute_batched = false`
+  (or `basis.set_dse_recompute_batched(false)`) runs the per-row recompute.
 - **Markowitz search** — `SparseLu::new` caps the pivot search at 8 candidates.
-  `--markowitz-limit exact` runs the exhaustive search.
+  `factorization.markowitz_limit = "exact"` runs the exhaustive search.
 </Aside>
 
-## The `--no-…` discipline
+## Turning a default off
 
-Once a lever wins its gate and becomes the default, the no-flag binary *is* the new behaviour — so
-measuring the old behaviour again needs an explicit way back. Every default-on lever therefore keeps
-a matching off-switch:
+Once a lever wins its gate and becomes the default, a run with no settings *is* the new behaviour,
+so measuring the old behaviour again needs an explicit way back. Every default-on lever therefore
+keeps a setting that turns it off:
 
-| Default-on lever | Off-switch |
+| Default-on lever | Setting that turns it off |
 | --- | --- |
-| Geometric-mean scaling | `--no-scale` |
-| Bound-flipping ratio test | `--no-bound-flip-ratio` |
-| DSE smart refresh | `--no-dse-smart-refresh` |
-| DSE sustain schedule | `--no-dse-sustain` |
-| Batched DSE recompute | `--no-dse-recompute-batched` |
-| Column-driven FT update | `--no-ft-update-column-u` |
-| Consumption-aware adjacency guard | `--no-adj-guard-consumption` |
-| Class-routed entering-column FTRAN | `--no-ftran-col-routing` |
-| Alpha cross-check drift signal | `--no-drift-check-alpha` |
-| Synthetic refactorize clock | `--refactor-clock off` |
-| Aggressive presolve | `--presolve-strict` |
-| Parallel-row merge | `--presolve-parallel-rows off` |
-| Multi-substitution drain cursor | `--presolve-drain rescan` |
+| Geometric-mean scaling | `scaling.enabled = false` |
+| Bound-flipping ratio test | `dual_simplex.ratio_test.bound_flip = false` |
+| DSE smart refresh | `dual_simplex.steepest_edge.smart_refresh = false` |
+| DSE sustain schedule | `dual_simplex.steepest_edge.sustain = false` |
+| Batched DSE recompute | `dual_simplex.steepest_edge.recompute_batched = false` |
+| Column-driven FT update | `factorization.update_column_u = false` |
+| Consumption-aware adjacency guard | `factorization.adj_guard_consumption = false` |
+| Class-routed entering-column FTRAN | `solves.ftran_col_routing = false` |
+| Alpha cross-check drift signal | `solves.drift_check_alpha = false` |
+| Synthetic refactorize clock | `factorization.refactor_clock = "off"` |
+| Aggressive presolve | `presolve.strict = true` |
+| Parallel-row merge | `presolve.parallel_rows = "off"` |
+| Multi-substitution drain cursor | `presolve.drain = "rescan"` |
 
-If you are comparing two configurations, pass the switch explicitly on **both** arms. A bare
-"default vs default" comparison measures nothing.
+Pass each on the command line with `--set`, for example
+`--set dual_simplex.ratio_test.bound_flip=false`. If you are comparing two configurations, set the
+setting explicitly on **both** arms. A bare "default vs default" comparison measures nothing.
 
 ## What the badges mean
 

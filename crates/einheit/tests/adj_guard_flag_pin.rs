@@ -46,7 +46,7 @@ fn orphan_adj_guard_consumption_is_rejected() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--ft-update-column-u"),
+        stderr.contains("factorization.update_column_u"),
         "the rejection must name the required flag; got stderr:\n{stderr}"
     );
 }

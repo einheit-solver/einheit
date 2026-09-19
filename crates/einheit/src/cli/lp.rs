@@ -885,13 +885,13 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<Lp>) -> Exit
         Some(path) => {
             if presolve_enabled {
                 eprintln!(
-                    "einheit lp: --dive requires --presolve off (a node re-solve owns the model space)"
+                    "einheit lp: --dive requires presolve.mode = off (a node re-solve owns the model space)"
                 );
                 return ExitCode::FAILURE;
             }
             if opts.driver != simplex::Driver::Dual {
                 eprintln!(
-                    "einheit lp: --dive requires --driver dual (the warm-start entry is the dual's)"
+                    "einheit lp: --dive requires simplex.driver = dual (the warm-start entry is the dual's)"
                 );
                 return ExitCode::FAILURE;
             }

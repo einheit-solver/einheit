@@ -1,6 +1,6 @@
 ---
 title: einheit lp
-description: The LP subcommand — the options you use most, how the rest are grouped, and recipes.
+description: The LP subcommand — its command-line options, the solver settings by part, and recipes.
 sidebar:
   order: 2
 ---
@@ -16,78 +16,83 @@ $ einheit lp [OPTIONS] <INSTANCE>
 On a model with integer columns this solves the **relaxation**. That is why an explicit subcommand
 always takes precedence over [auto-detection](/cli/#auto-detection).
 
-`einheit lp -h` lists the options on this page. `einheit lp --help` lists every option, grouped by
-the part of the solver it controls, with its default. The same list is on the
-[option reference](/cli/reference/) page.
+`einheit lp -h` lists the common options and `einheit lp --help` lists every command-line option
+with its default. The solver's algorithm choices are not flags: they are
+[settings](/cli/config/), set in a TOML file with `--config` or one at a time with `--set`.
 
 <Aside type="tip" title="Every default is the shipped configuration">
-The CLI starts from `Options::default()` and each flag overrides one field, so
-`einheit lp model.mps` with no flags runs exactly the compiled configuration. The defaults that
-`--help` prints are read from that same value. See
+The CLI starts from `Options::default()` and each setting overrides one field, so
+`einheit lp model.mps` with no settings runs exactly the compiled configuration. The defaults that
+`--help` and `einheit config` print are read from that same value. See
 [How configuration works](/start/configuration/).
 </Aside>
 
-## Common options
+## Command-line options
 
 | Option | What it does |
 | --- | --- |
-| `--driver primal\|dual` | Which simplex algorithm solves the LP. `primal` is the cross-check driver. |
-| `--presolve on\|off\|auto` | Reduce the model before solving. `auto` presolves only models above a row-count threshold. |
-| `--scale` / `--no-scale` | Geometric-mean scaling, kept only where it improves the matrix. |
+| `--config PATH` | Read solver settings from a TOML file. |
+| `--set KEY=VALUE` | Change one solver setting, for example `--set presolve.mode=off`. Repeatable. |
 | `--max-iters N` | Stop after `N` simplex iterations and report `Iteration limit`. |
 | `--time-limit SECS` | Stop after `SECS` wall seconds and report `Iteration limit`. |
 | `--solution` | Print the optimal primal point on stdout as `sol.NAME=value` lines. |
 | `--solution-file PATH` | Write the solution to `PATH` as `.sol` text, or as JSON when `PATH` ends in `.json`. |
+| `--solution-format auto\|sol\|json` | Override the solution file's format. |
 | `--stats` | Append solver counters to stdout as a `stats.*=value` block. |
 | `--fingerprint` | Append a behaviour fingerprint to stdout as an `fp.*=value` block. |
 | `--mps-format free\|fixed\|auto` | How to read an MPS file. |
+| `--presolve-dump PATH` | Write the presolved model to `PATH` as free MPS. |
+| `--dive PATH` | After the root solve, re-solve each node in `PATH` warm from the previous one. |
 
 The report, the `sol.*`, `stats.*` and `fp.*` blocks, and both solution-file formats are described
 on [Output & statistics](/cli/output/).
 
-## Option groups
+## Settings by part of the solver
 
-`--help` and the [option reference](/cli/reference/) group the remaining options by the part of the
-solver they control. Each group has a guide:
+Each part of the solver is a table of settings. The [option reference](/cli/reference/#solver-settings)
+lists every setting with its values and default, and each part has a guide:
 
-| Group | Guide |
-| --- | --- |
-| Method: `--pricer`, `--edge-weight`, `--dual-phase1`, `--dualize`, `--start-crash`, `--node-shape-select` | [Dual simplex](/lp/dual-simplex/) · [Primal simplex](/lp/primal-simplex/) · [Start bases & method routing](/lp/routing/) |
-| Presolve: `--presolve-*` | [Presolve](/lp/presolve/) |
-| Dual simplex: steepest-edge pricing: `--dse-*` | [Steepest-edge pricing](/lp/dual-simplex/dse/) |
-| Dual simplex: ratio test: `--bound-flip-ratio`, `--dual-pivot-growth`, `--dual-absorb-*`, `--dual-positive-edge` | [Ratio test](/lp/dual-simplex/ratio-test/) · [Positive edge](/lp/dual-simplex/positive-edge/) |
-| Dual simplex: cost perturbation: `--dual-perturb-*` | [Cost perturbation](/lp/dual-simplex/perturbation/) |
-| Dual simplex: phase 1: `--phase1-*` | [Phase 1](/lp/dual-simplex/phase-1/) |
-| Basis factorization and update, triangular solves: `--factorize-backend`, `--markowitz-limit`, `--refactor-clock`, `--ft-*`, `--hyper-*` | [Factorization](/lp/factorization/) |
-| Instance-adaptive routes: `--adaptive-*` | [Adaptive routes](/lp/adaptive/) |
-| Limits: `--max-iters`, `--time-limit` | [Limits & tolerances](/lp/limits/) |
+| Table | What it controls | Guide |
+| --- | --- | --- |
+| `[simplex]` | Which simplex algorithm runs, dualizing, method routing | [Start bases & method routing](/lp/routing/) |
+| `[presolve]` | Whether to presolve, and each reduction rule | [Presolve](/lp/presolve/) |
+| `[scaling]` | Geometric-mean scaling | [Scaling](/lp/scaling/) |
+| `[primal_simplex]` | The primal entering rule, the crash basis, primal pricing | [Primal simplex](/lp/primal-simplex/) |
+| `[dual_simplex]` | The dual leaving-row rule and pivot-row formation | [Dual simplex](/lp/dual-simplex/) |
+| `[dual_simplex.steepest_edge]` | Steepest-edge weights: recomputes, refresh, abandonment | [Steepest-edge pricing](/lp/dual-simplex/dse/) |
+| `[dual_simplex.ratio_test]` | The long-step ratio test, pivot tolerances, crossing absorption, positive edge | [Ratio test](/lp/dual-simplex/ratio-test/) · [Positive edge](/lp/dual-simplex/positive-edge/) |
+| `[dual_simplex.perturbation]` | Cost perturbation against degeneracy | [Cost perturbation](/lp/dual-simplex/perturbation/) |
+| `[dual_simplex.phase1]` | How the dual reaches a dual-feasible basis | [Phase 1](/lp/dual-simplex/phase-1/) |
+| `[dual_simplex.slipstream]`, `[dual_simplex.row_choice]` | The leaving-row choice's data structures | [Dual simplex](/lp/dual-simplex/) |
+| `[factorization]`, `[solves]` | The basis factorization, its update, and the triangular solves | [Factorization](/lp/factorization/) |
+| `[resync]` | When the basic solution is recomputed from scratch | [Limits & tolerances](/lp/limits/) |
+| `[adaptive]` | Instance-adaptive routes | [Adaptive routes](/lp/adaptive/) |
+| `[warm_start]` | How `--dive` re-solves each node | [Dual simplex](/lp/dual-simplex/) |
 
-Most of these options exist to compare one solver configuration against another. A switch whose
-default is on has a `--no-…` form, because that form is the only way to run the configuration the
-default replaced.
+Most settings exist to compare one solver configuration against another. A switch that is on by
+default can be set to `false`, because that is the only way to run the configuration the default
+replaced.
 
 <Aside type="danger" title="Some combinations are rejected">
 ```console
-$ einheit lp m.mps --adj-guard-consumption --no-ft-update-column-u
-einheit lp: --adj-guard-consumption requires --ft-update-column-u — …
+$ einheit lp m.mps --set factorization.adj_guard_consumption=true --set factorization.update_column_u=false
+einheit lp: factorization.adj_guard_consumption requires factorization.update_column_u — …
 ```
 A guard that is inert without the mechanism it is tuned for is refused rather than accepted.
 Accepting it would let a benchmark enable the guard alone and measure the default against itself.
-`--u-anchor` without `--ft-update-column-u`, `--dive` with `--dualize on`, and `--dive` without
-`--presolve off` and the dual driver are refused for the same reason.
+`factorization.u_anchor` without `factorization.update_column_u`, `--dive` with
+`simplex.dualize = "on"`, and `--dive` without `presolve.mode = "off"` and the dual driver are
+refused for the same reason.
 </Aside>
 
-## Flag order
+## Order
 
-Flags apply left to right, so a later flag overrides an earlier one:
+`--config` and `--set` apply left to right, so a later one overrides an earlier one:
 
 ```console
-$ einheit lp m.mps --no-scale --scale     # scaling on
-$ einheit lp m.mps --scale --no-scale     # scaling off
+$ einheit lp m.mps --set scaling.enabled=false --set scaling.enabled=true   # scaling on
+$ einheit lp m.mps --config tuned.toml --set presolve.mode=off              # the file, then presolve off
 ```
-
-This also holds for the options that set several fields at once. `--slipstream --no-chuzr-set`
-enables the slipstream configuration and then turns off its row-choice member.
 
 ## Recipes
 
@@ -100,16 +105,17 @@ $ einheit lp model.mps --solution-file model.sol
 $ einheit lp model.mps --solution-file model.json
 
 # Raw model, no presolve, no scaling — what a correctness comparison wants.
-$ einheit lp model.mps --presolve off --no-scale --fingerprint
+$ einheit lp model.mps --set presolve.mode=off --set scaling.enabled=false --fingerprint
 
 # The primal cross-check: a second implementation that must agree on the answer.
-$ einheit lp model.mps --driver primal --pricer devex
+$ einheit lp model.mps --set simplex.driver=primal --set primal_simplex.pricer=devex
 
 # The dual simplex without steepest edge or the long-step ratio test.
-$ einheit lp model.mps --edge-weight dantzig --no-bound-flip-ratio
+$ einheit lp model.mps --set dual_simplex.pricing=dantzig --set dual_simplex.ratio_test.bound_flip=false
 
-# Arm an instance-adaptive route and see what it decided.
-$ einheit lp model.mps --adaptive-dse-batch --stats
+# A saved configuration, printed from the settings it should hold.
+$ einheit config --set presolve.mode=off --set dual_simplex.pricing=devex > devex.toml
+$ einheit lp model.mps --config devex.toml
 
 # Bounded: fail fast instead of grinding.
 $ einheit lp model.mps --time-limit 60 --max-iters 200000

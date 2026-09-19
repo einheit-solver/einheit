@@ -18,9 +18,10 @@ documented here — see [MILP support](/milp/).
 
 ## Help
 
-`-h` prints the common options. `--help` prints every option, grouped by the part of the solver it
-controls, with its default. Both work on `einheit` and on `einheit lp`, and `einheit help lp`
-prints the subcommand's full help.
+`-h` prints the common options and `--help` all of them, each with its default. Both work on
+`einheit` and on `einheit lp`, and `einheit help lp` prints the subcommand's full help. Solver
+settings (presolve, pricing, factorization, …) are not options: they are set with `--config` or
+`--set`, and `einheit config` lists every one of them (see [Solver settings](/cli/config/)).
 
 ```console
 $ einheit -h
@@ -31,8 +32,9 @@ Usage: einheit [OPTIONS] <INSTANCE>
        einheit <COMMAND>
 
 Commands:
-  lp    Solve the model as a linear program; on an integer model, solve its relaxation
-  help  Print this message or the help of the given subcommand(s)
+  lp      Solve the model as a linear program; on an integer model, solve its relaxation
+  config  Print every solver setting with its default, as a TOML file --config can read
+  help    Print this message or the help of the given subcommand(s)
 
 Arguments:
   <INSTANCE>  The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`
@@ -41,36 +43,35 @@ Options:
   -h, --help     Print help (see more with '--help')
   -V, --version  Print version
 
+Solver settings:
+  -c, --config <PATH>    Read solver settings from a TOML file; `einheit config` prints one with
+                         every setting
+  -s, --set <KEY=VALUE>  Change one solver setting, e.g. `--set presolve.mode=off`; repeatable,
+                         applied after the file
+
 Input:
       --mps-format <free|fixed|auto>  How to read an MPS file: `free` (whitespace-separated),
                                       `fixed` (column positions), or `auto` [default: auto]
 
 Output:
       --solution              Print the optimal primal point on stdout, one `sol.NAME=value` line
-                              per column
+                              per column [default: off]
       --solution-file <PATH>  Write the solution to PATH: `.sol` text (`name value` per column), or
-                              JSON with row activities when PATH ends in `.json`
-      --stats                 Append solver counters to stdout as a `stats.*=value` block
+                              JSON with row activities when PATH ends in `.json` [default: none]
+      --stats                 Append solver counters to stdout as a `stats.*=value` block [default:
+                              off]
 
 Limits:
       --max-iters <N>      Stop after N simplex iterations and report `Iteration limit` [default:
                            1000000]
       --time-limit <SECS>  Stop after SECS wall seconds and report `Iteration limit` [default: none]
 
-Method:
-      --driver <primal|dual>    Which simplex algorithm solves the LP; `primal` is the cross-check
-                                [default: dual]
-      --presolve <on|off|auto>  Reduce the model before solving; `auto` presolves only models with
-                                many rows [default: on]
-      --scale                   Geometric-mean scaling of the (presolved) model, kept only where it
-                                improves the matrix [default: on] [negate: --no-scale]
-
-Showing the common options. `einheit --help` lists every option; `einheit help lp` describes the
-subcommand.
+Solver settings (presolve, pricing, factorization, …) are not flags: put them in a TOML file for
+--config, or change one with --set. `einheit config` prints every setting with its default.
 ```
 
-The full list is also on the [option reference](/cli/reference/) page, which is generated from the
-same option table as `--help`.
+The full list, options and settings, is also on the [option reference](/cli/reference/) page,
+which is generated from the same table as `--help`.
 
 ## Auto-detection
 

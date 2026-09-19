@@ -43,6 +43,13 @@ clap = { version = "4.6", optional = true, default-features = false, features = 
   "string",
   "wrap_help",
 ] }
+# Reads `--config` files. `parse` + `serde` are what `str::parse::<toml::Table>` needs; the
+# settings are applied from the table by key, so no type derives a deserializer.
+toml = { version = "1.1", optional = true, default-features = false, features = [
+  "std",
+  "parse",
+  "serde",
+] }
 
 # The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
 # `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
@@ -50,7 +57,7 @@ clap = { version = "4.6", optional = true, default-features = false, features = 
 # einheit-lp; `cli` is the only feature this crate defines for itself.
 [features]
 default = ["cli"]
-cli = ["dep:clap"]
+cli = ["dep:clap", "dep:toml"]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
 dual-residual-probe = ["einheit-lp/dual-residual-probe"]

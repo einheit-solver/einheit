@@ -54,19 +54,19 @@ fn every_command_answers_help() {
     }
 }
 
-/// `--help` lists the whole surface under headings, with defaults; `-h` lists the common options
-/// and says where the rest are.
+/// `--help` lists the run-level options with their defaults and the two settings inputs; `-h`
+/// lists the common ones and points at `einheit config`.
 #[test]
 fn long_help_lists_every_option_and_short_help_the_common_ones() {
     let long = text(&einheit(&["lp", "--help"]).stdout);
     for expected in [
-        "Presolve:",
-        "Dual simplex: steepest-edge pricing:",
-        "--dse-exact-on-accept",
-        "--presolve-dual-pin",
-        "--reopt-tau-guard",
-        "[negate: --no-dse-exact-on-accept]",
-        "[default: dual]",
+        "Solver settings:",
+        "--config <PATH>",
+        "--set <KEY=VALUE>",
+        "--time-limit",
+        "--solution-format",
+        "[default: 1000000]",
+        "einheit config",
     ] {
         assert!(
             long.contains(expected),
@@ -75,8 +75,9 @@ fn long_help_lists_every_option_and_short_help_the_common_ones() {
     }
     let short = text(&einheit(&["lp", "-h"]).stdout);
     assert!(short.contains("--solution-file"), "{short}");
+    assert!(short.contains("--set"), "{short}");
     assert!(!short.contains("--dse-exact-on-accept"), "{short}");
-    assert!(short.contains("einheit lp --help"), "{short}");
+    assert!(short.contains("einheit config"), "{short}");
 }
 
 #[test]
@@ -248,4 +249,112 @@ fn the_format_flag_overrides_the_extension() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(std::fs::read_to_string(&path).unwrap().starts_with('{'));
     let _ = std::fs::remove_file(&path);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Solver settings: --config, --set, einheit config
+// ---------------------------------------------------------------------------------------------
+
+/// Presolve's own footprint; the structure scan's `stats.presolve.row_nnz_*` print on every solve.
+fn presolve_ran(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .any(|l| l.starts_with("stats.presolve.rows_before="))
+}
+
+/// `--set` changes a setting: presolve off leaves no presolve footprint in the stats.
+#[test]
+fn set_changes_a_setting() {
+    let afiro = fixture("afiro.mps");
+    let on = einheit(&["lp", afiro.to_str().unwrap(), "--stats"]);
+    assert!(presolve_ran(&text(&on.stdout)), "the default presolves");
+    let off = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--stats",
+        "--set",
+        "presolve.mode=off",
+    ]);
+    assert!(off.status.success(), "{}", text(&off.stderr));
+    assert!(!presolve_ran(&text(&off.stdout)), "{}", text(&off.stdout));
+}
+
+/// A config file changes the same setting, and a later `--set` overrides it.
+#[test]
+fn a_config_file_changes_settings_and_set_overrides_it() {
+    let afiro = fixture("afiro.mps");
+    let path = scratch("presolve-off.toml");
+    std::fs::write(&path, "[presolve]\nmode = \"off\"\n").unwrap();
+    let off = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--stats",
+        "--config",
+        path.to_str().unwrap(),
+    ]);
+    assert!(off.status.success(), "{}", text(&off.stderr));
+    assert!(!presolve_ran(&text(&off.stdout)));
+    let on = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--stats",
+        "--config",
+        path.to_str().unwrap(),
+        "--set",
+        "presolve.mode=on",
+    ]);
+    assert!(presolve_ran(&text(&on.stdout)), "the later --set wins");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// An unknown setting stops the run before the model is read, with a suggestion.
+#[test]
+fn an_unknown_setting_is_refused_before_the_model_is_read() {
+    let out = einheit(&[
+        "lp",
+        "/nonexistent/m.mps",
+        "--set",
+        "dual_simplex.pricng=devex",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(err.contains("did you mean `dual_simplex.pricing`"), "{err}");
+    assert!(!err.contains("cannot read"), "the model was read: {err}");
+}
+
+/// `einheit config` prints every setting commented out; with `--set` the changed one is live.
+#[test]
+fn einheit_config_prints_the_settings() {
+    let out = einheit(&["config"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let toml = text(&out.stdout);
+    for table in [
+        "[simplex]",
+        "[presolve]",
+        "[dual_simplex.steepest_edge]",
+        "[factorization]",
+    ] {
+        assert!(toml.contains(table), "{table} missing:\n{toml}");
+    }
+    assert!(toml.contains("# driver = \"dual\""), "{toml}");
+    let live = text(&einheit(&["config", "--set", "dual_simplex.pricing=devex"]).stdout);
+    assert!(live.lines().any(|l| l == "pricing = \"devex\""), "{live}");
+}
+
+/// The algorithm flags are still accepted while callers move to `--set`, but no longer listed.
+#[test]
+fn algorithm_flags_still_parse_but_are_not_listed() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--stats",
+        "--presolve",
+        "off",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!presolve_ran(&text(&out.stdout)));
+    let help = text(&einheit(&["lp", "--help"]).stdout);
+    assert!(!help.contains("--dse-abandon"), "{help}");
+    assert!(help.contains("--set"), "{help}");
 }

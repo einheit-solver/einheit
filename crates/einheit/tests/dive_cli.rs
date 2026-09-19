@@ -163,7 +163,7 @@ fn presolve_on_is_refused() {
     let dive = write("pre", "dive", DIVE);
     let (ok, _out, err) = run(&["--presolve", "on", "--dive", dive.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("--dive requires --presolve off"), "{err}");
+    assert!(err.contains("--dive requires presolve.mode = off"), "{err}");
 }
 
 #[test]
@@ -178,7 +178,10 @@ fn a_primal_driver_is_refused() {
         dive.to_str().unwrap(),
     ]);
     assert!(!ok);
-    assert!(err.contains("--dive requires --driver dual"), "{err}");
+    assert!(
+        err.contains("--dive requires simplex.driver = dual"),
+        "{err}"
+    );
 }
 
 #[test]
