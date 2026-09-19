@@ -1,38 +1,43 @@
-//! The `einheit` command line — **one entrypoint for both LP and MILP**.
+//! The `einheit` command line — the project's one shipped entrypoint, for linear programs.
 //!
 //! ```text
-//! einheit afiro.mps          # auto: no integer markers → LP
-//! einheit air03.mps          # auto: MARKER INTORG      → MIP
-//! einheit lp  air03.mps      # force LP: solve the relaxation only
-//! einheit lp --driver dual --presolve on model.mps
+//! einheit afiro.mps                       # classify, then solve the LP
+//! einheit air03.mps                       # integer markers: refused, not relaxed
+//! einheit lp air03.mps                    # force the LP engine: solve the relaxation
+//! einheit lp model.mps --presolve off --solution-file model.sol
+//! einheit lp --help                       # every option, grouped, with its default
 //! ```
 //!
-//! Two rules shape the surface:
+//! Parsing is [clap](https://docs.rs/clap)'s, driven by one table: `cli::flags` declares every
+//! option once — its spelling, `--help` heading, description, default and effect — and the clap
+//! command, the help text and the generated option reference ([`reference_markdown`]) are all
+//! built from it. Flags apply left to right, so a later flag overrides an earlier one.
 //!
-//! 1. **Flag namespaces stay per-subcommand.** The LP surface is ~25 flags and growing and the MIP
-//!    surface is its own; a merged namespace would collide (`--presolve` means different things)
-//!    and force every future LP lever to justify itself. [`lp`] keeps its own parser, verbatim
-//!    from the retired `einheit-lp` binary; the MILP parser moved out with its engine.
-//! 2. **The output contracts are NOT unified.** LP keeps the HiGHS-style report (the benchmark
-//!    harness parses ours and HiGHS's with the *same* regexes) and MIP keeps the pinned `key=value`
-//!    contract from. See each module's docs — both are load-bearing.
+//! The MILP engine is the separate `einheit-mip` binary. It is not published while the MILP
+//! crate is not, and a published crate cannot depend on an unpublished one.
 //!
 //! ## Auto-detection
 //!
 //! With no subcommand the mode is decided **on the parsed model**, never by sniffing the file text:
-//! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary. One parse
-//! serves both the detection and the solve — the chosen mode is handed the model it was detected
-//! from, so auto costs exactly one read. An explicit subcommand always wins, and `einheit lp` on a
-//! MIP file is meaningful: it solves the relaxation.
+//! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary. An integer model is
+//! refused rather than relaxed, because the relaxation's optimum is a different number from the
+//! model's. One parse serves both the detection and the solve. An explicit `lp` subcommand always
+//! wins, and on an integer model it solves the relaxation on purpose.
 //!
-//! See `CLI surface — **One binary: `einheit`.** It is the only command-line entrypoint the project ships, and it reaches both engines — lp einheit and the MILP layer.` and ADR 0013 (The closed node-kind set is einheit_form's language specification) for the *why*.
+//! ## The output contract
+//!
+//! `einheit lp` prints a HiGHS-style report on stdout — the benchmark harness parses ours and
+//! HiGHS's with the same regexes — followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked
+//! for. See [`lp`] for the report and the reasons behind the less obvious options.
 
 use std::process::ExitCode;
 
 use einheit_lp::model::Lp;
 use einheit_lp::{lp_format, mps};
 
+mod flags;
 pub mod lp;
+mod solution_file;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,95 +86,95 @@ pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
     }
 }
 
-/// The `--mps-format` value, scanned out of the raw arguments.
-///
-/// Scanned separately from each subcommand's option parser because the model is loaded *before*
-/// the subcommand is known in auto-detect mode — the flag has to be readable at that point.
-pub(crate) fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a != "--mps-format" {
-            continue;
-        }
-        return match it.next().map(String::as_str) {
-            Some("free") => Ok(mps::MpsFormat::Free),
-            Some("fixed") => Ok(mps::MpsFormat::Fixed),
-            Some("auto") => Ok(mps::MpsFormat::Auto),
-            Some(other) => Err(format!(
-                "--mps-format expects free|fixed|auto, got `{other}`"
-            )),
-            None => Err("--mps-format expects free|fixed|auto".to_string()),
-        };
-    }
-    Ok(mps::MpsFormat::default())
+/// The `einheit` command as clap sees it — every option, every subcommand. The shell-completion
+/// and documentation generators start from this.
+pub fn command() -> clap::Command {
+    flags::command()
 }
 
-/// A model already read off disk, handed to a subcommand so auto-detection costs only one parse.
-pub(crate) type Preloaded<'a> = Option<(&'a str, Lp)>;
-
-const USAGE: &str = "\
-usage: einheit [lp] <instance.mps|instance.lp> [options]
-
-  einheit <instance>       solve the LP; an integer model is REFUSED, never silently relaxed
-  einheit lp  <instance>   force the LP engine (on an integer model: solve the relaxation)
-
-Run `einheit lp` with no instance for its options.
-
-Integer models are solved by the `einheit-mip` binary, which is a development tool and is not
-part of a release.";
+/// The `einheit lp` option reference as Markdown, one table per `--help` heading. The docs site's
+/// CLI reference page is generated from it, so it lists exactly the options the binary accepts.
+pub fn reference_markdown() -> String {
+    flags::reference_markdown()
+}
 
 /// Run the CLI over `args` (the process arguments **without** `argv[0]`).
 pub fn run(args: &[String]) -> ExitCode {
-    match args.first().map(String::as_str) {
-        None => {
-            eprintln!("{USAGE}");
-            ExitCode::FAILURE
+    let mut cmd = flags::command();
+    let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
+    let matches = match cmd.try_get_matches_from_mut(argv) {
+        Ok(m) => m,
+        Err(e) => return exit_with(&e),
+    };
+    match matches.subcommand() {
+        Some(("lp", sub)) => {
+            let lp = cmd
+                .find_subcommand_mut("lp")
+                .expect("`lp` is a declared subcommand");
+            let (settings, path) = match resolve(lp, sub) {
+                Ok(parsed) => parsed,
+                Err(code) => return code,
+            };
+            lp::run(settings, &path, None)
         }
-        Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Some("-V" | "--version") => {
-            println!("einheit {}", crate::VERSION);
-            ExitCode::SUCCESS
-        }
-        Some("lp") => lp::run(&args[1..], None),
         // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
         // It was a subcommand here until the MILP engine moved to its own binary, and a bare
         // "unknown subcommand" would leave anyone with the old invocation in their fingers — or
         // in a script — guessing at what replaced it.
-        Some("mip") => {
+        Some(("mip", sub)) => {
+            let rest: Vec<&str> = sub
+                .get_many::<String>("args")
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
             eprintln!(
                 "einheit: error: there is no `mip` subcommand — the MILP engine has its own \
                  binary.\n\
                  \n\
                  \x20\x20einheit-mip {}",
-                args[1..].join(" ")
+                rest.join(" ")
             );
             ExitCode::FAILURE
         }
-        // No subcommand: detect from the model. The instance is located first (see
-        // `instance_path`), parsed once, and the parse is handed to whichever mode it selects.
-        _ => auto(args),
+        // No subcommand: classify the model after reading it.
+        _ => {
+            let (settings, path) = match resolve(&mut cmd, &matches) {
+                Ok(parsed) => parsed,
+                Err(code) => return code,
+            };
+            auto(settings, &path)
+        }
     }
 }
 
-fn auto(args: &[String]) -> ExitCode {
-    let Some(path) = instance_path(args) else {
-        eprintln!(
-            "einheit: could not tell which argument is the instance file — name it explicitly \
-             with `einheit lp <file>` or `einheit mip <file>`.\n\n{USAGE}"
-        );
-        return ExitCode::FAILURE;
-    };
-    let format = match mps_format_from_args(args) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("einheit: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let model = match load_with(path, format) {
+/// Apply the parsed flags and settle what they imply for each other. Everything here runs before
+/// the model is read, so a bad flag or a refused combination costs no parse.
+fn resolve(
+    cmd: &mut clap::Command,
+    matches: &clap::ArgMatches,
+) -> Result<(flags::Settings, String), ExitCode> {
+    let mut settings = flags::settings(cmd, matches).map_err(|e| exit_with(&e))?;
+    if let Err(e) = settings.finish() {
+        eprintln!("einheit lp: {e}");
+        return Err(ExitCode::FAILURE);
+    }
+    let path = matches
+        .get_one::<String>("instance")
+        .expect("INSTANCE is required")
+        .clone();
+    Ok((settings, path))
+}
+
+/// Print a clap outcome — help and `--version` on stdout with status 0, a usage error on stderr
+/// with status 2 — and return its exit status.
+fn exit_with(e: &clap::Error) -> ExitCode {
+    let _ = e.print();
+    ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
+}
+
+fn auto(settings: flags::Settings, path: &str) -> ExitCode {
+    let model = match load_with(path, settings.mps_format) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("einheit: {e}");
@@ -177,7 +182,7 @@ fn auto(args: &[String]) -> ExitCode {
         }
     };
     match detect(&model) {
-        Mode::Lp => lp::run(args, Some((path, model))),
+        Mode::Lp => lp::run(settings, path, Some(model)),
         // Detection still runs, and still classifies — it just cannot dispatch any more. Solving
         // an integer model's relaxation WITHOUT being asked would be the wrong answer quietly, so
         // this reports instead. `einheit lp <file>` remains the way to ask for the relaxation on
@@ -199,42 +204,9 @@ fn auto(args: &[String]) -> ExitCode {
     }
 }
 
-/// Locate the instance path in a subcommand-less invocation.
-///
-/// Two guards, deliberately belt-and-braces because a mis-identified path would silently solve the
-/// wrong thing:
-///
-/// 1. skip any flag, and skip the **value** of a flag listed in [`lp::VALUE_FLAGS`] /
-///    (the parser's own list, kept beside the parser that consumes it);
-/// 2. accept a bare word only when it **names an existing file** — so even a value whose flag was
-///    never registered (`--presolve on`) cannot be mistaken for the model.
-///
-/// When neither guard yields a candidate the caller errors out and points at the explicit
-/// subcommands, rather than guessing.
-fn instance_path(args: &[String]) -> Option<&str> {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg.starts_with('-') {
-            let takes_value = lp::VALUE_FLAGS.contains(&arg);
-            i += if takes_value { 2 } else { 1 };
-            continue;
-        }
-        if std::path::Path::new(arg).is_file() {
-            return Some(arg);
-        }
-        i += 1;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn args(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_string()).collect()
-    }
 
     /// min −x  s.t.  x ≤ 4,  x in `[0, 10]` — continuous, no MARKER block.
     const PURE_LP_MPS: &str = "\
@@ -278,35 +250,5 @@ ENDATA
     fn detects_mip_from_an_integer_marker() {
         let model = mps::parse_mps(INTEGER_MPS).unwrap();
         assert_eq!(detect(&model), Mode::Mip);
-    }
-
-    #[test]
-    fn instance_path_skips_flags_and_their_values() {
-        let dir = std::env::temp_dir().join(format!("einheit-cli-detect-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let model = dir.join("m.mps");
-        std::fs::write(&model, PURE_LP_MPS).unwrap();
-        let model = model.to_str().unwrap();
-
-        // The value of a registered value-flag is skipped even when it looks like a bare word.
-        let a = args(&["--presolve", "on", model, "--stats"]);
-        assert_eq!(instance_path(&a), Some(model));
-
-        // Flags before and after the instance; a boolean flag consumes nothing.
-        let a = args(&["--stats", model, "--driver", "dual"]);
-        assert_eq!(instance_path(&a), Some(model));
-
-        // Nothing on the command line names a file → no guess.
-        let a = args(&["--stats", "--driver", "dual"]);
-        assert_eq!(instance_path(&a), None);
-    }
-
-    /// The second guard on its own: an unregistered flag's value is rejected because it is not a
-    /// file, so a future value-flag that someone forgets to list still cannot be mistaken for the
-    /// model.
-    #[test]
-    fn instance_path_rejects_a_bare_word_that_is_not_a_file() {
-        let a = args(&["--not-a-registered-flag", "definitely-not-a-file-xyz"]);
-        assert_eq!(instance_path(&a), None);
     }
 }

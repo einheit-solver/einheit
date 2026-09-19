@@ -268,7 +268,11 @@ fn no_arguments_prints_usage_and_fails() {
     let out = einheit(&[]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("einheit [lp]"), "{err}");
+    assert!(err.contains("Usage: einheit [OPTIONS] <INSTANCE>"), "{err}");
+    assert!(
+        err.contains("lp"),
+        "the usage must name the subcommand: {err}"
+    );
 }
 
 #[test]
@@ -282,14 +286,32 @@ fn help_lists_the_lp_subcommand_and_points_at_the_mip_binary() {
 }
 
 #[test]
-fn auto_mode_refuses_to_guess_when_no_argument_names_a_file() {
+fn auto_mode_without_an_instance_is_an_error() {
     let out = einheit(&["--stats"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("<INSTANCE>"), "{err}");
+}
+
+/// A flag's VALUE is never taken for the instance, even when it names an existing model file.
+///
+/// Auto mode used to find the instance by scanning the command line against a hand-kept list of
+/// value-taking flags, and `--presolve-dump` was missing from it. Its value — an existing
+/// continuous model here — was then classified in place of the real instance, and the integer
+/// model named after it had its relaxation solved instead of being refused.
+#[test]
+fn auto_mode_classifies_the_instance_not_a_flag_value() {
+    let dump = write_fixture("dump-target.mps", CONTINUOUS_MPS);
+    let mip = write_fixture("mip.mps", INTEGER_MPS);
+    let out = einheit(&["--presolve-dump", arg(&dump), arg(&mip)]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("could not tell which argument is the instance file"),
-        "{err}"
+        !out.status.success(),
+        "the integer model was solved:\n{stdout}"
     );
+    assert!(err.contains("REFUSING"), "{err}");
+    assert!(!stdout.contains("Model status:"), "{stdout}");
 }
 
 /// The parser rejects an unrecognized flag as a FLAG rather than swallowing it as the instance

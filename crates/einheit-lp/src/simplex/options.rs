@@ -86,7 +86,8 @@ pub enum ReoptEdgeWeight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptDualForm {
     /// The default: the child re-solves on the model as given, the dual simplex from the parent's
-    /// basis (ADR 0093's inherited pricer).
+    /// basis on the inherited pricer (ADR 0093 (a warm child inherits its parent's steepest-edge
+    /// weights)).
     Off,
     /// The small-basis child: the child re-solves on the model's **LP dual** — one row per primal
     /// column — from the parent's basis mapped onto that form by complementarity; a primal bound
@@ -903,8 +904,8 @@ pub struct Options {
     /// column — from the weights the caller seeds (`Solver::set_primal_pse_weights`; the
     /// small-basis child seeds them from the parent's dual steepest-edge weights, which are the
     /// same norms over the slack part) or from 1. The mirror of the shipped child's inherited
-    /// steepest-edge pricer (ADR 0093). Default off; the child arms it
-    /// (`reopt_dual_steepest_edge`).
+    /// steepest-edge pricer (ADR 0093 (a warm child inherits its parent's steepest-edge weights)).
+    /// Default off; the child arms it (`reopt_dual_steepest_edge`).
     pub primal_steepest_edge: bool,
     /// **The form a warm child on the persistent handle is re-solved in** ([`ReoptDualForm`]).
     /// Defaults to [`ReoptDualForm::Off`], the shipped child on the model as given; `On` is the

@@ -1,6 +1,6 @@
 ---
 title: Output & statistics
-description: The LP report, every stats.* key and what it tells you, and the behaviour fingerprint.
+description: The LP report, the solution outputs, every stats.* key and what it tells you, and the behaviour fingerprint.
 sidebar:
   order: 4
 ---
@@ -27,6 +27,77 @@ Simplex iterations: 3
 
 `Iteration limit` covers both resource caps — `--max-iters` and `--time-limit`. It means "no answer
 within the budget", never a claim about the model.
+
+## Solutions
+
+Two options report the solution. Both report values only when the status is `Optimal`. Any other
+status has no solution to report: a solve stopped by a limit holds an unfinished iterate, and when
+presolve ran, that iterate is not in the model's own columns.
+
+### `--solution`
+
+Prints the primal point on stdout after the report, one `sol.NAME=value` line per column, in the
+model's own column order:
+
+```console
+$ einheit lp afiro.mps --solution
+Running einheit-lp 0.4.0
+Model status: Optimal
+Objective value: -464.753142857143
+Simplex iterations: 3
+sol.X01=80
+sol.X02=25.5
+sol.X03=54.5
+…
+```
+
+### `--solution-file PATH`
+
+Writes the solution to `PATH`. The format follows the extension: a path ending in `.json` gets
+JSON, any other path gets `.sol` text. `--solution-format sol|json` overrides the extension.
+
+The `.sol` format is a `#` comment header followed by one `name value` line per column:
+
+```text
+# Solution for AFIRO, written by einheit 0.4.0
+# Model status: Optimal
+# Objective value = -464.7531428571428
+X01 80
+X02 25.5
+X03 54.5
+…
+```
+
+The file prints each value with as many digits as it takes to read back the same `f64`, so the
+objective carries more digits than the report's 12 decimals.
+
+The JSON format adds the iteration count and the row activities, `A x` for each row. Columns and
+rows are keyed by name:
+
+```text
+{
+  "solver": "einheit 0.4.0",
+  "model": "AFIRO",
+  "status": "Optimal",
+  "objective": -464.7531428571428,
+  "iterations": 3,
+  "columns": {
+    "X01": 80,
+    "X02": 25.5,
+    …
+  },
+  "rows": {
+    "R09": 0,
+    "R10": 0,
+    …
+  }
+}
+```
+
+When the status is not `Optimal`, the file is still written with the status. The `.sol` file has
+only its header lines, and the JSON file has `null` for `objective`, `columns` and `rows`.
+
+Dual values and reduced costs are not reported.
 
 ## `--stats`
 

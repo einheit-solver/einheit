@@ -3,9 +3,10 @@
 //! is sound and fires in-process; this proves the flags reach the **binary** and that the shipped
 //! default is what the gate thinks it is.
 //!
-//! Why a CLI test and not just the library pin: a value-taking flag that is not registered in
-//! `VALUE_FLAGS` gets its `on`/`off` swallowed as a positional argument, which in auto-mode is read
-//! as the *instance path* — the exact defect shipped with `--presolve-dup-cols`. That failure
+//! Why a CLI test and not just the library pin: a flag can be wired in the library and still be
+//! parsed wrongly. When the parser was hand-written, a value-taking flag missing from its
+//! `VALUE_FLAGS` list had its `on`/`off` swallowed as a positional argument, which in auto-mode was
+//! read as the *instance path* — the exact defect shipped with `--presolve-dup-cols`. That failure
 //! is invisible to every library-level test, because the library never sees an argv. So:
 //!
 //!   * both flags **accept** `on`/`off` and the run succeeds;

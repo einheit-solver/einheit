@@ -10,13 +10,18 @@ Most people want this crate. If you only need the LP engine and nothing else, de
 
 ```sh
 cargo install einheit
-einheit model.mps                 # solve a linear program
-einheit lp model.mps --stats      # force the LP engine, with a statistics block
+einheit model.mps                               # solve a linear program
+einheit lp model.mps --stats                    # force the LP engine, with a statistics block
+einheit lp model.mps --solution-file model.sol  # write the solution (.sol, or JSON for .json)
+einheit lp --help                               # every option, grouped, with its default
 ```
 
 `einheit` reads MPS and CPLEX LP format, chosen by file extension. A model with integer variables
 is reported rather than solved: its continuous relaxation has a different optimum, and returning
 that silently would look like an answer. Branch and bound is not part of a release yet.
+
+The command-line tool is the crate's default `cli` feature. A library user can depend on
+`einheit` with `default-features = false` to leave out the tool and its argument parser.
 
 ## As a library
 

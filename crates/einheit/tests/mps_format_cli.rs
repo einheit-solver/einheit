@@ -89,11 +89,11 @@ fn the_lp_subcommand_accepts_all_three_values_and_rejects_an_invalid_one() {
         assert!(
             stderr.contains("free|fixed|auto"),
             "the rejection names the valid values, proving the flag itself was recognized \
-             (an `unknown flag` rejection is the defect): {stderr}"
+             (an `unexpected argument` rejection is the defect): {stderr}"
         );
         assert!(
-            !stderr.contains("unknown flag"),
-            "`unknown flag` means the parser never saw --mps-format at all: {stderr}"
+            !stderr.contains("unexpected argument"),
+            "`unexpected argument` means the parser never saw --mps-format at all: {stderr}"
         );
     }
 }
@@ -120,7 +120,7 @@ fn the_value_is_threaded_to_the_parser_not_merely_accepted() {
     );
     let stderr = String::from_utf8_lossy(&free.stderr).into_owned();
     assert!(
-        !stderr.contains("unknown flag"),
+        !stderr.contains("unexpected argument"),
         "the failure must be the parse, not the flag: {stderr}"
     );
     let _ = std::fs::remove_file(&blanky);

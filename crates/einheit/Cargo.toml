@@ -17,6 +17,12 @@ categories = ["mathematics", "science", "command-line-utilities"]
 [[bin]]
 name = "einheit"
 path = "src/main.rs"
+required-features = ["cli"]
+
+# Prints the docs site's CLI option reference; `just docs` runs it.
+[[example]]
+name = "cli_reference"
+required-features = ["cli"]
 
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
@@ -24,11 +30,27 @@ path = "src/main.rs"
 # here — see this crate's lib.rs for why, and use the `einheit-mip` binary for branch and bound.
 einheit-lp.workspace = true
 
+# The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`
+# feature (on by default) is what the `einheit` binary needs. `string` lets the `--no-…` forms be
+# built from each option's name; `wrap_help` wraps `--help` to the terminal width.
+clap = { version = "4.6", optional = true, default-features = false, features = [
+  "std",
+  "color",
+  "help",
+  "usage",
+  "error-context",
+  "suggestions",
+  "string",
+  "wrap_help",
+] }
+
 # The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
 # `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
-# `--stats` prints in `cli::lp` are gated on. Every feature is a pure forward to einheit-lp — this
-# crate defines no gate of its own.
+# `--stats` prints in `cli::lp` are gated on. Every measurement feature is a pure forward to
+# einheit-lp; `cli` is the only feature this crate defines for itself.
 [features]
+default = ["cli"]
+cli = ["dep:clap"]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
 dual-residual-probe = ["einheit-lp/dual-residual-probe"]

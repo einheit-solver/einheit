@@ -164,6 +164,7 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 # Entrypoints:
 #   just docs-install   install the site's npm dependencies (once per clone)
 #   just docs-api-json  emit rustdoc JSON for the engine crates
+#   just docs-cli-reference  generate the CLI option reference page from the binary's option table
 #   just docs-dev       start the dev server with hot reload   → http://localhost:4321/
 #   just docs           build the full site into docs/dist/
 #   just docs-preview   serve the built site                    → http://localhost:4321/
@@ -196,15 +197,21 @@ docs-api-json:
     mv {{justfile_directory()}}/target/doc/einheit_lp.json \
        {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
 
+# Generate the CLI option reference page from the option table `einheit` parses with, so the
+# published page lists exactly the options the binary accepts. Build output like the rustdoc JSON:
+# gitignored, regenerated on every docs build.
+docs-cli-reference:
+    cargo run -q -p einheit --example cli_reference > {{justfile_directory()}}/docs/src/content/docs/cli/reference.md
+
 # Build the full published site into docs/dist/.
-docs: docs-api-json
+docs: docs-api-json docs-cli-reference
     pnpm --dir docs run build
 
 # Start the docs dev server with hot reload (http://localhost:4321/einheit/).
 # Authoring loop: edit a page under docs/src/content/docs/ and the browser updates.
 # The rustdoc API reference is staged into docs/public/api/ first (built only if absent), so
 # /api/ resolves. After editing Rust doc comments, run `just docs` once to refresh it.
-docs-dev: docs-api-json
+docs-dev: docs-api-json docs-cli-reference
     pnpm --dir docs run dev
 
 # Serve the BUILT site (http://localhost:4321/einheit/) — what `just docs` produced, rustdoc
@@ -213,7 +220,7 @@ docs-preview:
     pnpm --dir docs run preview
 
 # Type-check the docs site (astro check): frontmatter schema, component props, broken slugs.
-docs-check: docs-api-json
+docs-check: docs-api-json docs-cli-reference
     node --experimental-strip-types docs/plugins/starlight-rustdoc/check.ts
     pnpm --dir docs run check
 

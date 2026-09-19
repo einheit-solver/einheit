@@ -1,0 +1,251 @@
+//! The `einheit` command surface: help on every command, and the solution outputs.
+//!
+//! Driven through the real binary, so what is pinned is what a user types.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../einheit-lp/tests/fixtures")
+        .join(name)
+}
+
+fn einheit(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .args(args)
+        .output()
+        .expect("spawn einheit")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("einheit-cli-surface-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Help
+// ---------------------------------------------------------------------------------------------
+
+/// `--help` works on the subcommand as well as the root, exits 0, and prints to stdout.
+#[test]
+fn every_command_answers_help() {
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["lp", "--help"],
+        &["lp", "-h"],
+        &["help", "lp"],
+    ] {
+        let out = einheit(args);
+        assert!(
+            out.status.success(),
+            "einheit {args:?}: {}",
+            text(&out.stderr)
+        );
+        let help = text(&out.stdout);
+        assert!(help.contains("Usage: einheit"), "einheit {args:?}:\n{help}");
+        assert!(help.contains("--time-limit"), "einheit {args:?}:\n{help}");
+    }
+}
+
+/// `--help` lists the whole surface under headings, with defaults; `-h` lists the common options
+/// and says where the rest are.
+#[test]
+fn long_help_lists_every_option_and_short_help_the_common_ones() {
+    let long = text(&einheit(&["lp", "--help"]).stdout);
+    for expected in [
+        "Presolve:",
+        "Dual simplex: steepest-edge pricing:",
+        "--dse-exact-on-accept",
+        "--presolve-dual-pin",
+        "--reopt-tau-guard",
+        "[negate: --no-dse-exact-on-accept]",
+        "[default: dual]",
+    ] {
+        assert!(
+            long.contains(expected),
+            "`{expected}` missing from --help:\n{long}"
+        );
+    }
+    let short = text(&einheit(&["lp", "-h"]).stdout);
+    assert!(short.contains("--solution-file"), "{short}");
+    assert!(!short.contains("--dse-exact-on-accept"), "{short}");
+    assert!(short.contains("einheit lp --help"), "{short}");
+}
+
+#[test]
+fn version_names_the_binary() {
+    let out = einheit(&["--version"]);
+    assert!(out.status.success());
+    assert!(
+        text(&out.stdout).starts_with("einheit "),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// A misspelt flag is refused with a suggestion, before the model is read.
+#[test]
+fn a_misspelt_flag_gets_a_suggestion() {
+    let out = einheit(&["lp", "/nonexistent/m.mps", "--timelimit", "5"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(err.contains("unexpected argument '--timelimit'"), "{err}");
+    assert!(err.contains("--time-limit"), "{err}");
+    assert!(
+        !err.contains("/nonexistent/m.mps"),
+        "the model was read: {err}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Solutions
+// ---------------------------------------------------------------------------------------------
+
+fn objective(stdout: &str) -> f64 {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("Objective value: "))
+        .expect("no objective line")
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// `--solution` prints one line per ORIGINAL column of an optimal solve.
+#[test]
+fn solution_lines_cover_every_column_of_an_optimal_solve() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&["lp", afiro.to_str().unwrap(), "--solution"]);
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("Model status: Optimal"), "{stdout}");
+    assert_eq!(stdout.lines().filter(|l| l.starts_with("sol.")).count(), 32);
+}
+
+/// A solve that stops on a limit has no solution to print.
+///
+/// Postsolve maps the point back to the model's columns only on `Optimal`. Under presolve a
+/// limit-stopped solve still holds the REDUCED model's point — nine values on afiro, where presolve
+/// keeps 9 of 32 columns — and `--solution` used to print them labelled with the first nine
+/// original column names.
+#[test]
+fn a_limit_stopped_solve_prints_no_solution() {
+    let afiro = fixture("afiro.mps");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--max-iters",
+        "2",
+        "--solution",
+    ]);
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("Model status: Iteration limit"), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("sol.")).collect();
+    assert!(
+        lines.is_empty(),
+        "values printed for a limit-stopped solve: {lines:?}"
+    );
+}
+
+/// `.sol`: a comment header, then `name value` for every column, agreeing with the report.
+#[test]
+fn a_sol_file_carries_every_column_and_the_objective() {
+    let afiro = fixture("afiro.mps");
+    let path = scratch("afiro.sol");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--solution-file",
+        path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains("# Model status: Optimal\n"), "{file}");
+    let header = file
+        .lines()
+        .find_map(|l| l.strip_prefix("# Objective value = "))
+        .expect("no objective header");
+    let reported = objective(&text(&out.stdout));
+    assert!((header.parse::<f64>().unwrap() - reported).abs() <= 1e-9 * reported.abs().max(1.0));
+    let values: Vec<&str> = file.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(values.len(), 32, "{file}");
+    assert!(values.iter().all(|l| l.split(' ').count() == 2), "{file}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// JSON, chosen by the extension: columns and row activities keyed by name.
+#[test]
+fn a_json_file_carries_columns_and_row_activities() {
+    let afiro = fixture("afiro.mps");
+    let path = scratch("afiro.json");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--solution-file",
+        path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.starts_with("{\n  \"solver\": \"einheit "), "{file}");
+    assert!(file.contains("\"status\": \"Optimal\""), "{file}");
+    assert!(file.contains("\"iterations\": "), "{file}");
+    // Each entry of the two objects sits on its own line, indented four spaces.
+    let entries = file.lines().filter(|l| l.starts_with("    \"")).count();
+    assert_eq!(entries, 32 + 27, "32 columns and 27 rows expected:\n{file}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Without a solution the file is still written, with the status and no values.
+#[test]
+fn a_solution_file_for_a_limit_stopped_solve_has_the_status_only() {
+    let afiro = fixture("afiro.mps");
+    let sol = scratch("limit.sol");
+    let json = scratch("limit.json");
+    for path in [&sol, &json] {
+        let out = einheit(&[
+            "lp",
+            afiro.to_str().unwrap(),
+            "--max-iters",
+            "2",
+            "--solution-file",
+            path.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let file = std::fs::read_to_string(&sol).unwrap();
+    assert!(file.contains("# Model status: Iteration limit"), "{file}");
+    assert_eq!(
+        file.lines().filter(|l| !l.starts_with('#')).count(),
+        0,
+        "{file}"
+    );
+    let file = std::fs::read_to_string(&json).unwrap();
+    assert!(file.contains("\"columns\": null"), "{file}");
+    assert!(file.contains("\"objective\": null"), "{file}");
+    let _ = std::fs::remove_file(&sol);
+    let _ = std::fs::remove_file(&json);
+}
+
+/// `--solution-format` overrides the extension.
+#[test]
+fn the_format_flag_overrides_the_extension() {
+    let afiro = fixture("afiro.mps");
+    let path = scratch("afiro.out");
+    let out = einheit(&[
+        "lp",
+        afiro.to_str().unwrap(),
+        "--solution-file",
+        path.to_str().unwrap(),
+        "--solution-format",
+        "json",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with('{'));
+    let _ = std::fs::remove_file(&path);
+}

@@ -81,5 +81,8 @@ fn the_default_is_off() {
 fn a_malformed_value_is_refused() {
     let (_, err, ok) = run_lp("afiro.mps", &["--dualize", "maybe"]);
     assert!(!ok);
-    assert!(err.contains("unknown dualize"), "{err}");
+    assert!(
+        err.contains("invalid value 'maybe' for '--dualize <on|off>'"),
+        "{err}"
+    );
 }

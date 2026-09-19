@@ -112,7 +112,7 @@ fn an_invalid_scope_is_rejected() {
     let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-scope", "published"]);
     assert!(!ok, "an unknown scope must fail the run");
     assert!(
-        err.contains("unknown dual-perturb-scope"),
+        err.contains("invalid value 'published' for '--dual-perturb-scope"),
         "the rejection must name the flag; stderr:\n{err}"
     );
     let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-scope"]);

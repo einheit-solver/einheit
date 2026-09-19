@@ -1,6 +1,6 @@
 ---
 title: The einheit command
-description: The einheit binary — invocation, model classification, exit codes.
+description: The einheit binary — invocation, help, model classification, exit codes.
 sidebar:
   order: 1
 ---
@@ -8,31 +8,80 @@ sidebar:
 One binary drives the LP solver.
 
 ```console
-$ einheit --help
-usage: einheit [lp] <instance.mps|instance.lp> [options]
-
-  einheit <instance>       solve the LP; an integer model is REFUSED, never silently relaxed
-  einheit lp  <instance>   force the LP engine (on an integer model: solve the relaxation)
-
-Run `einheit lp` with no instance for its options.
-
-Integer models are solved by the `einheit-mip` binary, which is a development tool and is not
-part of a release.
+$ einheit model.mps                  # classify the model, then solve it as an LP
+$ einheit lp model.mps               # solve as an LP, even an integer model's relaxation
+$ einheit lp model.mps --solution-file model.sol
 ```
 
 The MILP engine is an experimental work in progress. It is not part of a release and is not
 documented here — see [MILP support](/milp/).
 
+## Help
+
+`-h` prints the common options. `--help` prints every option, grouped by the part of the solver it
+controls, with its default. Both work on `einheit` and on `einheit lp`, and `einheit help lp`
+prints the subcommand's full help.
+
+```console
+$ einheit -h
+einheit — a linear-programming solver. Solves an MPS or LP file; a model with integer variables is
+refused (`einheit lp` solves its relaxation, `einheit-mip` branches).
+
+Usage: einheit [OPTIONS] <INSTANCE>
+       einheit <COMMAND>
+
+Commands:
+  lp    Solve the model as a linear program; on an integer model, solve its relaxation
+  help  Print this message or the help of the given subcommand(s)
+
+Arguments:
+  <INSTANCE>  The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`
+
+Options:
+  -h, --help     Print help (see more with '--help')
+  -V, --version  Print version
+
+Input:
+      --mps-format <free|fixed|auto>  How to read an MPS file: `free` (whitespace-separated),
+                                      `fixed` (column positions), or `auto` [default: auto]
+
+Output:
+      --solution              Print the optimal primal point on stdout, one `sol.NAME=value` line
+                              per column
+      --solution-file <PATH>  Write the solution to PATH: `.sol` text (`name value` per column), or
+                              JSON with row activities when PATH ends in `.json`
+      --stats                 Append solver counters to stdout as a `stats.*=value` block
+
+Limits:
+      --max-iters <N>      Stop after N simplex iterations and report `Iteration limit` [default:
+                           1000000]
+      --time-limit <SECS>  Stop after SECS wall seconds and report `Iteration limit` [default: none]
+
+Method:
+      --driver <primal|dual>    Which simplex algorithm solves the LP; `primal` is the cross-check
+                                [default: dual]
+      --presolve <on|off|auto>  Reduce the model before solving; `auto` presolves only models with
+                                many rows [default: on]
+      --scale                   Geometric-mean scaling of the (presolved) model, kept only where it
+                                improves the matrix [default: on] [negate: --no-scale]
+
+Showing the common options. `einheit --help` lists every option; `einheit help lp` describes the
+subcommand.
+```
+
+The full list is also on the [option reference](/cli/reference/) page, which is generated from the
+same option table as `--help`.
+
 ## Auto-detection
 
 With no subcommand, the model is read and classified **on the parsed model**, never by sniffing
-the file text: if any column is marked integer or binary, the solve is **refused** — loudly, on
-stderr, with a non-zero exit — else the model is solved as an LP.
+the file text. If any column is marked integer or binary, the solve is **refused**, with a message
+on stderr and a non-zero exit. Otherwise the model is solved as an LP.
 
-The classification still happens because the alternative is worse. Solving an integer model's
-continuous relaxation without being asked returns a number that looks like an answer and is not
-one: the relaxation's optimum is a different number from the model's. So `einheit` declines and
-names the two things you might have meant.
+The classification exists because the alternative is worse. Solving an integer model's continuous
+relaxation without being asked returns a number that looks like an answer and is not one: the
+relaxation's optimum is a different number from the model's. So `einheit` declines and names the
+two things you might have meant.
 
 ```console
 $ einheit air03.mps
@@ -45,36 +94,16 @@ from this model's, and returning it here would look like an answer.
   einheit lp air03.mps    solve the relaxation, if that is what you want
 ```
 
-```console
-$ einheit afiro.mps     # no integer markers → LP
-```
-
 Two properties:
 
 - **It cannot be fooled by a comment.** Detection reads the parsed columns, so an `INTORG` string
-  sitting in a comment does not change the routing.
-- **It costs exactly one parse.** The model is read once and handed to whichever engine it selects.
+  in a comment does not change the routing.
+- **It costs exactly one parse.** The model is read once and handed to the solver.
 
-An explicit subcommand always wins. `einheit lp` on an integer model solves the **relaxation**,
-which is a well-defined solve of the same model.
+An explicit subcommand always takes precedence. `einheit lp` on an integer model solves the
+**relaxation**, which is a well-defined solve of the same model.
 
-### Finding the instance in a subcommand-less invocation
-
-Without a subcommand the parser has to work out which bare word is the file. It uses two guards,
-because a mis-identified path would silently solve the wrong thing:
-
-1. Skip any flag, and skip the **value** of a flag that takes one.
-2. Accept a bare word only when it **names an existing file** — so even the value of a flag nobody
-   registered cannot be mistaken for the model.
-
-When neither guard yields a candidate it errors out and points at the explicit subcommands rather
-than guessing:
-
-```console
-$ einheit --stats --driver dual
-einheit: could not tell which argument is the instance file — name it explicitly
-with `einheit lp <file>`.
-```
+`einheit` without a subcommand accepts the same options as `einheit lp`.
 
 ## Input format
 
@@ -82,45 +111,42 @@ Chosen by extension: `.lp` is read as [CPLEX LP format](/formats/lp/), anything 
 (including `.mps`) as [MPS](/formats/mps/). Both readers produce the same model, so
 everything downstream is format-agnostic.
 
-## Why `einheit lp` keeps its own flag namespace
-
-The LP surface is around sixty flags and grows with every promoted lever. It parses into its own
-namespace rather than a shared one, so a future MILP flag set cannot collide with it.
-
 ## Exit status
 
 | Situation | Exit code |
 | --- | --- |
 | The solve ran to a conclusion — optimal, infeasible, unbounded, or a resource cap | `0` |
-| No argument, unreadable file, parse error, unknown flag, or a rejected flag combination | non-zero, with a message on **stderr** |
+| `-h`, `--help`, `--version` | `0` |
+| An unknown option, a missing or invalid value, or no instance | `2`, with a message on **stderr** |
+| An unreadable or unparsable file, a refused integer model, or a rejected option combination | `1`, with a message on **stderr** |
 
 A non-optimal *solve* is not an error. A genuinely infeasible model exits `0` and reports
-`Infeasible` — that is an answer. Only usage and input problems fail.
+`Infeasible`, because that is an answer. Only usage and input problems fail.
 
 ```console
+$ einheit lp model.mps --typo
+error: unexpected argument '--typo' found
+
+$ einheit lp model.mps --presolve maybe
+error: invalid value 'maybe' for '--presolve <on|off|auto>'
+  [possible values: on, off, auto]
+
+$ einheit lp model.mps --max-iters 0
+error: invalid value '0' for '--max-iters <N>': wants a positive integer
+
 $ einheit lp missing.mps
 einheit lp: cannot read missing.mps: No such file or directory (os error 2)
-
-$ einheit lp broken.mps
-einheit lp: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
-
-$ einheit lp model.mps --typo
-einheit lp: unknown flag '--typo'
 ```
 
-Parse errors are line-tagged so you can find the offending record.
+Options are checked before the model is read, so a mistyped option fails immediately, however
+large the model. A misspelt option name gets a suggestion for the closest valid one. MPS and LP
+parse errors are tagged with the line number of the offending record.
 
-:::note
-An unrecognised `-…` argument is treated as a bad **flag**, never as the instance path. Otherwise
-`--typo` would surface as "cannot read --typo", and under auto-detection it would fight the
-front-end's own path scan.
-:::
+## Global options
 
-## Global flags
-
-| Flag | What it does |
+| Option | What it does |
 | --- | --- |
-| `-h`, `--help`, `help` | Print the usage above and exit `0`. |
+| `-h`, `--help`, `help` | Print help and exit `0`. |
 | `-V`, `--version` | Print `einheit <version>` and exit `0`. |
 
-Everything else is per-subcommand: [`einheit lp`](/cli/lp/).
+The solver options are described on [`einheit lp`](/cli/lp/).

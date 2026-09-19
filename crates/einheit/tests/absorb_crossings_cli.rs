@@ -88,7 +88,7 @@ fn an_unknown_spelling_is_rejected() {
     let (_out, err, ok) = run_lp("afiro.mps", &["--no-dual-absorb-crossing"]);
     assert!(!ok);
     assert!(
-        err.contains("unknown") || err.contains("usage"),
+        err.contains("unexpected argument '--no-dual-absorb-crossing'"),
         "stderr:\n{err}"
     );
 }

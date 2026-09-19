@@ -121,5 +121,8 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
 fn an_unknown_spelling_is_rejected() {
     let (_, err, ok) = run_lp("afiro.mps", &["--dual-crossing-caps"]);
     assert!(!ok, "a misspelt flag must not be swallowed as a positional");
-    assert!(err.contains("unknown flag"), "stderr:\n{err}");
+    assert!(
+        err.contains("unexpected argument '--dual-crossing-caps'"),
+        "stderr:\n{err}"
+    );
 }

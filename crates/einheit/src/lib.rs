@@ -9,7 +9,8 @@
 //! even optionally, since crates.io rejects that too. Keeping the two unwired is what lets the LP
 //! side ship on its own schedule; use `einheit-mip` directly for branch and bound.
 //!
-//! It also owns the project's one command-line entrypoint, the `einheit` binary — see [`cli`].
+//! It also owns the project's one command-line entrypoint, the `einheit` binary — see `cli`, built
+//! with the default `cli` feature.
 //!
 //! The guides, the option reference and the API docs are at <https://docs.einheit.tech>.
 //!
@@ -107,6 +108,7 @@
 //! };
 //! ```
 
+#[cfg(feature = "cli")]
 pub mod cli;
 
 /// Einheit's LP solver — the [`einheit-lp`](einheit_lp) crate, re-exported as `einheit::lp` so it

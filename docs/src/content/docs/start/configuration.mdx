@@ -41,7 +41,7 @@ Those values are pinned by a test, `carry_identity_is_pinned`, that fails if any
   </Card>
   <Card title="3. Command line" icon="laptop">
     Roughly one flag per option, plus an explicit `--no-…` off-switch for anything whose default is
-    on.
+    on. `einheit lp --help` lists them all with their defaults.
 
     [`einheit lp` →](/cli/lp/)
   </Card>
@@ -49,32 +49,21 @@ Those values are pinned by a test, `carry_identity_is_pinned`, that fails if any
 
 ### The CLI never hardcodes a default
 
-`einheit lp` seeds every parsed value from `Options::default()` before looking at a single flag:
+`einheit lp` starts from `Options::default()` and applies each flag as an override of one field. So
+`einheit lp model.mps` with no flags runs **exactly** the compiled configuration. The defaults that
+`einheit lp --help` prints are read from that same value, so the help text cannot name a default
+the binary does not run. Hardcoding CLI defaults once let the library default and the binary drift
+apart, so a default flip in the library changed nothing about what the binary measured.
 
-```rust
-let defaults = simplex::Options::default();
-let mut driver = defaults.driver;
-let mut edge_weight = defaults.edge_weight;
-// …
-```
+<Aside type="caution" title="Some factorization and presolve knobs sit outside Options">
+Not everything lives on `Options`. Some factorization knobs are setters on the basis object, and the
+presolve rules are set on the presolver. The CLI applies these only when you name the option, so
+with no flag each keeps its compiled library default. `--help` shows no default for them.
 
-So `einheit lp model.mps` with no flags runs **exactly** the compiled configuration, and a flag only
-ever overrides it. This matters more than it sounds: hardcoding CLI defaults once let the library
-default and the binary drift apart, so a default flip in the library changed nothing about what the
-binary measured.
-
-<Aside type="caution" title="Two factorization knobs sit outside the seeded-defaults mechanism">
-Not everything lives on `Options`. A couple of factorization knobs are runtime setters on the basis
-object, so the rule above does not reach them — the library and the CLI each set them for
-themselves, and keeping the two in step is a manual discipline rather than a mechanism:
-
-- **Batched DSE recompute** — both sides default it **on**; the flip shipped to `SparseLu` and the
-  CLI together. `--no-dse-recompute-batched` (or `basis.set_dse_recompute_batched(false)`) reaches
-  the per-row carry.
-- **Markowitz search** — `SparseLu::new` runs the **exact** bucketed search; the CLI leaves it
-  alone, so `einheit lp` is exact too. `--markowitz-limit 8` opts into the capped mode.
-
-Folding these setters into a construction config is tracked as `TODO`.
+- **Batched DSE recompute** — on by default. `--no-dse-recompute-batched` (or
+  `basis.set_dse_recompute_batched(false)`) runs the per-row recompute.
+- **Markowitz search** — `SparseLu::new` caps the pivot search at 8 candidates.
+  `--markowitz-limit exact` runs the exhaustive search.
 </Aside>
 
 ## The `--no-…` discipline

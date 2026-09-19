@@ -105,11 +105,11 @@ fn a_non_positive_or_non_numeric_multiplier_is_rejected() {
         let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-multiplier", bad]);
         assert!(!ok, "--dual-perturb-multiplier {bad} must be rejected");
         assert!(
-            err.contains("--dual-perturb-multiplier wants a positive number"),
+            err.contains("--dual-perturb-multiplier") && err.contains("wants a positive"),
             "stderr for {bad}:\n{err}"
         );
     }
     let (_, err, ok) = run_lp("afiro.mps", &["--dual-perturb-multiplier"]);
     assert!(!ok);
-    assert!(err.contains("needs a value"), "stderr:\n{err}");
+    assert!(err.contains("a value is required"), "stderr:\n{err}");
 }

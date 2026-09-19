@@ -70,6 +70,15 @@ FEATURES=(
   wide-bump-probe
 )
 
+# Features the manifests declare that are NOT measurement gates, so phase 0 does not ask for them
+# in FEATURES. `cli` builds the `einheit` binary and its argument parser (on by default, off for a
+# library user); `default` is the list that turns it on. Named one by one: a new feature still has
+# to be classified here or in FEATURES, or phase 0 fails.
+NOT_GATES=(
+  cli
+  default
+)
+
 # `feature=marker` — a string the feature's output contains, present in the binary ONLY when the
 # feature is on. Verified both ways by phase 2, so a wrong marker fails loudly rather than passing
 # vacuously.
@@ -107,7 +116,7 @@ manifest_features() {
 MANIFEST_FEATURES=$(
   { manifest_features crates/einheit/Cargo.toml
     manifest_features crates/einheit-lp/Cargo.toml
-  } | sort -u
+  } | sort -u | grep -vxF -f <(printf '%s\n' "${NOT_GATES[@]}")
 )
 if [ -z "$MANIFEST_FEATURES" ]; then
   note "FATAL: could not read the manifests"
