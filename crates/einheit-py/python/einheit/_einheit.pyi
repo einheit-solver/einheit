@@ -7,6 +7,12 @@ basedpyright sees a typed surface for the native module. Keep in sync with that 
 from typing import final
 
 __version__: str
+__build__: str
+"""The build this module was compiled from: ``git describe --tags --long --dirty --always`` of the
+checkout, or ``"unknown"`` outside a git checkout. ``__version__`` is written once per release and
+cannot tell two builds of one release cycle apart; this can."""
+__build_commit__: str
+"""The full commit hash behind ``__build__``, or ``"unknown"``."""
 
 @final
 class Lp:

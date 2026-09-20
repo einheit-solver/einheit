@@ -697,6 +697,11 @@ impl PyLpReopt {
 #[pymodule]
 fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", einheit::VERSION)?;
+    // The build the module was compiled from (`git describe --tags --long --dirty --always`, or
+    // `unknown`) and its commit. The version is written once per release, so it cannot tell two
+    // builds of one cycle apart; a harness that checks this module against a binary compares these.
+    m.add("__build__", einheit::BUILD)?;
+    m.add("__build_commit__", einheit::BUILD_COMMIT)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
     m.add_class::<PyVarRef>()?;

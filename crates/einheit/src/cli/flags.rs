@@ -23,6 +23,7 @@
 //! configuration.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use clap::builder::PossibleValue;
 use clap::error::ErrorKind;
@@ -31,7 +32,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use einheit_lp::mps::MpsFormat;
 use einheit_lp::presolve::ImpliedLayer;
 use einheit_lp::simplex::{self, PresolveMode};
-use einheit_lp::{SparseLu, VERSION};
+use einheit_lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
 
 use super::display::DisplayMode;
 use super::lp::PresolveFlags;
@@ -2427,11 +2428,19 @@ description. A run with no settings is the shipped configuration the benchmarks 
 Output: the report (`Model status`, `Objective value`, `Simplex iterations`) goes to stdout, \
 followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go to stderr.";
 
+/// What `--version` prints: the version, then the build the binary was compiled from. `-V` keeps
+/// the one-line form. The version is written once per release, so two binaries of one release
+/// cycle print the same first line; the `build:` and `commit:` lines are what tell them apart, and
+/// what a benchmark reads to check that a Python module and a binary are the same source.
+static LONG_VERSION: LazyLock<String> =
+    LazyLock::new(|| format!("{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}"));
+
 /// The `einheit` command: `einheit <INSTANCE>` classifies the model and solves an LP,
 /// `einheit lp <INSTANCE>` forces the LP engine.
 pub(crate) fn command() -> Command {
     Command::new("einheit")
         .version(VERSION)
+        .long_version(LONG_VERSION.as_str())
         .about(
             "einheit — a linear-programming solver. Solves an MPS or LP file; a model with \
              integer variables is refused (`einheit lp` solves its relaxation, `einheit-mip` \

@@ -105,6 +105,59 @@ pub use unchecked::IndexUnchecked;
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The source this build was compiled from: `git describe --tags --long --dirty --always` of the
+/// checkout at build time (for example `v0.5.0-rc.1-0-g707fb4d4`), or `unknown` when the crate
+/// was built outside a git checkout. [`VERSION`] is written once per release, so during a release
+/// cycle every commit reports the same number; this is what tells two builds apart. `-dirty` at
+/// the end means the tree had uncommitted changes to tracked files.
+pub const BUILD: &str = env!("EINHEIT_BUILD_DESCRIBE");
+
+/// The full commit hash of the tree this build was compiled from, or `unknown` outside a git
+/// checkout. The machine-comparable half of [`BUILD`].
+pub const BUILD_COMMIT: &str = env!("EINHEIT_BUILD_COMMIT");
+
+#[cfg(test)]
+mod build_stamp_tests {
+    use super::{BUILD, BUILD_COMMIT};
+
+    #[test]
+    fn the_stamp_is_a_describe_string_or_unknown() {
+        assert!(!BUILD.is_empty());
+        // A describe string ends in the abbreviated commit (`-g<hex>`), optionally `-dirty`, or is
+        // the bare abbreviated commit when no tag is reachable; `unknown` is the only other value.
+        let core = BUILD.strip_suffix("-dirty").unwrap_or(BUILD);
+        let hex_tail = core.rsplit("-g").next().unwrap_or(core);
+        assert!(
+            BUILD == "unknown" || hex_tail.chars().all(|c| c.is_ascii_hexdigit()),
+            "unexpected build stamp {BUILD:?}"
+        );
+    }
+
+    #[test]
+    fn the_commit_is_forty_hex_digits_or_unknown() {
+        assert!(
+            BUILD_COMMIT == "unknown"
+                || (BUILD_COMMIT.len() == 40
+                    && BUILD_COMMIT.chars().all(|c| c.is_ascii_hexdigit())),
+            "unexpected build commit {BUILD_COMMIT:?}"
+        );
+    }
+
+    #[test]
+    fn the_two_halves_describe_one_tree() {
+        // Both come from the same `git` probe in build.rs, so either both are known or neither is.
+        assert_eq!(BUILD == "unknown", BUILD_COMMIT == "unknown");
+        if BUILD_COMMIT != "unknown" {
+            let core = BUILD.strip_suffix("-dirty").unwrap_or(BUILD);
+            let short = core.rsplit("-g").next().unwrap_or(core);
+            assert!(
+                BUILD_COMMIT.starts_with(short),
+                "{BUILD:?} is not a describe of {BUILD_COMMIT}"
+            );
+        }
+    }
+}
+
 /// The README's examples, compiled and run as doctests.
 ///
 /// A README is the first code a crates.io visitor sees and the last thing anything checks — it is

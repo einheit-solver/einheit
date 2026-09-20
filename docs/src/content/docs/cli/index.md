@@ -147,6 +147,7 @@ parse errors are tagged with the line number of the offending record.
 | Option | What it does |
 | --- | --- |
 | `-h`, `--help`, `help` | Print help and exit `0`. |
-| `-V`, `--version` | Print `einheit <version>` and exit `0`. |
+| `-V` | Print `einheit <version>` and exit `0`. |
+| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), and exit `0`. The version is written once per release, so these two lines are what tell two builds of one release cycle apart. |
 
 The solver options are described on [`einheit lp`](/cli/lp/).

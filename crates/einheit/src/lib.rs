@@ -119,11 +119,25 @@ pub use einheit_lp as lp;
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The source this build was compiled from (`git describe --tags --long --dirty --always`, or
+/// `unknown`) and its full commit hash. [`VERSION`] is written once per release and so cannot tell
+/// two builds of one release cycle apart; these can. Printed by `einheit --version` and exposed to
+/// Python as `einheit.__build__` / `einheit.__build_commit__`.
+pub use einheit_lp::{BUILD, BUILD_COMMIT};
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn version_is_reported() {
         assert!(!super::VERSION.is_empty());
+    }
+
+    #[test]
+    fn the_build_stamp_is_the_lp_crates() {
+        // One probe, one stamp: the umbrella never carries a second, possibly different, one.
+        assert_eq!(super::BUILD, super::lp::BUILD);
+        assert_eq!(super::BUILD_COMMIT, super::lp::BUILD_COMMIT);
+        assert!(!super::BUILD.is_empty());
     }
 
     #[test]
