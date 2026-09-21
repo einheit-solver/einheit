@@ -207,14 +207,14 @@ docs-cli-reference:
 docs: docs-api-json docs-cli-reference
     pnpm --dir docs run build
 
-# Start the docs dev server with hot reload (http://localhost:4321/einheit/).
+# Start the docs dev server with hot reload (http://localhost:4321/).
 # Authoring loop: edit a page under docs/src/content/docs/ and the browser updates.
 # The rustdoc API reference is staged into docs/public/api/ first (built only if absent), so
 # /api/ resolves. After editing Rust doc comments, run `just docs` once to refresh it.
 docs-dev: docs-api-json docs-cli-reference
     pnpm --dir docs run dev
 
-# Serve the BUILT site (http://localhost:4321/einheit/) — what `just docs` produced, rustdoc
+# Serve the BUILT site (http://localhost:4321/) — what `just docs` produced, rustdoc
 # included. Use this to check the real output; use docs-dev to author.
 docs-preview:
     pnpm --dir docs run preview

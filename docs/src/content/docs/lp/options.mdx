@@ -65,7 +65,7 @@ this page exactly once.
 | `sustain` | `dual_simplex.steepest_edge.sustain = false` | <B k="carry">true</B> | Trust the update recurrence across refactorizes: drop the refactorize-tied recompute and the periodic floor, keeping only the divergence trigger. Active at `m ≥ 600`. |
 | `recompute_interval` | `dual_simplex.steepest_edge.recompute_interval = N` | <B k="off">None</B> | Superseded probe: recompute every `N` pivots on a fixed cadence. |
 | `accept_ratio` | `dual_simplex.steepest_edge.accept_ratio = F` | <B k="off">None</B> → `0.25` | Override the CHUZR cheap-vs-exact accept threshold. |
-| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | <B k="off">None</B> → `9.0` | Override the divergence ratio that triggers a full recompute. |
+| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | <B k="off">None</B> → `∞` | The divergence ratio that triggers a full recompute. Disarmed as shipped; set a finite value to re-arm it. |
 | `max_rechoose_per_m` | `dual_simplex.steepest_edge.max_rechoose_per_m = N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
 | `sustain_min_rows` | `dual_simplex.steepest_edge.sustain_min_rows = N` | <B k="off">None</B> → `600` | Override the row count below which `sustain` stays inactive. |
 
@@ -147,11 +147,11 @@ both directions, and a pin on the knob a route *decides* beats both.
 | `presolve` | `presolve.mode = "on" \| "off" \| "auto"` | <B k="carry">On</B> | Whether presolve runs. `auto` gates on a row-count threshold of 2 000 (the historical regime). |
 | *(presolver config)* | `presolve.strict` | <B k="off">false</B> | Force the conservative doubleton-only reduction, ignoring the aggressive shipped configuration. |
 | `aggregator` | `presolve.aggregator` | <B k="carry">true</B> | The longer aggregator / free-column equality substitution. |
-| `fill.cap` | `presolve.fill_cap = N` | <B k="carry">5</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`. |
-| `fill.max_row_fill` | `presolve.row_fill = N` | <B k="carry">20</B> | Maximum new nonzeros a substitution may add to any single row — the dense-row guard. Strict mode is `1`. |
-| `fill.doubleton_uncapped` | `presolve.doubleton_uncapped` | <B k="off">false</B> | Exempt doubleton substitutions from the matrix-wide net-fill cap. |
+| `fill.cap` | `presolve.fill_cap = N` | <B k="carry">10</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`; `5` is the pre-flip carry. |
+| `fill.max_row_fill` | `presolve.row_fill = N` | <B k="carry">uncapped</B> | Maximum new nonzeros a substitution may add to any single row. The shipped configuration sets none; `20` is the pre-flip carry, strict mode is `1`. |
+| `fill.doubleton_uncapped` | `presolve.doubleton_capped` | <B k="carry">true</B> | Doubleton substitutions are exempt from the matrix-wide net-fill cap. `presolve.doubleton_capped` puts them back under it, the pre-flip carry. |
 | `multi_substitution` | `presolve.multi_sub` | <B k="carry">true</B> | Apply every eligible equality substitution per pass instead of one, collapsing the pass count. |
-| `aggregator_row_gate` | `presolve.agg_gate = F` | <B k="carry">Some(0.20)</B> | Keep the aggressive reduction only when its total row-reduction fraction clears `F`; otherwise revert to the conservative result. |
+| `aggregator_row_gate` | `presolve.agg_gate = F` | <B k="off">None</B> | Not armed. When set, keeps the aggressive reduction only if its total row-reduction fraction clears `F`; `0.20` is the pre-flip carry. |
 | `drain_cursor` | `presolve.drain = "cursor" \| "rescan"` | <B k="carry">cursor</B> | Resume the substitution drain at the last substituted row instead of rescanning from row 0. |
 | `revert_multi_sub` | `presolve.revert_sub = "multi" \| "single"` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
 | `parallel_rows` | `presolve.parallel_rows = "on" \| "off"` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |

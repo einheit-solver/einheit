@@ -1,6 +1,6 @@
 ---
 title: Presolve
-description: The reduction set, the fill discipline, the per-instance safety gate, and every presolve flag.
+description: The reduction set, the fill discipline, the aggregator controls, and every presolve setting.
 sidebar:
   order: 7
 ---
@@ -40,16 +40,24 @@ strategy entry points run the model they are handed, raw.
 With no `--presolve-*` configuration flags, the CLI builds `DefaultPresolve::shipped()`:
 
 ```rust
-DefaultPresolve::with_aggregator_fill(5, 20)   // aggregator on, fill cap 5, row-fill cap 20
+DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per-row cap
+    .implied_lone_infinite(true)
     .multi_substitution(true)
-    .aggregator_row_gate(Some(0.20))
+    // no `.aggregator_row_gate(...)` — the aggressive pass runs on every instance
+    .doubleton_uncapped(true)
+    .implied_free_per_side(true)
+    .dominated_cols(true)
     .revert_multi_sub(true)
     .parallel_rows(true)
+    .dup_cols(true)
+    .implied_layer(ImpliedLayer::Admit)
+    .dual_pin(true)
     // drain_cursor(true) comes from the constructor
 ```
 
-That is the configuration the shipped binary runs. `presolve.strict` forces the conservative
-`DefaultPresolve::default()` instead — doubletons only, strict fill rules.
+That is the configuration the shipped binary runs. The fill pair is the field's: a net cap of 10
+and no per-row cap at all. `presolve.strict` forces the conservative `DefaultPresolve::default()`
+instead — doubletons only, strict fill rules.
 
 <Aside type="tip" title="Flags apply only when passed">
 Every `--presolve-*` override is chained **only if you passed it**. An unconditional setter call
@@ -71,29 +79,45 @@ Presolve runs an outer fixpoint over these rules until nothing more fires:
   columns.
 - **Parallel-row merge** — two rows with identical support and proportional coefficients constrain
   the same linear form, so one folds into the other by bound intersection.
+- **Duplicate-column merge** — two columns with identical support and proportional coefficients
+  merge into one. On above a 1 200-row floor, because the candidate scan's fixed cost reads as a
+  loss on sub-10 ms solves.
+- **Dominated columns** — a column whose reduced cost cannot change sign over the implied row-dual
+  box is fixed at the bound that sign favours (Achterberg et al. 2020 §4.4).
+- **Implied-free column singletons, per side** — each side of the pivot's box is judged on its own,
+  which is what reaches the Andersen & Andersen (1995) rule: a side whose explicit bound is already
+  infinite needs nothing implied.
+- **The certified implied-bound layer** — every admission is certified from its source row's live
+  members at the moment of use, a certified-redundant bound reads as absent in a column's dual
+  constraint, and the dual pin takes a second turn after propagation.
 
 Every substitution **fills** the LU factors, which is the dominant per-pivot cost — so reduction
 count is *not* the same as a wall win. That tension is what the fill discipline exists to manage.
 
 ## Fill discipline
 
-### `fill.cap` <B k="carry">5</B> · `presolve.fill_cap = N`
+### `fill.cap` <B k="carry">10</B> · `presolve.fill_cap = N`
 
 Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode uses `0` (fill-neutral
-folds only), which throttles the aggregator to almost nothing.
+folds only), which throttles the aggregator to almost nothing. `presolve.fill_cap = 5` reaches the
+pre-flip carry.
 
-### `fill.max_row_fill` <B k="carry">20</B> · `presolve.row_fill = N`
+### `fill.max_row_fill` <B k="carry">uncapped</B> · `presolve.row_fill = N`
 
-Maximum *new* nonzeros a substitution may add to any **single** row — the dense-row LU guard.
-Strict mode uses `1`. Defaults to `4 × cap` if you set only the cap.
+Maximum *new* nonzeros a substitution may add to any **single** row. The shipped configuration sets
+**no per-row cap**, which is the field's discipline; a row-fill cap was the pre-flip carry at `20`,
+and `presolve.row_fill = 20` reaches it. Strict mode uses `1`. Set only the cap and the row limit
+derives as `4 × cap`.
 
-Either flag implies `presolve.aggregator`.
+Either setting implies `presolve.aggregator`.
 
-### `fill.doubleton_uncapped` <B k="off">false</B> · `presolve.doubleton_uncapped`
+### `fill.doubleton_uncapped` <B k="carry">true</B> · `presolve.doubleton_capped`
 
-Exempt doubleton substitutions from the matrix-wide net-fill cap. A doubleton adds at most one
-nonzero per touched row by construction, so the dense-row pathology cannot occur — only the
-matrix-wide cap ever rejected them. Applies on every path, including the gate's revert arm.
+A doubleton substitution is exempt from the matrix-wide net-fill cap. A doubleton adds at most one
+nonzero per touched row by construction, so the dense-row pathology cannot occur and only the
+matrix-wide cap ever rejected them — this is HiGHS rule 9's parity. It is **on** in the shipped
+configuration; `presolve.doubleton_capped` puts doubletons back under the cap and is the pre-flip
+carry.
 
 ## Aggregator controls
 
@@ -120,22 +144,22 @@ every acceptance. The rescan was an accidental quadratic — over a quarter of o
 wall. A row behind the cursor that a later cancellation makes eligible is caught by the next outer
 fixpoint pass, so the reduction power converges to the same family.
 
-### `aggregator_row_gate` <B k="carry">Some(0.20)</B> · `presolve.agg_gate = F`
+### `aggregator_row_gate` <B k="off">None</B> · `presolve.agg_gate = F`
 
-**The per-instance safety gate**, and the reason aggressive presolve is safe as a default.
+An optional per-instance gate, **not armed in the shipped configuration**. The aggressive pass runs
+on every instance.
 
-Keep the aggressive reduction only when its **total** row-reduction fraction
-`(rows_before − rows_after) / rows_before` clears `F`. Below `F`, revert to the conservative
-doubleton-only result — which is byte-identical to the strict carry, so an instance the aggressor
-does not help takes **zero risk**.
+When set, it keeps the aggressive reduction only if its **total** row-reduction fraction
+`(rows_before − rows_after) / rows_before` clears `F`; below `F` the result reverts to the
+conservative doubleton-only one. The gate is deliberately *post-hoc*: no static pre-presolve signal
+(`m`, `n`, `n/m`) separates winners from losers, so it runs the aggressive presolve and judges the
+*achieved* reduction.
 
-The gate is deliberately *post-hoc*. No static pre-presolve signal (`m`, `n`, `n/m`) separates
-winners from losers, so it runs the aggressive presolve and gates on the *achieved* reduction. It
-reads that off the aggressive pass alone rather than computing an incremental
-aggressive-vs-doubleton discriminator — the second strict presolve that would need costs more than
-the win it protects.
+It shipped at `Some(0.20)` to protect instances the aggressor did not help. That premise expired
+under the doubleton-uncapped carry: the cells it was protecting now read **faster** with the gate
+off, so it was disarmed. `presolve.agg_gate = 0.20` reaches the pre-flip carry.
 
-Only consulted when the aggregator is on. `None` leaves it ungated.
+Only consulted when the aggregator is on.
 
 ### `revert_multi_sub` <B k="carry">multi</B> · `presolve.revert_sub = "multi" | "single"`
 
@@ -212,13 +236,14 @@ $ einheit lp m.mps --set presolve.mode=off --fingerprint
 ## Reference
 
 ```rust
-pub enum PresolveMode { Off, On, Auto }   // Default::Auto, carry On
+pub enum PresolveMode { Off, On, Auto }   // no Default impl; Options::default() is On
 pub const PRESOLVE_AUTO_ROWS_THRESHOLD: usize = 2_000;
 
 pub struct FillRules {
-    pub cap: isize,                 // shipped 5   (strict 0)
-    pub max_row_fill: usize,        // shipped 20  (strict 1)
-    pub doubleton_uncapped: bool,   // false
+    pub cap: isize,                   // shipped 10        (strict 0)
+    pub max_row_fill: usize,          // shipped usize::MAX (strict 1)
+    pub doubleton_uncapped: bool,     // shipped true      (strict false)
+    pub implied_free_per_side: bool,  // shipped true      (strict false)
 }
 
 DefaultPresolve::default()   // conservative: doubletons only, strict fill

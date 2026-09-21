@@ -21,9 +21,14 @@ m.obj = pyo.Objective(expr=3 * m.x + 2 * m.y, sense=pyo.maximize)
 m.c1 = pyo.Constraint(expr=m.x + m.y <= 4)
 m.c2 = pyo.Constraint(expr=m.x + 3 * m.y <= 6)
 
-res = pyo.SolverFactory("einheit").solve(m)
+from pyomo.contrib.solver.common.factory import SolverFactory
+
+res = SolverFactory("einheit").solve(m)
 print(pyo.value(m.x), pyo.value(m.y))   # 4.0  0.0
 ```
+
+The import is Pyomo's **modern** solver factory. The backend registers there and not on the legacy
+`pyo.SolverFactory`, so `pyo.SolverFactory("einheit")` does not find it.
 
 Install the extra to get Pyomo alongside the bindings:
 
@@ -53,8 +58,8 @@ is unreliable. The symbol map is the only dependable bridge back to the original
 ## API
 
 ```python
-class EinheitSolver:
-    def available(self) -> bool: ...
-    def version(self) -> tuple: ...
+class EinheitSolver(SolverBase):
+    def available(self) -> Availability: ...   # always Availability.FullLicense
+    def version(self) -> tuple[int, ...]: ...
     def solve(self, model, **kwargs): ...
 ```

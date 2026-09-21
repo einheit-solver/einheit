@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import B from '../../../components/B.astro';
+import Tree from '../../../components/Tree.astro';
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
 
 einheit's option surface is large — around ninety knobs across five config structs, about 135
@@ -139,33 +140,44 @@ rather than a bit-for-bit comparison.
 
 Options are nested by the strategy that owns them, not piled into one flat bag:
 
-```text
-Options
-├── feasibility_tol, optimality_tol            → Limits & tolerances
-├── max_iters, time_limit                      → Limits & tolerances
-├── driver, edge_weight                        → Dual simplex / Primal simplex
-├── dual_phase1, phase1_strategy               → Phase 1
-├── dual: DualConfig
-│   ├── dse: DseConfig                         → Steepest-edge pricing
-│   ├── ratio: DualRatioConfig                 → Ratio test
-│   ├── positive_edge: PositiveEdgeConfig      → Positive edge
-│   └── perturb                                → Cost perturbation
-├── u_back_colscatter, ft_scheme_append,
-│   ft_update_column_u, adj_guard_consumption,
-│   chuzr_set, ftran_col_routing,
-│   drift_check_alpha                          → Factorization
-├── presolve                                   → Presolve
-├── scale                                      → Scaling
-├── start_crash, node_shape_select             → Start bases & method routing
-├── adaptive_dse_batch, adaptive_refactor_clock → Adaptive routes
-└── debug: DebugSeams                          → Debug seams
+<Tree
+  root="Options"
+  label="How the solver's options are grouped, and where each group is documented."
+  nodes={[
+    { label: 'Limits & tolerances', href: '/lp/limits/', fields: 'feasibility_tol · optimality_tol · max_iters · time_limit' },
+    { label: 'Method selection', href: '/lp/', fields: 'driver · edge_weight · dualize' },
+    { label: 'Phase 1', href: '/lp/dual-simplex/phase-1/', fields: 'dual_phase1 · phase1_strategy' },
+    {
+      label: 'Dual tuning',
+      href: '/lp/dual-simplex/',
+      type: 'dual: DualConfig',
+      children: [
+        { label: 'Steepest-edge pricing', href: '/lp/dual-simplex/dse/', type: 'dse: DseConfig' },
+        { label: 'Ratio test', href: '/lp/dual-simplex/ratio-test/', type: 'ratio: DualRatioConfig' },
+        { label: 'Positive edge', href: '/lp/dual-simplex/positive-edge/', type: 'positive_edge: PositiveEdgeConfig' },
+        { label: 'Cost perturbation', href: '/lp/dual-simplex/perturbation/', fields: 'perturb · perturb_bound_flip · perturb_scope' },
+      ],
+    },
+    { label: 'Primal tuning', href: '/lp/primal-simplex/', fields: 'primal_steepest_edge · primal_long_step · primal_price_maintained · primal_fixed_screen' },
+    { label: 'Warm start', href: '/library/entry-points/#warm-start', fields: 'reopt_edge_weight · reopt_dual_form · reopt_pivot_budget · reopt_tau_guard · …' },
+    { label: 'Factorization', href: '/lp/factorization/', fields: 'ft_scheme_packed · u_anchor · ft_update_column_u · drift_check_alpha · chuzr_set · ftran_col_routing · …' },
+    { label: 'Resync', href: '/lp/options/', fields: 'xb_resync_margin · xb_resync_period · xb_resync_adaptive · …' },
+    { label: 'Presolve', href: '/lp/presolve/', fields: 'presolve' },
+    { label: 'Scaling', href: '/lp/scaling/', fields: 'scale' },
+    { label: 'Start bases & method routing', href: '/lp/routing/', fields: 'start_crash · node_shape_select' },
+    { label: 'Adaptive routes', href: '/lp/adaptive/', fields: 'adaptive_dse_batch · adaptive_refactor_clock · adaptive_compound · adaptive_dualize · adaptive_ft_chain' },
+    { label: 'Debug seams', href: '/lp/debug/', type: 'debug: DebugSeams' },
+  ]}
+/>
 
-DefaultPresolve  (a separate presolver object)  → Presolve
-SparseLu         (runtime setters + builders)   → Factorization
-```
+Two configuration objects sit beside `Options` rather than inside it:
+[`DefaultPresolve`](/lp/presolve/), the presolver, and [`SparseLu`](/lp/factorization/), whose
+construction-time builders and runtime setters are not `Options` fields at all.
 
-Every `Default` in that tree is the shipped carry arm, so `Options::default()` composes them without
-you having to name a single field.
+Every sub-config's `Default` in that tree is the shipped carry arm, so `Options::default()` composes
+them without you having to name a single field. The coarse selectors — `Driver`, `EdgeWeightMode`,
+`DualPhase1Mode`, `PresolveMode` — have no `Default` of their own; their shipped values live in
+`Options::default()` and nowhere else.
 
 ## Composing options in code
 

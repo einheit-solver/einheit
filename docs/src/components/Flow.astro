@@ -1,0 +1,78 @@
+---
+/**
+ * A sequence of steps, with optional notes and an optional set of conditions
+ * hanging off one of them.
+ *
+ * REPLACES ASCII ART, AND THE REASON IS NOT ONLY TASTE. A pipeline drawn with
+ * `→` and `▲` inside a ```text block is markup that says "code" to everything
+ * reading the page: a screen reader announces the box-drawing glyphs one by
+ * one, a translation pass leaves it alone, and it cannot reflow, so on a phone
+ * it either scrolls sideways or wraps into nonsense. This renders an ordered
+ * list — which is what a pipeline is — and draws the connectors with CSS, so
+ * the arrows are decoration that no assistive technology has to read.
+ *
+ * WHAT IT ENCODES. One step may be `mark`ed, which fills it in the signal
+ * channel exactly as `<B k="carry">` fills the value a shipped binary runs: the
+ * page has one bright thing per figure and the reader's eye lands on it. A step
+ * that happens many times in a row carries `repeat`, drawn as an ellipsis and
+ * announced as words. There is no second colour — structure carries the
+ * meaning, the same trade `B.astro` makes for its flip-cost rules.
+ *
+ * The `conditions` block is deliberately TIED BY WORDS rather than by a pointer
+ * drawn at the marked step. An arrow aimed at one cell has to be re-aimed at
+ * every breakpoint and is wrong at exactly the widths nobody checks; a heading
+ * that names the step it belongs to is right at every width.
+ */
+export interface Step {
+  /** The step's name. Rendered monospace: these are operations, not prose. */
+  label: string;
+  /** One short line under the label. Omit rather than pad. */
+  note?: string;
+  /** Fills the step — the one the figure is about. At most one per flow. */
+  mark?: boolean;
+  /** The step runs many times before the next one. */
+  repeat?: boolean;
+}
+
+interface Props {
+  steps: Step[];
+  /** Names the step these belong to, e.g. "A rebuild fires on whichever comes first". */
+  conditionsLabel?: string;
+  conditions?: string[];
+  /** Describes the figure for a reader who cannot see it. */
+  label?: string;
+}
+
+const { steps, conditions, conditionsLabel, label } = Astro.props;
+---
+
+<figure class="flow" aria-label={label}>
+  <ol class="flow__track">
+    {
+      steps.map((s) => (
+        <li class:list={['flow__step', s.mark && 'flow__step--mark']}>
+          <span class="flow__label">{s.label}</span>
+          {s.repeat && (
+            <span class="flow__repeat">
+              <span class="flow__sr">, repeated</span>
+              <span aria-hidden="true">…</span>
+            </span>
+          )}
+          {s.note && <span class="flow__note">{s.note}</span>}
+        </li>
+      ))
+    }
+  </ol>
+  {
+    conditions && conditions.length > 0 && (
+      <div class="flow__conditions">
+        {conditionsLabel && <p class="flow__conditions-head">{conditionsLabel}</p>}
+        <ul class="flow__conditions-list">
+          {conditions.map((c) => (
+            <li>{c}</li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+</figure>

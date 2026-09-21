@@ -8,11 +8,16 @@ sidebar:
 MPS is the format MIPLIB and Netlib ship in, and it is what Einheit reads for any file whose
 extension is not `.lp`.
 
-## Parsing is free-form
+## Two record layouts, chosen automatically
 
-Every record is split on ASCII whitespace into tokens. There is no column-position dependence, so
-one code path reads both the column-aligned classics (Netlib `afiro`) and the looser modern exports
-(MIPLIB).
+MPS has two: **free-form**, where every record is split on ASCII whitespace, and **fixed**, where
+the classic column positions decide the fields. Modern exporters (MIPLIB, HiGHS) write free-form;
+the Netlib set needs fixed.
+
+The reader defaults to `auto`, which tries free-form and falls back to fixed when that fails, so
+both read without you saying which is which. Pass `--mps-format free` or `--mps-format fixed` to
+pin one — worth doing when a file is ambiguous enough that the fallback picks the layout you did
+not intend.
 
 ```console
 $ einheit lp model.mps      # explicitly MPS

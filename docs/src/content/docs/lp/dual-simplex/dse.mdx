@@ -40,15 +40,17 @@ BTRANs correcting it. All live on `Options::dual::dse` and are read only under
 
 ### `smart_refresh` <B k="carry">true</B> · `dual_simplex.steepest_edge.smart_refresh = false`
 
-Recompute the whole weight vector exactly on a three-layer schedule: when a divergence ratio exceeds
-the bar, on a rare periodic floor, and once per from-scratch refactorize. The trigger fires mostly on
-real rot, so a well-behaved instance pays little.
+Recompute the whole weight vector exactly on a rare periodic floor and once per from-scratch
+refactorize. A third layer, a divergence-ratio trigger, exists in the code but is **disarmed in the
+shipped configuration** (`divergence_max` below), so it never fires unless you set the bar yourself.
 
 ### `sustain` <B k="carry">true</B> · `dual_simplex.steepest_edge.sustain = false`
 
 Trust the recurrence across refactorizes. When on (and `m ≥ 600`), the schedule above is reshaped:
-the refactorize-tied recompute and the periodic floor are disabled, leaving only the divergence
-trigger as a safety net, and the per-pivot sweep is never skipped on a refactorized pivot.
+the refactorize-tied recompute and the periodic floor are disabled, and the per-pivot sweep is never
+skipped on a refactorized pivot. Because the divergence trigger is disarmed as shipped, this leaves
+**no mid-solve reset at all** on an instance with 600 rows or more: the per-CHUZR exact write and
+the refactorize sweep are the whole schedule. Setting `divergence_max` puts the safety net back.
 
 Write-back-on-select and the accept bar are untouched, so pricing quality stays exact per selection.
 <B k="path">path change</B> — weight drift can flip a tie-adjacent pivot. Same optimum, possibly a
@@ -66,14 +68,16 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 | Option | Setting | Constant | Value |
 | --- | --- | --- | --- |
 | `accept_ratio` | `dual_simplex.steepest_edge.accept_ratio = F` | `DSE_ACCEPT_RATIO` | `0.25` |
-| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `9.0` |
+| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `∞` (disarmed) |
 | `max_rechoose_per_m` | `dual_simplex.steepest_edge.max_rechoose_per_m = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
 | `sustain_min_rows` | `dual_simplex.steepest_edge.sustain_min_rows = N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
 
 - **`accept_ratio`** — during CHUZR a cheap (recurrence) edge weight is accepted iff
   `cheap ≥ ratio · exact`; otherwise the row is re-chosen against a freshly computed weight.
 - **`divergence_max`** — the worst per-CHUZR cheap/exact ratio that triggers a full recompute under
-  `smart_refresh`.
+  `smart_refresh`. The constant is `∞`, so the trigger never fires as shipped: it went `9` → `30`
+  → `∞` as each bar measured as paying for itself less than it cost, and the last step recorded
+  that the reset had stopped firing usefully at all. Set a finite value to re-arm it.
 - **`max_rechoose_per_m`** — a backstop on re-choices per CHUZR. It should not bind; lowering it
   truncates corrections and has measurably inflated iteration counts.
 - **`sustain_min_rows`** — the row count below which `sustain` stays inactive and the unreshaped

@@ -12,6 +12,8 @@ import starlightRustdoc, {
 const pythonApiGroup = createPydocsSidebarGroup();
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 
 /**
  * Einheit's outward-facing documentation site.
@@ -38,6 +40,18 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
   site: 'https://docs.einheit.tech',
   trailingSlash: 'always',
+  /**
+   * Math is written as LaTeX and rendered to HTML at BUILD time by KaTeX. No
+   * script runs in the reader's browser, so the canonical form is as static as
+   * the paragraph beside it and costs nothing to display.
+   *
+   * KaTeX's own fonts come from the package in `node_modules`, which is
+   * gitignored — the mirrored `docs/**` glob gains no binaries from this.
+   */
+  markdown: {
+    remarkPlugins: [remarkMath],
+    rehypePlugins: [rehypeKatex],
+  },
   integrations: [
     starlight({
       plugins: [
@@ -89,7 +103,9 @@ export default defineConfig({
         baseUrl: 'https://github.com/einheit-solver/einheit/edit/main/docs/',
       },
       lastUpdated: true,
-      customCss: ['./src/styles/custom.css'],
+      // KaTeX's stylesheet FIRST, so the site's own rules win where they overlap
+      // (the math inherits the page's ink and the mono face rather than KaTeX's).
+      customCss: ['katex/dist/katex.min.css', './src/styles/custom.css'],
       components: {
         // Dark is the default, and the picker offers Dark/Light only — no OS-following "Auto".
         // BOTH overrides are required: the picker re-resolves the theme after hydration, so

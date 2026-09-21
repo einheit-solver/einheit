@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import B from '../../../components/B.astro';
+import Flow from '../../../components/Flow.astro';
 import { Aside } from '@astrojs/starlight/components';
 
 The basis factorization is where a simplex spends most of its time, so it has the densest cluster of
@@ -14,18 +15,22 @@ setters/builders** (construction-time choices).
 
 ## How the factorization is maintained
 
-```text
-factorize   →  update  →  update  →  …  →  REBUILD  →  update  →  …
-(Markowitz     (per pivot: delete the leaving column,
- threshold      re-triangularize the bump, append an eta)
- pivoting)
-                                        ▲
-                         a rebuild fires on whichever comes first:
-                           · a drift signal (per-pivot check)
-                           · the synthetic clock (eta fill > α × base fill)
-                           · the eta count budget (200)
-                           · a singular update
-```
+<Flow
+  label="The factorization is built once, updated every pivot, and rebuilt when a trigger fires."
+  steps={[
+    { label: 'factorize', note: 'Markowitz threshold pivoting.' },
+    { label: 'update', repeat: true, note: 'Per pivot: delete the leaving column, re-triangularize the bump, append an eta.' },
+    { label: 'REBUILD', mark: true, note: 'Factorize again from the current basis.' },
+    { label: 'update', repeat: true, note: 'The cycle continues from there.' },
+  ]}
+  conditionsLabel="A rebuild fires on whichever comes first:"
+  conditions={[
+    'A drift signal, checked every pivot.',
+    'The synthetic clock: eta fill above α × base fill.',
+    'The eta count budget, 200.',
+    'A singular update.',
+  ]}
+/>
 
 `--stats` splits the rebuilds by trigger, which is how you tell "numerically hard" from "fill-hungry":
 
@@ -250,6 +255,7 @@ packed default.
 ```rust
 // Options fields
 pub u_back_colscatter: bool,     // false
+pub ft_scheme_packed: bool,      // true   — the shipped update scheme
 pub ft_scheme_append: bool,      // false
 pub ft_update_column_u: bool,    // true
 pub adj_guard_consumption: bool, // true
@@ -258,7 +264,7 @@ pub ftran_col_routing: bool,     // true
 pub drift_check_alpha: bool,     // true
 
 // Basis construction
-SparseLu::new(m)                       // exact Markowitz, eta budget 200, clock α=2
+SparseLu::new(m)                       // Markowitz capped at 8, eta budget 200, clock α=2
     .markowitz_cap(Some(8))
     .eta_budget(120)
     .refactor_clock(3.0)               // or .refactor_clock_off()

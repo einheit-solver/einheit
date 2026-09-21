@@ -156,7 +156,7 @@ aggregated.
 stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
                    einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
                    einheit_lp::dual_pricing::DualSteepestEdge,
-                   einheit_lp::dual_ratio_test::DualBfrtRatio,
+                   einheit_lp::dual_ratio_test::DualBfrtScreenedRatio,
                    einheit_lp::dual_phase1::BoundFlipPhase1)
 stats.node_shape_route=off        # off | carry | crash
 stats.net_2entry_share=0.6562     # the detector's two raw-model signals

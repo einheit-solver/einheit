@@ -140,7 +140,10 @@ assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
 
 ## What is not exposed
 
-- **Integer variables.** A model with integrality is rejected rather than silently relaxed.
+- **Integer optimization.** Integrality is read and recorded, and `solve` then optimizes the
+  continuous **relaxation** of the model. It is not rejected and no warning is issued, so a
+  mixed-integer model returns a bound rather than an integer solution. The
+  [PuLP](/python/pulp/) and [Pyomo](/python/pyomo/) backends raise `ValueError` instead.
   Mixed-integer optimization is experimental and coming soon; see [MILP support](/milp/).
 - **Duals and reduced costs.**
 - **The other ~80 solver options.** Use the [CLI](/cli/lp/) or the
