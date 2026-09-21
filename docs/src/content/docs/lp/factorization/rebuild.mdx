@@ -1,0 +1,54 @@
+---
+title: Rebuild triggers
+description: "The eta budget, the synthetic refactorize clock, and the drift signal that force a fresh factorization."
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+
+The factorization is built once and then updated in place, pivot by pivot. Each update adds fill
+and a little error, so it is periodically thrown away and rebuilt from the current basis. These are
+the triggers that decide when.
+
+A rebuild also fires on a drift signal and on a singular update; the
+[overview](/lp/factorization/) shows all four together.
+
+## Eta budget <B k="carry">200</B> · `factorization.eta_budget = K`
+
+The accumulated update count at which a from-scratch rebuild is forced regardless of any other
+signal — a memory ceiling and a hard stop if the drift check somehow lags. Clamped to ≥ 1.
+
+```rust
+SparseLu::new(m).eta_budget(120)
+```
+
+## Refactorize clock <B k="carry">2.0</B> · `factorization.refactor_clock = A | "off"`
+
+Rebuild when the accumulated eta-file nonzeros exceed `A × base_fill`, where `base_fill` is the fill
+cached at the last rebuild. **Work units, not wall clocks** — deterministic and `O(1)` per pivot,
+so it does not make the solve timing-dependent.
+
+`factorization.refactor_clock = "off"` disarms it, leaving the count budget and the drift trigger as the only
+rebuild signals. That is the only route back to the pre-clock behaviour.
+
+```rust
+SparseLu::new(m).refactor_clock(3.0)
+SparseLu::new(m).refactor_clock_off()
+```
+
+## When it matters
+
+Rebuilding costs a full factorize; not rebuilding costs a slower solve on every subsequent pivot,
+and eventually accuracy. A model whose `--stats` shows `stats.refactorizes` climbing far past a
+handful is paying the first cost; one whose `stats.lu_fill_peak` grows without bound is paying the
+second.
+
+`stats` splits the rebuilds by trigger, which is how you tell "numerically hard" from
+"fill-hungry" without guessing.
+
+## References
+
+- J. J. H. Forrest and J. A. Tomlin, *Updated triangular factors of the basis to maintain sparsity
+  in the product form simplex method*, Mathematical Programming 2 (1972) — the update whose
+  accumulated fill these triggers bound.

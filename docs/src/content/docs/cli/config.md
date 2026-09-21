@@ -44,6 +44,95 @@ default.
 A dotted key means the same as the table form, so `dual_simplex.phase1.method = "costshift"` at
 the top of a file is the same setting as `method = "costshift"` under `[dual_simplex.phase1]`.
 
+## Worked examples
+
+Complete files, not fragments. Each one loads as it stands:
+
+```console
+$ einheit model.mps --config numerics.toml
+```
+
+### Diagnosing a numerically hard model
+
+Everything that makes a solve easier to reason about, at the cost of speed: no presolve, so the
+model the simplex sees is the model you wrote; no scaling, so the numbers are yours; tighter
+tolerances; and the drift check on every pivot.
+
+```toml
+# numerics.toml — reproducible and conservative, not fast.
+[simplex]
+driver = "dual"
+
+[presolve]
+mode = "off"
+
+[scaling]
+enabled = false
+
+[solves]
+drift_check_alpha = true
+
+[factorization]
+markowitz_limit = "exact"  # the exhaustive pivot search, not the capped one
+refactor_clock = 1.0       # rebuild sooner than the shipped 2.0
+eta_budget = 50            # and never accumulate a long eta file
+```
+
+The **tolerances** are not in this file, because they are not settings: `feasibility_tol` and
+`optimality_tol` are library-only `Options` fields with no config key and no flag. Set them through
+the [Rust library](/library/embedding/). `--max-iters` and `--time-limit` are flags, not settings
+either.
+
+### Pinning a benchmark arm
+
+A configuration that will not move when a default flips. Every value is named, so the file is the
+record of what ran; nothing is left to `Options::default()`.
+
+```toml
+# arm-a.toml — name every knob the comparison depends on.
+[simplex]
+driver = "dual"
+
+[dual_simplex]
+pricing = "steepest"
+
+[dual_simplex.steepest_edge]
+smart_refresh = true
+sustain = true
+exact_on_accept = true
+
+[dual_simplex.ratio_test]
+bound_flip = true
+movability_screen = true
+
+[dual_simplex.phase1]
+method = "boundflip"
+strategy = "adaptive"
+
+[presolve]
+mode = "on"
+
+[scaling]
+enabled = true
+```
+
+:::tip[Generate one instead of writing it]
+`einheit config > arm-a.toml` prints every setting with its shipped default, all commented out.
+Uncomment what the comparison depends on. That way the file cannot name a setting that does not
+exist, and it cannot disagree with the binary that wrote it.
+:::
+
+### Turning one lever off
+
+The smallest useful file. Reach for `--set` instead when it is genuinely one setting; a file is
+worth it once you want the choice recorded.
+
+```toml
+# no-presolve.toml
+[presolve]
+mode = "off"
+```
+
 ## One setting: `--set`
 
 `--set key=value` changes one setting. The key is the table path and the setting's name, joined

@@ -23,8 +23,26 @@ pub enum Status {
 `Status::as_str()` gives the lower-case wire name (`"optimal"`, `"infeasible"`, `"unbounded"`,
 `"iteration_limit"`), which is what the CLI and the benchmark adapter print.
 
-`IterationLimit` covers both `max_iters` and `time_limit`. It is deliberately distinct from a proven
-outcome: hitting a cap is "no answer within limits", never a claim about the model.
+`IterationLimit` is deliberately distinct from a proven outcome: it means "no answer within limits",
+never a claim about the model. It is **not only** the two caps, though — it is the status for every
+non-concluding exit, including numerical ones. `Solution::stop_reason` says which:
+
+```rust
+pub enum StopReason {
+    Concluded,        // the loop finished on its own; the Status is a real verdict
+    IterationCap,     // max_iters
+    TimeLimit,        // time_limit
+    SingularBasis,    // an unrepairable basis — a numerical failure, no cap reached
+    EarlyAbandon,
+    TauCostAbort,
+    InfeasiblePoint,  // reached Optimal, then failed the final feasibility audit
+    Unattributed,
+}
+```
+
+`InfeasiblePoint` is the one worth knowing about: a solve can run to `Optimal` and still be
+reported `IterationLimit`, because the returned point failed the audit. Read `stop_reason` before
+treating an `IterationLimit` as a timeout.
 
 ## The answer
 
@@ -35,6 +53,15 @@ outcome: hitting a cap is "no answer within limits", never a claim about the mod
 | `x` | `Vec<f64>` | Primal values, length `n`. Populated when `Optimal`. |
 | `iters` | `u64` | Simplex iterations performed. |
 | `farkas_ray` | `Option<Vec<f64>>` | An infeasibility certificate, length `m`: a `y` with `yᵀA ≤ 0 < yᵀb`. `Some` only when the **dual** driver concludes `Infeasible`. |
+| `row_duals` | `Vec<f64>` | The row duals `y` at the final basis, `Bᵀy = c_B`. Empty on every outcome but `Optimal`. |
+| `stop_reason` | `StopReason` | Why the loop stopped. See [the verdict](#the-verdict). |
+| `dualized` | `bool` | `true` when the solve ran on the LP dual and the results were mapped back. Every count on the solution is then the dual form's. |
+
+:::caution[`row_duals` are the SOLVED model's coordinates]
+A maximization model negates them, scaling unscales them, and **presolve does not lift them** — so
+under presolve they are the reduced model's duals, one per reduced row, not one per row of the model
+you handed in. They are not comparable to your own row order unless presolve is off.
+:::
 
 ```rust
 match sol.status {

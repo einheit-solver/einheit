@@ -1,6 +1,6 @@
 ---
 title: Debug seams
-description: The three test-only overrides that let a correctness gate reach a fallback the production window makes unreachable.
+description: The test-only overrides that let a correctness gate reach a fallback the production window makes unreachable.
 sidebar:
   order: 13
 ---
@@ -8,8 +8,8 @@ sidebar:
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
 
-`Options::debug` holds three <B k="test">test-only</B> budgets. They are **not** production knobs,
-they have **no CLI flags**, and all three default to `None` — meaning "use the production
+`Options::debug` holds five <B k="test">test-only</B> budgets. They are **not** production knobs,
+they have **no CLI flags**, and every one defaults to `None` — meaning "use the production
 trigger", which keeps the shipped path unchanged.
 
 They are documented because they explain something that otherwise looks like dead code: how a
@@ -62,7 +62,7 @@ form could never set the window below `ntot`, so it could never trip.
 ## `drift_alpha_tol` <B k="off">None</B> → `1e-7`
 
 Overrides the tolerance in the pivot cross-check that drives
-[`drift_check_alpha`](/lp/factorization/#drift_check_alpha-true--solvesdrift_check_alpha--false-path-change).
+[`drift_check_alpha`](/lp/factorization/solves/#drift_check_alpha-true--solvesdrift_check_alpha--false-path-change).
 
 The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form predicate
 
@@ -73,6 +73,24 @@ The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form
 true on every post-eta pivot, deterministically — proving the cross-check is wired and reachable
 without waiting for genuine numerical drift to show up in a round-off lottery.
 
+## `phase1_stall_cap` <B k="off">None</B> → `64`
+
+Caps the synthetic phase-1 stall budget at exactly `n` while `phase1_stall_budget` is armed.
+
+The shipped cap of 64 never fires on a healthy solve **by construction**: every measured healthy
+cell's high-water stall is 1, and the lowest grinder is 101. A gate that waits for the production
+cap therefore asserts nothing. `Some(1)` abandons on the synthetic loop's first attempt, on any
+instance.
+
+## `pace_check_consts` <B k="off">None</B> → `(100, 1000, 1000)`
+
+Substitutes `(period, warmup, window)` for the shipped pace-check constants while
+`phase1_pace_check` is armed.
+
+A CI fixture grinds about 55 pivots after the handoff, so it can never reach a 1 000-pivot warmup.
+Substituting all three makes the trip reachable on a small degenerate LP whose flat
+primal-infeasibility count fires the projection rule at the first judged sample.
+
 ## Reference
 
 ```rust
@@ -80,6 +98,8 @@ pub struct DebugSeams {
     pub dual_bland_iters: Option<u64>,        // None → ntot·8 + 200
     pub bound_flip_abandon_floor: Option<u64>,// None → the phase1_strategy window
     pub drift_alpha_tol: Option<f64>,         // None → 1e-7
+    pub phase1_stall_cap: Option<u64>,        // None → PHASE1_STALL_CAP (64)
+    pub pace_check_consts: Option<(u64, u64, u64)>, // None → (100, 1000, 1000)
 }
 ```
 

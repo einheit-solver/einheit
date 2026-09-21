@@ -61,6 +61,22 @@ different vertex.
 The superseded fixed-cadence probe: recompute exactly every `N` accepted pivots. Kept as a
 measurement seam; `smart_refresh` replaced it.
 
+### `exact_on_accept` <B k="carry">true</B> · `dual_simplex.steepest_edge.exact_on_accept = false`
+
+Write the accepted leaving row's **exact** weight back into the recurrence, not just on a reject.
+
+The pre-flip carry wrote the exact value back only when it rejected a row; on an accept the
+recurrence consumed the stored approximation, which the accept test bounds from below and never
+from above. Every touched row then inherited that error, which is the rot the mid-solve recompute
+exists to reset. The exact value is already in hand from the CHUZR BTRAN, so this costs one store
+per pivot. <B k="path">path change</B>.
+
+### `abandon` <B k="off">false</B> · `dual_simplex.steepest_edge.abandon`
+
+Switch from steepest-edge to Devex mid-solve when the weights stop paying. Raced inside the
+slipstream configuration rather than swapped into the carry, and a no-op under any pricer but
+steepest-edge. Firing is observable as `stats.dse_abandoned`.
+
 ### Constant overrides
 
 Four knobs override compiled constants. All default to `None`, meaning "use the constant".
@@ -162,9 +178,11 @@ pub struct DseConfig {
     pub smart_refresh: bool,                // true
     pub sustain: bool,                      // true
     pub accept_ratio: Option<f64>,          // None → 0.25
-    pub divergence_max: Option<f64>,        // None → 9.0
+    pub divergence_max: Option<f64>,        // None → ∞ (disarmed)
     pub max_rechoose_per_m: Option<u32>,    // None → 2
     pub sustain_min_rows: Option<usize>,    // None → 600
+    pub abandon: bool,                      // false
+    pub exact_on_accept: bool,              // true
 }
 ```
 

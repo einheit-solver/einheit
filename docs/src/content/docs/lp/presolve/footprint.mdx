@@ -1,0 +1,69 @@
+---
+title: The footprint
+description: "Reading what presolve removed, and recipes for the questions that usually follow."
+sidebar:
+  order: 3
+---
+
+## Reading the footprint
+
+`--stats` reports the reduction, but only when presolve actually ran:
+
+```text
+stats.presolve.rows_before=27
+stats.presolve.rows_after=21
+stats.presolve.cols_before=32
+stats.presolve.cols_after=30
+stats.presolve.nnz_before=83
+stats.presolve.nnz_after=73
+stats.presolve.fixed_columns=0
+stats.presolve.passes=2
+```
+
+`passes` is the outer fixpoint count — the number `multi_substitution` and `drain_cursor` exist to
+keep small.
+
+## Recipes
+
+```console
+# The conservative pre-aggressive baseline.
+$ einheit lp m.mps --set presolve.strict=true
+
+# Aggressive but ungated — fire the aggregator everywhere it is enabled.
+$ einheit lp m.mps --set presolve.agg_gate=0
+
+# HiGHS-grade fill, no gate, single substitution: the historical comparison arm.
+$ einheit lp m.mps --set presolve.fill_cap=10 --set presolve.row_fill=40 --set presolve.agg_gate=0
+
+# The equality-only pre-merge arm.
+$ einheit lp m.mps --set presolve.parallel_rows=off
+
+# Solve the raw model — what a correctness gate and a fingerprint run want.
+$ einheit lp m.mps --set presolve.mode=off --fingerprint
+```
+
+## Reference
+
+```rust
+pub enum PresolveMode { Off, On, Auto }   // no Default impl; Options::default() is On
+pub const PRESOLVE_AUTO_ROWS_THRESHOLD: usize = 2_000;
+
+pub struct FillRules {
+    pub cap: isize,                   // shipped 10        (strict 0)
+    pub max_row_fill: usize,          // shipped usize::MAX (strict 1)
+    pub doubleton_uncapped: bool,     // shipped true      (strict false)
+    pub implied_free_per_side: bool,  // shipped true      (strict false)
+}
+
+DefaultPresolve::default()   // conservative: doubletons only, strict fill
+DefaultPresolve::shipped()   // what the binary runs
+DefaultPresolve::with_aggregator()
+DefaultPresolve::with_aggregator_fill(cap, max_row_fill)
+    .multi_substitution(bool)
+    .drain_cursor(bool)
+    .aggregator_row_gate(Option<f64>)
+    .implied_width_bar(Option<f64>)
+    .revert_multi_sub(bool)
+    .parallel_rows(bool)
+    .doubleton_uncapped(bool)
+```

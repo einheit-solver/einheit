@@ -1,6 +1,6 @@
 ---
 title: Every option at a glance
-description: The complete einheit configuration surface in one table — library field, CLI flag, and the value the shipped binary runs.
+description: The settings worth knowing about, grouped by what they govern, each linking to the page that explains it.
 sidebar:
   order: 2
 ---
@@ -8,12 +8,16 @@ sidebar:
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
 
-The whole surface, grouped by what it governs. The **Default** column is what the shipped binary
-runs, not what the type derives — see [How configuration works](/start/configuration/).
+An orientation layer: the settings worth knowing about, grouped by what they govern, each group
+linking to the page that explains it. The **Default** column is what the shipped binary runs, not
+what the type derives — see [How configuration works](/start/configuration/).
 
-<Aside type="tip">
-Use your browser's find-in-page on this one. Every option name, both Rust field and CLI flag, is on
-this page exactly once.
+<Aside type="note" title="This page is curated, not exhaustive">
+einheit has **141** solver settings. Listing every one here by hand is how this page came to
+disagree with the binary in the first place, so it no longer tries: the complete list lives in the
+[option and setting reference](/cli/reference/), which is **generated from the option table the
+binary parses with** and therefore cannot drift from it. `einheit config` prints the same set as a
+TOML file you can load.
 </Aside>
 
 ## Limits & tolerances
@@ -125,18 +129,21 @@ matching CLI flags).
 | Batched DSE recompute | `dual_simplex.steepest_edge.recompute_batched = false` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
 | DSE batch tile | `dual_simplex.steepest_edge.batch_tile = N` | <B k="carry">32</B> | Lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
 
-[Full detail →](/lp/factorization/)
+[Full detail →](/lp/factorization/) · [Pivot search](/lp/factorization/pivot-search/) · [Rebuild](/lp/factorization/rebuild/) · [Updates](/lp/factorization/updates/) · [Solves](/lp/factorization/solves/)
 
 ## Instance-adaptive routes
 
 Knobs decided once per solve from the model's shape, by a fitted tree compiled in as generated Rust.
-Each ships off until it wins its benchmark gate. An explicit setting beats the compiled default in
-both directions, and a pin on the knob a route *decides* beats both.
+Every route's field is `Option<bool>`: `None` is *unset* and takes the unit's compiled default, an
+explicit setting beats that in both directions, and a pin on the knob a route *decides* beats both.
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `adaptive_dse_batch` | `--[no-]adaptive-dse-batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
-| `adaptive_refactor_clock` | `--[no-]adaptive-refactor-clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
+| `adaptive_dse_batch` | `adaptive.dse_batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
+| `adaptive_refactor_clock` | `adaptive.refactor_clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
+| `adaptive_compound` | `adaptive.compound` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the compound pricing arm per instance from the presolved model's shape. It decides an `Options` member rather than a basis hint, so a routed solve runs against an amended copy. Surfaces as `stats.adaptive.compound`; a pin on `dual_simplex.pricing` outranks it. |
+| `adaptive_dualize` | `adaptive.dualize` | <B k="off">`None`</B> <B k="path">path change</B> | Decide per instance whether to solve the model as given or its LP dual. Surfaces as `stats.adaptive.dualize`; a pin on `simplex.dualize` outranks it. |
+| `adaptive_ft_chain` | `adaptive.ft_chain` | <B k="off">`None`</B> <B k="path">path change</B> | Decide the update-scheme chain — the clock's α together with the eta scheme — per instance. Armed beside `adaptive_refactor_clock`, THIS route's α is the one that lands, because it is applied after. Surfaces as `stats.adaptive.ft_chain`. |
 
 [Full detail →](/lp/adaptive/)
 
@@ -157,7 +164,7 @@ both directions, and a pin on the knob a route *decides* beats both.
 | `parallel_rows` | `presolve.parallel_rows = "on" \| "off"` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
 | `implied_width_bar` | `presolve.implied_width_bar = W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
 
-[Full detail →](/lp/presolve/)
+[Full detail →](/lp/presolve/) · [Fill](/lp/presolve/fill/) · [Aggregator](/lp/presolve/aggregator/) · [Footprint](/lp/presolve/footprint/)
 
 ## Scaling
 

@@ -119,6 +119,19 @@ can bite at all: long U-rows mean there is a serial-reduction chain to break; hy
 rows mean there is nothing to break. Walks the private factors once in `Drop`, never on the hot
 path.
 
+### `dual-residual-probe`
+
+Measures the worst reduced-cost residual over the basic variables at each dual recompute —
+`O(nnz(A_B))` per recompute, run while `y` is still alive. Pure measurement; the whole block
+compiles out of a default build.
+
+### `hoist-probe`
+
+Runs a pooled-allocation counterfactual beside each real allocation in the factorization, to size
+what pooling would save. It expands to nothing unless **both** `hoist-probe` and `iter-profile` are
+built, because `iter-profile` owns the accumulators it reports through — enabling `hoist-probe` on
+the `einheit` crate turns `iter-profile` on for you.
+
 ### `solve-fma-count`
 
 Count the multiply-adds each triangular solve executes, split by leg (L / U / eta) and path (dense /
@@ -138,6 +151,7 @@ aggregates dumped in `Drop`.
 | Feature | Crate | What it is |
 | --- | --- | --- |
 | `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration — see [good_lp backend](/library/good-lp/). **On by default** on `einheit-good-lp`, since the crate exists for that integration; `--no-default-features` drops it and good_lp's transitive dependencies with it. |
+| `cli` | `einheit` | The `einheit` binary and its argument parsing (`clap`, `toml`). **On by default.** A library consumer that only wants the solver can `cargo add einheit --no-default-features` and drop both dependencies. |
 | `extension-module` | `einheit-py` | Tells PyO3 to leave the CPython symbols unresolved for the host interpreter to supply. Correct for a maturin wheel build; it makes a standalone `cargo build`/`test` **fail to link**. Off by default; maturin turns it on for the wheel. |
 
 <Aside type="caution" title="Why `--all-features` is not used here">

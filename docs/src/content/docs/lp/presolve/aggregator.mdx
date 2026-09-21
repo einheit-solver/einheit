@@ -1,0 +1,103 @@
+---
+title: Aggregator controls
+description: "The longer equality substitution, its drain, the revert arm, and the optional per-instance gate."
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+
+The aggregator is the substitution that goes beyond doubletons: longer equality rows, and
+implied-free columns. It is the reduction with the most power and the most fill, which is why it
+has the most controls.
+
+## Aggregator controls
+
+## `aggregator` <B k="carry">on</B> · `presolve.aggregator`
+
+The longer aggregator / free-column equality substitution, beyond doubletons. It is on in the
+shipped configuration; the flag matters when you have already selected a strict base and want it
+back.
+
+## `multi_substitution` <B k="carry">true</B> · `presolve.multi_sub`
+
+Apply **every** currently-eligible equality substitution per outer pass instead of one. The
+one-per-pass fixpoint explodes the pass count on large models — measured 101 → 470 passes on one
+Netlib instance, multiplying every per-pass `O(m)` phase — and multi-substitution collapses it to a
+handful.
+
+<B k="path">path change</B> when the fill cap is active: admissibility is state-dependent, so the
+reduction *order* changes and the reduced LP can differ by a reduction or two. Same objective.
+
+## `drain_cursor` <B k="carry">cursor</B> · `presolve.drain = "cursor" | "rescan"`
+
+Resume the multi-substitution drain at the last substituted row instead of rescanning from row 0 on
+every acceptance. The rescan was an accidental quadratic — over a quarter of one instance's presolve
+wall. A row behind the cursor that a later cancellation makes eligible is caught by the next outer
+fixpoint pass, so the reduction power converges to the same family.
+
+## `aggregator_row_gate` <B k="off">None</B> · `presolve.agg_gate = F`
+
+An optional per-instance gate, **not armed in the shipped configuration**. The aggressive pass runs
+on every instance.
+
+When set, it keeps the aggressive reduction only if its **total** row-reduction fraction
+`(rows_before − rows_after) / rows_before` clears `F`; below `F` the result reverts to the
+conservative doubleton-only one. The gate is deliberately *post-hoc*: no static pre-presolve signal
+(`m`, `n`, `n/m`) separates winners from losers, so it runs the aggressive presolve and judges the
+*achieved* reduction.
+
+It shipped at `Some(0.20)` to protect instances the aggressor did not help. That premise expired
+under the doubleton-uncapped carry: the cells it was protecting now read **faster** with the gate
+off, so it was disarmed. `presolve.agg_gate = 0.20` reaches the pre-flip carry.
+
+Only consulted when the aggregator is on.
+
+## `revert_multi_sub` <B k="carry">multi</B> · `presolve.revert_sub = "multi" | "single"`
+
+Whether the gate's **revert arm** inherits the multi-substitution drain. With `single`, the revert
+arm re-runs a one-substitution-per-pass fixpoint — on one measured model that is a drip: 201 passes
+and 98.7 ms to drain 200 substitutions the aggressive arm drained in 2 passes. `multi` keeps the
+strict *fill* rules, so the revert arm's zero-fill-risk character is unchanged.
+
+## `parallel_rows` <B k="carry">on</B> · `presolve.parallel_rows = "on" | "off"`
+
+Generalise the dependent-equation rule to **all** row types. Two live rows with identical support
+and proportional coefficients (`aᵢ = λ·aⱼ`) constrain the same linear form, so row `i` folds into row
+`j` by bound intersection (`[loⱼ, hiⱼ] ∩ [loᵢ, hiᵢ]/λ`, sides swapped for `λ < 0`); an empty
+intersection proves infeasibility.
+
+When on, this **replaces** the equality-only dependent-equation rule — equality pairs are its
+point-intersection special case. It deactivates after its first dry pass, so a model with no such
+pairs pays exactly one scan.
+
+The regime it was built for is models with many duplicated rows: one measured instance carries 523
+duplicate *inequality* pairs that an equality-only rule cannot see.
+
+## `implied_width_bar` <B k="off">None</B> · `presolve.implied_width_bar = W`
+
+Suppress **materialising** a propagation-derived bound that would turn a previously **infinite**
+column side finite while leaving a box wider than `W`.
+
+Such a bound is redundant for the solver — it is implied by the rows — but its finite far side turns
+a one-sided column into a *boxed* one, and the bound-flip phase-1 handoff then re-seats it at
+whichever bound the dual demands. On one instance the shipped presolve manufactures 3 339 boxed
+columns where the raw model has 290, and those far-bound seats dominate phase-2 entry load.
+
+Suppressing at *derivation* time keeps every downstream consumer consistent by construction: the
+bound never exists, so nothing can have used it. Singleton-row folds are unaffected — those
+are real constraints, not implications.
+
+## When it matters
+
+These are the settings to reach for when presolve is doing too much or too little on a specific
+model, and the [fill discipline](/lp/presolve/fill/) has not explained it. `presolve.agg_gate`
+is the escape hatch that keeps the aggressive result only when it actually shrank the model; it
+ships disarmed because the cells it protected now read faster without it.
+
+## References
+
+- E. D. Andersen and K. D. Andersen, *Presolving in linear programming*, Mathematical Programming
+  71 (1995) — the implied-free column singleton rule the per-side test reaches.
+- T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg and D. Weninger, *Presolve reductions in mixed
+  integer programming*, INFORMS Journal on Computing 32 (2020) — the dominated-column rule.

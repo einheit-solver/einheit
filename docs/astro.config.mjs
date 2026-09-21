@@ -180,8 +180,25 @@ export default defineConfig({
                 { label: 'Ratio test', slug: 'lp/primal-simplex/ratio-test' },
               ],
             },
-            { label: 'Factorization', slug: 'lp/factorization' },
-            { label: 'Presolve', slug: 'lp/presolve' },
+            {
+              label: 'Factorization',
+              items: [
+                { label: 'Factorization', slug: 'lp/factorization' },
+                { label: 'Pivot search', slug: 'lp/factorization/pivot-search' },
+                { label: 'Rebuild triggers', slug: 'lp/factorization/rebuild' },
+                { label: 'Updates', slug: 'lp/factorization/updates' },
+                { label: 'Triangular solves', slug: 'lp/factorization/solves' },
+              ],
+            },
+            {
+              label: 'Presolve',
+              items: [
+                { label: 'Presolve', slug: 'lp/presolve' },
+                { label: 'Fill discipline', slug: 'lp/presolve/fill' },
+                { label: 'Aggregator controls', slug: 'lp/presolve/aggregator' },
+                { label: 'The footprint', slug: 'lp/presolve/footprint' },
+              ],
+            },
             { label: 'Scaling', slug: 'lp/scaling' },
             { label: 'Start bases & method routing', slug: 'lp/routing' },
             { label: 'Limits & tolerances', slug: 'lp/limits' },

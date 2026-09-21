@@ -1,0 +1,103 @@
+---
+title: Presolve
+description: "What presolve does, whether it runs, and the reduction set the shipped configuration applies."
+sidebar:
+  order: 0
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Presolve shrinks the model before the simplex sees it, and each reduction records how to undo
+itself so the solution maps back to the original space. It is **on** by default and is usually the
+single largest lever on wall time.
+
+Two things are configured separately: **whether** presolve runs (`Options::presolve`), and **how
+aggressive** it is (the `DefaultPresolve` presolver object).
+
+## Whether it runs
+
+## `presolve` <B k="carry">On</B> · `presolve.mode = "on" | "off" | "auto"`
+
+| Mode | Behaviour |
+| --- | --- |
+| `On` <B k="carry">carry</B> | Always presolve. |
+| `Off` | Never presolve. The escape hatch for benchmarking and for correctness gating on the raw model. |
+| `Auto` | Presolve only when the model has ≥ **2 000** rows. The historical row-gated regime, superseded — the aggressive reduction set closed the medium-tier regression the gate existed to dodge. |
+
+```console
+$ einheit lp model.mps --set presolve.mode=off
+```
+
+<Aside type="caution">
+`PresolveMode::default()` is `Auto` — the historical baseline. `Options::default().presolve` is
+`On`. Also note that only the default `solve` entry point honours this field: the `solve_with*`
+strategy entry points run the model they are handed, raw.
+</Aside>
+
+## How aggressive it is
+
+With no `--presolve-*` configuration flags, the CLI builds `DefaultPresolve::shipped()`:
+
+```rust
+DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per-row cap
+    .implied_lone_infinite(true)
+    .multi_substitution(true)
+    // no `.aggregator_row_gate(...)` — the aggressive pass runs on every instance
+    .doubleton_uncapped(true)
+    .implied_free_per_side(true)
+    .dominated_cols(true)
+    .revert_multi_sub(true)
+    .parallel_rows(true)
+    .dup_cols(true)
+    .implied_layer(ImpliedLayer::Admit)
+    .dual_pin(true)
+    // drain_cursor(true) comes from the constructor
+```
+
+That is the configuration the shipped binary runs. The fill pair is the field's: a net cap of 10
+and no per-row cap at all. `presolve.strict` forces the conservative `DefaultPresolve::default()`
+instead — doubletons only, strict fill rules.
+
+<Aside type="tip" title="Flags apply only when passed">
+Every `--presolve-*` override is chained **only if you passed it**. An unconditional setter call
+would re-apply the CLI's own local default over whatever the library ships — which is exactly the
+bug that once left a flipped default reachable only in the library while every no-flag run measured
+the pre-flip behaviour.
+</Aside>
+
+## The reduction set
+
+Presolve runs an outer fixpoint over these rules until nothing more fires:
+
+- **Empty and singleton rows** — folded into column bounds.
+- **Forcing and dominated rows** — a row whose activity bounds force every variable to one end.
+- **Fixed columns** — removed and substituted into the right-hand sides.
+- **Bound propagation** — tighten column bounds from row activity bounds.
+- **Doubleton equality substitution** — a 2-nonzero equality row eliminates one variable.
+- **Aggregator / free-column substitution** — the same for longer equality rows and implied-free
+  columns.
+- **Parallel-row merge** — two rows with identical support and proportional coefficients constrain
+  the same linear form, so one folds into the other by bound intersection.
+- **Duplicate-column merge** — two columns with identical support and proportional coefficients
+  merge into one. On above a 1 200-row floor, because the candidate scan's fixed cost reads as a
+  loss on sub-10 ms solves.
+- **Dominated columns** — a column whose reduced cost cannot change sign over the implied row-dual
+  box is fixed at the bound that sign favours (Achterberg et al. 2020 §4.4).
+- **Implied-free column singletons, per side** — each side of the pivot's box is judged on its own,
+  which is what reaches the Andersen & Andersen (1995) rule: a side whose explicit bound is already
+  infinite needs nothing implied.
+- **The certified implied-bound layer** — every admission is certified from its source row's live
+  members at the moment of use, a certified-redundant bound reads as absent in a column's dual
+  constraint, and the dual pin takes a second turn after propagation.
+
+Every substitution **fills** the LU factors, which is the dominant per-pivot cost — so reduction
+count is *not* the same as a wall win. That tension is what the fill discipline exists to manage.
+
+## Where each setting lives
+
+| What you want to change | Page |
+| --- | --- |
+| How much fill a substitution may add | [Fill discipline](/lp/presolve/fill/) |
+| The aggregator, its drain, and the optional gate | [Aggregator controls](/lp/presolve/aggregator/) |
+| Reading what presolve actually removed | [The footprint](/lp/presolve/footprint/) |

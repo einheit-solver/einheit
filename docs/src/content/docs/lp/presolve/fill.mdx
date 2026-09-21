@@ -1,0 +1,49 @@
+---
+title: Fill discipline
+description: "The net and per-row fill caps that decide which substitutions presolve is allowed to make."
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+
+Every substitution presolve makes **fills** the LU factors, and fill is the dominant per-pivot
+cost for the rest of the solve. A reduction count is therefore not the same as a wall win, and the
+fill discipline is what manages the difference.
+
+## Fill discipline
+
+## `fill.cap` <B k="carry">10</B> · `presolve.fill_cap = N`
+
+Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode uses `0` (fill-neutral
+folds only), which throttles the aggregator to almost nothing. `presolve.fill_cap = 5` reaches the
+pre-flip carry.
+
+## `fill.max_row_fill` <B k="carry">uncapped</B> · `presolve.row_fill = N`
+
+Maximum *new* nonzeros a substitution may add to any **single** row. The shipped configuration sets
+**no per-row cap**, which is the field's discipline; a row-fill cap was the pre-flip carry at `20`,
+and `presolve.row_fill = 20` reaches it. Strict mode uses `1`. Set only the cap and the row limit
+derives as `4 × cap`.
+
+Either setting implies `presolve.aggregator`.
+
+## `fill.doubleton_uncapped` <B k="carry">true</B> · `presolve.doubleton_capped`
+
+A doubleton substitution is exempt from the matrix-wide net-fill cap. A doubleton adds at most one
+nonzero per touched row by construction, so the dense-row pathology cannot occur and only the
+matrix-wide cap ever rejected them — this is HiGHS rule 9's parity. It is **on** in the shipped
+configuration; `presolve.doubleton_capped` puts doubletons back under the cap and is the pre-flip
+carry.
+
+## When it matters
+
+The shipped pair is the field's: a net cap of 10 and no per-row cap at all. Tightening it makes
+presolve reduce less and the simplex work on a larger model; loosening it trades LU fill for a
+smaller one. Neither direction is safe to assume — a model whose `--stats` shows a large reduction
+and a slower solve is the case the cap exists for.
+
+## References
+
+- E. D. Andersen and K. D. Andersen, *Presolving in linear programming*, Mathematical Programming
+  71 (1995) — the reduction set these caps admit or refuse.
