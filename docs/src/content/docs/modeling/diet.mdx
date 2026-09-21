@@ -1,0 +1,80 @@
+---
+title: The diet problem
+description: Stigler's 1945 diet problem as a linear program — cost minimised against nutritional minimums, in Pyomo and good_lp.
+sidebar:
+  order: 3
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import pythonSource from '../../../../../crates/einheit-py/examples/diet.py?raw';
+import rustSource from '../../../../../crates/einheit-good-lp/examples/diet.rs?raw';
+import output from './_output/diet.txt?raw';
+
+## 1. The problem
+
+In 1945 George Stigler asked what the cheapest adequate diet costs. He had 77 foods and nine nutritional requirements, and no technique he knew of could solve a system that size, so he built a heuristic instead. It gave him a diet costing 39.93 dollars a year at 1939 prices. He did not claim it was the cheapest, only that it could not be reduced by much.
+
+Stigler's problem then became the first large-scale test of the simplex method. In 1947 nine clerks with hand-operated desk calculators spent roughly 120 man-days on the 9-by-77 system and returned the true optimum: 39.69 dollars. Stigler's hand answer had been 24 cents off.
+
+The version here uses six foods and four requirements. Buy servings of each food so that the day's intake meets every minimum, at the lowest cost.
+
+| Food | Cost | Energy (kcal) | Protein (g) | Calcium (mg) | Iron (mg) |
+| --- | --- | --- | --- | --- | --- |
+| Oatmeal | 0.18 | 380 | 13 | 54 | 4.2 |
+| Chicken | 1.12 | 165 | 31 | 15 | 1.0 |
+| Eggs | 0.44 | 156 | 13 | 56 | 1.8 |
+| Milk | 0.28 | 160 | 8 | 300 | 0.1 |
+| Beans | 0.35 | 127 | 9 | 50 | 2.1 |
+| Spinach | 0.52 | 23 | 3 | 99 | 2.7 |
+| **Required per day** | | **2000** | **55** | **800** | **10** |
+
+One rule is not nutritional: **at most four servings of any one food**. Without it the model has no reason to vary the diet at all, and the answer is inedible. Bounds like this one are how palatability, shelf life and common sense get into a model that otherwise only knows about cost.
+
+:::caution[These are not Stigler's numbers]
+The figures above are illustrative round numbers chosen to keep the model readable. They are not Stigler's table, not current nutritional guidance, and not a diet.
+:::
+
+## 2. The formulation
+
+One variable per food: $x_f$, the servings of food $f$ to buy. Data enters as two tables — $c_f$, the cost of a serving, and $a_{nf}$, the amount of nutrient $n$ in a serving of $f$.
+
+$$
+\begin{aligned}
+\min_{x} \quad & \sum_{f \in F} c_f\, x_f \\[2pt]
+\text{subject to} \quad & \sum_{f \in F} a_{nf}\, x_f \;\ge\; r_n && \forall\, n \in N \\[2pt]
+& 0 \;\le\; x_f \;\le\; 4 && \forall\, f \in F
+\end{aligned}
+$$
+
+This is the first formulation in the section written over **sets** rather than named variables. $F$ is the foods, $N$ the nutrients, and the model is four rows and six columns because that is how big the data is — add a food and nothing about the formulation changes.
+
+## 3. The code
+
+Both tabs build the same model and solve it with einheit. Note how the data tables sit at the top of each file and the model is built by iterating them.
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="Pyomo">
+    <Code code={pythonSource} lang="python" title="crates/einheit-py/examples/diet.py" />
+  </TabItem>
+  <TabItem label="good_lp">
+    <Code code={rustSource} lang="rust" title="crates/einheit-good-lp/examples/diet.rs" />
+  </TabItem>
+</Tabs>
+
+## What it returns
+
+Both produce this, byte for byte:
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+Four servings of oatmeal and three of milk, for 1.56 a day.
+
+**Four of the six foods are not bought at all.** That is not a quirk of this data — it is what linear programs do. The optimum sits at a corner of the feasible region, and at a corner the number of variables that can be non-zero is limited by the number of binding constraints. Here two things bind: the energy requirement, met exactly at 2000 kcal, and the four-serving cap on oatmeal. Two binding constraints, two foods bought.
+
+It is worth knowing about before you present a model's answer to anyone, because "the optimiser says to buy two things" is a recurring surprise, and the fix is never to argue with the solver. It is to add the constraint you had not written down — a variety requirement, a minimum order, a limit per supplier — because the real problem had one and the model did not.
+
+**The other three requirements are met with room to spare**: 76 g protein against 55 required, 1116 mg calcium against 800, 17.1 mg iron against 10. Those constraints are not binding, so they had no influence on the answer. Deleting them would give the same diet.
+
+## Next
+
+[Transportation](/modeling/transportation/) indexes variables over pairs rather than over a single set, which is where models start to get large.

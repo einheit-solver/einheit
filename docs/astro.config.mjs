@@ -52,6 +52,26 @@ export default defineConfig({
     remarkPlugins: [remarkMath],
     rehypePlugins: [rehypeKatex],
   },
+  /**
+   * The Modeling pages render their examples straight out of the example files the crates
+   * ship -- `?raw` imports of `crates/einheit-py/examples/` and
+   * `crates/einheit-good-lp/examples/`, rather than fenced copies of them. That is the whole
+   * point of those pages: the snippet on the page is the file that was executed, so it cannot
+   * drift from code nobody re-ran.
+   *
+   * Those files sit outside `docs/`, which is this Vite project's root, and the DEV SERVER
+   * refuses to serve a file above its root unless the path is allow-listed. `astro build` reads
+   * them regardless -- Rollup resolves the import as an ordinary module -- so without this the
+   * production build is fine and only `just docs-dev` fails, which is the worse way round to
+   * find out.
+   */
+  vite: {
+    server: {
+      fs: {
+        allow: ['..'],
+      },
+    },
+  },
   integrations: [
     starlight({
       plugins: [
@@ -141,6 +161,18 @@ export default defineConfig({
             { label: 'Rust', slug: 'install/rust' },
             { label: 'Cargo features', slug: 'install/features' },
             { label: 'Python', slug: 'install/python' },
+          ],
+        },
+        {
+          // Between Installation and the CLI on purpose: a reader who has just installed einheit
+          // may not yet have a model to point it at, and this is the section that gets them one.
+          label: 'Modeling',
+          items: [
+            { label: 'What modeling is', slug: 'modeling' },
+            { label: 'Product mix', slug: 'modeling/product-mix' },
+            { label: 'The diet problem', slug: 'modeling/diet' },
+            { label: 'Transportation', slug: 'modeling/transportation' },
+            { label: 'Blending', slug: 'modeling/blending' },
           ],
         },
         {

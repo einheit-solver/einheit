@@ -773,8 +773,23 @@ fn split_constraints(block: &[Token]) -> Vec<&[Token]> {
         // A ranged constraint starts (after any `label:`) with a value then a relation; a single one
         // starts with the expression and has exactly one relation. Decide the relation budget from
         // the first non-label token.
+        //
+        // A LEADING VALUE IS NOT ENOUGH, because a term may carry an explicit coefficient: the
+        // expression `+2 y +3 x <= 300` opens with a value in exactly the way `3 <= x + y <= 8`
+        // does. The two are told apart by what follows that value — a relation for a range, a
+        // variable name for a coefficient — which is the same peek `split_bounds` makes for the
+        // same ambiguity. Deciding on the value alone spends a budget of 2 on a single-sided row,
+        // so the splitter runs on past its relation and swallows the NEXT constraint into the same
+        // statement; the misread then surfaces as a parse error on the first row rather than as a
+        // wrong model, because that row's terms are handed to the ranged branch as its lower bound.
+        // Writers that emit a bare leading coefficient are ordinary (`lp-solvers`, which is how
+        // good_lp serializes, does it for every term), so this reached every model with more than
+        // one such row.
         let after_label = strip_label(&block[start..]);
-        let ranged = starts_with_value(after_label);
+        let ranged = starts_with_value(after_label)
+            && after_label
+                .get(value_token_span(after_label))
+                .is_some_and(|t| as_rel(&t.text).is_some());
         let budget = if ranged { 2 } else { 1 };
         let mut rels = 0;
         // Advance to the end of this constraint: past `budget` relations and the value following

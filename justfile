@@ -169,6 +169,7 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 #   just docs           build the full site into docs/dist/
 #   just docs-preview   serve the built site                    → http://localhost:4321/
 #   just docs-check     type-check the site (astro check)
+#   just docs-examples  run the Modeling examples and check their published output
 
 # Install the docs site's npm dependencies. Run once per clone (and after a package.json change).
 docs-install:
@@ -202,6 +203,54 @@ docs-api-json:
 # gitignored, regenerated on every docs build.
 docs-cli-reference:
     cargo run -q -p einheit --example cli_reference > {{justfile_directory()}}/docs/src/content/docs/cli/reference.md
+
+# Run every Modeling-section example in both languages and check the output the site publishes.
+#
+# WHY THIS EXISTS. The pages under docs/src/content/docs/modeling/ do not contain code -- they
+# render the example FILES verbatim (`?raw` imports of crates/einheit-py/examples/ and
+# crates/einheit-good-lp/examples/) next to a transcript of what those files printed. That keeps
+# the snippet and the file from drifting, but nothing stops the OUTPUT going stale when a default
+# changes: the page would then show code that is current beside an answer that is not. This is the
+# check that catches it. Each example also asserts its own answer, so a wrong number fails here
+# twice -- once in the example, once in the diff.
+#
+# Rebuilds the Python extension first, because an example solved by a stale `einheit` module is
+# not evidence about this tree. Needs a Rust toolchain and uv.
+#
+# Run the Modeling examples in both languages and check their published output.
+docs-examples:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    out="$root/docs/src/content/docs/modeling/_output"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    for m in product_mix diet transportation blending; do
+        cargo run -q -p einheit-good-lp --example "$m" > "$tmp/$m.good-lp.txt"
+    done
+
+    cd "$root/crates/einheit-py"
+    uv run maturin develop -q
+    for m in product_mix diet transportation blending; do
+        uv run python "examples/$m.py" > "$tmp/$m.pyomo.txt"
+    done
+
+    # The three models with a unique optimum agree byte for byte, and their pages say so in
+    # as many words. Transportation is deliberately absent: it has alternative optima, the two
+    # layers return different ones, and that difference is the subject of its page.
+    for m in product_mix diet blending; do
+        diff -u "$tmp/$m.good-lp.txt" "$tmp/$m.pyomo.txt"
+    done
+
+    # Every transcript on the site is the output of the run just made.
+    for pair in product_mix:product-mix diet:diet blending:blending; do
+        diff -u "$out/${pair##*:}.txt" "$tmp/${pair%%:*}.pyomo.txt"
+    done
+    diff -u "$out/transportation.good-lp.txt" "$tmp/transportation.good-lp.txt"
+    diff -u "$out/transportation.pyomo.txt" "$tmp/transportation.pyomo.txt"
+
+    echo "modeling examples: 8 runs, output matches the published transcripts"
 
 # Build the full published site into docs/dist/.
 docs: docs-api-json docs-cli-reference
