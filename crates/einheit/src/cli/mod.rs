@@ -43,6 +43,7 @@ mod config;
 mod display;
 mod flags;
 pub mod lp;
+mod plugins;
 mod solution_file;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
@@ -141,7 +142,7 @@ pub fn run(args: &[String]) -> ExitCode {
 /// ```
 ///
 /// `einheit --version` lists the plugins other than einheit's own.
-pub fn main_with(registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
+pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
     let mut cmd = command_with(&registry);
     let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
     let matches = match cmd.try_get_matches_from_mut(argv) {
@@ -157,7 +158,11 @@ pub fn main_with(registry: crate::plugin::Registry, args: &[String]) -> ExitCode
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
-            lp::run(settings, &path, None)
+            let selection = match select(&mut registry, &settings) {
+                Ok(selection) => selection,
+                Err(code) => return code,
+            };
+            lp::run(settings, &path, None, &registry, selection)
         }
         Some(("config", sub)) => {
             let cfg = cmd
@@ -166,6 +171,7 @@ pub fn main_with(registry: crate::plugin::Registry, args: &[String]) -> ExitCode
             match flags::resolve(cfg, sub) {
                 Ok((settings, applied)) => {
                     print!("{}", config::render(&settings, &applied));
+                    print!("{}", config::render_plugins(&settings, &registry));
                     ExitCode::SUCCESS
                 }
                 Err(e) => exit_with(&e),
@@ -197,7 +203,11 @@ pub fn main_with(registry: crate::plugin::Registry, args: &[String]) -> ExitCode
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
-            auto(settings, &path)
+            let selection = match select(&mut registry, &settings) {
+                Ok(selection) => selection,
+                Err(code) => return code,
+            };
+            auto(settings, &path, &registry, selection)
         }
     }
 }
@@ -220,6 +230,17 @@ fn resolve(
     Ok((settings, path))
 }
 
+/// Check the run's plugin selection against the registry before the model is read.
+fn select(
+    registry: &mut crate::plugin::Registry,
+    settings: &flags::Settings,
+) -> Result<plugins::Selection, ExitCode> {
+    plugins::select(registry, settings).map_err(|why| {
+        eprintln!("einheit lp: {why}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Print a clap outcome — help and `--version` on stdout with status 0, a usage error on stderr
 /// with status 2 — and return its exit status.
 fn exit_with(e: &clap::Error) -> ExitCode {
@@ -234,7 +255,12 @@ fn exit_with(e: &clap::Error) -> ExitCode {
     ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
 }
 
-fn auto(settings: flags::Settings, path: &str) -> ExitCode {
+fn auto(
+    settings: flags::Settings,
+    path: &str,
+    registry: &crate::plugin::Registry,
+    selection: plugins::Selection,
+) -> ExitCode {
     let read_start = std::time::Instant::now();
     let model = match load_with(path, settings.mps_format) {
         Ok(m) => m,
@@ -244,7 +270,13 @@ fn auto(settings: flags::Settings, path: &str) -> ExitCode {
         }
     };
     match detect(&model) {
-        Mode::Lp => lp::run(settings, path, Some((model, read_start.elapsed()))),
+        Mode::Lp => lp::run(
+            settings,
+            path,
+            Some((model, read_start.elapsed())),
+            registry,
+            selection,
+        ),
         // Detection still runs, and still classifies — it just cannot dispatch any more. Solving
         // an integer model's relaxation WITHOUT being asked would be the wrong answer quietly, so
         // this reports instead. `einheit lp <file>` remains the way to ask for the relaxation on

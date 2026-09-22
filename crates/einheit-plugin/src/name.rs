@@ -12,6 +12,8 @@ pub enum Kind {
     Observer,
     /// A [`Controller`](einheit_lp::Controller).
     Controller,
+    /// A plugin setting.
+    Setting,
     /// An item of a kind another crate defines, named by that kind's type.
     Extension(&'static str),
 }
@@ -22,6 +24,7 @@ impl fmt::Display for Kind {
             Kind::Backend => f.write_str("backend"),
             Kind::Observer => f.write_str("observer"),
             Kind::Controller => f.write_str("controller"),
+            Kind::Setting => f.write_str("setting"),
             Kind::Extension(ty) => write!(f, "extension `{ty}`"),
         }
     }

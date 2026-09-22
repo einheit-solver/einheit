@@ -129,17 +129,44 @@ let greeting = registry.extension::<dyn Greeting>("my-plugin.hello")?;
 
 ## Settings
 
-Each factory receives the plugin's settings as a `PluginConfig`. A program sets them with
-`Registry::configure`:
+A plugin declares its settings in `register`, each with a type, a default and one sentence of
+help:
 
 ```rust
-use einheit::plugin::{PluginConfig, Value};
+use einheit::plugin::{SettingKind, SettingSpec, Value};
 
-registry.configure("my-plugin", PluginConfig::new().with("depth", Value::Int(3)));
+fn register(&self, r: &mut Registrar<'_>) {
+    r.setting(SettingSpec::new("depth", SettingKind::Int, Value::Int(1), "How deep to look."));
+    r.setting(SettingSpec::new(
+        "mode",
+        SettingKind::Choice(&["quick", "thorough"]),
+        Value::Str("quick".into()),
+        "How to look.",
+    ));
+    // ...
+}
 ```
 
-A factory reads a value with `config.get("depth")`. With no settings configured, the config is
-empty.
+The kinds are `Bool`, `Int`, `Float`, `Str` and `Choice`. Each factory receives the plugin's
+settings as a `PluginConfig`, with every declared setting at its default unless a run set it. Read
+a value with `config.get("depth")`.
+
+On the command line the settings are `[plugins.my-plugin]` in a settings file, or
+`--set plugins.my-plugin.depth=3`; see [Selecting plugins](/plugins/selecting/). A program sets
+them with `Registry::configure_text` (checked against the declarations) or `Registry::configure`
+(replaces them as given).
+
+## Which einheit settings a backend reads
+
+The command line refuses a built-in simplex setting that the selected backend does not read. A
+backend registered with `lp_backend` reads none. A backend that reads some, for example because it
+calls the built-in simplex with the run's options, declares their tables:
+
+```rust
+r.lp_backend_reading(&["simplex", "presolve"], "hybrid", |_| Box::new(Hybrid));
+```
+
+`&["*"]` reads every setting.
 
 ## Testing a plugin
 

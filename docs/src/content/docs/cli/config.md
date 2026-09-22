@@ -118,6 +118,20 @@ Some switches only turn a behaviour on, and have no off state of their own. Sett
 `false` is refused rather than ignored, because a setting that silently does nothing would make a
 benchmark compare the default against itself.
 
+## Plugins
+
+Four more keys select [plugins](/plugins/) and set their settings. They are listed at the end of
+`einheit config`'s output, with the names the binary offers:
+
+| Key | Takes | Default |
+| --- | --- | --- |
+| `lp.backend` | the backend that solves the model | `"einheit.simplex"` |
+| `observers.enabled` | a list of observers | `[]` |
+| `controllers.enabled` | a list of controllers | `[]` |
+| `plugins.<plugin>.<setting>` | one setting a plugin declares | the plugin's default |
+
+See [Selecting plugins](/plugins/selecting/).
+
 ## Settings and the former flags
 
 Each setting used to be a flag of `einheit lp`. Those flags are gone: passing one is refused, and

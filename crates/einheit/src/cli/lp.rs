@@ -525,6 +525,9 @@ use einheit_lp::{
 
 use super::display::Reporter;
 use super::flags::Settings;
+use super::plugins::{BUILTIN_BACKEND, Selection};
+use einheit_lp::simplex::SolveInfo;
+use einheit_plugin::Registry;
 
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
 /// single testable unit. `Default` IS the no-flag CLI invocation — the pin test asserts it builds
@@ -694,7 +697,13 @@ impl PresolveFlags {
 ///
 /// `preloaded` carries the model auto-detection already parsed, so the auto path reads the instance
 /// exactly once.
-pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duration)>) -> ExitCode {
+pub(crate) fn run(
+    settings: Settings,
+    path: &str,
+    preloaded: Option<(Lp, Duration)>,
+    registry: &Registry,
+    selection: Selection,
+) -> ExitCode {
     let Settings {
         mps_format,
         opts,
@@ -764,6 +773,17 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
 
     reporter.loaded(path, &lp, read_time);
 
+    if !selection.is_builtin() {
+        let out = Outputs {
+            solution,
+            solution_file: solution_file.as_deref(),
+            solution_format,
+            fingerprint,
+            scale,
+        };
+        return run_backend(&lp, opts, registry, selection, &reporter, out);
+    }
+
     // The solve_fn is the pricer-dispatched inner solver. Both pricers run on the default
     // sparse-LU basis (ADR 0002 (Pluggable strategies)); only the entering rule varies. `opts.driver` (primal/dual)
     // composes with either pricer through the shared `solve_with*` path.
@@ -788,8 +808,10 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
     // has no callbacks. A solve that may run on the LP dual reports the dual form's objective, not the
     // model's, so the line leaves the objective out there.
     let may_dualize = dualize || adaptive_dualize.unwrap_or(DUALIZE_DEFAULT);
+    let mut callbacks = reporter.callbacks(!may_dualize);
+    callbacks.extend(selection.callbacks);
     let eff_opts = simplex::Options {
-        callbacks: reporter.callbacks(!may_dualize),
+        callbacks,
         ..eff_opts
     };
 
@@ -953,6 +975,12 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
     // When --stats is on and presolve is enabled, run presolve explicitly so we can capture the
     // reduction footprint before solving. When stats are not needed (the common case), defer to
     // the `solve_with_presolve` convenience wrapper — same result, no extra allocation.
+    eff_opts.callbacks.solve_started(&SolveInfo::new(
+        BUILTIN_BACKEND,
+        lp.num_rows(),
+        lp.num_cols(),
+        lp.nnz(),
+    ));
     let t0 = Instant::now();
     let presolver = presolve_flags.build();
     // the structure scan below is measurement OUTPUT, so its cost is timed and subtracted
@@ -1064,65 +1092,22 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
         (simplex::Driver::Primal, true) => "primal simplex on the LP dual",
     };
     let total = Duration::from_secs_f64(wall_secs);
+    eff_opts.callbacks.solve_ended(&sol);
     reporter.solved(&sol, method, total.saturating_sub(presolve_time), total);
 
-    // --fingerprint: the full behavior fingerprint on stdout, so a cross-binary gate
-    // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-
-    // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
-    // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
-    // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
-    // the in-crate gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
-    // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
-    // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `presolve.mode
-    // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is
-    // the reduced basis, so the pair is only coherent with presolve off (the ABBA engine config).
-    // `--solution` — the returned primal point in the ORIGINAL model's space (post-postsolve),
-    // one `sol.NAME=value` line per column, the same shape `einheit mip --solution` prints. The
-    // point is what a correctness check reads: a status alone cannot say whether an `Optimal`
-    // is feasible.
-    //
-    // Only an optimal solve has a point to print. Postsolve maps `x` back to the model's columns
-    // only on `Optimal`, so under presolve any other status leaves `x` in the REDUCED model's
-    // coordinates, and zipping it against the original names would label values with the wrong
-    // columns.
-    let point =
-        (sol.status == Status::Optimal && sol.x.len() == lp.num_cols()).then_some(&sol.x[..]);
-    if solution && let Some(x) = point {
-        for (name, v) in lp.col_names.iter().zip(x) {
-            println!("sol.{name}={v}");
-        }
-    }
-    if let Some(file) = solution_file.as_deref() {
-        let format = super::solution_file::resolve(solution_format, file);
-        let report = super::solution_file::Report {
-            status,
-            objective: sol.objective,
-            iterations: sol.iters,
-            x: point,
-        };
-        let text = super::solution_file::render(format, &lp, &report);
-        if let Err(e) = std::fs::write(file, text) {
-            eprintln!("einheit lp: --solution-file {file}: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
-    if fingerprint {
-        println!("fp.status={status}");
-        println!("fp.obj_bits={}", sol.objective.to_bits());
-        println!("fp.x_fnv={}", fnv1a_f64s(&sol.x));
-        println!("fp.bv_fnv={}", fnv1a_usizes(&sol.basic_vars));
-        println!("fp.x_len={}", sol.x.len());
-        println!("fp.bv_len={}", sol.basic_vars.len());
-        // scaling non-vacuity signal: whether the geometric-mean scaler would FIRE on this
-        // model (a non-identity scaling), so the campaign gate's scaling arm can prove
-        // `scaling.enabled` actually engaged rather than silently no-oping via the no-scale band / the
-        // improvement gate — a silent no-op would trivially "preserve the optimum" and make the
-        // same-optimum pass vacuous. Computed on the model handed to the solve, so it is EXACT
-        // under `presolve.mode = "off"` (the ABBA engine config); under presolve it is a proxy (scaling
-        // runs on the reduced model). `0` whenever `scaling.enabled` is off. Only computed under the flag,
-        // so it costs nothing in a normal solve.
-        let scaling_applied = scale && !GeometricMean::default().compute(&lp).is_identity();
-        println!("fp.scaling_applied={}", u8::from(scaling_applied));
+    if let Err(code) = write_outputs(
+        &lp,
+        &sol,
+        status,
+        Outputs {
+            solution,
+            solution_file: solution_file.as_deref(),
+            solution_format,
+            fingerprint,
+            scale,
+        },
+    ) {
+        return code;
     }
 
     // --stats: machine-readable counters on stdout, one key=value per line, appended after the
@@ -1686,6 +1671,121 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
 
 /// One node of a `--dive` file: the node's **absolute** column bounds, cumulative along the chain.
 type DiveNode = Vec<(usize, f64, f64)>;
+
+/// Solve `lp` on a plugin backend: the registry builds it, the run's options reach it with the
+/// display's and the selected callbacks, and its solution is reported and written like the built-in
+/// simplex's. The backend owns its pipeline: the CLI's presolve, scaling and dual form are the
+/// built-in simplex's and do not run here.
+fn run_backend(
+    lp: &Lp,
+    opts: simplex::Options,
+    registry: &Registry,
+    selection: Selection,
+    reporter: &Reporter,
+    out: Outputs<'_>,
+) -> ExitCode {
+    let mut callbacks = reporter.callbacks(true);
+    callbacks.extend(selection.callbacks);
+    let opts = simplex::Options { callbacks, ..opts };
+    let t0 = Instant::now();
+    let solved = match registry.solve(&selection.backend, lp, &opts) {
+        Ok(solved) => solved,
+        Err(e) => {
+            eprintln!("einheit lp: `lp.backend`: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let total = t0.elapsed();
+    let sol = &solved.solution;
+    let status = match sol.status {
+        Status::Optimal => "Optimal",
+        Status::Infeasible => "Infeasible",
+        Status::Unbounded => "Unbounded",
+        Status::IterationLimit => "Iteration limit",
+    };
+    let method = format!("{} ({})", solved.backend, solved.plugin);
+    reporter.solved(sol, &method, total, total);
+    match write_outputs(lp, sol, status, out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
+}
+
+/// What a finished solve writes besides the report: the run-level output options.
+struct Outputs<'a> {
+    solution: bool,
+    solution_file: Option<&'a str>,
+    solution_format: super::flags::SolutionFormat,
+    fingerprint: bool,
+    /// Whether scaling was on, for the fingerprint's scaling line.
+    scale: bool,
+}
+
+/// Write `--solution`, `--solution-file` and `--fingerprint` for `sol`, a solve of `lp` that ended
+/// with the display `status`. Shared by the built-in simplex and a plugin backend.
+fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Result<(), ExitCode> {
+    // `--solution` — the returned primal point in the ORIGINAL model's space (post-postsolve),
+    // one `sol.NAME=value` line per column, the same shape `einheit mip --solution` prints. The
+    // point is what a correctness check reads: a status alone cannot say whether an `Optimal`
+    // is feasible.
+    //
+    // Only an optimal solve has a point to print. Postsolve maps `x` back to the model's columns
+    // only on `Optimal`, so under presolve any other status leaves `x` in the REDUCED model's
+    // coordinates, and zipping it against the original names would label values with the wrong
+    // columns.
+    let point =
+        (sol.status == Status::Optimal && sol.x.len() == lp.num_cols()).then_some(&sol.x[..]);
+    if out.solution
+        && let Some(x) = point
+    {
+        for (name, v) in lp.col_names.iter().zip(x) {
+            println!("sol.{name}={v}");
+        }
+    }
+    if let Some(file) = out.solution_file {
+        let format = super::solution_file::resolve(out.solution_format, file);
+        let report = super::solution_file::Report {
+            status,
+            objective: sol.objective,
+            iterations: sol.iters,
+            x: point,
+        };
+        let text = super::solution_file::render(format, lp, &report);
+        if let Err(e) = std::fs::write(file, text) {
+            eprintln!("einheit lp: --solution-file {file}: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    }
+    // --fingerprint: the full behavior fingerprint on stdout, so a cross-binary gate
+    // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-
+    // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
+    // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
+    // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
+    // the in-crate gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
+    // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
+    // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `presolve.mode
+    // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is
+    // the reduced basis, so the pair is only coherent with presolve off (the ABBA engine config).
+    if out.fingerprint {
+        println!("fp.status={status}");
+        println!("fp.obj_bits={}", sol.objective.to_bits());
+        println!("fp.x_fnv={}", fnv1a_f64s(&sol.x));
+        println!("fp.bv_fnv={}", fnv1a_usizes(&sol.basic_vars));
+        println!("fp.x_len={}", sol.x.len());
+        println!("fp.bv_len={}", sol.basic_vars.len());
+        // scaling non-vacuity signal: whether the geometric-mean scaler would FIRE on this
+        // model (a non-identity scaling), so the campaign gate's scaling arm can prove
+        // `scaling.enabled` actually engaged rather than silently no-oping via the no-scale band / the
+        // improvement gate — a silent no-op would trivially "preserve the optimum" and make the
+        // same-optimum pass vacuous. Computed on the model handed to the solve, so it is EXACT
+        // under `presolve.mode = "off"` (the ABBA engine config); under presolve it is a proxy (scaling
+        // runs on the reduced model). `0` whenever `scaling.enabled` is off. Only computed under the flag,
+        // so it costs nothing in a normal solve.
+        let scaling_applied = out.scale && !GeometricMean::default().compute(lp).is_identity();
+        println!("fp.scaling_applied={}", u8::from(scaling_applied));
+    }
+    Ok(())
+}
 
 /// Parse a `--dive` file: one node per non-comment line, `col lo hi` triples, `col < n`.
 fn parse_dive(text: &str, n: usize) -> Result<Vec<DiveNode>, String> {

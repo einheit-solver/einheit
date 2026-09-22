@@ -23,6 +23,11 @@
 //! A key the table does not know, a value a setting does not accept, and `false` for a setting
 //! that can only be switched on are all refused with the key named. A refused file is never
 //! partly applied: the run stops.
+//!
+//! Three keys select parts by name from the plugin registry — `lp.backend`, `observers.enabled`
+//! and `controllers.enabled` — and `plugins.<plugin>.<key>` sets a plugin's own setting. These
+//! are recorded here and checked against the registry before the model is read
+//! ([`super::plugins`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -33,6 +38,48 @@ use super::flags::{FLAGS, Flag, Settings, Shape};
 pub(crate) enum Value {
     Bool(bool),
     Text(String),
+    /// A TOML array of strings; only the selection lists take one.
+    List(Vec<String>),
+}
+
+/// The keys that select parts from the plugin registry.
+pub(crate) const BACKEND_KEY: &str = "lp.backend";
+pub(crate) const OBSERVERS_KEY: &str = "observers.enabled";
+pub(crate) const CONTROLLERS_KEY: &str = "controllers.enabled";
+
+/// Record a selection or plugin setting; `None` when `key` is neither, so the caller looks it up
+/// in the option table.
+fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<(), String>> {
+    let single = |value: Value| match value {
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Text(t) => Ok(t),
+        Value::List(_) => Err("wants a single value".to_string()),
+    };
+    let list = |value: Value| match value {
+        Value::List(names) => Ok(names),
+        Value::Text(t) => Ok(t
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect()),
+        Value::Bool(_) => Err("wants a list of names".to_string()),
+    };
+    if let Some(rest) = key.strip_prefix("plugins.") {
+        let Some((plugin, setting)) = rest.split_once('.') else {
+            return Some(Err(format!("`{key}` is not `plugins.<plugin>.<setting>`")));
+        };
+        return Some(single(value).map(|text| {
+            s.plugin_values
+                .push((plugin.to_string(), setting.to_string(), text));
+        }));
+    }
+    Some(match key {
+        BACKEND_KEY => single(value).map(|name| s.backend = Some(name)),
+        OBSERVERS_KEY => list(value).map(|names| s.observers = names),
+        CONTROLLERS_KEY => list(value).map(|names| s.controllers = names),
+        _ => return None,
+    })
 }
 
 /// The table entry a key names.
@@ -90,6 +137,7 @@ pub(crate) fn apply(s: &mut Settings, flag: &'static Flag, value: Value) -> Resu
             let on_off = match value {
                 Value::Bool(b) => b,
                 Value::Text(t) => parse_bool(&t).ok_or("wants true or false")?,
+                Value::List(_) => return Err("wants true or false".to_string()),
             };
             if on_off {
                 on(s);
@@ -113,6 +161,7 @@ pub(crate) fn apply(s: &mut Settings, flag: &'static Flag, value: Value) -> Resu
                 v => v,
             };
             let text = match value {
+                Value::List(_) => return Err("wants a single value".to_string()),
                 Value::Text(t) => t,
                 Value::Bool(b) => {
                     if on_off {
@@ -162,6 +211,9 @@ pub(crate) fn apply_set(
         .strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))
         .unwrap_or(value);
+    if let Some(result) = apply_plugin_key(s, key, Value::Text(value.to_string())) {
+        return result;
+    }
     let flag = entry(key).ok_or_else(|| unknown(key))?;
     apply(s, flag, Value::Text(value.to_string()))?;
     applied.push(flag.key.unwrap_or_default());
@@ -189,6 +241,13 @@ fn flatten(
             toml::Value::String(t) => Value::Text(t.clone()),
             toml::Value::Integer(i) => Value::Text(i.to_string()),
             toml::Value::Float(f) => Value::Text(format!("{f:?}")),
+            toml::Value::Array(items) if key == OBSERVERS_KEY || key == CONTROLLERS_KEY => {
+                let names: Option<Vec<String>> = items
+                    .iter()
+                    .map(|i| i.as_str().map(str::to_string))
+                    .collect();
+                Value::List(names.ok_or_else(|| format!("`{key}` wants a list of names"))?)
+            }
             toml::Value::Array(_) | toml::Value::Datetime(_) => {
                 return Err(format!("`{key}` wants a single value"));
             }
@@ -207,8 +266,25 @@ pub(crate) fn apply_toml(
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let mut values = BTreeMap::new();
     flatten(&table, "", &mut values)?;
-    if let Some(key) = values.keys().find(|k| entry(k).is_none()) {
+    let plugin_keys: Vec<String> = values
+        .keys()
+        .filter(|k| {
+            k.starts_with("plugins.")
+                || [BACKEND_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
+        })
+        .cloned()
+        .collect();
+    if let Some(key) = values
+        .keys()
+        .find(|k| entry(k).is_none() && !plugin_keys.contains(k))
+    {
         return Err(unknown(key));
+    }
+    for key in plugin_keys {
+        let value = values.remove(&key).expect("collected from the map");
+        apply_plugin_key(s, &key, value)
+            .expect("a selection or plugin key")
+            .map_err(|why| format!("`{key}`: {why}"))?;
     }
     for flag in FLAGS {
         if let Some(key) = flag.key
@@ -316,6 +392,81 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
                 }
                 None => {
                     let _ = writeln!(out, "# {name} =   (the library's compiled default)");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The plugin part of `einheit config`: the three selection keys, with the names `registry`
+/// offers, and each plugin's declared settings. A key a run set prints as a live line.
+pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) -> String {
+    use einheit_plugin::Kind;
+    let mut out = String::new();
+    let quoted = |names: &[String]| {
+        let q: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
+        format!("[{}]", q.join(", "))
+    };
+    let _ = writeln!(out, "\n[lp]\n");
+    comment(
+        &mut out,
+        &format!(
+            "The LP backend that solves the model, by name. Available: {}.",
+            registry.names(Kind::Backend).join(", ")
+        ),
+    );
+    match &s.backend {
+        Some(name) => {
+            let _ = writeln!(out, "backend = {name:?}");
+        }
+        None => {
+            let _ = writeln!(out, "# backend = {:?}", super::plugins::BUILTIN_BACKEND);
+        }
+    }
+    for (table, kind, chosen) in [
+        ("observers", Kind::Observer, &s.observers),
+        ("controllers", Kind::Controller, &s.controllers),
+    ] {
+        let available = registry.names(kind);
+        let _ = writeln!(out, "\n[{table}]\n");
+        comment(
+            &mut out,
+            &format!(
+                "The {table} that run with a solve, by name, in order. Available: {}.",
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available.join(", ")
+                }
+            ),
+        );
+        if chosen.is_empty() {
+            let _ = writeln!(out, "# enabled = []");
+        } else {
+            let _ = writeln!(out, "enabled = {}", quoted(chosen));
+        }
+    }
+    for plugin in registry.plugins() {
+        let specs = registry.settings(plugin.name);
+        if specs.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n[plugins.{}]", plugin.name);
+        for spec in specs {
+            let _ = writeln!(out);
+            comment(&mut out, spec.help);
+            let set = s
+                .plugin_values
+                .iter()
+                .rev()
+                .find(|(p, k, _)| p == plugin.name && k == spec.key);
+            match set.and_then(|(_, _, text)| spec.kind.parse(text).ok()) {
+                Some(value) => {
+                    let _ = writeln!(out, "{} = {}", spec.key, value.to_toml());
+                }
+                None => {
+                    let _ = writeln!(out, "# {} = {}", spec.key, spec.default.to_toml());
                 }
             }
         }

@@ -48,7 +48,7 @@ mod name;
 mod registry;
 
 pub use backend::{LpBackend, SimplexBackend, SolveCtx, Solved, WarmResolve};
-pub use config::{PluginConfig, Value};
+pub use config::{PluginConfig, SettingKind, SettingSpec, Value};
 pub use name::{Kind, RegistryError};
 pub use registry::{Plugin, PluginInfo, Registrar, Registry};
 

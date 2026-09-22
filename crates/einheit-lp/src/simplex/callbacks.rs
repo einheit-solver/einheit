@@ -128,6 +128,12 @@ impl Callbacks {
         self.controllers.push(controller);
     }
 
+    /// Add every observer and controller of `other`, after the ones already here.
+    pub fn extend(&mut self, other: Callbacks) {
+        self.observers.extend(other.observers);
+        self.controllers.extend(other.controllers);
+    }
+
     /// Whether there is nothing to report to. A solve with empty callbacks builds no reports.
     #[must_use]
     pub fn is_empty(&self) -> bool {

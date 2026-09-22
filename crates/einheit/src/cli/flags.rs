@@ -111,6 +111,18 @@ pub(crate) struct Settings {
     pub(crate) solution_file: Option<String>,
     pub(crate) solution_format: SolutionFormat,
     pub(crate) display: DisplayMode,
+
+    /// `lp.backend`: the LP backend by registry name; `None` is the built-in `einheit.simplex`.
+    pub(crate) backend: Option<String>,
+    /// `observers.enabled`: observers by registry name, in order.
+    pub(crate) observers: Vec<String>,
+    /// `controllers.enabled`: controllers by registry name, in order.
+    pub(crate) controllers: Vec<String>,
+    /// `plugins.<plugin>.<key>` values as given: (plugin, key, text), in order.
+    pub(crate) plugin_values: Vec<(String, String, String)>,
+    /// Every einheit setting a file or `--set` applied, in order: what the selected backend must
+    /// read, or the run is refused.
+    pub(crate) keys_set: Vec<&'static str>,
 }
 
 impl Default for Settings {
@@ -164,6 +176,11 @@ impl Default for Settings {
             solution_file: None,
             solution_format: SolutionFormat::Auto,
             display: DisplayMode::Auto,
+            backend: None,
+            observers: Vec::new(),
+            controllers: Vec::new(),
+            plugin_values: Vec::new(),
+            keys_set: Vec::new(),
             opts,
         }
     }
@@ -2485,7 +2502,10 @@ enum Event<'a> {
 /// A value clap accepted can still fail here (a number out of range, an unknown setting in a
 /// file); the error names the flag or setting and says what it wants, in clap's own format.
 pub(crate) fn settings(cmd: &mut Command, matches: &ArgMatches) -> Result<Settings, clap::Error> {
-    resolve(cmd, matches).map(|(s, _)| s)
+    resolve(cmd, matches).map(|(mut s, applied)| {
+        s.keys_set = applied;
+        s
+    })
 }
 
 /// [`settings`], plus the keys `--config` and `--set` applied, in order.
@@ -3007,10 +3027,14 @@ mod tests {
                     format!("{key}={value}"),
                 ]));
                 let mut s = Settings::default();
+                let mut applied = Vec::new();
                 let file = format!("[{section}]\n{name} = {literal}\n");
                 let by_file = debug(
-                    super::super::config::apply_toml(&mut s, &file, &mut Vec::new())
-                        .map(|()| s)
+                    super::super::config::apply_toml(&mut s, &file, &mut applied)
+                        .map(|()| {
+                            s.keys_set = applied;
+                            s
+                        })
                         .map_err(|_| ()),
                 );
                 assert_eq!(by_set, by_file, "--set {key}={value} vs file {file:?}");

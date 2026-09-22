@@ -1,7 +1,7 @@
 //! The registry: every plugin's items by kind and qualified name.
 
 use super::backend::{LpBackend, SimplexBackend, SolveCtx, Solved};
-use super::config::PluginConfig;
+use super::config::{PluginConfig, SettingSpec};
 use super::name::{Kind, RegistryError, check};
 use einheit_lp::{Callbacks, Controller, Lp, Observer, Options, SolveInfo};
 use std::any::{Any, TypeId, type_name};
@@ -39,6 +39,13 @@ impl fmt::Display for PluginInfo {
 }
 
 type BackendFactory = Arc<dyn Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync>;
+
+/// A registered backend: how to build it, and which einheit settings tables it reads.
+#[derive(Clone)]
+struct BackendEntry {
+    factory: BackendFactory,
+    reads: &'static [&'static str],
+}
 type ObserverFactory = Arc<dyn Fn(&PluginConfig) -> Arc<dyn Observer> + Send + Sync>;
 type ControllerFactory = Arc<dyn Fn(&PluginConfig) -> Arc<dyn Controller> + Send + Sync>;
 
@@ -114,7 +121,9 @@ impl<T: Clone> Items<T> {
 pub struct Registry {
     plugins: Vec<PluginInfo>,
     configs: BTreeMap<&'static str, PluginConfig>,
-    backends: Items<BackendFactory>,
+    /// The settings each plugin declares, in declaration order.
+    specs: BTreeMap<&'static str, Vec<SettingSpec>>,
+    backends: Items<BackendEntry>,
     observers: Items<ObserverFactory>,
     controllers: Items<ControllerFactory>,
     /// Items of kinds other crates define, by (kind type, qualified name). Each value is an
@@ -125,6 +134,9 @@ pub struct Registry {
 
 /// The name einheit's own parts register under.
 const BUILTIN: &str = "einheit";
+
+/// The built-in simplex reads every einheit setting.
+const SIMPLEX_READS: &[&str] = &["*"];
 
 /// einheit's own parts, registered like any plugin's.
 struct Builtin;
@@ -139,7 +151,9 @@ impl Plugin for Builtin {
     }
 
     fn register(&self, r: &mut Registrar<'_>) {
-        r.lp_backend("simplex", |_config| Box::new(SimplexBackend::new()));
+        r.lp_backend_reading(SIMPLEX_READS, "simplex", |_config| {
+            Box::new(SimplexBackend::new())
+        });
     }
 }
 
@@ -150,6 +164,7 @@ impl Registry {
         Self {
             plugins: Vec::new(),
             configs: BTreeMap::new(),
+            specs: BTreeMap::new(),
             backends: Items::new(Kind::Backend),
             observers: Items::new(Kind::Observer),
             controllers: Items::new(Kind::Controller),
@@ -206,6 +221,14 @@ impl Registry {
         }
         self.extensions.extend(scratch.extensions);
         self.extension_kinds.extend(scratch.extension_kinds);
+        if let Some(specs) = scratch.specs.remove(name) {
+            let mut defaults = PluginConfig::new();
+            for spec in &specs {
+                defaults.set(spec.key, spec.default.clone());
+            }
+            self.configs.insert(name, defaults);
+            self.specs.insert(name, specs);
+        }
         self.plugins.push(PluginInfo {
             name,
             version: plugin.version(),
@@ -213,9 +236,63 @@ impl Registry {
         Ok(())
     }
 
-    /// Set the settings `plugin`'s item factories read. Replaces any earlier settings.
+    /// Set the settings `plugin`'s item factories read. Replaces any earlier settings, the
+    /// declared defaults included.
     pub fn configure(&mut self, plugin: &'static str, config: PluginConfig) {
         self.configs.insert(plugin, config);
+    }
+
+    /// The settings `plugin` declares, in declaration order; empty for an unknown plugin.
+    #[must_use]
+    pub fn settings(&self, plugin: &str) -> &[SettingSpec] {
+        self.specs.get(plugin).map_or(&[], Vec::as_slice)
+    }
+
+    /// Set `plugin`'s settings from text values, as a settings file or `--set` gives them: each
+    /// key must be one the plugin declares, and each value must parse as the setting's kind. A
+    /// setting not given keeps its default. Refused, with nothing changed, on the first key or
+    /// value that fails; the message names it.
+    pub fn configure_text<'k>(
+        &mut self,
+        plugin: &str,
+        values: impl IntoIterator<Item = (&'k str, &'k str)>,
+    ) -> Result<(), String> {
+        let Some(info) = self.plugins.iter().find(|p| p.name == plugin) else {
+            let names: Vec<&str> = self.plugins.iter().map(|p| p.name).collect();
+            return Err(format!(
+                "no plugin is named `{plugin}`; linked: {}",
+                names.join(", ")
+            ));
+        };
+        let name = info.name;
+        let specs = self.settings(name).to_vec();
+        let mut config = self.configs.get(name).cloned().unwrap_or_default();
+        for (key, text) in values {
+            let Some(spec) = specs.iter().find(|s| s.key == key) else {
+                let keys: Vec<&str> = specs.iter().map(|s| s.key).collect();
+                return Err(if keys.is_empty() {
+                    format!("`plugins.{name}.{key}`: the plugin `{name}` has no settings")
+                } else {
+                    format!(
+                        "`plugins.{name}.{key}`: unknown setting; `{name}` has: {}",
+                        keys.join(", ")
+                    )
+                });
+            };
+            let value = spec
+                .kind
+                .parse(text)
+                .map_err(|why| format!("`plugins.{name}.{key}`: {why}"))?;
+            config.set(key, value);
+        }
+        self.configs.insert(name, config);
+        Ok(())
+    }
+
+    /// The einheit settings tables the backend `name` reads: `["*"]` for every setting (the
+    /// built-in simplex), empty for a backend that reads none of einheit's settings.
+    pub fn backend_reads(&self, name: &str) -> Result<&'static [&'static str], RegistryError> {
+        self.backends.resolve(name).map(|(_, e)| e.value.reads)
     }
 
     /// The registered plugins, in the order they were added; einheit's own first when the
@@ -236,6 +313,11 @@ impl Registry {
             Kind::Backend => self.backends.by_name.keys().cloned().collect(),
             Kind::Observer => self.observers.by_name.keys().cloned().collect(),
             Kind::Controller => self.controllers.by_name.keys().cloned().collect(),
+            Kind::Setting => self
+                .specs
+                .iter()
+                .flat_map(|(p, specs)| specs.iter().map(move |s| format!("{p}.{}", s.key)))
+                .collect(),
             Kind::Extension(ty) => self
                 .extensions
                 .keys()
@@ -267,7 +349,7 @@ impl Registry {
     /// Build the backend `name` with its plugin's settings.
     pub fn backend(&self, name: &str) -> Result<Box<dyn LpBackend>, RegistryError> {
         let (_, entry) = self.backends.resolve(name)?;
-        Ok((entry.value)(self.config(entry.plugin)))
+        Ok((entry.value.factory)(self.config(entry.plugin)))
     }
 
     /// Solve `lp` on the backend `name` under `options`. The observers in `options.callbacks`
@@ -275,7 +357,7 @@ impl Registry {
     pub fn solve(&self, name: &str, lp: &Lp, options: &Options) -> Result<Solved, RegistryError> {
         let (qualified, entry) = self.backends.resolve(name)?;
         let config = self.config(entry.plugin);
-        let mut backend = (entry.value)(config);
+        let mut backend = (entry.value.factory)(config);
         options.callbacks.solve_started(&SolveInfo::new(
             qualified,
             lp.num_rows(),
@@ -402,17 +484,47 @@ impl Registrar<'_> {
         }
     }
 
-    /// Register an LP backend. `factory` builds a fresh backend for each use from the plugin's
-    /// settings.
+    /// Register an LP backend that reads none of einheit's own settings. `factory` builds a fresh
+    /// backend for each use from the plugin's settings.
     pub fn lp_backend(
         &mut self,
         item: &str,
         factory: impl Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync + 'static,
     ) {
-        let r = self
-            .registry
-            .backends
-            .insert(self.plugin, item, Arc::new(factory));
+        self.lp_backend_reading(&[], item, factory);
+    }
+
+    /// Register an LP backend that reads the einheit settings under the tables in `reads` (e.g.
+    /// `["simplex", "presolve"]`; `["*"]` for all). The command line refuses an einheit setting
+    /// the selected backend does not read, so a run cannot set something that would be ignored.
+    pub fn lp_backend_reading(
+        &mut self,
+        reads: &'static [&'static str],
+        item: &str,
+        factory: impl Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync + 'static,
+    ) {
+        let entry = BackendEntry {
+            factory: Arc::new(factory),
+            reads,
+        };
+        let r = self.registry.backends.insert(self.plugin, item, entry);
+        self.record(r);
+    }
+
+    /// Declare one of the plugin's settings. Its default is in the plugin's settings until a caller
+    /// sets it.
+    pub fn setting(&mut self, spec: SettingSpec) {
+        let r = check(spec.key).and_then(|()| {
+            let specs = self.registry.specs.entry(self.plugin).or_default();
+            if specs.iter().any(|s| s.key == spec.key) {
+                return Err(RegistryError::DuplicateItem {
+                    kind: Kind::Setting,
+                    name: format!("{}.{}", self.plugin, spec.key),
+                });
+            }
+            specs.push(spec);
+            Ok(())
+        });
         self.record(r);
     }
 
