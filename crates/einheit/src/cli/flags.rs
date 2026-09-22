@@ -2471,6 +2471,7 @@ pub(crate) fn command() -> Command {
         .args(args())
         .subcommand(lp_command())
         .subcommand(config_command())
+        .subcommand(super::plugin_cmd::command())
         // `mip` was a subcommand until the MILP engine moved to its own binary. It is still
         // recognized so an old invocation gets the replacement named, not "unexpected argument".
         .subcommand(

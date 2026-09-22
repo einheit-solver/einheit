@@ -196,6 +196,7 @@ export default defineConfig({
             { label: 'Observers and controllers', slug: 'plugins/callbacks' },
             { label: 'Writing a plugin', slug: 'plugins/writing' },
             { label: 'Selecting plugins', slug: 'plugins/selecting' },
+            { label: 'Building einheit with plugins', slug: 'plugins/installing' },
           ],
         },
         {

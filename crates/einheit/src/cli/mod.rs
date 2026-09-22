@@ -43,6 +43,7 @@ mod config;
 mod display;
 mod flags;
 pub mod lp;
+mod plugin_cmd;
 mod plugins;
 mod solution_file;
 
@@ -177,6 +178,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 Err(e) => exit_with(&e),
             }
         }
+        Some(("plugin", sub)) => plugin_cmd::run(sub, &registry),
         // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
         // It was a subcommand here until the MILP engine moved to its own binary, and a bare
         // "unknown subcommand" would leave anyone with the old invocation in their fingers — or

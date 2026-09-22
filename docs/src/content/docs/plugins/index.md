@@ -62,7 +62,9 @@ solve run through the registry reports the backend's qualified name and its plug
 
 ## Using plugins from the command line
 
-A program that links plugins can run the `einheit` command with them by calling
+`einheit plugin add <crate>` rebuilds the `einheit` binary with a plugin compiled in; see
+[Building einheit with plugins](/plugins/installing/). A program that links plugins itself can
+also run the `einheit` command with them by calling
 `einheit::cli::main_with(registry, &args)` from its `main`:
 
 ```rust

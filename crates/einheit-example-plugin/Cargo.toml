@@ -1,0 +1,17 @@
+[package]
+name = "einheit-example-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "An example Einheit plugin: an LP backend, an observer and a controller with a setting."
+readme = "README.md"
+# A template to copy, not a crate to depend on.
+publish = false
+
+[dependencies]
+einheit.workspace = true
+
+[lints]
+workspace = true
