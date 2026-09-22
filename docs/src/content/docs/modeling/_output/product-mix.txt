@@ -1,8 +1,0 @@
-build
-  desks                      60.00
-  bookcases                  60.00
-resource use
-  carpentry hours           300.00 of 300
-  finishing hours           180.00 of 180
-profit
-  total                   15000.00

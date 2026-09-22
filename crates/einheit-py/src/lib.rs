@@ -131,7 +131,7 @@ struct PySolution {
     wall_secs: f64,
     /// **Why the solve stopped**, as the lower-case wire string (`"concluded"`,
     /// `"iteration_cap"`, `"time_limit"`, `"singular_basis"`, `"early_abandon"`,
-    /// `"infeasible_point"`, `"unattributed"`).
+    /// `"infeasible_point"`, `"stopped"` (a controller ended the solve), `"unattributed"`).
     ///
     /// `status` alone cannot say: a solve that exhausts `time_limit` and one that exhausts
     /// `max_iters` both report `status == "iteration_limit"`, and a caller measuring node
@@ -410,10 +410,10 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// to override:
 ///
 /// - `max_iters` — cap simplex iterations; returns `"iteration_limit"` when hit.
-/// - `driver` — `"dual"` (the Rust default) or `"primal"`.
-/// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) keeps
-///   the Rust default, which is on.
-/// - `edge_weight` — `"steepest"` (the Rust default, dual steepest-edge) or `"dantzig"`.
+/// - `driver` — `"primal"` (the Rust default) or `"dual"`.
+/// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) uses
+///   the tier-gated `Auto` heuristic (presolve on for models with ≥ 2 000 rows).
+/// - `edge_weight` — `"dantzig"` (the Rust default) or `"steepest"`.
 ///
 /// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
 /// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
@@ -505,7 +505,7 @@ fn solve(
 ///   `stop_reason` to tell them apart.
 ///
 /// The driver is pinned to dual (warm start's entry requirement) and presolve is **not** applied:
-/// the caller owns the model space, as a branch-and-bound driver does. Use `float("inf")`
+/// the caller owns the model space, exactly as `einheit-mip`'s own driver does. Use `float("inf")`
 /// / `float("-inf")` for infinite bounds. Raises `ValueError` on a malformed basis string, a wrong
 /// basis length, or an out-of-range column index.
 /// The warm-start arguments every warm entry validates the same way: one statement per
@@ -642,6 +642,7 @@ impl PyLpReopt {
         self.inner.is_warm()
     }
 
+    /// Drop the held solver; the next call rebuilds from scratch.
     /// Tell the handle the dive's root pivot count — the Devex child's pivot budget when
     /// `reopt_pivot_budget` is on (scaled by `reopt_pivot_budget_ratio`). Without it no budget
     /// is armed.
@@ -649,7 +650,6 @@ impl PyLpReopt {
         self.inner.set_root_pivots(pivots);
     }
 
-    /// Drop the held solver; the next call rebuilds from scratch.
     fn clear(&mut self) {
         self.inner.clear();
     }
@@ -697,11 +697,6 @@ impl PyLpReopt {
 #[pymodule]
 fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", einheit::VERSION)?;
-    // The build the module was compiled from (`git describe --tags --long --dirty --always`, or
-    // `unknown`) and its commit. The version is written once per release, so it cannot tell two
-    // builds of one cycle apart; a harness that checks this module against a binary compares these.
-    m.add("__build__", einheit::BUILD)?;
-    m.add("__build_commit__", einheit::BUILD_COMMIT)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
     m.add_class::<PyVarRef>()?;

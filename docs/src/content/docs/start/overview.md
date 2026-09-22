@@ -43,15 +43,11 @@ driver. [The LP solver](/lp/) walks the full pipeline and names every technique.
 
 Everything reduces to one canonical form — two-sided **ranged rows** and **bounded columns**:
 
-$$
-\begin{aligned}
-\min_{x} \quad & c^{\mathsf{T}} x + c_0 \\[2pt]
-\text{subject to} \quad & L \;\le\; A x \;\le\; U \\[2pt]
-& \ell \;\le\; \phantom{A} x \;\le\; u
-\end{aligned}
-$$
-
-$L$ and $U$ are `row_lower` and `row_upper`; $\ell$ and $u$ are `col_lower` and `col_upper`.
+```text
+optimize    cᵀx + c₀
+subject to  row_lower ≤ A x ≤ row_upper
+            col_lower ≤   x ≤ col_upper
+```
 
 `≤`, `≥`, `=`, ranged rows, free variables, fixed variables, and every MPS bound type collapse into
 this shape, so nothing downstream needs a special case. `A` is stored column-major (CSC). The

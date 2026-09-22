@@ -69,6 +69,9 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// point violates the model at the engine tolerance; the status was downgraded
     /// ([`StopReason::InfeasiblePoint`](crate::solution::StopReason::InfeasiblePoint)).
     pub(super) infeasible_point: bool,
+    /// The name of the first controller that asked the solve to stop
+    /// ([`StopReason::Stopped`](crate::solution::StopReason::Stopped)); `None` while none has.
+    pub(super) stopped_by: Option<String>,
     /// `status[k]` — basic / nonbasic-at-bound. Length `ntot`.
     pub(super) status: Vec<VarStatus>,
     /// The `m` basic variable indices, `basis[i]` is the variable basic in row `i`.

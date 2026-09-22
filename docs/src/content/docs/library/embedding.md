@@ -92,14 +92,10 @@ let opts = Options {
 ```
 
 :::danger[Always spread `..Options::default()`]
-`Options` has around a hundred fields and the shipped configuration lives in its `Default`. Without
-the tail the struct does not compile, and naming every field by hand to get around that pins a
-configuration that will not follow the next release: a field added later takes your literal's
-absence rather than the new default, and a field whose default flips keeps the old value silently.
-
-Spread the tail and name only what you are changing. `Driver`, `EdgeWeightMode`, `DualPhase1Mode`
-and `PresolveMode` have no `Default` of their own at all, so there is no per-selector fallback to
-land on either way.
+Without the tail you are constructing every unnamed field from scratch, and each strategy selector's
+own `Default` is the *historical baseline* — the arm it was introduced against — not what ships.
+An `Options` built without the spread silently reverts the driver to primal, the edge weight to
+Dantzig, phase 1 to cost-shift, and presolve to the row-gated regime.
 
 See [How configuration works](/start/configuration/).
 :::
@@ -130,7 +126,7 @@ match parse_mps(bad) {
   strategy or warm-start.
 - [Building a model](/library/model/) — construct an `Lp` directly, without a file.
 - [Reading a Solution](/library/solution/) — every field, including the diagnostics.
-- [Rust API reference](/api/rust/lp/) — the full type-level reference.
+- [API reference](/api/) — the full type-level reference.
 
 ## Interface stability
 

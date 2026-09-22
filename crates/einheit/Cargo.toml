@@ -7,11 +7,11 @@ repository.workspace = true
 license.workspace = true
 description = "Einheit — a linear programming solver: the umbrella crate and the `einheit` CLI."
 readme = "README.md"
-keywords = ["linear-programming", "lp", "solver", "optimization", "simplex"]
+keywords = ["milp", "linear-programming", "solver", "optimization", "simplex"]
 categories = ["mathematics", "science", "command-line-utilities"]
 
-# The ONE CLI entrypoint. `einheit <file>` solves an LP and refuses a model with integer columns;
-# `einheit lp <file>` solves any model as an LP (the relaxation, for an integer model). The retired `einheit-lp`
+# The ONE CLI entrypoint. `einheit <file>` auto-detects LP vs MIP from the parsed model;
+# `einheit lp <file>` forces it. The retired `einheit-lp`
 # binaries lived in the sibling crates; those are now pure libraries and this crate — the umbrella
 # that already re-exports both — owns the command-line surface.
 [[bin]]
@@ -26,8 +26,8 @@ required-features = ["cli"]
 
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
-# root (`einheit::lp`). See crates/einheit-lp. The MILP engine is in development and deliberately
-# NOT a dependency here — see this crate's lib.rs for why.
+# root (`einheit::lp`). See crates/einheit-lp. The MILP engine is deliberately NOT a dependency
+# here — see this crate's lib.rs for why, and use the `einheit-mip` binary for branch and bound.
 einheit-lp.workspace = true
 
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`

@@ -1,0 +1,315 @@
+//! The pinned `einheit-mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
+//! same surface QA's independent gate (the benchmark harness's MIP gate) parses: `status=`/`objective=`
+//! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
+//! `sol.<var>=` lines in original-model space.
+//!
+//! The instance carries a MARKER INTORG block, so it is also what's auto-detection routes to
+//! the MIP engine — the `einheit` binary's own tests own that half.
+
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y integer in [0, 1] (MARKER block + explicit UP bounds).
+/// LP relaxation −4.5 (x=1, y=3/4); MIP optimum −3 at (1, 0).
+const TINY_MPS: &str = "\
+NAME tiny
+ROWS
+ N COST
+ L CAP
+COLUMNS
+ M1 'MARKER' 'INTORG'
+ X COST -3.0 CAP 3.0
+ Y COST -2.0 CAP 4.0
+ M2 'MARKER' 'INTEND'
+RHS
+ R CAP 6.0
+BOUNDS
+ UP B X 1.0
+ UP B Y 1.0
+ENDATA
+";
+
+/// Materialize the instance at a path **unique to this call**.
+///
+/// It used to be one shared `tiny.mps` per process, written by all four call sites below. libtest
+/// runs these tests on parallel threads, so one thread's `fs::write` — truncate, then write — was
+/// observable by another thread's freshly spawned `einheit` as an empty file, and the assertion
+/// that fired was `out.status.success()` with `MPS parse error: empty model (no rows or columns)`
+/// behind it. It only bit under load, so a single run of this binary was green and a loaded
+/// `cargo test --workspace` was not: measured 2 failures in 40 loaded runs on an unmodified tree.
+/// A per-call filename removes the shared mutable file rather than narrowing the window.
+fn write_instance() -> std::path::PathBuf {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("tiny-{}.mps", SEQ.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&path, TINY_MPS).unwrap();
+    path
+}
+
+fn run(args: &[&str]) -> HashMap<String, String> {
+    let path = write_instance();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        .arg(&path)
+        .args(args)
+        .output()
+        .expect("binary runs");
+    assert!(
+        out.status.success(),
+        "exit failure: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Raw stdout/stderr + success, for the cases that must assert on a REJECTION.
+fn raw(args: &[&str]) -> (bool, String) {
+    let path = write_instance();
+    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        .arg(&path)
+        .args(args)
+        .output()
+        .expect("binary runs");
+    let merged = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), merged)
+}
+
+/// **`--brancher` is load-bearing for gates, not ergonomics** (milp): it is the lever-OFF
+/// oracle arm of the pseudocost correctness gate and the A arm of the reliability-branching
+/// ABBA. Renamed, dropped, or quietly re-defaulted, both go vacuous **and print green**. So pin all
+/// three of the ways it could rot:
+///
+/// 1. **both values are accepted** and reach a correct optimum — the flag is not dropped;
+/// 2. **an invalid value is rejected** — the flag is really parsed, not silently swallowed into the
+///    instance path (which is how a *renamed* flag would fail: quietly, as a "cannot read" much
+///    later, or worse, not at all);
+/// 3. **the no-flag default is `most-fractional`** — the carry. This is the re-default guard: the
+///    ABBA's A arm is the default, so a silent flip to `pseudocost` would compare pseudocost against
+///    itself and report a beautiful 1.00×.
+#[test]
+fn brancher_flag_survives_intact() {
+    // (1) both documented values accepted, both correct.
+    let mf = run(&["--brancher", "most-fractional", "--stats"]);
+    let pc = run(&["--brancher", "pseudocost", "--stats"]);
+    for (name, kv) in [("most-fractional", &mf), ("pseudocost", &pc)] {
+        assert_eq!(kv["status"], "optimal", "{name} did not prove optimality");
+        let obj: f64 = kv["objective"].parse().unwrap();
+        assert!((obj - (-3.0)).abs() < 1e-9, "{name}: objective = {obj}");
+    }
+
+    // (2) the flag is genuinely parsed — a bad value is a loud failure, not a swallowed argument.
+    for bad in ["strong", "most_fractional", ""] {
+        let (ok, out) = raw(&["--brancher", bad]);
+        assert!(!ok, "--brancher {bad:?} was accepted");
+        assert!(out.contains("--brancher"), "--brancher {bad:?}: {out}");
+    }
+    let (ok, out) = raw(&["--brancher"]);
+    assert!(!ok && out.contains("--brancher"), "bare --brancher: {out}");
+
+    // (3) the DEFAULT is most-fractional (the carry) — the re-default guard.
+    let dflt = run(&["--stats"]);
+    assert_eq!(
+        dflt["fp.obj_bits"], mf["fp.obj_bits"],
+        "the no-flag default no longer matches --brancher most-fractional"
+    );
+    assert_eq!(
+        dflt["stats.nodes"], mf["stats.nodes"],
+        "the no-flag default explores a different tree than --brancher most-fractional — the carry \
+         default may have been silently flipped, which would make an ABBA compare an arm to itself"
+    );
+}
+
+#[test]
+fn always_prints_status_and_objective() {
+    let kv = run(&[]);
+    assert_eq!(kv["status"], "optimal");
+    let obj: f64 = kv["objective"].parse().unwrap();
+    assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
+    // Without the flags, neither stats.* nor sol.* may appear.
+    assert!(!kv.keys().any(|k| k.starts_with("stats.")));
+    assert!(!kv.keys().any(|k| k.starts_with("sol.")));
+}
+
+#[test]
+fn stats_block_carries_decimal_obj_bits() {
+    let kv = run(&["--stats"]);
+    // fp.obj_bits is DECIMAL (the LP-binary convention) and must round-trip to the objective.
+    let bits: u64 = kv["fp.obj_bits"].parse().expect("decimal u64");
+    let obj: f64 = kv["objective"].parse().unwrap();
+    assert_eq!(f64::from_bits(bits), obj);
+    assert!(kv["stats.nodes"].parse::<u64>().unwrap() >= 1);
+    let gap: f64 = kv["stats.gap"].parse().unwrap();
+    assert_eq!(gap, 0.0, "gap is exactly 0 on optimal");
+    let dual: f64 = kv["stats.dual_bound"].parse().unwrap();
+    assert!((dual - obj).abs() < 1e-9);
+    assert!(kv.contains_key("stats.wall_secs") && kv.contains_key("stats.lp_iters"));
+}
+
+#[test]
+fn solution_lines_are_name_keyed_original_space() {
+    let kv = run(&["--solution"]);
+    // Name-keyed (the MPS column names, not indices), integer values snapped exactly.
+    assert_eq!(kv["sol.X"], "1");
+    assert_eq!(kv["sol.Y"], "0");
+}
+
+#[test]
+fn time_limit_flag_reaches_the_solver_config() {
+    // The shape: the cap is a solver CONFIG PARAMETER — the binary itself reports the
+    // budget stop as a status token, no external process kill involved.
+    let kv = run(&["--time-limit", "0.000000001"]);
+    assert!(
+        kv["status"] == "timelimit" || kv["status"] == "optimal",
+        "unexpected status {}",
+        kv["status"]
+    );
+    // On this instance the root LP is microseconds; whichever way the race with the clock goes,
+    // the answer is never wrong: an optimal claim must carry the true optimum.
+    if kv["status"] == "optimal" {
+        let obj: f64 = kv["objective"].parse().unwrap();
+        assert!((obj - (-3.0)).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn mip_gap_flag_reaches_the_solver_and_reports_gaplimit_honestly() {
+    // the gap limit is a native solver config. On this instance the exact proof must
+    // branch past an incumbent-with-open-bound state, so a 50% gap stops there; either way the
+    // answer is never wrong and a gaplimit status carries a within-limit residual gap.
+    let kv = run(&["--mip-gap", "0.5", "--stats"]);
+    assert!(
+        kv["status"] == "gaplimit" || kv["status"] == "optimal",
+        "unexpected status {}",
+        kv["status"]
+    );
+    let obj: f64 = kv["objective"].parse().unwrap();
+    // Minimize: the incumbent may sit within the band ABOVE the optimum −3, never below it.
+    assert!(obj >= -3.0 - 1e-9, "impossible: beats the optimum ({obj})");
+    assert!(
+        obj <= -3.0 + 0.5 * 3.0 + 1e-9,
+        "outside the 50% band ({obj})"
+    );
+    if kv["status"] == "gaplimit" {
+        let gap: f64 = kv["stats.gap"].parse().unwrap();
+        assert!(gap > 0.0 && gap <= 0.5 + 1e-12, "dishonest gap {gap}");
+    }
+}
+
+#[test]
+fn stats_block_carries_the_node_stream_dse_counters() {
+    // the narrow-reopt routing bar's non-vacuity observables are part of the pinned
+    // contract — both keys present and consistent (batched is a share of the total).
+    let kv = run(&["--stats"]);
+    let total: u64 = kv["stats.lp_dse_recomputes"].parse().expect("u64");
+    let batched: u64 = kv["stats.lp_dse_batched_recomputes"].parse().expect("u64");
+    assert!(batched <= total, "batched {batched} exceeds total {total}");
+}
+
+#[test]
+fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
+    // The lever-gate flag-wiring rule: a valid value accepted, a missing/invalid one REJECTED —
+    // proving the flag is genuinely parsed (a renamed/dropped flag fails quietly otherwise).
+    let kv = run(&["--dse-reopt-per-row-below", "600", "--stats"]);
+    assert_eq!(kv["status"], "optimal");
+    let obj: f64 = kv["objective"].parse().unwrap();
+    assert!((obj - (-3.0)).abs() < 1e-9, "routing changed the answer");
+
+    let path = write_instance();
+    for bad in [
+        &["--dse-reopt-per-row-below"][..],
+        &["--dse-reopt-per-row-below", "0"][..],
+        &["--dse-reopt-per-row-below", "abc"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&path)
+            .args(bad)
+            .output()
+            .expect("binary runs");
+        assert!(
+            !out.status.success(),
+            "--dse-reopt-per-row-below {bad:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn mip_gap_flag_rejects_out_of_range_values() {
+    let path = write_instance();
+    for bad in ["1.5", "-0.1", "1.0", "nan"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&path)
+            .args(["--mip-gap", bad])
+            .output()
+            .expect("binary runs");
+        assert!(!out.status.success(), "--mip-gap {bad} must be rejected");
+    }
+}
+
+/// `--mps-format` reaches the parser rather than being accepted and ignored.
+///
+/// This pair used to live in the umbrella's `mps_format_cli.rs`, which looped over both
+/// subcommands. The MIP arm moved here with the engine — dropping it would have quietly retired
+/// the only check that this binary parses the flag at all.
+///
+/// The threading half is what makes this more than a smoke test, and it works because the shared
+/// fixture is FREE-format: `free` and `auto` read it, and `fixed` must fail *in the parser*. If
+/// all three succeeded, the value would be reaching nothing. (A first draft of this test asserted
+/// all three succeed and was wrong — the failure it produced is the signal, not a defect.)
+#[test]
+fn mps_format_is_parsed_not_swallowed() {
+    let path = write_instance();
+
+    let attempt = |value: &str| {
+        Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&path)
+            .args(["--mps-format", value])
+            .output()
+            .expect("binary runs")
+    };
+
+    for value in ["free", "auto"] {
+        let out = attempt(value);
+        assert!(
+            out.status.success(),
+            "--mps-format {value} should read the free-format fixture: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // `fixed` on a free-format model must fail, and fail as a PARSE — not as an unknown flag.
+    let fixed = attempt("fixed");
+    assert!(
+        !fixed.status.success(),
+        "--mps-format fixed must fail on a free-format instance — succeeding means the value \
+         never reached the parser"
+    );
+    let stderr = String::from_utf8_lossy(&fixed.stderr).into_owned();
+    assert!(
+        !stderr.contains("unknown flag"),
+        "the failure must be the parse, not the flag: {stderr}"
+    );
+
+    // An invalid value is rejected by name, proving the flag itself was recognized.
+    let bad = attempt("loose");
+    assert!(
+        !bad.status.success(),
+        "an invalid --mps-format must be rejected — accepting it means it was swallowed"
+    );
+    let stderr = String::from_utf8_lossy(&bad.stderr).into_owned();
+    assert!(
+        stderr.contains("free|fixed|auto"),
+        "the rejection names the valid values, proving the flag was recognized rather than \
+         treated as an unknown argument: {stderr}"
+    );
+}

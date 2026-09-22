@@ -6,9 +6,8 @@ sidebar:
 ---
 
 `Solution` carries four kinds of thing: **the verdict**, **the answer**, **the warm-start state**,
-and **diagnostics**. Only the first two matter for solving a model. The warm-start state lets a
-caller re-solve after a bound change, as a branch-and-bound code does at every node, and the
-diagnostics report what the solve did.
+and **diagnostics**. Only the first two matter for solving a model; the rest exist so branch and
+bound and the benchmark harness can do their jobs.
 
 ## The verdict
 
@@ -24,26 +23,10 @@ pub enum Status {
 `Status::as_str()` gives the lower-case wire name (`"optimal"`, `"infeasible"`, `"unbounded"`,
 `"iteration_limit"`), which is what the CLI and the benchmark adapter print.
 
-`IterationLimit` is deliberately distinct from a proven outcome: it means "no answer within limits",
-never a claim about the model. It is **not only** the two caps, though — it is the status for every
-non-concluding exit, including numerical ones. `Solution::stop_reason` says which:
-
-```rust
-pub enum StopReason {
-    Concluded,        // the loop finished on its own; the Status is a real verdict
-    IterationCap,     // max_iters
-    TimeLimit,        // time_limit
-    SingularBasis,    // an unrepairable basis — a numerical failure, no cap reached
-    EarlyAbandon,
-    TauCostAbort,
-    InfeasiblePoint,  // reached Optimal, then failed the final feasibility audit
-    Unattributed,
-}
-```
-
-`InfeasiblePoint` is the one worth knowing about: a solve can run to `Optimal` and still be
-reported `IterationLimit`, because the returned point failed the audit. Read `stop_reason` before
-treating an `IterationLimit` as a timeout.
+`IterationLimit` covers `max_iters`, `time_limit`, and a stop asked for by a
+[controller](/plugins/callbacks/). It is deliberately distinct from a proven outcome: hitting a cap
+is "no answer within limits", never a claim about the model. `stop_reason` says which ending it was,
+and `stopped_by` names the controller when one stopped the solve.
 
 ## The answer
 
@@ -54,15 +37,6 @@ treating an `IterationLimit` as a timeout.
 | `x` | `Vec<f64>` | Primal values, length `n`. Populated when `Optimal`. |
 | `iters` | `u64` | Simplex iterations performed. |
 | `farkas_ray` | `Option<Vec<f64>>` | An infeasibility certificate, length `m`: a `y` with `yᵀA ≤ 0 < yᵀb`. `Some` only when the **dual** driver concludes `Infeasible`. |
-| `row_duals` | `Vec<f64>` | The row duals `y` at the final basis, `Bᵀy = c_B`. Empty on every outcome but `Optimal`. |
-| `stop_reason` | `StopReason` | Why the loop stopped. See [the verdict](#the-verdict). |
-| `dualized` | `bool` | `true` when the solve ran on the LP dual and the results were mapped back. Every count on the solution is then the dual form's. |
-
-:::caution[`row_duals` are the SOLVED model's coordinates]
-A maximization model negates them, scaling unscales them, and **presolve does not lift them** — so
-under presolve they are the reduced model's duals, one per reduced row, not one per row of the model
-you handed in. They are not comparable to your own row order unless presolve is off.
-:::
 
 ```rust
 match sol.status {
@@ -139,8 +113,8 @@ so a result can be traced to the code that produced it.
 
 ## Diagnostics
 
-None of these change the answer. They report how much work each part of the solve did, and let a
-test prove that a code path actually ran.
+None of these change the answer. They exist to size levers and to let a test prove a path actually
+fired.
 
 ### Refactorization
 
@@ -191,9 +165,9 @@ fired, so it is orthogonal rather than a fifth trigger.
 | `node_shape_route` | `Off` \| `Carry` \| `Crash` — how the selector routed, when armed. |
 
 :::tip[Use these as non-vacuity checks]
-A counter reading `0` on a run you expected to exercise an option means the option **never ran**,
-and any conclusion drawn from that run is vacuous. This is the most common way a "the option made
-no difference" result turns out to be measuring nothing at all.
+A counter reading `0` on a run you expected to exercise a lever means the lever **never fired**, and
+any conclusion drawn from that run is vacuous. This is the most common way a "the lever made no
+difference" result turns out to be measuring nothing at all.
 :::
 
 ### Per-phase breakdown

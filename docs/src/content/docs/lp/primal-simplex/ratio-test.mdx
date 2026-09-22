@@ -16,7 +16,7 @@ an `Options` field.
 
 | Implementation | What it does |
 | --- | --- |
-| `Standard` <B k="carry">default</B> | Smallest ratio with a largest-pivot tiebreak; falls back to Bland's anti-cycling rule when needed. |
+| `Standard` <B k="carry">carry</B> | Smallest ratio with a largest-pivot tiebreak; falls back to Bland's anti-cycling rule when needed. |
 | `Harris` | The Harris two-pass scheme: admit candidates within a tolerance-relaxed band of the minimum ratio, then take the largest stable pivot among them. |
 | `Expand` | The EXPAND procedure — bounds relaxed by a shrinking tolerance so every iteration takes a positive step. |
 
@@ -25,18 +25,18 @@ anti-degeneracy behaviour.
 
 ## When it matters
 
-`Standard` is the default. `Harris` trades a slightly relaxed
+`Standard` is what ships and what the standing is measured with. `Harris` trades a slightly relaxed
 feasibility band for larger pivots on numerically hard models. `Expand` is the anti-cycling choice:
 if a solve cycles (iteration count climbs with the objective frozen), it guarantees forward motion.
 
 These implementations are reachable from the library seam and are exercised by the correctness
-tests; the CLI's primal path runs the shipped composition.
+gates; the CLI's primal path runs the carry composition.
 
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
-    The CLI runs the shipped (`Standard`) composition. To compare ratio tests, use the Rust entry point:
+    The CLI runs the carry (`Standard`) composition. To compare arms, use the Rust entry point:
 
     ```console
     $ einheit lp model.mps --set simplex.driver=primal --stats | grep '^Simplex'

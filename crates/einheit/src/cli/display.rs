@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use einheit_lp::VERSION;
 use einheit_lp::model::Lp;
-use einheit_lp::simplex::{Progress, ProgressEvent, ProgressHook, ProgressPhase};
+use einheit_lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
 use einheit_lp::solution::{Solution, Status};
 
 /// `--display`.
@@ -147,17 +147,17 @@ impl Reporter {
         }
     }
 
-    /// The live status line for the solve, as a hook for `Options::progress`, or `None` when no
-    /// line is drawn (the plain form, or stdout is not a terminal), so the solve runs without one.
+    /// The solve's callbacks: the live status line as an observer, or no callbacks when no line
+    /// is drawn (the plain form, or stdout is not a terminal), so the solve reports nothing.
     /// `show_objective` is false when the solve may run on the LP dual, whose objective is not the
     /// model's.
-    pub(crate) fn progress_hook(&self, show_objective: bool) -> Option<ProgressHook> {
+    pub(crate) fn callbacks(&self, show_objective: bool) -> Callbacks {
         if !self.live {
-            return None;
+            return Callbacks::new();
         }
         let paint = self.paint;
         let last = Mutex::new(None::<Instant>);
-        Some(ProgressHook::new(move |p: &Progress| {
+        Callbacks::new().observe(move |p: &Progress| {
             let now = Instant::now();
             {
                 let Ok(mut last) = last.lock() else { return };
@@ -172,7 +172,7 @@ impl Reporter {
             let mut out = std::io::stdout().lock();
             let _ = write!(out, "\r\x1b[2K\x1b[?7l{line}\x1b[?7h");
             let _ = out.flush();
-        }))
+        })
     }
 
     /// The solve finished. `method` names what ran ("dual simplex", …); `total` is the wall from
@@ -434,13 +434,13 @@ mod tests {
     }
 
     /// The live line is drawn only in the pretty form on a terminal that can clear a line;
-    /// everywhere else the solve runs with no hook at all.
+    /// everywhere else the solve runs with no callbacks at all.
     #[test]
-    fn a_hook_is_set_only_for_a_pretty_solve_on_a_terminal() {
+    fn an_observer_is_set_only_for_a_pretty_solve_on_a_terminal() {
         let hook = |mode, terminal, dumb| {
-            Reporter::for_terminal(mode, terminal, dumb, false)
-                .progress_hook(true)
-                .is_some()
+            !Reporter::for_terminal(mode, terminal, dumb, false)
+                .callbacks(true)
+                .is_empty()
         };
         assert!(hook(DisplayMode::Auto, true, false));
         assert!(hook(DisplayMode::Pretty, true, false));

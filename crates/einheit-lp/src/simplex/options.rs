@@ -1527,7 +1527,7 @@ pub struct Options {
     /// factorization. **Default `true`** since the promotion — the historical
     /// default solved unscaled even though the whole open-source field scales (HiGHS equilibration,
     /// Clp geometric, GLOP). Honoured by the default [`solve`](crate::simplex::solve) entry (and so
-    /// by every library consumer — the Python bindings, a branch-and-bound code's root LP) as well as the CLI;
+    /// by every library consumer — the Python bindings, einheit-mip's root LP) as well as the CLI;
     /// until only the CLI read it.
     /// Scaling shrinks the coefficient-magnitude spread, which *can* cut both the iteration count and
     /// the conditioning — but only where the imbalance is cleanly row×column separable. The
@@ -1874,14 +1874,15 @@ pub struct Options {
     /// a single flip of THIS field with both member defaults left at `false`: the shipped
     /// configuration is "let the route decide", and the members stay reachable as explicit pins.
     pub slipstream_route: bool,
-    /// **The progress hook** ([`ProgressHook`]): called with a [`Progress`] report at every
-    /// refactorization of a running simplex phase and once at the end of each phase, never per
-    /// pivot. `None` (the default) reports nothing, and the solve pays one `Option` test per
-    /// refactorization and phase boundary. A report only reads the solver's state, so a solve
-    /// takes the same pivots to the same answer whether the hook is set or not. Warm re-solves on
-    /// the persistent handle do not report. Functional API for a caller's display, not a
-    /// measurement counter, so it is not behind a feature.
-    pub progress: Option<ProgressHook>,
+    /// **The callbacks** ([`Callbacks`]): observers and controllers handed a [`Progress`] report
+    /// at every refactorization of a running simplex phase and once at the end of each phase,
+    /// never per pivot. Empty (the default) reports nothing, and the solve pays one `Option` test
+    /// per refactorization and phase boundary. An observer only reads, so a solve takes the same
+    /// pivots to the same answer with or without one; a controller may stop the solve, which then
+    /// ends as a time limit would, with [`StopReason::Stopped`](crate::StopReason::Stopped). Warm
+    /// re-solves on the persistent handle do not report. Functional API for a caller's display and
+    /// control, not a measurement counter, so it is not behind a feature.
+    pub callbacks: Callbacks,
 }
 
 impl Options {
@@ -2141,8 +2142,8 @@ impl Default for Options {
             adaptive_compound: None,
             adaptive_dualize: None,
             adaptive_ft_chain: None,
-            // no hook: a solve reports nothing.
-            progress: None,
+            // no callbacks: a solve reports nothing.
+            callbacks: Callbacks::new(),
         }
     }
 }
@@ -2319,7 +2320,7 @@ mod tests {
             adaptive_dualize,
             adaptive_ft_chain,
             slipstream_route,
-            progress,
+            callbacks,
         } = Options::default();
 
         // Numerics + resource caps.
@@ -2514,8 +2515,8 @@ mod tests {
         // [0.9925, 1.0076], p = 0.637 — it earns nothing, so it is not carried. `dual_simplex.slipstream.enabled`
         // re-arms it for an A/B arm; member 1 remains reachable by `dual_simplex.slipstream.candidate_set`.
         assert!(!slipstream_route);
-        // No progress hook: the shipped solve reports nothing.
-        assert!(progress.is_none());
+        // No callbacks: the shipped solve reports nothing.
+        assert!(callbacks.is_empty());
         // / ADR 0019 (the class-routed entering-column FTRAN is the default) — the class-routed entering-column FTRAN is armed (post-re-race,
         // Sprint ship-gate 0.9955/0.9945 twice, node leg 0.876).
         assert!(ftran_col_routing);

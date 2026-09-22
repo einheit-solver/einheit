@@ -17,8 +17,8 @@
 //! `--set section.key=value` (`cli::config`). They apply left to right, so a later one overrides
 //! an earlier one.
 //!
-//! Mixed-integer models are not supported in this release: the MILP engine is in development and
-//! is not part of it. An integer model is refused rather than silently relaxed.
+//! The MILP engine is the separate `einheit-mip` binary. It is not published while the MILP
+//! crate is not, and a published crate cannot depend on an unpublished one.
 //!
 //! ## Auto-detection
 //!
@@ -51,8 +51,7 @@ pub enum Mode {
     /// The LP engine (`einheit lp`): solve the continuous problem. On a model with integer
     /// variables this is the **relaxation**, which is a legitimate thing to ask for.
     Lp,
-    /// A model with integer or binary columns. This build has no MILP engine, so the bare
-    /// `einheit <file>` refuses such a model and points at `einheit lp <file>` for the relaxation.
+    /// The MILP engine (`einheit mip`): branch and bound to a proven integer optimum.
     Mip,
 }
 
@@ -137,14 +136,22 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
         // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
-        // It was a subcommand here until the MILP engine was taken out of the release, and a bare
+        // It was a subcommand here until the MILP engine moved to its own binary, and a bare
         // "unknown subcommand" would leave anyone with the old invocation in their fingers — or
-        // in a script — guessing at whether it moved.
-        Some(("mip", _)) => {
+        // in a script — guessing at what replaced it.
+        Some(("mip", sub)) => {
+            let rest: Vec<&str> = sub
+                .get_many::<String>("args")
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
             eprintln!(
-                "einheit: error: there is no `mip` subcommand — mixed-integer models are not \
-                 supported in this release. `einheit lp <file>` solves a model's continuous \
-                 relaxation."
+                "einheit: error: there is no `mip` subcommand — the MILP engine has its own \
+                 binary.\n\
+                 \n\
+                 \x20\x20einheit-mip {}",
+                rest.join(" ")
             );
             ExitCode::FAILURE
         }
@@ -215,8 +222,7 @@ fn auto(settings: flags::Settings, path: &str) -> ExitCode {
                  different number from this model's, and returning it here would look like an \
                  answer.\n\
                  \n\
-                 Mixed-integer models are not supported in this release.\n\
-                 \n\
+                 \x20\x20einheit-mip {path}   branch and bound to the integer optimum\n\
                  \x20\x20einheit lp {path}    solve the relaxation, if that is what you want"
             );
             ExitCode::FAILURE

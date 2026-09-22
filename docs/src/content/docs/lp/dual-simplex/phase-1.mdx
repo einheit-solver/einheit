@@ -19,7 +19,7 @@ a warm-started solve, where the parent basis is already dual-feasible.
 
 | Variant | How it reaches dual feasibility |
 | --- | --- |
-| `BoundFlip` <B k="carry">default</B> | Replace the primal bounds with a **synthetic box** chosen per the sign of each nonbasic cost, so the all-logical basis is dual-feasible for that subproblem at the true costs. Run the phase-2 loop to drive the synthetic primal infeasibility — which equals the sum of dual infeasibilities — to zero, then restore the true bounds. No shift to unwind, no handoff. |
+| `BoundFlip` <B k="carry">carry</B> | Replace the primal bounds with a **synthetic box** chosen per the sign of each nonbasic cost, so the all-logical basis is dual-feasible for that subproblem at the true costs. Run the phase-2 spine to drive the synthetic primal infeasibility — which equals the sum of dual infeasibilities — to zero, then restore the true bounds. No shift to unwind, no handoff. |
 | `CostShift` | Shift the wrong-signed nonbasic costs to zero their reduced cost, reach the *shifted* optimum, then unshift and run a primal cleanup. Robust; still the fallback a degenerate bound-flip root drops to. |
 
 The cost-shift approach has a failure mode that motivated the bound-flip design: when a shifted
@@ -38,7 +38,7 @@ The window is `max(ntot, floor)`. The `ntot` term keeps the budget proportional,
 
 | Variant | Floor | Window |
 | --- | --- | --- |
-| `Adaptive` <B k="carry">default</B> | 5 000 | `max(ntot, 5000)` |
+| `Adaptive` <B k="carry">carry</B> | 5 000 | `max(ntot, 5000)` |
 | `Conservative` | 20 000 | `max(ntot, 20000)` |
 
 Ignored unless `dual_phase1 == BoundFlip`.
@@ -93,8 +93,8 @@ cost-shift arm remains available as a comparison and as the automatic fallback.
 ## Reference
 
 ```rust
-pub enum DualPhase1Mode { CostShift, BoundFlip }   // Default::CostShift, shipped BoundFlip
-pub enum Phase1Strategy { Adaptive, Conservative } // Default and shipped: Adaptive
+pub enum DualPhase1Mode { CostShift, BoundFlip }   // Default::CostShift, carry BoundFlip
+pub enum Phase1Strategy { Adaptive, Conservative } // Default/carry Adaptive
 pub struct DebugSeams {
     pub bound_flip_abandon_floor: Option<u64>,     // test-only override, see Debug seams
     // …

@@ -11,15 +11,14 @@ import { Aside } from '@astrojs/starlight/components';
 ## Why it exists
 
 On network-like models the dual driver is strong while einheit's own primal starts far from feasible
-(970 iterations on one measured model). A primal simplex that starts from a structural crash basis
-can solve the same model in **zero** iterations, so the difference is in the *starting basis*, not
-in either loop. These two options let you try that approach. Both are **off** by default, and the
-default configuration never reads them.
+(970 iterations on one measured root). A competitor's primal with a structural crash basis solves the
+same root in **zero** iterations — the gap is in the *starting basis*, not in either loop. These two
+options exist to race that idea against the shipped configuration. Both are **off** by default and
+the carry never reads them.
 
-<Aside type="caution" title="Not recommended">
-The node-shape selector did not improve solve times when tested on models it had not been tuned
-on, so both fields stay off by default. They are documented because they are selectable, not
-because they are recommended.
+<Aside type="caution" title="Currently parked">
+The node-shape selector was **refused** on held-out falsification and both fields remain
+default-off. They are documented because they are selectable — not because they are recommended.
 </Aside>
 
 ## `start_crash` <B k="off">false</B> · `primal_simplex.start_crash` / `primal_simplex.start_crash = false`
@@ -29,7 +28,7 @@ a network spanning forest over pure 2-entry columns, built with union-find, boot
 Hellerman–Rarick / LTSF singleton cascade — before the first factorization. The primal then starts
 far closer to feasible.
 
-**Primal driver only.** The dual driver ignores it entirely, and the no-crash primal is
+**Primal driver only.** The dual carry ignores it entirely, and the no-crash primal is
 byte-identical (the branch is not taken).
 
 ```console
@@ -63,7 +62,7 @@ routes:
 | Verdict | Configuration it routes to |
 | --- | --- |
 | network-like | primal + `start_crash` |
-| everything else | the default configuration (dual driver) |
+| everything else | the dual carry |
 
 This is a pure routing choice — the answer is the same whichever side runs it; only the pivot path
 differs.
@@ -103,10 +102,10 @@ stats.net_max_row_degree=9
 The two `net_*` metrics are emitted under `--stats` regardless of whether the selector is armed —
 they are a `--stats`-only diagnostic, gated so a normal solve pays no scan. They are measured on the
 raw model, which is what the detector reads. Note that `share=0.6562` above is *below* the 0.70 bar,
-so that model routes to the default configuration (`carry`).
+so that model routes to the carry.
 
 `stats.node_shape_route` is one of the two non-numeric `stats.*` keys (the other is
-`stats.composition`), so a script that parses only numeric values skips it.
+`stats.composition`), so a numeric-only harness regex skips it.
 
 ## Reference
 

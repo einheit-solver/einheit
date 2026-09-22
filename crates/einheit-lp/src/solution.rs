@@ -76,6 +76,10 @@ pub enum StopReason {
     /// declared `Optimal 289.57` on a point violating 664 rows, the field reads 576.23). The status
     /// is downgraded to [`Status::IterationLimit`] rather than lie; the point is still returned.
     InfeasiblePoint,
+    /// **A controller asked the solve to stop** ([`Controller`](crate::simplex::Controller)):
+    /// the solve ended at its next loop top, as a time limit would.
+    /// [`Solution::stopped_by`] names the controller.
+    Stopped,
     /// Stopped for a reason none of the above explains.
     ///
     /// Deliberately a value rather than a fallback to [`IterationCap`](StopReason::IterationCap):
@@ -97,6 +101,7 @@ impl StopReason {
             StopReason::EarlyAbandon => "early_abandon",
             StopReason::TauCostAbort => "tau_cost_abort",
             StopReason::InfeasiblePoint => "infeasible_point",
+            StopReason::Stopped => "stopped",
             StopReason::Unattributed => "unattributed",
         }
     }
@@ -116,6 +121,7 @@ impl StopReason {
             StopReason::InfeasiblePoint => {
                 "returned point failed the feasibility audit — a numerical failure, not an optimum"
             }
+            StopReason::Stopped => "stopped by a controller",
             StopReason::Unattributed => "UNATTRIBUTED — no known limit explains this exit",
         }
     }
@@ -208,6 +214,9 @@ pub struct Solution {
     /// [`Status::IterationLimit`], which is reported for four different endings;
     /// [`StopReason::Concluded`] otherwise.
     pub stop_reason: StopReason,
+    /// The name of the [`Controller`](crate::simplex::Controller) that stopped the solve, when
+    /// [`stop_reason`](Self::stop_reason) is [`StopReason::Stopped`]; `None` otherwise.
+    pub stopped_by: Option<String>,
     /// Optimal objective value in the model's original [`crate::Sense`] (meaningful when
     /// [`Status::Optimal`]; `NaN` otherwise).
     pub objective: f64,
@@ -1063,6 +1072,7 @@ impl Solution {
         Self {
             status: Status::Infeasible,
             stop_reason: StopReason::Concluded,
+            stopped_by: None,
             objective: f64::NAN,
             x: Vec::new(),
             iters: 0,

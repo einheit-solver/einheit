@@ -506,9 +506,13 @@ pub use reopt::{LpReopt, WarmStart, reoptimize};
 /// (`Options::reopt_dual_form`).
 mod small_basis;
 
-/// Live progress from a solve: the hook on [`Options::progress`] and the report it is handed.
+/// Live progress from a solve: the report handed to [`Options::callbacks`].
 mod progress;
-pub use progress::{Progress, ProgressEvent, ProgressHook, ProgressPhase};
+pub use progress::{Progress, ProgressEvent, ProgressPhase};
+
+/// Observers and controllers: the callbacks a solve reports to.
+mod callbacks;
+pub use callbacks::{Callbacks, Control, Controller, Observer};
 
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.
@@ -1064,7 +1068,7 @@ fn route_instance<B: Basis>(
         routed.xfold_sparse = engage;
         routed
     });
-    // `compound`: the dual pricer, chosen once before the solve and used for all of it. Like the
+    // `compound`: the dual pricer, chosen on the grid and held for the race. Like the
     // slipstream route this decides an `Options` member rather than a basis hint, so it amends the
     // **same** copy: whichever route fires first creates it and the other adds to it. Two
     // independent clones of `opts` would each carry only their own amendment, and the second to be
@@ -1705,9 +1709,9 @@ struct Solver<
     /// carry composition, named as one type.
     dual: DualSimplex<DP, DR, H>,
 
-    /// The progress hook's solver-side state ([`progress`]) — `None` unless
-    /// [`Options::progress`] is set. Declared last: it is cold, and a solve without a hook reads
-    /// it only at a refactorization or a phase boundary.
+    /// The progress reports' solver-side state ([`progress`]) — `None` unless
+    /// [`Options::callbacks`] is not empty. Declared last: it is cold, and a solve without
+    /// callbacks reads it only at a refactorization or a phase boundary.
     progress: Option<progress::ProgressState>,
 }
 
@@ -2101,6 +2105,7 @@ impl<
                 factorize_samples: Vec::new(),
                 singular_basis: false,
                 infeasible_point: false,
+                stopped_by: None,
                 crash_seated: 0, // set by construct_crash_start when primal_simplex.start_crash arms it
                 startup_no_repair: false, // armed only around a donated-basis startup factorize
                 crash_abandoned: false, // set if a singular crash basis is abandoned
@@ -2507,10 +2512,7 @@ impl<
                 absorb_sparse_candidate_walks: 0,
                 absorb_standing_walks: 0,
             },
-            progress: opts
-                .progress
-                .as_ref()
-                .map(|_| progress::ProgressState::new()),
+            progress: (!opts.callbacks.is_empty()).then(progress::ProgressState::new),
         }
     }
 

@@ -312,6 +312,7 @@ impl<
         Solution {
             status: Status::Optimal,
             stop_reason: StopReason::Concluded,
+            stopped_by: None,
             objective,
             x,
             iters: 0,
@@ -507,6 +508,7 @@ impl<
         Solution {
             status: Status::Unbounded,
             stop_reason: StopReason::Concluded,
+            stopped_by: None,
             objective: f64::NAN,
             x,
             iters: self.core.iters,
@@ -1517,9 +1519,24 @@ impl<
         true
     }
 
+    /// The controller named on a solve that [`StopReason::Stopped`] ended; `None` otherwise, so a
+    /// stop asked for too late to end the solve is not reported.
+    fn stopped_by(&self, stop_reason: StopReason) -> Option<String> {
+        if stop_reason == StopReason::Stopped {
+            self.core.stopped_by.clone()
+        } else {
+            None
+        }
+    }
+
     fn derive_stop_reason(&self, status: Status) -> StopReason {
         if status != Status::IterationLimit {
             return StopReason::Concluded;
+        }
+        // A controller's stop arms the deadline, and a deadline can also end the rank-completion
+        // repair as an unrepairable singular basis; the stop is what ended the solve either way.
+        if self.core.stopped_by.is_some() {
+            return StopReason::Stopped;
         }
         if self.core.infeasible_point {
             return StopReason::InfeasiblePoint;
@@ -1968,6 +1985,7 @@ impl<
                 Solution {
                     status,
                     stop_reason,
+                    stopped_by: self.stopped_by(stop_reason),
                     objective,
                     x,
                     iters: self.core.iters,
@@ -2164,6 +2182,7 @@ impl<
                 Solution {
                     status,
                     stop_reason,
+                    stopped_by: self.stopped_by(stop_reason),
                     objective: f64::NAN,
                     x: self.core.x[..self.core.n].to_vec(),
                     iters: self.core.iters,

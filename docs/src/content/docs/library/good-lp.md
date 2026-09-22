@@ -55,10 +55,8 @@ statuses; hitting the iteration cap returns an error rather than a partial answe
 
 ## Limitations
 
-- **LP only.** The backend relaxes integer variables without a warning: bounds are honored and
-  integrality is dropped, so a model with integer variables returns the optimum of its continuous
-  relaxation. The PuLP and Pyomo backends reject integer variables instead, and the `einheit`
-  command refuses an integer model unless you run `einheit lp`.
+- **LP only.** Integer variables are relaxed — bounds are honored, integrality is dropped. This
+  matches the LP readers' behaviour everywhere else in einheit.
 - **Default options.** The solve runs with [`Options::default()`](/start/configuration/) —
   there is no option surface yet.
 - **Values are `f32`.** The `lp-solvers` solution type stores results as single-precision floats.

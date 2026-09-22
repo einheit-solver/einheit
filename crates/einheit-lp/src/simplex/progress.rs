@@ -1,19 +1,20 @@
-//! **Live progress from a solve** — the [`ProgressHook`] a caller sets on
-//! [`Options::progress`](super::Options::progress) and the [`Progress`] report it is handed.
+//! **Live progress from a solve** — the [`Progress`] report handed to the
+//! [`Callbacks`](super::Callbacks) a caller sets on [`Options::callbacks`](super::Options::callbacks).
 //!
-//! The hook is called at two kinds of point and nowhere else: every from-scratch refactorization
+//! A report is made at two kinds of point and nowhere else: every from-scratch refactorization
 //! of the basis while a simplex phase is running ([`ProgressEvent::Refactorization`]), and once
 //! when each phase ends ([`ProgressEvent::PhaseEnd`]). Never per pivot: the per-pivot loops do not
-//! know the hook exists. A report reads the solver's state and writes nothing, so a solve with the
-//! hook set takes the same pivots to the same answer as one without it; a solve without it pays
-//! one `Option` test per refactorization and per phase boundary, and nothing else.
+//! know reports exist. A report reads the solver's state and writes nothing, so a solve with
+//! observers takes the same pivots to the same answer as one without; a solve with no callbacks
+//! pays one `Option` test per refactorization and per phase boundary, and nothing else. A
+//! controller that asks to stop arms the solve's deadline, so the loops see the stop through the
+//! resource check they already make.
 //!
 //! What reaches a report: the cold solve `Solver::run` drives — every entry point that
 //! runs it, with or without presolve, scaling or the dual form. A warm re-solve on the persistent
 //! handle (`reoptimize`, [`LpReopt`](super::LpReopt)) runs no phase that reports, so it is silent.
 
 use super::*;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Which simplex loop a [`Progress`] report comes from.
@@ -77,7 +78,8 @@ pub enum ProgressEvent {
     PhaseEnd,
 }
 
-/// One progress report. See [`ProgressHook`] for when it is made.
+/// One progress report, handed to the [`Callbacks`](super::Callbacks) on
+/// [`Options::callbacks`](super::Options::callbacks); see the module docs for when it is made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Progress {
     /// The loop that is running, or for [`ProgressEvent::PhaseEnd`] the loop that just ended.
@@ -113,42 +115,9 @@ pub struct Progress {
     pub elapsed: Duration,
 }
 
-/// The caller's progress callback, set on [`Options::progress`](super::Options::progress).
-///
-/// It is called at two kinds of point and nowhere else: every from-scratch refactorization of the
-/// basis while a simplex phase is running ([`ProgressEvent::Refactorization`]), and once when each
-/// phase ends ([`ProgressEvent::PhaseEnd`]). Never per pivot. A report reads the solver's state and
-/// writes nothing, so a solve takes the same pivots to the same answer with the hook set or not.
-/// Every cold entry point reports — with or without presolve, scaling or the dual form; a warm
-/// re-solve on the persistent handle runs no phase that reports, so it is silent.
-///
-/// It is called on the solving thread, from inside the solve, so it should return quickly: a
-/// display throttles its own redraws. A panic in it unwinds out of the solve.
-#[derive(Clone)]
-pub struct ProgressHook(Arc<dyn Fn(&Progress) + Send + Sync>);
-
-impl ProgressHook {
-    /// Wrap `f` as a hook.
-    pub fn new(f: impl Fn(&Progress) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
-    }
-
-    /// Call the hook with `progress`.
-    #[inline]
-    pub fn call(&self, progress: &Progress) {
-        (self.0)(progress);
-    }
-}
-
-impl std::fmt::Debug for ProgressHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ProgressHook(..)")
-    }
-}
-
-/// The solver's side of a hook: which phase is running and when it began. Present only while
-/// [`Options::progress`](super::Options::progress) is set, so a solve without a hook carries a
-/// `None` and never reads a clock for it.
+/// The solver's side of the reports: which phase is running and when it began. Present only when
+/// [`Options::callbacks`](super::Options::callbacks) is not empty, so a solve without callbacks
+/// carries a `None` and never reads a clock for it.
 pub(super) struct ProgressState {
     /// The phase running now; `None` before the first phase and after the last, and throughout a
     /// warm re-solve, which reports nothing.
@@ -182,13 +151,14 @@ impl<
 > Solver<'a, B, P, R, O, DP, DR, H>
 {
     /// A phase boundary: report the end of the running phase, if one is running, and make `next`
-    /// the running phase (`None`: no phase runs until the next boundary). Nothing without a hook.
+    /// the running phase (`None`: no phase runs until the next boundary). Nothing without callbacks.
     pub(super) fn progress_phase(&mut self, next: Option<ProgressPhase>) {
         let Some(state) = self.progress.as_ref() else {
             return;
         };
         if let Some(phase) = state.phase {
-            self.progress_report(phase, ProgressEvent::PhaseEnd);
+            let stop = self.progress_report(phase, ProgressEvent::PhaseEnd);
+            self.progress_stop(stop);
         }
         let iters = self.progress_iters();
         if let Some(state) = self.progress.as_mut() {
@@ -197,11 +167,25 @@ impl<
         }
     }
 
-    /// A refactorization: report the running phase, if one is running. Nothing without a hook.
+    /// A refactorization: report the running phase, if one is running. Nothing without callbacks.
     #[inline]
-    pub(super) fn progress_refactorization(&self) {
+    pub(super) fn progress_refactorization(&mut self) {
         if let Some(phase) = self.progress.as_ref().and_then(|s| s.phase) {
-            self.progress_report(phase, ProgressEvent::Refactorization);
+            let stop = self.progress_report(phase, ProgressEvent::Refactorization);
+            self.progress_stop(stop);
+        }
+    }
+
+    /// A controller asked to stop: record the first one's name and arm the deadline at now, so the
+    /// next resource check at a loop top ends the solve exactly as an expired time limit does.
+    /// Nothing when no controller asked.
+    #[inline]
+    fn progress_stop(&mut self, stop: Option<String>) {
+        if let Some(name) = stop {
+            if self.core.stopped_by.is_none() {
+                self.core.stopped_by = Some(name);
+            }
+            self.core.deadline = Some(Instant::now());
         }
     }
 
@@ -211,14 +195,12 @@ impl<
         self.core.iters + self.dual.phase1_abandoned_iters
     }
 
-    /// Build the report for `phase` from the current state and hand it to the hook. Reads only.
+    /// Build the report for `phase` from the current state and hand it to the callbacks. Reads
+    /// only. Returns the name of a controller that asked to stop.
     #[cold]
     #[inline(never)]
-    fn progress_report(&self, phase: ProgressPhase, event: ProgressEvent) {
-        let (Some(state), Some(hook)) = (self.progress.as_ref(), self.core.opts.progress.as_ref())
-        else {
-            return;
-        };
+    fn progress_report(&self, phase: ProgressPhase, event: ProgressEvent) -> Option<String> {
+        let state = self.progress.as_ref()?;
         let objective = if phase == ProgressPhase::DualPhase1 {
             f64::NAN
         } else {
@@ -237,7 +219,7 @@ impl<
                 }
             }
         };
-        hook.call(&Progress {
+        self.core.opts.callbacks.report(&Progress {
             phase,
             event,
             iters: self.progress_iters(),
@@ -245,7 +227,7 @@ impl<
             primal_infeasibility: self.primal_infeasibility(),
             dual_infeasibility,
             elapsed: state.start.elapsed(),
-        });
+        })
     }
 
     /// Whether a nonbasic variable's reduced cost `d` is wrong-signed for its side beyond `tol`,

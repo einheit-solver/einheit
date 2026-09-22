@@ -47,7 +47,6 @@ def solve(
     lp: Lp,
     *,
     max_iters: int | None = None,
-    time_limit: float | None = None,    # seconds
     driver: str | None = None,          # "primal" | "dual"
     presolve: bool | None = None,
     edge_weight: str | None = None,     # "dantzig" | "steepest"
@@ -57,7 +56,7 @@ def solve(
 Every keyword defaults to `None`, which **defers to the Rust `Options::default()`**. No Python-side
 default is hardcoded, so the binding tracks a future Rust default change automatically.
 
-Raises `ValueError` on a `time_limit` that is not finite and positive, and on an unrecognised `driver` or `edge_weight` string. Releases the GIL while the
+Raises `ValueError` on an unrecognised `driver` or `edge_weight` string. Releases the GIL while the
 CPU-bound simplex runs, so it does not block other Python threads.
 
 ```python
@@ -89,18 +88,10 @@ An opaque, read-only handle over the Rust model.
 | `iterations` | `int` | Simplex iterations performed. |
 | `is_optimal` | `bool` | `True` iff the solve reached a **proven** optimum. |
 | `farkas_ray` | `list[float] \| None` | Infeasibility certificate `y` (length `m`) with `yᵀA ≤ 0 < yᵀb`. Non-`None` only when the **dual** driver concludes `"infeasible"`. |
-| `basis` | `list[str]` | The final basis, length `n + m`. Hand it to [`reoptimize`](#warm-start-reoptimize-and-lpreopt) as a child's warm start. |
-| `stop_reason` | `str` | Why the loop stopped: `"concluded"`, `"iteration_cap"`, `"time_limit"`, `"singular_basis"` and others. Read this before treating `"iteration_limit"` as a timeout. |
-| `refactorizations` | `int` | Basis refactorizations performed. |
-| `wall_secs` | `float` | Solve-only wall time, on the solver's own clock. |
-| `pricer` | `str \| None` | The pricer a warm child actually ran. `None` on a cold solve. |
-| `budget_abort` | `int \| None` | The pivot budget a warm re-solve aborted at, when one did. |
 
-:::caution[`"iteration_limit"` is not a proof, and not only a cap]
-It is the status for every non-concluding exit — the two caps, but also a numerical one such as an
-unrepairable basis, and a solve that reached an optimum and then failed the final feasibility audit.
-`stop_reason` says which. Check `is_optimal` rather than assuming a non-error return means an
-answer.
+:::caution[`"iteration_limit"` is not a proof]
+It means the solve hit `max_iters` (or a time budget) before concluding — never a claim about the
+model. Check `is_optimal` rather than assuming a non-error return means an answer.
 :::
 
 ## `LpBuilder`
@@ -147,51 +138,9 @@ assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
 - any variable or constraint whose `lower > upper` — an empty interval is malformed input, not an
   infeasible model.
 
-## Warm start: `reoptimize` and `LpReopt`
-
-Re-solve under changed column bounds from a parent basis. This is what a branch-and-bound code
-calls at every node, and what you call when your own loop changes bounds.
-
-```python
-def reoptimize(
-    lp: Lp,
-    basis: list[str],                              # the parent's Solution.basis, length n + m
-    bound_changes: list[tuple[int, float, float]], # absolute (col, lo, hi), overriding lp's
-    *,
-    max_iters: int | None = None,
-    time_limit: float | None = None,
-) -> Solution
-```
-
-After a bound change the parent basis is still dual feasible, so the dual simplex resumes from it,
-typically in a handful of iterations, rather than rebuilding from an all-slack start.
-
-The driver is pinned to **dual** — warm start's entry requirement — and **presolve is not applied**:
-the caller owns the model space. Use `float("inf")` and `float("-inf")` for infinite bound sides.
-Raises `ValueError` on a malformed or wrong-length basis string, or an out-of-range column index.
-
-`LpReopt(lp)` is the same thing with one solver kept alive across calls. A child warm-started from
-the basis the handle already holds — a plunge from the node it just solved — skips the internal-form
-rebuild and the cold factorize; any other basis restores and factorizes exactly as `reoptimize`
-does.
-
-| Member | What it does |
-| --- | --- |
-| `LpReopt(lp)` | Bind a handle to one model. |
-| `reoptimize(basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=False, reopt_pivot_budget_ratio=None)` | Warm re-solve, with the same arguments and `Solution` as the module-level `reoptimize`. `reopt_pivot_budget` gives a child priced on Devex a pivot budget of the root's pivot count times `reopt_pivot_budget_ratio`. |
-| `is_warm` | Property: `True` when a solver from a previous call is held, so the next call on its basis takes the fast path. |
-| `clear()` | Drop the held solver; the next call rebuilds from scratch. |
-| `set_root_pivots(pivots)` | Set the root pivot count that `reopt_pivot_budget` scales. Without it no budget is set. |
-
-A `time_limit` that is hit reports `"iteration_limit"`, so read `Solution.stop_reason` to tell a
-deadline from a genuine iteration cap.
-
 ## What is not exposed
 
-- **Integer optimization.** Integrality is read and recorded, and `solve` then optimizes the
-  continuous **relaxation** of the model. It is not rejected and no warning is issued, so a
-  mixed-integer model returns a bound rather than an integer solution. The
-  [PuLP](/python/pulp/) and [Pyomo](/python/pyomo/) backends raise `ValueError` instead.
+- **Integer variables.** A model with integrality is rejected rather than silently relaxed.
   Mixed-integer optimization is experimental and coming soon; see [MILP support](/milp/).
 - **Duals and reduced costs.**
 - **The other ~80 solver options.** Use the [CLI](/cli/lp/) or the

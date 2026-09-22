@@ -8,8 +8,10 @@ proves it infeasible or unbounded — a sparse dual simplex with steepest-edge p
 presolve, a Markowitz-pivoting sparse LU with Forrest–Tomlin-style updates, and residual-gated
 scaling. A primal simplex is available as a second driver.
 
-Mixed-integer support is in development and is not part of a release or of this repository. The
-design is a branch-and-bound search over the LP engine that races its work across cores.
+Mixed-integer support is in development and not part of a release. The design is a
+branch-and-bound search over the LP engine that races its work across cores. The current version,
+in the unpublished `einheit-mip` crate, runs a single search without racing;
+`cargo run -p einheit-mip -- model.mps` runs it from a checkout.
 
 ## Installation
 

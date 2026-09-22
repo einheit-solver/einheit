@@ -12,8 +12,6 @@ import starlightRustdoc, {
 const pythonApiGroup = createPydocsSidebarGroup();
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 
 /**
  * Einheit's outward-facing documentation site.
@@ -40,38 +38,6 @@ import rehypeKatex from 'rehype-katex';
 export default defineConfig({
   site: 'https://docs.einheit.tech',
   trailingSlash: 'always',
-  /**
-   * Math is written as LaTeX and rendered to HTML at BUILD time by KaTeX. No
-   * script runs in the reader's browser, so the canonical form is as static as
-   * the paragraph beside it and costs nothing to display.
-   *
-   * KaTeX's own fonts come from the package in `node_modules`, which is
-   * gitignored — the mirrored `docs/**` glob gains no binaries from this.
-   */
-  markdown: {
-    remarkPlugins: [remarkMath],
-    rehypePlugins: [rehypeKatex],
-  },
-  /**
-   * The Modeling pages render their examples straight out of the example files the crates
-   * ship -- `?raw` imports of `crates/einheit-py/examples/` and
-   * `crates/einheit-good-lp/examples/`, rather than fenced copies of them. That is the whole
-   * point of those pages: the snippet on the page is the file that was executed, so it cannot
-   * drift from code nobody re-ran.
-   *
-   * Those files sit outside `docs/`, which is this Vite project's root, and the DEV SERVER
-   * refuses to serve a file above its root unless the path is allow-listed. `astro build` reads
-   * them regardless -- Rollup resolves the import as an ordinary module -- so without this the
-   * production build is fine and only `just docs-dev` fails, which is the worse way round to
-   * find out.
-   */
-  vite: {
-    server: {
-      fs: {
-        allow: ['..'],
-      },
-    },
-  },
   integrations: [
     starlight({
       plugins: [
@@ -93,11 +59,12 @@ export default defineConfig({
           root: 'einheit',
           base: 'api/rust',
           label: 'Rust API',
-          // The umbrella crate re-exports einheit-lp as `lp`, and rustdoc's
-          // JSON does not follow a re-export across crates — so the engine
-          // crate is read on its own and mounted where the umbrella publishes it.
+          // The umbrella crate re-exports these, and rustdoc's JSON does not
+          // follow a re-export across crates — so each is read on its own and
+          // mounted where the umbrella publishes it.
           crates: [
             { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
+            { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
           ],
         }),
       ],
@@ -122,9 +89,7 @@ export default defineConfig({
         baseUrl: 'https://github.com/einheit-solver/einheit/edit/main/docs/',
       },
       lastUpdated: true,
-      // KaTeX's stylesheet FIRST, so the site's own rules win where they overlap
-      // (the math inherits the page's ink and the mono face rather than KaTeX's).
-      customCss: ['katex/dist/katex.min.css', './src/styles/custom.css'],
+      customCss: ['./src/styles/custom.css'],
       components: {
         // Dark is the default, and the picker offers Dark/Light only — no OS-following "Auto".
         // BOTH overrides are required: the picker re-resolves the theme after hydration, so
@@ -163,29 +128,15 @@ export default defineConfig({
           ],
         },
         {
-          // Between Installation and the CLI on purpose: a reader who has just installed einheit
-          // may not yet have a model to point it at, and this is the section that gets them one.
-          label: 'Modeling',
-          items: [
-            { label: 'Fundamentals', slug: 'modeling' },
-            { label: 'Product mix', slug: 'modeling/product-mix' },
-            { label: 'The diet problem', slug: 'modeling/diet' },
-            { label: 'Transportation', slug: 'modeling/transportation' },
-            { label: 'Blending', slug: 'modeling/blending' },
-          ],
-        },
-        {
           label: 'Command line',
           items: [
             { label: 'The einheit command', slug: 'cli' },
             { label: 'einheit lp', slug: 'cli/lp' },
             { label: 'Output & statistics', slug: 'cli/output' },
-            { label: 'Solver settings', slug: 'cli/config' },
-            { label: 'Option and setting reference', slug: 'cli/reference' },
           ],
         },
         {
-          label: 'MILP support',
+          label: 'EINHEIT-MILP',
           slug: 'milp',
           badge: { text: 'coming soon', variant: 'default' },
         },
@@ -213,25 +164,8 @@ export default defineConfig({
                 { label: 'Ratio test', slug: 'lp/primal-simplex/ratio-test' },
               ],
             },
-            {
-              label: 'Factorization',
-              items: [
-                { label: 'Factorization', slug: 'lp/factorization' },
-                { label: 'Pivot search', slug: 'lp/factorization/pivot-search' },
-                { label: 'Rebuild triggers', slug: 'lp/factorization/rebuild' },
-                { label: 'Updates', slug: 'lp/factorization/updates' },
-                { label: 'Triangular solves', slug: 'lp/factorization/solves' },
-              ],
-            },
-            {
-              label: 'Presolve',
-              items: [
-                { label: 'Presolve', slug: 'lp/presolve' },
-                { label: 'Fill discipline', slug: 'lp/presolve/fill' },
-                { label: 'Aggregator controls', slug: 'lp/presolve/aggregator' },
-                { label: 'The footprint', slug: 'lp/presolve/footprint' },
-              ],
-            },
+            { label: 'Factorization', slug: 'lp/factorization' },
+            { label: 'Presolve', slug: 'lp/presolve' },
             { label: 'Scaling', slug: 'lp/scaling' },
             { label: 'Start bases & method routing', slug: 'lp/routing' },
             { label: 'Limits & tolerances', slug: 'lp/limits' },
@@ -253,6 +187,10 @@ export default defineConfig({
             // second copy of it that nothing checks.
             rustdocSidebarGroup,
           ],
+        },
+        {
+          label: 'Plugins',
+          items: [{ label: 'Observers and controllers', slug: 'plugins/callbacks' }],
         },
         {
           label: 'Python bindings',

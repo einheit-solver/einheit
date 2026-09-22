@@ -13,8 +13,9 @@
 //! # Scope
 //!
 //! This backend is **LP-only**: it solves the continuous relaxation. Integer
-//! variables are relaxed without a warning (bounds are kept, integrality is
-//! dropped), so a model with integer variables returns its relaxation's optimum.
+//! variables are silently relaxed (bound-only; integrality is dropped), matching
+//! the MPS and LP format readers' behaviour. Full MIP support lives in the
+//! branch-and-bound layer (future milestone).
 //!
 //! # Usage
 //!

@@ -6,7 +6,6 @@ sidebar:
 ---
 
 import B from '../../../components/B.astro';
-import Tree from '../../../components/Tree.astro';
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
 
 einheit's option surface is large — around ninety knobs across five config structs, about 135
@@ -71,10 +70,11 @@ setting each keeps its compiled library default. `einheit config` shows no defau
 
 ## Turning a default off
 
-Once a feature becomes the default, a run with no settings uses it, so running without it needs an
-explicit setting. Every feature that is on by default keeps a setting that turns it off:
+Once a lever wins its gate and becomes the default, a run with no settings *is* the new behaviour,
+so measuring the old behaviour again needs an explicit way back. Every default-on lever therefore
+keeps a setting that turns it off:
 
-| Feature on by default | Setting that turns it off |
+| Default-on lever | Setting that turns it off |
 | --- | --- |
 | Geometric-mean scaling | `scaling.enabled = false` |
 | Bound-flipping ratio test | `dual_simplex.ratio_test.bound_flip = false` |
@@ -92,8 +92,7 @@ explicit setting. Every feature that is on by default keeps a setting that turns
 
 Pass each on the command line with `--set`, for example
 `--set dual_simplex.ratio_test.bound_flip=false`. If you are comparing two configurations, set the
-setting explicitly in **both** runs, so the comparison does not depend on which defaults a build
-ships.
+setting explicitly on **both** arms. A bare "default vs default" comparison measures nothing.
 
 ## What the badges mean
 
@@ -101,12 +100,12 @@ ships.
 <thead><tr><th>Badge</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr>
-  <td><B k="carry">default</B></td>
+  <td><B k="carry">carry</B></td>
   <td>The value the shipped binary runs.</td>
 </tr>
 <tr>
   <td><B k="off">opt-in</B></td>
-  <td>Off by default. Either an alternative that has not become the default, or a measurement seam.</td>
+  <td>Off by default. Either a challenger still being raced, or a measurement seam.</td>
 </tr>
 <tr>
   <td><B k="identical">byte-identical</B></td>
@@ -131,60 +130,49 @@ ships.
 The solver's correctness requirement is *the objective value of the returned optimum*, not the
 identity of the vertex it sits on. A degenerate LP has many optimal bases; two arms that reassociate
 a triangular solve by one ulp can legitimately break a ratio-test tie differently and stop at
-different vertices with the same objective. Options in that class are tested by a **same-optimum
-check** (the objective matches the run with the option off, within tolerance, and the point is
-feasible and consistent) rather than a bit-for-bit comparison.
+different vertices with the same objective. Levers in that class are gated by a **same-optimum
+oracle** (objective matches the lever-off arm within tolerance, point feasible and consistent)
+rather than a bit-for-bit comparison.
 </Aside>
 
 ## The config tree
 
 Options are nested by the strategy that owns them, not piled into one flat bag:
 
-<Tree
-  root="Options"
-  label="How the solver's options are grouped, and where each group is documented."
-  nodes={[
-    { label: 'Limits & tolerances', href: '/lp/limits/', fields: 'feasibility_tol · optimality_tol · max_iters · time_limit' },
-    { label: 'Method selection', href: '/lp/', fields: 'driver · edge_weight · dualize' },
-    { label: 'Phase 1', href: '/lp/dual-simplex/phase-1/', fields: 'dual_phase1 · phase1_strategy' },
-    {
-      label: 'Dual tuning',
-      href: '/lp/dual-simplex/',
-      type: 'dual: DualConfig',
-      children: [
-        { label: 'Steepest-edge pricing', href: '/lp/dual-simplex/dse/', type: 'dse: DseConfig' },
-        { label: 'Ratio test', href: '/lp/dual-simplex/ratio-test/', type: 'ratio: DualRatioConfig' },
-        { label: 'Positive edge', href: '/lp/dual-simplex/positive-edge/', type: 'positive_edge: PositiveEdgeConfig' },
-        { label: 'Cost perturbation', href: '/lp/dual-simplex/perturbation/', fields: 'perturb · perturb_bound_flip · perturb_scope' },
-      ],
-    },
-    { label: 'Primal tuning', href: '/lp/primal-simplex/', fields: 'primal_steepest_edge · primal_long_step · primal_price_maintained · primal_fixed_screen' },
-    { label: 'Warm start', href: '/library/entry-points/#warm-start', fields: 'reopt_edge_weight · reopt_dual_form · reopt_pivot_budget · reopt_tau_guard · …' },
-    { label: 'Factorization', href: '/lp/factorization/', fields: 'ft_scheme_packed · u_anchor · ft_update_column_u · drift_check_alpha · chuzr_set · ftran_col_routing · …' },
-    { label: 'Resync', href: '/lp/options/', fields: 'xb_resync_margin · xb_resync_period · xb_resync_adaptive · …' },
-    { label: 'Presolve', href: '/lp/presolve/', fields: 'presolve' },
-    { label: 'Scaling', href: '/lp/scaling/', fields: 'scale' },
-    { label: 'Start bases & method routing', href: '/lp/routing/', fields: 'start_crash · node_shape_select' },
-    { label: 'Adaptive routes', href: '/lp/adaptive/', fields: 'adaptive_dse_batch · adaptive_refactor_clock · adaptive_compound · adaptive_dualize · adaptive_ft_chain' },
-    { label: 'Debug seams', href: '/lp/debug/', type: 'debug: DebugSeams' },
-  ]}
-/>
+```text
+Options
+├── feasibility_tol, optimality_tol            → Limits & tolerances
+├── max_iters, time_limit                      → Limits & tolerances
+├── driver, edge_weight                        → Dual simplex / Primal simplex
+├── dual_phase1, phase1_strategy               → Phase 1
+├── dual: DualConfig
+│   ├── dse: DseConfig                         → Steepest-edge pricing
+│   ├── ratio: DualRatioConfig                 → Ratio test
+│   ├── positive_edge: PositiveEdgeConfig      → Positive edge
+│   └── perturb                                → Cost perturbation
+├── u_back_colscatter, ft_scheme_append,
+│   ft_update_column_u, adj_guard_consumption,
+│   chuzr_set, ftran_col_routing,
+│   drift_check_alpha                          → Factorization
+├── presolve                                   → Presolve
+├── scale                                      → Scaling
+├── start_crash, node_shape_select             → Start bases & method routing
+├── adaptive_dse_batch, adaptive_refactor_clock → Adaptive routes
+└── debug: DebugSeams                          → Debug seams
 
-Two configuration objects sit beside `Options` rather than inside it:
-[`DefaultPresolve`](/lp/presolve/), the presolver, and [`SparseLu`](/lp/factorization/), whose
-construction-time builders and runtime setters are not `Options` fields at all.
+DefaultPresolve  (a separate presolver object)  → Presolve
+SparseLu         (runtime setters + builders)   → Factorization
+```
 
-Every sub-config's `Default` in that tree is the shipped value, so `Options::default()` composes
-them without you having to name a single field. The coarse selectors — `Driver`, `EdgeWeightMode`,
-`DualPhase1Mode`, `PresolveMode` — have no `Default` of their own; their shipped values live in
-`Options::default()` and nowhere else.
+Every `Default` in that tree is the shipped carry arm, so `Options::default()` composes them without
+you having to name a single field.
 
 ## Composing options in code
 
 ```rust
 use einheit::lp::simplex::{DseConfig, DualConfig, Options, PresolveMode, solve};
 
-// Start from the shipped configuration and override only what you mean to change.
+// Start from the carry and override only what you mean to change.
 let opts = Options {
     presolve: PresolveMode::Off,
     time_limit: Some(60.0),
@@ -196,11 +184,11 @@ let opts = Options {
 };
 ```
 
-The `..Options::default()` tail is required, not a matter of style: without it, every field you do
-not name takes some other value than the shipped one.
+The `..Options::default()` tail is not optional style — it is how you avoid silently reverting every
+other lever to a historical baseline.
 
 ## Start reading
 
 - [Every option at a glance](/lp/options/) — the whole surface in one table.
 - [Limits & tolerances](/lp/limits/) — the knobs most users actually need.
-- [Presolve](/lp/presolve/) — the option with the largest effect on wall time.
+- [Presolve](/lp/presolve/) — the biggest single lever on wall time.

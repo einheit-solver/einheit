@@ -26,19 +26,9 @@ print(sol.status, sol.objective)
 
 ## Scope
 
-The bindings cover the **LP engine**, and the two halves treat integrality differently.
-
-**`einheit.solve` solves the relaxation.** Integer and binary columns are read faithfully and
-recorded on the model, and the native API then solves the continuous relaxation, exactly as
-`einheit lp` does. It does not reject the model and it does not warn. If you hand it a
-mixed-integer model, what comes back is an optimum of the relaxation, which is a bound on the
-integer optimum and not an integer solution.
-
-**The PuLP and Pyomo backends reject integrality** with a `ValueError` naming the offending
-variable, because a modelling layer's user is asking for an answer to the model they wrote.
-
-SOS sets and quadratic objective sections are not read at all: the MPS reader fails on an
-unrecognised section header, so such a file is refused when it is parsed.
+The bindings cover the **LP engine**. A model containing integer or binary variables, SOS
+constraints, or quadratic terms is **rejected with a clear error** rather than silently relaxed —
+if you want the relaxation, drop the integrality in your model and ask for it explicitly.
 
 Mixed-integer optimization is experimental and coming soon; the bindings will expose it when it
 ships. See [MILP support](/milp/).

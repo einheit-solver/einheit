@@ -22,9 +22,8 @@ import Spy from '../../components/Spy.astro';
       <span class="r-have">an .mps or .lp file</span>
       <span class="r-to">Run it from the command line</span>
       <span class="r-note">
-        <code>einheit model.mps</code> solves an LP, and refuses a mixed-integer model rather
-        than quietly answering with its relaxation.
-        <code>einheit lp</code> reads any file as an LP and solves the relaxation on purpose.
+        <code>einheit model.mps</code> picks LP or MIP from the model's integrality markers.
+        <code>einheit lp</code> reads any file as an LP and solves the relaxation.
       </span>
     </a>
   </li>

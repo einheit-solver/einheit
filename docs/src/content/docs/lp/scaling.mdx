@@ -5,7 +5,6 @@ sidebar:
   order: 8
 ---
 
-import Flow from '../../../components/Flow.astro';
 import B from '../../../components/B.astro';
 import { Aside } from '@astrojs/starlight/components';
 
@@ -30,22 +29,15 @@ unconditionally it is a measured loss on models where it is not.
 The default scaler is `GeometricMean::default()`, which is *gated*: it computes the factors, then
 ships them only when the result actually is well conditioned.
 
-<Flow
-  label="Scaling is computed, judged against two tests, and applied only if both hold."
-  steps={[
-    { label: 'compute', note: 'Row and column factors, by geometric mean.' },
-    { label: 'judge', note: 'Measure the residual coefficient spread the factors would leave.' },
-    { label: 'apply', mark: true, note: 'Only when both tests below hold.' },
-  ]}
-  conditionsLabel="Both must hold, or the factors are discarded:"
-  conditions={[
-    'The residual spread after scaling is smaller than it was before.',
-    'The residual spread after scaling is at or below residual_bar, which is 64.',
-  ]}
-/>
-
-When either test fails the factors are thrown away and the solve is byte-identical to an unscaled
-one: nothing is half-applied.
+```text
+compute row/column factors
+   ↓
+residual spread AFTER < residual spread BEFORE
+   AND residual spread AFTER ≤ residual_bar (64)
+   ↓                              ↓
+  yes                            no
+  apply                     decline → the solve is byte-identical to unscaled
+```
 
 The `residual_bar` of `64` is the well-conditioned threshold. Instances whose spread stays
 ill-conditioned *after* scaling — the ones where scaling measured as a wall loss — are declined and
