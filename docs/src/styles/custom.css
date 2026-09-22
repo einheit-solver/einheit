@@ -590,6 +590,13 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   border-radius: var(--ein-r);
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
+  /* `display: block` is what gives a wide table its own scroll container, and it is
+     also why the border used to run the full width of the prose column while the
+     cells stopped halfway: a block box fills its container, but the table layout
+     inside it only shrinks to fit. `width: max-content` makes the box take the
+     table's own intrinsic width, so the border wraps the content; `max-width: 100%`
+     still caps it at the column and hands wide tables back to `overflow-x`. */
+  width: max-content;
   max-width: 100%;
 }
 
