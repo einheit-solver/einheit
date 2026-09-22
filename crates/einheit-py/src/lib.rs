@@ -505,7 +505,7 @@ fn solve(
 ///   `stop_reason` to tell them apart.
 ///
 /// The driver is pinned to dual (warm start's entry requirement) and presolve is **not** applied:
-/// the caller owns the model space, exactly as `einheit-mip`'s own driver does. Use `float("inf")`
+/// the caller owns the model space, as a branch-and-bound driver does. Use `float("inf")`
 /// / `float("-inf")` for infinite bounds. Raises `ValueError` on a malformed basis string, a wrong
 /// basis length, or an out-of-range column index.
 /// The warm-start arguments every warm entry validates the same way: one statement per

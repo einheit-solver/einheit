@@ -174,8 +174,12 @@ fn auto_reports_an_integer_model_rather_than_relaxing_it() {
         "and must say plainly that it declined rather than failed to manage it: {err}"
     );
     assert!(
-        err.contains("einheit-mip"),
-        "it must name the binary that can solve it: {err}"
+        err.contains("not supported in this release"),
+        "it must say integer models are unsupported: {err}"
+    );
+    assert!(
+        !err.contains("einheit-mip"),
+        "and must not send the user to a binary the release does not contain: {err}"
     );
     assert!(
         err.contains("einheit lp"),
@@ -221,10 +225,11 @@ fn the_retired_mip_subcommand_says_where_the_engine_went() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("error:"), "{err}");
     assert!(
-        err.contains("einheit-mip"),
-        "anyone with the old invocation in a script must be told what replaced it, not handed \
+        err.contains("not supported in this release"),
+        "anyone with the old invocation in a script must be told why it is gone, not handed \
          an unknown-argument error: {err}"
     );
+    assert!(!err.contains("einheit-mip"), "{err}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -276,13 +281,16 @@ fn no_arguments_prints_usage_and_fails() {
 }
 
 #[test]
-fn help_lists_the_lp_subcommand_and_points_at_the_mip_binary() {
+fn help_lists_the_lp_subcommand_and_says_integer_models_are_unsupported() {
     let out = stdout_of(&["--help"]);
     assert!(out.contains("einheit lp"), "{out}");
+    // clap wraps the long help to the terminal width, so a phrase can straddle a line break.
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        out.contains("einheit-mip"),
-        "help must still say where integer models go: {out}"
+        flat.contains("not supported in this release"),
+        "help must still say what happens to integer models: {out}"
     );
+    assert!(!out.contains("einheit-mip"), "{out}");
 }
 
 #[test]
@@ -316,8 +324,7 @@ fn auto_mode_classifies_the_instance_not_a_flag_value() {
 
 /// The parser rejects an unrecognized flag as a FLAG rather than swallowing it as the instance
 /// path. The message still names the flag, which is what the campaign gate's `--fingerprint`
-/// capability probe greps for on an older binary. `einheit-mip`'s own contract test carries the
-/// same check for that binary.
+/// capability probe greps for on an older binary.
 #[test]
 fn an_unknown_flag_is_rejected_by_the_lp_subcommand() {
     let path = write_fixture("cont.mps", CONTINUOUS_MPS);

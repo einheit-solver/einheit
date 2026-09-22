@@ -4,10 +4,10 @@
 //! under `crates/` and are re-exported here so they share one public root — today that is
 //! [`einheit::lp`](lp), Einheit's sparse LP solver.
 //!
-//! The MILP layer lives in the `einheit-mip` crate and is deliberately NOT re-exported here. It
-//! is early, it is unpublished, and a published crate cannot depend on an unpublished one — not
-//! even optionally, since crates.io rejects that too. Keeping the two unwired is what lets the LP
-//! side ship on its own schedule; use `einheit-mip` directly for branch and bound.
+//! Mixed-integer support is in development and is not part of this crate or its release. It is
+//! kept unwired from the umbrella because a published crate cannot depend on an unpublished one —
+//! not even optionally, since crates.io rejects that too — and that is what lets the LP side ship
+//! on its own schedule.
 //!
 //! It also owns the project's one command-line entrypoint, the `einheit` binary — see `cli`, built
 //! with the default `cli` feature.

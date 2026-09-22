@@ -287,7 +287,7 @@ def reoptimize(
             :attr:`Solution.stop_reason` to tell a deadline from a genuine iteration cap.
 
     The driver is pinned to dual (warm start's entry requirement) and presolve is **not**
-    applied — the caller owns the model space, exactly as ``einheit-mip``'s own driver does.
+    applied — the caller owns the model space, as a branch-and-bound driver does.
 
     Raises ``ValueError`` on a malformed basis string, a wrong basis length, or an
     out-of-range column index. Releases the GIL while the CPU-bound simplex runs.

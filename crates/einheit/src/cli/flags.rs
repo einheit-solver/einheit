@@ -2443,8 +2443,7 @@ pub(crate) fn command() -> Command {
         .long_version(LONG_VERSION.as_str())
         .about(
             "einheit — a linear-programming solver. Solves an MPS or LP file; a model with \
-             integer variables is refused (`einheit lp` solves its relaxation, `einheit-mip` \
-             branches).",
+             integer variables is refused (`einheit lp` solves its relaxation).",
         )
         .long_about(
             "einheit — a linear-programming solver. Solves an MPS or CPLEX LP file and prints \
@@ -2452,8 +2451,8 @@ pub(crate) fn command() -> Command {
              With no subcommand the model is classified after it is read: a linear program is \
              solved, and a model with integer variables is refused rather than silently \
              relaxed. `einheit lp` solves any model as a linear program, which on an integer \
-             model is its continuous relaxation. Integer models are solved by the separate \
-             `einheit-mip` binary, a development tool that is not part of a release.",
+             model is its continuous relaxation. Mixed-integer models are not supported in \
+             this release.",
         )
         .arg_required_else_help(true)
         .args_conflicts_with_subcommands(true)

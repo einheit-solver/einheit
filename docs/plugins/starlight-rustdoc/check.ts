@@ -23,7 +23,6 @@ const json = (name: string) =>
 
 const MOUNTS = [
 	{ name: "lp", json: json("einheit_lp") },
-	{ name: "mip", json: json("einheit_mip") },
 ];
 
 /** The base the site mounts the reference at — see `astro.config.mjs`. */

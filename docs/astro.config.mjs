@@ -93,12 +93,11 @@ export default defineConfig({
           root: 'einheit',
           base: 'api/rust',
           label: 'Rust API',
-          // The umbrella crate re-exports these, and rustdoc's JSON does not
-          // follow a re-export across crates — so each is read on its own and
-          // mounted where the umbrella publishes it.
+          // The umbrella crate re-exports einheit-lp as `lp`, and rustdoc's
+          // JSON does not follow a re-export across crates — so the engine
+          // crate is read on its own and mounted where the umbrella publishes it.
           crates: [
             { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
-            { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
           ],
         }),
       ],

@@ -175,28 +175,25 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 docs-install:
     pnpm install --dir docs
 
-# Emit rustdoc's JSON for the crates the reference is built from.
+# Emit rustdoc's JSON for the crate the reference is built from.
 #
-# The engine crates, not the umbrella: rustdoc does not follow a re-export ACROSS crates in its
-# JSON, so `einheit`'s own JSON is 54 items of which the interesting two are `pub use einheit_lp`
-# and `pub use einheit_mip`. The plugin mounts each crate where the umbrella publishes it, which
-# is what makes the pages say `einheit::lp::Options`.
+# The engine crate, not the umbrella: rustdoc does not follow a re-export ACROSS crates in its
+# JSON, so `einheit`'s own JSON is a handful of items of which the interesting one is
+# `pub use einheit_lp`. The plugin mounts the crate where the umbrella publishes it, which is what
+# makes the pages say `einheit::lp::Options`.
 docs-api-json:
     #!/bin/sh
     set -e
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
     out={{justfile_directory()}}/target/rustdoc-json
     mkdir -p "$out"
-    for crate in einheit-lp einheit-mip; do
-        cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
-            -Z unstable-options --output-format json
-    done
+    cargo "+$toolchain" rustdoc -p einheit-lp --lib -- \
+        -Z unstable-options --output-format json
     # OUT OF `target/doc/`, deliberately. rustdoc writes the JSON there, and `cargo doc` -- which
     # `rust-linting` runs -- owns that directory and clears it. Leaving the JSON where it lands
     # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
     # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
-    mv {{justfile_directory()}}/target/doc/einheit_lp.json \
-       {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
+    mv {{justfile_directory()}}/target/doc/einheit_lp.json "$out/"
 
 # Generate the CLI option reference page from the option table `einheit` parses with, so the
 # published page lists exactly the options the binary accepts. Build output like the rustdoc JSON:
@@ -279,14 +276,14 @@ docs-check: docs-api-json docs-cli-reference
 #
 # WHY: this is a targeted rebuild-forcer, not a contamination fix. Dependencies are expensive to
 # rebuild and rarely the problem, so `cargo clean` on the whole target dir is the wrong hammer;
-# this cleans only einheit-lp (the solver), einheit-mip, and einheit (the CLI binary).
+# this cleans only einheit-lp (the solver), einheit (the CLI binary), and einheit-mip where the
+# checkout has it.
 #
 # WHEN: a solve/test behaves as though an old binary is running and you want to rule the build
 # out before diagnosing further.
 clean-lp:
     cargo clean -p einheit-lp
     cargo clean -p einheit-lp --release
-    cargo clean -p einheit-mip
-    cargo clean -p einheit-mip --release
+    if [ -d crates/einheit-mip ]; then cargo clean -p einheit-mip && cargo clean -p einheit-mip --release; fi
     cargo clean -p einheit
     cargo clean -p einheit --release

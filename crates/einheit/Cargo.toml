@@ -26,8 +26,8 @@ required-features = ["cli"]
 
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
-# root (`einheit::lp`). See crates/einheit-lp. The MILP engine is deliberately NOT a dependency
-# here — see this crate's lib.rs for why, and use the `einheit-mip` binary for branch and bound.
+# root (`einheit::lp`). See crates/einheit-lp. The MILP engine is in development and deliberately
+# NOT a dependency here — see this crate's lib.rs for why.
 einheit-lp.workspace = true
 
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`

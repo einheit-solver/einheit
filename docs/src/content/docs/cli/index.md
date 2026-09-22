@@ -26,7 +26,7 @@ settings (presolve, pricing, factorization, …) are not options: they are set w
 ```console
 $ einheit -h
 einheit — a linear-programming solver. Solves an MPS or LP file; a model with integer variables is
-refused (`einheit lp` solves its relaxation, `einheit-mip` branches).
+refused (`einheit lp` solves its relaxation).
 
 Usage: einheit [OPTIONS] <INSTANCE>
        einheit <COMMAND>
@@ -81,8 +81,8 @@ on stderr and a non-zero exit. Otherwise the model is solved as an LP.
 
 The classification exists because the alternative is worse. Solving an integer model's continuous
 relaxation without being asked returns a number that looks like an answer and is not one: the
-relaxation's optimum is a different number from the model's. So `einheit` declines and names the
-two things you might have meant.
+relaxation's optimum is a different number from the model's. So `einheit` declines and says how
+to ask for the relaxation on purpose.
 
 ```console
 $ einheit air03.mps
@@ -91,7 +91,8 @@ einheit: error: air03.mps is a mixed-integer model, and this binary solves linea
 REFUSING to solve its continuous relaxation: the relaxation's optimum is a different number
 from this model's, and returning it here would look like an answer.
 
-  einheit-mip air03.mps   branch and bound to the integer optimum
+Mixed-integer models are not supported in this release.
+
   einheit lp air03.mps    solve the relaxation, if that is what you want
 ```
 
