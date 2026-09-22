@@ -33,8 +33,9 @@ schedules, the ratio test — is tuned to the incumbent's shape, so a new shape 
 inside the incumbent's pipeline. It earns a build on a forward argument instead.
 
 **Approach**
-: A whole alternative configuration raced beside the carry, rather than a lever swapped into it. See
-`solve_with_approach` and [Start bases & method routing](/lp/routing/).
+: A whole alternative configuration raced beside the carry, rather than a lever swapped into it. It
+is run with `solve_as` as a composition, or registered as a [backend](/plugins/) and selected by
+name. See also [Start bases & method routing](/lp/routing/).
 
 **ABBA**
 : An A/B/B/A measurement order — run the baseline, then the lever, then the lever, then the baseline

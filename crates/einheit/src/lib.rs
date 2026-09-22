@@ -111,6 +111,12 @@
 #[cfg(feature = "cli")]
 pub mod cli;
 
+/// Plugins — the [`einheit-plugin`](einheit_plugin) crate, re-exported as `einheit::plugin`: the
+/// registry of LP backends, observers, controllers and other named parts a caller selects at run
+/// time.
+#[doc(inline)]
+pub use einheit_plugin as plugin;
+
 /// Einheit's LP solver — the [`einheit-lp`](einheit_lp) crate, re-exported as `einheit::lp` so it
 /// is reachable through the umbrella. Solves the LP relaxation at every node of the racing search.
 #[doc(inline)]

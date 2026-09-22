@@ -15,7 +15,6 @@ default.
 | --- | --- | --- | --- |
 | `solve` | **yes** | **yes** | nothing — the shipped composition, with the dual seats read from `Options` |
 | `solve_as::<C>` | **yes** | **yes** | every seat, as a type |
-| `solve_with_approach` | yes | yes | a named structural approach |
 | `solve_with` | no | no | the basis, as a value |
 | `solve_with_pricing` | no | no | basis + pricer, as values |
 | `solve_with_ratio_test` | no | no | basis + pricer + ratio test, as values |
@@ -150,18 +149,11 @@ answered them. `Solution::composition` reports the composition that ran; it equa
 
 Every implementation listed implements `Strategy`, so each can take its seat by name.
 
-## `solve_with_approach`
+## A backend by name
 
-```rust
-pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solution
-```
-
-Registry dispatch over named **structural approaches** — whole alternative configurations raced
-beside the shipped one, rather than a lever swapped into it. The registry is an enum because a
-runtime caller (the CLI, the bindings) can only name what is compiled in; each arm is a
-composition run through `solve_as`. Today there is one arm, `Approach::Carry`, which is `solve`.
-New approaches are added as arms as they land, default-off until each is measured a win against
-the carry. A composition of your own does not need an arm: run it with `solve_as` directly.
+To choose the whole solver by name at run time, including a backend another crate supplies, go
+through the plugin registry: `einheit::plugin::Registry::solve("einheit.simplex", &lp, &opts)`.
+The built-in backend `einheit.simplex` is `solve`. See [Plugins](/plugins/).
 
 ## The value ladder
 

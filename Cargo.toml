@@ -31,6 +31,7 @@ license = "MIT"
 # crate itself builds the binary with its default features.
 einheit = { path = "crates/einheit", version = "0.4.0", default-features = false }
 einheit-lp = { path = "crates/einheit-lp", version = "0.4.0" }
+einheit-plugin = { path = "crates/einheit-plugin", version = "0.4.0" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.

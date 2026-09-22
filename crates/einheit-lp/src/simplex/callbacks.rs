@@ -20,13 +20,49 @@
 //! a lock or an atomic. Any `Fn(&Progress) + Send + Sync` closure is an observer.
 
 use super::progress::Progress;
+use crate::solution::Solution;
 use std::sync::Arc;
+
+/// What a solve is about to run on, handed to [`Observer::on_solve_start`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SolveInfo<'a> {
+    /// The qualified name of the backend running the solve, `einheit.simplex` for the built-in one.
+    pub backend: &'a str,
+    /// Rows of the model as the caller handed it, before presolve.
+    pub rows: usize,
+    /// Columns of the model as the caller handed it.
+    pub cols: usize,
+    /// Nonzeros of the constraint matrix.
+    pub nonzeros: usize,
+}
+
+impl<'a> SolveInfo<'a> {
+    /// The start of a solve of a `rows × cols` model with `nonzeros` entries on `backend`.
+    #[must_use]
+    pub fn new(backend: &'a str, rows: usize, cols: usize, nonzeros: usize) -> Self {
+        Self {
+            backend,
+            rows,
+            cols,
+            nonzeros,
+        }
+    }
+}
 
 /// Watches a solve. Every method has a default that does nothing, so an observer implements only
 /// the events it wants, and a new event does not break existing observers.
 pub trait Observer: Send + Sync {
+    /// A solve begins. Called by the caller that owns the whole solve (a plugin backend's
+    /// dispatch, the CLI), before presolve; a bare [`solve`](super::solve) does not call it.
+    fn on_solve_start(&self, _info: &SolveInfo<'_>) {}
+
     /// A progress report: a refactorization of a running phase, or the end of a phase.
     fn on_progress(&self, _progress: &Progress) {}
+
+    /// A solve ended with `solution`, in the caller's model space (after postsolve). Called by
+    /// the same caller as [`on_solve_start`](Self::on_solve_start).
+    fn on_solve_end(&self, _solution: &Solution) {}
 }
 
 impl<F: Fn(&Progress) + Send + Sync> Observer for F {
@@ -96,6 +132,20 @@ impl Callbacks {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.observers.is_empty() && self.controllers.is_empty()
+    }
+
+    /// Tell every observer a solve begins.
+    pub fn solve_started(&self, info: &SolveInfo<'_>) {
+        for observer in &self.observers {
+            observer.on_solve_start(info);
+        }
+    }
+
+    /// Tell every observer a solve ended with `solution`.
+    pub fn solve_ended(&self, solution: &Solution) {
+        for observer in &self.observers {
+            observer.on_solve_end(solution);
+        }
     }
 
     /// Hand `progress` to every observer, then poll every controller. Returns the name of the

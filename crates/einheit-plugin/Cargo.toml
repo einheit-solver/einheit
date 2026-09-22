@@ -1,0 +1,17 @@
+[package]
+name = "einheit-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-plugin — the plugin registry for Einheit: LP backends, observers, controllers and other named parts, selected at run time."
+readme = "README.md"
+keywords = ["linear-programming", "solver", "optimization", "plugin"]
+categories = ["mathematics", "science"]
+
+[dependencies]
+einheit-lp.workspace = true
+
+[lints]
+workspace = true

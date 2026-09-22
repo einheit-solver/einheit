@@ -186,7 +186,7 @@ docs-api-json:
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
     out={{justfile_directory()}}/target/rustdoc-json
     mkdir -p "$out"
-    for crate in einheit-lp einheit-mip; do
+    for crate in einheit-lp einheit-plugin einheit-mip; do
         cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
             -Z unstable-options --output-format json
     done
@@ -195,6 +195,7 @@ docs-api-json:
     # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
     # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
     mv {{justfile_directory()}}/target/doc/einheit_lp.json \
+       {{justfile_directory()}}/target/doc/einheit_plugin.json \
        {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
 
 # Generate the CLI option reference page from the option table `einheit` parses with, so the

@@ -104,9 +104,45 @@ pub fn reference_markdown() -> String {
     flags::reference_markdown()
 }
 
-/// Run the CLI over `args` (the process arguments **without** `argv[0]`).
+/// The `einheit` command for a binary with `registry`'s plugins: its version names the plugins
+/// other than einheit's own.
+fn command_with(registry: &crate::plugin::Registry) -> clap::Command {
+    let cmd = flags::command();
+    let added: Vec<String> = registry.added_plugins().map(ToString::to_string).collect();
+    if added.is_empty() {
+        cmd
+    } else {
+        cmd.version(format!(
+            "{} (plugins: {})",
+            crate::VERSION,
+            added.join(", ")
+        ))
+    }
+}
+
+/// Run the CLI over `args` (the process arguments **without** `argv[0]`), with einheit's own
+/// parts only.
 pub fn run(args: &[String]) -> ExitCode {
-    let mut cmd = flags::command();
+    main_with(crate::plugin::Registry::builtin(), args)
+}
+
+/// Run the CLI over `args` (the process arguments **without** `argv[0]`) with `registry`'s
+/// plugins available. A binary that links plugins calls this from its `main`:
+///
+/// ```no_run
+/// use einheit::plugin::Registry;
+/// use std::process::ExitCode;
+///
+/// fn main() -> ExitCode {
+///     let registry = Registry::builtin(); // .with(some_plugin::plugin()).unwrap()
+///     let args: Vec<String> = std::env::args().skip(1).collect();
+///     einheit::cli::main_with(registry, &args)
+/// }
+/// ```
+///
+/// `einheit --version` lists the plugins other than einheit's own.
+pub fn main_with(registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
+    let mut cmd = command_with(&registry);
     let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Ok(m) => m,
@@ -276,5 +312,35 @@ ENDATA
     fn detects_mip_from_an_integer_marker() {
         let model = mps::parse_mps(INTEGER_MPS).unwrap();
         assert_eq!(detect(&model), Mode::Mip);
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::command_with;
+    use crate::plugin::{Plugin, Registrar, Registry};
+
+    struct Extra;
+
+    impl Plugin for Extra {
+        fn name(&self) -> &'static str {
+            "extra"
+        }
+        fn version(&self) -> &'static str {
+            "2.0.0"
+        }
+        fn register(&self, _: &mut Registrar<'_>) {}
+    }
+
+    /// `--version` names the linked plugins, and only when there are any besides einheit's own.
+    #[test]
+    fn the_version_names_added_plugins() {
+        let plain = command_with(&Registry::builtin());
+        assert_eq!(plain.get_version(), Some(crate::VERSION));
+        let with = command_with(&Registry::builtin().with(Extra).unwrap());
+        assert_eq!(
+            with.get_version().map(ToString::to_string),
+            Some(format!("{} (plugins: extra@2.0.0)", crate::VERSION))
+        );
     }
 }

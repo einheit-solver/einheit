@@ -29,6 +29,8 @@ required-features = ["cli"]
 # root (`einheit::lp`). See crates/einheit-lp. The MILP engine is deliberately NOT a dependency
 # here — see this crate's lib.rs for why, and use the `einheit-mip` binary for branch and bound.
 einheit-lp.workspace = true
+# The plugin registry, re-exported as `einheit::plugin`.
+einheit-plugin.workspace = true
 
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`
 # feature (on by default) is what the `einheit` binary needs. `string` lets the `--no-…` forms be

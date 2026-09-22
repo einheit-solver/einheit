@@ -512,7 +512,7 @@ pub use progress::{Progress, ProgressEvent, ProgressPhase};
 
 /// Observers and controllers: the callbacks a solve reports to.
 mod callbacks;
-pub use callbacks::{Callbacks, Control, Controller, Observer};
+pub use callbacks::{Callbacks, Control, Controller, Observer, SolveInfo};
 
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.
@@ -695,41 +695,6 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
     let share = two_entry as f64 / nonempty as f64;
     let max_deg = row_deg.iter().copied().max().unwrap_or(0);
     (share, max_deg)
-}
-
-/// The named structural **approaches** registry (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)),
-/// `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every parallel structural approach plugs into.`). Each approach is a whole *composition* over
-/// the factorization (Seam F) and orchestrator (Seam O) seams, selected **once per solve** — a
-/// coarse decision where dynamic dispatch is fine (ADR 0002 (Pluggable strategies)); the chosen composition is then
-/// statically dispatched on the per-pivot hot path.
-///
-/// This is the **single place** a structural approach is wired for a *runtime* caller — the CLI,
-/// the bindings, a racing fabric picking by name: a new approach (HYDRA, CLEAVER, …) adds one
-/// variant here and one arm in [`solve_with_approach`] — never a scatter of ad-hoc flags. The arm
-/// is the approach's [`Composition`] run through [`solve_as`]: the registry is the runtime door to
-/// compositions named as types, and stays an enum because a runtime selector can only name what is
-/// compiled in. A caller with a composition of its own does not need a variant — it runs
-/// `solve_as::<Its>` directly. Until an approach **provably beats the carry** on the suites
-/// (lever-promotion protocol), [`Approach::Carry`] is the only one wired and is the compiled
-/// default.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Approach {
-    /// The shipped carry: the [`Serial`] orchestrator over the
-    /// [`SparseLu`] factorization — the byte-identical, zero-overhead default every challenger must
-    /// beat before it promotes.
-    #[default]
-    Carry,
-}
-
-/// Solve `lp` with a named structural [`Approach`] (the ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)) registry dispatch). The
-/// [`Approach::Carry`] arm is byte-identical to [`solve`]; structural approaches are added as new
-/// arms here as they land (default-off until each is measured a win).
-#[must_use]
-pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solution {
-    match approach {
-        Approach::Carry => solve(lp, opts),
-    }
 }
 
 /// Wrap a `solve_fn` with explicit presolve. When `enabled`, run [`DefaultPresolve`], solve the

@@ -64,6 +64,7 @@ export default defineConfig({
           // mounted where the umbrella publishes it.
           crates: [
             { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
+            { name: 'plugin', json: '../target/rustdoc-json/einheit_plugin.json' },
             { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
           ],
         }),
@@ -190,7 +191,11 @@ export default defineConfig({
         },
         {
           label: 'Plugins',
-          items: [{ label: 'Observers and controllers', slug: 'plugins/callbacks' }],
+          items: [
+            { label: 'Plugins', slug: 'plugins' },
+            { label: 'Observers and controllers', slug: 'plugins/callbacks' },
+            { label: 'Writing a plugin', slug: 'plugins/writing' },
+          ],
         },
         {
           label: 'Python bindings',
