@@ -1,9 +1,9 @@
 ---
-title: Modeling
+title: Fundamentals
 description: How a real problem becomes a linear program einheit can solve — decision variables, an objective, constraints — and where to learn the subject properly.
 sidebar:
   order: 1
-  label: What modeling is
+  label: Fundamentals
 ---
 
 The rest of this documentation assumes you already have a model. This section is about getting one.
@@ -72,6 +72,16 @@ Every snippet on those pages is a file in the repository that is run and checked
 ## Learning the subject properly
 
 This section teaches enough to write a model. It is not a course. These are:
+
+**Free to read online**
+
+Start here if you want to keep going without buying anything.
+
+- [Linear programming](https://en.wikipedia.org/wiki/Linear_programming) on Wikipedia. The quickest orientation: standard form, the simplex method, duality, and the vocabulary the rest of the field assumes you have.
+- Google OR-Tools, [Linear Optimization](https://developers.google.com/optimization/lp). A short practical guide with worked code. Written for Google's own solver library, so the modelling ideas transfer and the API calls do not.
+- Krzysztof Postek, Alessandro Zocca, Joaquim Gromicho and Jeffrey Kantor, [Hands-On Mathematical Optimization with Python](https://mobook.github.io/MO-book/). The companion notebooks are free to read and run, and they are written in **Pyomo** — the same modelling layer as this section's Python tab, so you can carry a model straight across. The printed book is sold separately.
+- Jeff Erickson, [*Algorithms*](https://jeffe.cs.illinois.edu/teaching/algorithms/). Free, and the two linear-programming chapters are the clearest short account of *why* the simplex method works rather than how to call it.
+- MOSEK ApS, [MOSEK Modeling Cookbook](https://docs.mosek.com/modeling-cookbook/index.html). A catalogue of how to get a requirement into a solvable form, with the reasoning shown. It ranges well past linear programming into conic and semidefinite territory; the linear and duality chapters are the ones to read first.
 
 **Books**
 

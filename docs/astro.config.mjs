@@ -168,7 +168,7 @@ export default defineConfig({
           // may not yet have a model to point it at, and this is the section that gets them one.
           label: 'Modeling',
           items: [
-            { label: 'What modeling is', slug: 'modeling' },
+            { label: 'Fundamentals', slug: 'modeling' },
             { label: 'Product mix', slug: 'modeling/product-mix' },
             { label: 'The diet problem', slug: 'modeling/diet' },
             { label: 'Transportation', slug: 'modeling/transportation' },
