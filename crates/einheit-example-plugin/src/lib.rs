@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use einheit::lp::simplex::{Carry, WithDualPricer, solve_as};
+use einheit::lp::simplex::{Carry, SeatFns, WithDualPricer, solve_as};
 use einheit::lp::{Control, Controller, DualDantzig, Lp, Progress, Solution};
 use einheit::plugin::{
     LpBackend, Plugin, PluginConfig, Registrar, SettingKind, SettingSpec, SolveCtx, Value,
@@ -32,6 +32,9 @@ impl Plugin for ExamplePlugin {
 
     fn register(&self, r: &mut Registrar<'_>) {
         r.lp_backend("dantzig", |_config| Box::new(DantzigSimplex));
+        // The same rule as a seat: the built-in simplex with Dantzig's dual pricer, every other
+        // seat still chosen by the settings.
+        r.seat("dantzig-pricer", SeatFns::dual_pricer::<DualDantzig>());
         r.observer("log", |_config| {
             Arc::new(|p: &Progress| {
                 eprintln!(

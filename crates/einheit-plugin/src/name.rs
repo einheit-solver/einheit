@@ -14,6 +14,8 @@ pub enum Kind {
     Controller,
     /// A plugin setting.
     Setting,
+    /// A strategy type in one of the nine seats.
+    Seat,
     /// An item of a kind another crate defines, named by that kind's type.
     Extension(&'static str),
 }
@@ -25,6 +27,7 @@ impl fmt::Display for Kind {
             Kind::Observer => f.write_str("observer"),
             Kind::Controller => f.write_str("controller"),
             Kind::Setting => f.write_str("setting"),
+            Kind::Seat => f.write_str("seat"),
             Kind::Extension(ty) => write!(f, "extension `{ty}`"),
         }
     }

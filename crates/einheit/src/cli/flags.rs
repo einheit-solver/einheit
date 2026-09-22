@@ -114,6 +114,8 @@ pub(crate) struct Settings {
 
     /// `lp.backend`: the LP backend by registry name; `None` is the built-in `einheit.simplex`.
     pub(crate) backend: Option<String>,
+    /// `lp.seat`: a plugin strategy type in one seat of the built-in simplex, by registry name.
+    pub(crate) seat: Option<String>,
     /// `observers.enabled`: observers by registry name, in order.
     pub(crate) observers: Vec<String>,
     /// `controllers.enabled`: controllers by registry name, in order.
@@ -177,6 +179,7 @@ impl Default for Settings {
             solution_format: SolutionFormat::Auto,
             display: DisplayMode::Auto,
             backend: None,
+            seat: None,
             observers: Vec::new(),
             controllers: Vec::new(),
             plugin_values: Vec::new(),

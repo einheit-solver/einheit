@@ -15,6 +15,7 @@ program or a build of the `einheit` command can use parts that einheit itself do
 | LP backend | Solves a whole LP in place of the built-in simplex. | [Writing a plugin](/plugins/writing/) |
 | Observer | Watches a solve's progress. It cannot change the solve. | [Observers and controllers](/plugins/callbacks/) |
 | Controller | Watches a solve's progress and can stop it. | [Observers and controllers](/plugins/callbacks/) |
+| Seat | Replaces one strategy of the built-in simplex, such as the dual pricer. | [Replacing one seat](/plugins/seats/) |
 | An extension item | A part of a kind that another crate defines. | [Writing a plugin](/plugins/writing/) |
 
 ## Names

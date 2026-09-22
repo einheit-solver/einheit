@@ -48,3 +48,20 @@ fn the_pivot_budget_reads_its_setting_and_stops_the_solve() {
         Some("einheit-example-plugin.pivot-budget")
     );
 }
+
+#[test]
+fn the_seat_puts_dantzig_in_the_builtin_simplex() {
+    let lp = fixture("afiro.mps");
+    let registry = Registry::builtin()
+        .with(einheit_example_plugin::plugin())
+        .unwrap();
+    let solved = registry
+        .solve_seat("dantzig-pricer", &lp, &Options::default())
+        .unwrap();
+    assert_eq!(solved.solution.status, Status::Optimal);
+    assert!(solved.solution.composition.contains("DualDantzig"));
+    assert_eq!(
+        solved.backend,
+        "einheit.simplex with einheit-example-plugin.dantzig-pricer"
+    );
+}

@@ -510,6 +510,10 @@ mod small_basis;
 mod progress;
 pub use progress::{Progress, ProgressEvent, ProgressPhase};
 
+/// One seat replaced by a type, chosen at run time: the functions a plugin seat runs through.
+mod seats;
+pub use seats::{PresolveSeat, PrimalRule, RawSeatSolve, ScaleSeat, SeatFns, SeatKind};
+
 /// Observers and controllers: the callbacks a solve reports to.
 mod callbacks;
 pub use callbacks::{Callbacks, Control, Controller, Observer, SolveInfo};

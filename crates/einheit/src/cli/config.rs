@@ -46,6 +46,7 @@ pub(crate) enum Value {
 pub(crate) const BACKEND_KEY: &str = "lp.backend";
 pub(crate) const OBSERVERS_KEY: &str = "observers.enabled";
 pub(crate) const CONTROLLERS_KEY: &str = "controllers.enabled";
+pub(crate) const SEAT_KEY: &str = "lp.seat";
 
 /// Record a selection or plugin setting; `None` when `key` is neither, so the caller looks it up
 /// in the option table.
@@ -76,6 +77,7 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
     }
     Some(match key {
         BACKEND_KEY => single(value).map(|name| s.backend = Some(name)),
+        SEAT_KEY => single(value).map(|name| s.seat = Some(name)),
         OBSERVERS_KEY => list(value).map(|names| s.observers = names),
         CONTROLLERS_KEY => list(value).map(|names| s.controllers = names),
         _ => return None,
@@ -270,7 +272,7 @@ pub(crate) fn apply_toml(
         .keys()
         .filter(|k| {
             k.starts_with("plugins.")
-                || [BACKEND_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
+                || [BACKEND_KEY, SEAT_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
         })
         .cloned()
         .collect();
@@ -422,6 +424,25 @@ pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) 
         }
         None => {
             let _ = writeln!(out, "# backend = {:?}", super::plugins::BUILTIN_BACKEND);
+        }
+    }
+    let seats = registry.names(Kind::Seat);
+    if !seats.is_empty() || s.seat.is_some() {
+        comment(
+            &mut out,
+            &format!(
+                "A strategy type from a plugin in one of the built-in simplex's seats, by name. \
+                 Available: {}.",
+                seats.join(", ")
+            ),
+        );
+        match &s.seat {
+            Some(name) => {
+                let _ = writeln!(out, "seat = {name:?}");
+            }
+            None => {
+                let _ = writeln!(out, "# seat = \"\"");
+            }
         }
     }
     for (table, kind, chosen) in [

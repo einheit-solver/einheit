@@ -11,7 +11,8 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-einheit.workspace = true
+# `unstable-seats` for the seat this plugin registers.
+einheit = { workspace = true, features = ["unstable-seats"] }
 
 [lints]
 workspace = true

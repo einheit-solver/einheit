@@ -808,6 +808,8 @@ pub(crate) fn run(
     // has no callbacks. A solve that may run on the LP dual reports the dual form's objective, not the
     // model's, so the line leaves the objective out there.
     let may_dualize = dualize || adaptive_dualize.unwrap_or(DUALIZE_DEFAULT);
+    // A plugin type in one seat (`lp.seat`): its functions replace the matching step below.
+    let seat = selection.seat.as_ref().map(|(_, fns)| *fns);
     let mut callbacks = reporter.callbacks(!may_dualize);
     callbacks.extend(selection.callbacks);
     let eff_opts = simplex::Options {
@@ -913,6 +915,13 @@ pub(crate) fn run(
         }
         // `eff_opts` already carries the inc2 routing decision (computed on the RAW model
         // above — its network character predicts the crash win even after presolve reshapes it).
+        if let Some(raw) = seat.and_then(|s| s.raw) {
+            let rule = match pricer {
+                "dantzig" => simplex::PrimalRule::Dantzig,
+                _ => simplex::PrimalRule::Devex,
+            };
+            return raw(model, &eff_opts, basis, rule);
+        }
         match pricer {
             "dantzig" => simplex::solve_with_pricing(model, &eff_opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &eff_opts, basis, Devex::new()),
@@ -923,7 +932,9 @@ pub(crate) fn run(
     // choke point so the scaler no-ops (no clone) on an already-balanced model. Off by default → the
     // inner solve runs on the raw model, byte-for-byte the shipped path.
     let solve_fn = |model: &Lp| -> Solution {
-        if scale {
+        if let (true, Some(scale_seat)) = (scale, seat.and_then(|s| s.scale)) {
+            scale_seat(model, &eff_opts, &|m: &Lp| inner_solve(m))
+        } else if scale {
             // Borrow `inner_solve` (a fresh `FnOnce` per call) so `solve_fn` stays `Fn`.
             simplex::solve_scaled(model, &GeometricMean::default(), |m| inner_solve(m))
         } else {
@@ -995,7 +1006,10 @@ pub(crate) fn run(
         // captured under --stats and so presolve.aggregator can select the longer substitution
         // (solve_with_presolve always uses DefaultPresolve::default, doubletons only).
         let presolve_start = Instant::now();
-        let result = presolver.presolve(&lp);
+        let result = match seat.and_then(|s| s.presolve) {
+            Some(presolve_seat) => presolve_seat(&lp, &eff_opts),
+            None => presolver.presolve(&lp),
+        };
         let presolve_took = presolve_start.elapsed();
         presolve_time = presolve_took;
         // the pretty report's presolve line is output, not solve: its cost is subtracted from the

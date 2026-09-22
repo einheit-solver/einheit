@@ -7,6 +7,7 @@ It registers, as the plugin `einheit-example-plugin`:
 | Item | Kind | What it does |
 | --- | --- | --- |
 | `dantzig` | LP backend | The built-in simplex with Dantzig's rule for the dual pricer. |
+| `dantzig-pricer` | seat | Dantzig's rule in the dual pricer seat of the built-in simplex. |
 | `log` | observer | Prints one line to stderr per progress report. |
 | `pivot-budget` | controller | Stops a solve after `max_pivots` pivots. |
 

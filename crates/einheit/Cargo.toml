@@ -60,6 +60,8 @@ toml = { version = "1.1", optional = true, default-features = false, features = 
 [features]
 default = ["cli"]
 cli = ["dep:clap", "dep:toml"]
+# Lets plugins register a strategy type in one of the nine seats; see `einheit::plugin`.
+unstable-seats = ["einheit-plugin/unstable-seats"]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
 dual-residual-probe = ["einheit-lp/dual-residual-probe"]

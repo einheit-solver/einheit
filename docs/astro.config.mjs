@@ -197,6 +197,7 @@ export default defineConfig({
             { label: 'Writing a plugin', slug: 'plugins/writing' },
             { label: 'Selecting plugins', slug: 'plugins/selecting' },
             { label: 'Building einheit with plugins', slug: 'plugins/installing' },
+            { label: 'Replacing one seat', slug: 'plugins/seats' },
           ],
         },
         {

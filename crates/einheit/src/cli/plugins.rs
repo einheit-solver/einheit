@@ -2,7 +2,7 @@
 //! watch it, and each plugin's settings — all checked against the registry before the model is
 //! read.
 
-use einheit_lp::simplex::Callbacks;
+use einheit_lp::simplex::{Callbacks, SeatFns, SeatKind};
 use einheit_plugin::Registry;
 
 use super::flags::Settings;
@@ -16,6 +16,38 @@ pub(crate) struct Selection {
     pub(crate) backend: String,
     /// The observers and controllers `observers.enabled` and `controllers.enabled` named.
     pub(crate) callbacks: Callbacks,
+    /// `lp.seat`: the seat's qualified name and the functions that run it.
+    pub(crate) seat: Option<(String, SeatFns)>,
+}
+
+/// The settings that choose what a seat replaces: with that seat taken by a plugin type they
+/// would be ignored, so the run is refused instead. A key ending in `.` covers its whole table.
+fn seat_conflicts(kind: SeatKind) -> &'static [&'static str] {
+    match kind {
+        SeatKind::DualPricer => &["dual_simplex.pricing"],
+        SeatKind::DualRatioTest => &[
+            "dual_simplex.ratio_test.bound_flip",
+            "dual_simplex.ratio_test.movability_screen",
+        ],
+        SeatKind::DualPhase1 => &["dual_simplex.phase1.method"],
+        SeatKind::Pricing => &["primal_simplex.pricer"],
+        SeatKind::Basis => &["factorization."],
+        SeatKind::Presolver => &["presolve."],
+        _ => &[],
+    }
+}
+
+/// Whether `key` is one of `conflicts`. `presolve.mode` stays: it says whether the presolver
+/// runs, not which one.
+fn conflicts_with(conflicts: &[&str], key: &str) -> bool {
+    key != "presolve.mode"
+        && conflicts.iter().any(|c| {
+            if c.ends_with('.') {
+                key.starts_with(c)
+            } else {
+                key == *c
+            }
+        })
 }
 
 impl Selection {
@@ -84,12 +116,44 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
         }
     }
 
+    let seat = match &s.seat {
+        None => None,
+        Some(name) => {
+            if backend != BUILTIN_BACKEND {
+                return Err(format!(
+                    "`lp.seat` replaces a seat of the built-in simplex; the selected backend is \
+                     `{backend}`"
+                ));
+            }
+            if s.dive.is_some() {
+                return Err(
+                    "`--dive` runs the built-in simplex's warm re-solves, which take \
+                            no plugin seat; remove `lp.seat`"
+                        .to_string(),
+                );
+            }
+            let (qualified, fns) = registry.seat(name).map_err(|e| format!("`lp.seat`: {e}"))?;
+            let conflicts = seat_conflicts(fns.kind);
+            if let Some(key) = s.keys_set.iter().find(|k| conflicts_with(conflicts, k)) {
+                return Err(format!(
+                    "`{key}` chooses the {} that `lp.seat = \"{qualified}\"` replaces; remove one",
+                    fns.kind.name().replace('_', " ")
+                ));
+            }
+            Some((qualified, fns))
+        }
+    };
+
     let observers: Vec<&str> = s.observers.iter().map(String::as_str).collect();
     let controllers: Vec<&str> = s.controllers.iter().map(String::as_str).collect();
     let callbacks = registry
         .callbacks(&observers, &controllers)
         .map_err(|e| format!("`observers.enabled` / `controllers.enabled`: {e}"))?;
-    Ok(Selection { backend, callbacks })
+    Ok(Selection {
+        backend,
+        callbacks,
+        seat,
+    })
 }
 
 #[cfg(test)]
@@ -286,6 +350,87 @@ mod tests {
             back.plugin_values,
             [("test".to_string(), "depth".to_string(), "5".to_string())]
         );
+    }
+
+    /// A registry whose plugin puts Dantzig's rule in the dual pricer seat.
+    #[cfg(feature = "unstable-seats")]
+    fn seat_registry() -> Registry {
+        struct Seats;
+        impl Plugin for Seats {
+            fn name(&self) -> &'static str {
+                "seats"
+            }
+            fn version(&self) -> &'static str {
+                "0.1.0"
+            }
+            fn register(&self, r: &mut Registrar<'_>) {
+                r.seat(
+                    "dantzig",
+                    einheit_lp::simplex::SeatFns::dual_pricer::<einheit_lp::DualDantzig>(),
+                );
+                r.seat(
+                    "gm",
+                    einheit_lp::simplex::SeatFns::scaler::<einheit_lp::GeometricMean>(),
+                );
+            }
+        }
+        Registry::builtin().with(Seats).unwrap()
+    }
+
+    #[cfg(feature = "unstable-seats")]
+    #[test]
+    fn a_seat_is_selected_and_its_conflicts_refused() {
+        let mut registry = seat_registry();
+        let selection = select(&mut registry, &settings("[lp]\nseat = \"dantzig\"")).unwrap();
+        let (name, fns) = selection.seat.unwrap();
+        assert_eq!(name, "seats.dantzig");
+        assert_eq!(fns.kind, einheit_lp::simplex::SeatKind::DualPricer);
+
+        for (file, want) in [
+            (
+                "[lp]\nseat = \"dantzig\"\n[dual_simplex]\npricing = \"devex\"",
+                "`dual_simplex.pricing` chooses the dual pricer",
+            ),
+            (
+                "[lp]\nseat = \"dantzig\"\nbackend = \"test.fast\"",
+                "no backend is named",
+            ),
+            ("[lp]\nseat = \"nope\"", "no seat is named `nope`"),
+        ] {
+            let err = select(&mut registry, &settings(file)).err().unwrap();
+            assert!(err.contains(want), "{file}: {err}");
+        }
+        // A setting outside the seat's reach is fine beside it; so is presolve.mode.
+        select(
+            &mut registry,
+            &settings("[lp]\nseat = \"dantzig\"\n[presolve]\nmode = \"off\""),
+        )
+        .unwrap();
+        let mut s = settings("[lp]\nseat = \"dantzig\"");
+        s.dive = Some("nodes.txt".into());
+        assert!(select(&mut registry, &s).err().unwrap().contains("--dive"));
+    }
+
+    /// The command line end to end with a seat: the solve runs with the seat's type.
+    #[cfg(feature = "unstable-seats")]
+    #[test]
+    fn main_with_runs_a_seat() {
+        let model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../einheit-lp/tests/fixtures/afiro.mps"
+        );
+        for seat in ["seats.dantzig", "seats.gm"] {
+            let args: Vec<String> = ["lp", model, "--set", &format!("lp.seat={seat}")]
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect();
+            let code = crate::cli::main_with(seat_registry(), &args);
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", std::process::ExitCode::SUCCESS),
+                "{seat}"
+            );
+        }
     }
 
     #[test]

@@ -13,5 +13,10 @@ categories = ["mathematics", "science"]
 [dependencies]
 einheit-lp.workspace = true
 
+[features]
+# Registering a strategy type in one of the nine seats (`Registrar::seat`). Seat traits change as
+# the solver changes, so a seat plugin should pin the exact einheit version it was built against.
+unstable-seats = []
+
 [lints]
 workspace = true

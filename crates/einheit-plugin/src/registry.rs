@@ -3,6 +3,7 @@
 use super::backend::{LpBackend, SimplexBackend, SolveCtx, Solved};
 use super::config::{PluginConfig, SettingSpec};
 use super::name::{Kind, RegistryError, check};
+use einheit_lp::simplex::SeatFns;
 use einheit_lp::{Callbacks, Controller, Lp, Observer, Options, SolveInfo};
 use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
@@ -126,6 +127,7 @@ pub struct Registry {
     backends: Items<BackendEntry>,
     observers: Items<ObserverFactory>,
     controllers: Items<ControllerFactory>,
+    seats: Items<SeatFns>,
     /// Items of kinds other crates define, by (kind type, qualified name). Each value is an
     /// `Arc<T>` for the kind's type `T`.
     extensions: BTreeMap<(TypeId, String), Entry<Arc<dyn Any + Send + Sync>>>,
@@ -134,6 +136,9 @@ pub struct Registry {
 
 /// The name einheit's own parts register under.
 const BUILTIN: &str = "einheit";
+
+/// The built-in simplex's name.
+const BUILTIN_SIMPLEX: &str = "einheit.simplex";
 
 /// The built-in simplex reads every einheit setting.
 const SIMPLEX_READS: &[&str] = &["*"];
@@ -168,6 +173,7 @@ impl Registry {
             backends: Items::new(Kind::Backend),
             observers: Items::new(Kind::Observer),
             controllers: Items::new(Kind::Controller),
+            seats: Items::new(Kind::Seat),
             extensions: BTreeMap::new(),
             extension_kinds: BTreeMap::new(),
         }
@@ -218,6 +224,9 @@ impl Registry {
         }
         for (k, v) in scratch.controllers.by_name {
             self.controllers.by_name.insert(k, v);
+        }
+        for (k, v) in scratch.seats.by_name {
+            self.seats.by_name.insert(k, v);
         }
         self.extensions.extend(scratch.extensions);
         self.extension_kinds.extend(scratch.extension_kinds);
@@ -313,6 +322,7 @@ impl Registry {
             Kind::Backend => self.backends.by_name.keys().cloned().collect(),
             Kind::Observer => self.observers.by_name.keys().cloned().collect(),
             Kind::Controller => self.controllers.by_name.keys().cloned().collect(),
+            Kind::Seat => self.seats.by_name.keys().cloned().collect(),
             Kind::Setting => self
                 .specs
                 .iter()
@@ -369,6 +379,38 @@ impl Registry {
         Ok(Solved {
             solution,
             backend: qualified.to_owned(),
+            plugin: self.info(entry.plugin).to_string(),
+        })
+    }
+
+    /// The seat `name`: its qualified name, and the functions that run it.
+    pub fn seat(&self, name: &str) -> Result<(String, SeatFns), RegistryError> {
+        self.seats
+            .resolve(name)
+            .map(|(q, e)| (q.to_owned(), e.value))
+    }
+
+    /// Solve `lp` with the built-in simplex and the seat `name` in its seat, under `options`: the
+    /// library pipeline ([`einheit_lp::solve`]) with one seat replaced. Observers are told the
+    /// solve started and ended, as [`solve`](Self::solve) tells them.
+    pub fn solve_seat(
+        &self,
+        name: &str,
+        lp: &Lp,
+        options: &Options,
+    ) -> Result<Solved, RegistryError> {
+        let (qualified, entry) = self.seats.resolve(name)?;
+        options.callbacks.solve_started(&SolveInfo::new(
+            BUILTIN_SIMPLEX,
+            lp.num_rows(),
+            lp.num_cols(),
+            lp.nnz(),
+        ));
+        let solution = (entry.value.solve)(lp, options);
+        options.callbacks.solve_ended(&solution);
+        Ok(Solved {
+            solution,
+            backend: format!("{BUILTIN_SIMPLEX} with {qualified}"),
             plugin: self.info(entry.plugin).to_string(),
         })
     }
@@ -508,6 +550,16 @@ impl Registrar<'_> {
             reads,
         };
         let r = self.registry.backends.insert(self.plugin, item, entry);
+        self.record(r);
+    }
+
+    /// Register a strategy type in one of the nine seats, built with the [`SeatFns`] constructor
+    /// for that seat. A caller selects it by name for one solve; every other seat stays the
+    /// built-in simplex's. The seat traits change as the solver changes, so this is behind the
+    /// `unstable-seats` feature, and a seat plugin should pin the exact einheit version.
+    #[cfg(feature = "unstable-seats")]
+    pub fn seat(&mut self, item: &str, seat: SeatFns) {
+        let r = self.registry.seats.insert(self.plugin, item, seat);
         self.record(r);
     }
 
