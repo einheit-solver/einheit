@@ -203,12 +203,19 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
 fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // The gap limit. On the knapsack the exact proof must drain the frontier; a 40% gap
     // stops as soon as a verified incumbent is proven within 40% of the best open bound.
-    let exact = solve_mip(&knapsack(), &MipOptions::default());
+    // One racer: it checks the gap at every node, so the stop is seen on a tree this small.
+    // Several racers check it every 64 of a racer's nodes and close this proof first
+    // (`racing_fabric.rs` covers the gap stop under racing).
+    let one = MipOptions {
+        racers: 1,
+        ..MipOptions::default()
+    };
+    let exact = solve_mip(&knapsack(), &one);
     assert_eq!(exact.status, MipStatus::Optimal);
 
     let opts = MipOptions {
         mip_gap: 0.4,
-        ..MipOptions::default()
+        ..one.clone()
     };
     let sol = solve_mip(&knapsack(), &opts);
     // Honest status: within-gap is reported as gaplimit, NEVER optimal (soul: says so plainly).

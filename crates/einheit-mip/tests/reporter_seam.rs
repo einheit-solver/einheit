@@ -63,11 +63,18 @@ impl Reporter for Probe {
 
 #[test]
 fn hooks_fire_and_answer_is_unchanged() {
+    // One racer: the identity is checked on exact node and iteration counts, and the progress
+    // count is one per node, both of which hold for a single racer (with several, only the lead
+    // reports and the tree varies run to run).
     let lp = knapsack();
-    let plain = solve_mip(&lp, &MipOptions::default());
+    let one = MipOptions {
+        racers: 1,
+        ..MipOptions::default()
+    };
+    let plain = solve_mip(&lp, &one);
 
     let mut probe = Probe::default();
-    let reported = solve_mip_reported(&lp, &MipOptions::default(), MostFractional, &mut probe);
+    let reported = solve_mip_reported(&lp, &one, MostFractional, &mut probe);
     probe.on_done(&reported);
 
     // Behavioral identity: a reporter observes, never steers.

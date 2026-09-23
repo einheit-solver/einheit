@@ -75,10 +75,15 @@ fn non_vacuity_observations_flow_and_state_learns() {
 
 #[test]
 fn deterministic_run_to_run() {
-    // Fixed seedless arithmetic + deterministic tie-breaks: identical trees, identical bits.
+    // Fixed seedless arithmetic + deterministic tie-breaks: identical trees, identical bits. That
+    // holds for one racer; several racers are nondeterministic by design.
     let lp = deeper();
-    let a = solve_mip_with(&lp, &MipOptions::default(), Pseudocost::default());
-    let b = solve_mip_with(&lp, &MipOptions::default(), Pseudocost::default());
+    let one = MipOptions {
+        racers: 1,
+        ..MipOptions::default()
+    };
+    let a = solve_mip_with(&lp, &one, Pseudocost::default());
+    let b = solve_mip_with(&lp, &one, Pseudocost::default());
     assert_eq!(a.objective.to_bits(), b.objective.to_bits());
     assert_eq!(a.nodes, b.nodes);
     assert_eq!(a.lp_iters, b.lp_iters);

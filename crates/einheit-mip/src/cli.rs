@@ -52,11 +52,12 @@
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
-//! - `--racers N|auto`: race `N` searchers on `N` threads over one tree (default 1); `auto` is one
-//!   racer per physical core the process may run on (its CPU affinity, SMT siblings counted once). They share the
-//!   incumbent, and a racer that runs out of nodes takes one another racer donates. With `N > 1`
-//!   the search path and which optimal point is printed vary between runs; the status and the
-//!   optimal value do not. `stats.racers` / `stats.donations` report what ran.
+//! - `--racers N|auto`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
+//!   is one racer per physical core the process may run on (its CPU affinity, SMT siblings
+//!   counted once), and `1` is the deterministic single racer. Racers share the incumbent, and
+//!   a racer that runs out of nodes takes one another racer donates. With `N > 1` the search
+//!   path and which optimal point is printed vary between runs; the status and the optimal
+//!   value do not. `stats.racers` / `stats.donations` report what ran.
 //! - `--output silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `silent` — the default and the bench
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`

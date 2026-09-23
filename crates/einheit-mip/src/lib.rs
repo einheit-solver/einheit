@@ -1,7 +1,7 @@
 //! # einheit-mip — the branch-and-bound core
 //!
 //! The first working MILP solver: a racer walks the tree, and [`MipOptions::racers`] races several
-//! over one tree on the racing fabric's level 1 (one by default) (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
+//! over one tree on the racing fabric's level 1 (one per physical core by default) (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
 //! **bound-delta** from its parent, never a model copy; solving a node is the stateless
 //! [`reoptimize`](einheit_lp::reoptimize) dual warm-start on the shared root [`Lp`](einheit_lp::Lp)
 //! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
@@ -147,8 +147,9 @@ pub struct MipOptions {
     /// and installed. `None` (the default) is a search on its own.
     pub level2: Option<std::sync::Arc<dyn level2::Level2>>,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
-    /// runs out of nodes is fed nodes the others donate. `1` (the default) is one racer on the
-    /// calling thread. More racers need a brancher that can [`fork`](Brancher::fork); one that
+    /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
+    /// racer per physical core the process may run on; `1` is one racer on the calling thread.
+    /// More racers need a brancher that can [`fork`](Brancher::fork); one that
     /// cannot runs alone. With more than one racer the search path, and which optimal point is
     /// returned, vary from run to run; the optimal value does not. [`physical_cores`] is the
     /// count `--racers auto` uses: one racer per physical core the process may run on.
@@ -173,7 +174,7 @@ impl Default for MipOptions {
             callbacks: einheit_lp::Callbacks::new(),
             heuristics: Vec::new(),
             level2: None,
-            racers: 1,
+            racers: cores::physical_cores(),
         }
     }
 }

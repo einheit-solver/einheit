@@ -22,6 +22,9 @@ fn opts(bar: Option<usize>) -> MipOptions {
     o.lp.ft_scheme_packed = false;
     o.lp.dual.dse.recompute_interval = Some(1);
     o.lp.dse_reopt_per_row_below = bar;
+    // One racer: the arms are compared on exact node, iteration and recompute counts, which only
+    // a single racer reproduces run to run.
+    o.racers = 1;
     o
 }
 
