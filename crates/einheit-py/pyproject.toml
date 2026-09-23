@@ -1,6 +1,6 @@
 [project]
 name = "einheit"
-version = "0.5.0rc13"
+version = "0.5.0rc14"
 description = "Python bindings for Einheit, a linear programming solver written in Rust."
 requires-python = ">=3.11"
 dependencies = []
