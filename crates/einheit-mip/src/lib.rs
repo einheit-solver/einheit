@@ -23,6 +23,7 @@
 pub mod cli;
 
 pub mod brancher;
+pub mod cores;
 pub mod cuts;
 mod dive;
 pub mod driver;
@@ -37,6 +38,7 @@ pub mod reporter;
 pub mod tree;
 
 pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
+pub use cores::physical_cores;
 pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node};
 pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
@@ -148,7 +150,8 @@ pub struct MipOptions {
     /// runs out of nodes is fed nodes the others donate. `1` (the default) is one racer on the
     /// calling thread. More racers need a brancher that can [`fork`](Brancher::fork); one that
     /// cannot runs alone. With more than one racer the search path, and which optimal point is
-    /// returned, vary from run to run; the optimal value does not.
+    /// returned, vary from run to run; the optimal value does not. [`physical_cores`] is the
+    /// count `--racers auto` uses: one racer per physical core the process may run on.
     pub racers: usize,
 }
 

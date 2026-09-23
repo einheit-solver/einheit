@@ -313,3 +313,23 @@ fn mps_format_is_parsed_not_swallowed() {
          treated as an unknown argument: {stderr}"
     );
 }
+
+/// `--racers auto` races one searcher per physical core the process may run on, and says so on
+/// `stats.racers`; a count is taken as given; zero and junk are refused.
+#[test]
+fn racers_flag_takes_a_count_or_auto() {
+    let auto = run(&["--racers", "auto", "--stats"]);
+    assert_eq!(auto["status"], "optimal");
+    assert_eq!(
+        auto["stats.racers"],
+        einheit_mip::physical_cores().to_string(),
+        "auto must run the physical-core count"
+    );
+    let three = run(&["--racers", "3", "--stats"]);
+    assert_eq!(three["stats.racers"], "3");
+    assert_eq!(three["objective"], auto["objective"]);
+    for bad in ["0", "many"] {
+        let (ok, text) = raw(&["--racers", bad]);
+        assert!(!ok, "--racers {bad} must be refused, got: {text}");
+    }
+}

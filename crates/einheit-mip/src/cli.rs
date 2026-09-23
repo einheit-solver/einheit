@@ -24,7 +24,7 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
-//! [--dse-reopt-per-row-below M] [--racers N] [--stats] [--solution] [--presolve on|off|default]
+//! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -52,7 +52,8 @@
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
-//! - `--racers N`: race `N` searchers on `N` threads over one tree (default 1). They share the
+//! - `--racers N|auto`: race `N` searchers on `N` threads over one tree (default 1); `auto` is one
+//!   racer per physical core the process may run on (its CPU affinity, SMT siblings counted once). They share the
 //!   incumbent, and a racer that runs out of nodes takes one another racer donates. With `N > 1`
 //!   the search path and which optimal point is printed vary between runs; the status and the
 //!   optimal value do not. `stats.racers` / `stats.donations` report what ran.
@@ -131,7 +132,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -204,12 +205,18 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                 opts.mip_gap = g;
             }
             "--racers" => {
-                let v = it.next().ok_or("--racers needs a value (threads)")?;
-                let n: usize = v.parse().map_err(|_| format!("bad --racers {v:?}"))?;
-                if n == 0 {
-                    return Err("--racers must be at least 1".into());
-                }
-                opts.racers = n;
+                let v = it.next().ok_or("--racers needs a value (N or auto)")?;
+                opts.racers = if v == "auto" {
+                    crate::physical_cores()
+                } else {
+                    let n: usize = v
+                        .parse()
+                        .map_err(|_| format!("bad --racers {v:?} (expected N or auto)"))?;
+                    if n == 0 {
+                        return Err("--racers must be at least 1".into());
+                    }
+                    n
+                };
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
