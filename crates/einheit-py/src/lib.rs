@@ -17,12 +17,14 @@ use einheit::lp::lp_format::parse_lp as rust_parse_lp;
 use einheit::lp::model::Lp as RustLp;
 use einheit::lp::mps::parse_mps as rust_parse_mps;
 use einheit::lp::simplex::{
-    Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode,
-    WarmStart as RustWarmStart, reoptimize as rust_reoptimize, solve as rust_solve,
+    Callbacks, Control, Controller, Driver, EdgeWeightMode, LpReopt as RustLpReopt, Observer,
+    Options, PresolveMode, Progress as RustProgress, WarmStart as RustWarmStart,
+    reoptimize as rust_reoptimize, solve as rust_solve,
 };
 use einheit::lp::solution::{BasisStatus, Status};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::sync::Mutex;
 
 /// A linear program: what [`parse_mps`] / [`parse_lp`] / [`LpBuilder`] produce and
 /// [`solve`] consumes (exposed to Python as `einheit.Lp`).
@@ -140,6 +142,10 @@ struct PySolution {
     /// reading it as a budget is exactly the mistake this field exists to prevent.
     #[pyo3(get)]
     stop_reason: String,
+    /// The controller that stopped the solve, when `stop_reason` is `"stopped"`; `None`
+    /// otherwise.
+    #[pyo3(get)]
+    stopped_by: Option<String>,
     /// The pricer a warm child on the handle ran (`"devex"` / `"steepest"` / `"dantzig"`);
     /// `None` on a cold solve.
     #[pyo3(get)]
@@ -402,6 +408,141 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// One progress report handed to Python callbacks (exposed as `einheit.Progress`).
+///
+/// Made at every refactorization of a running simplex phase and once at the end of each phase,
+/// never per pivot.
+#[pyclass(name = "Progress", frozen, module = "einheit")]
+struct PyProgress {
+    /// The running phase: `"primal phase 1"`, `"dual phase 1"`, `"dual phase 2"`,
+    /// `"primal phase 2"` or `"cleanup"`.
+    #[pyo3(get)]
+    phase: &'static str,
+    /// Why the report was made: `"refactorization"` or `"phase_end"`.
+    #[pyo3(get)]
+    event: &'static str,
+    /// Simplex pivots so far.
+    #[pyo3(get)]
+    iters: u64,
+    /// The current point's objective; `nan` in the dual phase 1.
+    #[pyo3(get)]
+    objective: f64,
+    /// The sum of basic bound violations.
+    #[pyo3(get)]
+    primal_infeasibility: f64,
+    /// The sum of wrong-signed reduced costs; `nan` where the loop keeps none.
+    #[pyo3(get)]
+    dual_infeasibility: f64,
+    /// Seconds since the solver was built for the model.
+    #[pyo3(get)]
+    elapsed: f64,
+}
+
+#[pymethods]
+impl PyProgress {
+    fn __repr__(&self) -> String {
+        format!(
+            "Progress(phase={:?}, event={:?}, iters={}, objective={})",
+            self.phase, self.event, self.iters, self.objective
+        )
+    }
+}
+
+impl From<&RustProgress> for PyProgress {
+    fn from(p: &RustProgress) -> Self {
+        PyProgress {
+            phase: p.phase.label(),
+            event: match p.event {
+                einheit::lp::ProgressEvent::Refactorization => "refactorization",
+                einheit::lp::ProgressEvent::PhaseEnd => "phase_end",
+                _ => "other",
+            },
+            iters: p.iters,
+            objective: p.objective,
+            primal_infeasibility: p.primal_infeasibility,
+            dual_infeasibility: p.dual_infeasibility,
+            elapsed: p.elapsed.as_secs_f64(),
+        }
+    }
+}
+
+/// A Python object as a solve's observer and controller. Its optional methods are called with a
+/// [`PyProgress`] under the GIL: `on_progress(progress)`, and `poll(progress)`, whose result stops
+/// the solve when truthy (a string names the controller, `True` reports it as `"python"`). The
+/// first exception a method raises stops the solve and is raised from `solve`.
+struct PyCallbacks {
+    target: Py<PyAny>,
+    error: Mutex<Option<PyErr>>,
+    /// The name the first stop gave; `"python"` when `poll` returned `True`.
+    stopped_by: std::sync::OnceLock<String>,
+}
+
+impl PyCallbacks {
+    fn call(&self, method: &str, p: &RustProgress) -> Option<Py<PyAny>> {
+        Python::attach(|py| {
+            let target = self.target.bind(py);
+            if !target.hasattr(method).unwrap_or(false) {
+                return None;
+            }
+            match target.call_method1(method, (PyProgress::from(p),)) {
+                Ok(v) => Some(v.unbind()),
+                Err(e) => {
+                    let mut slot = self.error.lock().expect("callback error slot");
+                    if slot.is_none() {
+                        *slot = Some(e);
+                    }
+                    None
+                }
+            }
+        })
+    }
+
+    fn failed(&self) -> bool {
+        self.error.lock().expect("callback error slot").is_some()
+    }
+}
+
+impl Observer for PyCallbacks {
+    fn on_progress(&self, p: &RustProgress) {
+        self.call("on_progress", p);
+    }
+}
+
+impl Controller for PyCallbacks {
+    fn name(&self) -> &str {
+        // Asked only after `poll` asked to stop, which sets the name.
+        self.stopped_by.get().map_or("python", String::as_str)
+    }
+
+    fn poll(&self, p: &RustProgress) -> Control {
+        if self.failed() {
+            return Control::Stop;
+        }
+        let Some(result) = self.call("poll", p) else {
+            return if self.failed() {
+                Control::Stop
+            } else {
+                Control::Continue
+            };
+        };
+        Python::attach(|py| {
+            let result = result.bind(py);
+            if let Ok(name) = result.extract::<String>() {
+                if name.is_empty() {
+                    return Control::Continue;
+                }
+                let _ = self.stopped_by.set(name);
+                Control::Stop
+            } else if result.is_truthy().unwrap_or(false) {
+                let _ = self.stopped_by.set("python".to_string());
+                Control::Stop
+            } else {
+                Control::Continue
+            }
+        })
+    }
+}
+
 /// Solve `lp` and return its [`PySolution`] (Python `einheit.Solution`).
 ///
 /// All keyword arguments default to `None`, which passes through to
@@ -418,7 +559,8 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
 /// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None))]
+#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, callbacks=None))]
+#[allow(clippy::too_many_arguments)]
 fn solve(
     py: Python<'_>,
     lp: &PyLp,
@@ -427,8 +569,24 @@ fn solve(
     driver: Option<&str>,
     presolve: Option<bool>,
     edge_weight: Option<&str>,
+    callbacks: Option<Py<PyAny>>,
 ) -> PyResult<PySolution> {
     let mut opts = Options::default();
+    // Python callbacks: one bridge object as both observer and controller. None leaves the
+    // callbacks empty, so the solve never takes the GIL at a report point.
+    let bridge = callbacks.map(|target| {
+        std::sync::Arc::new(PyCallbacks {
+            target,
+            error: Mutex::new(None),
+            stopped_by: std::sync::OnceLock::new(),
+        })
+    });
+    if let Some(b) = &bridge {
+        let mut set = Callbacks::new();
+        set.add_observer(b.clone());
+        set.add_controller(b.clone());
+        opts.callbacks = set;
+    }
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
@@ -462,7 +620,7 @@ fn solve(
             }
         };
     }
-    // The simplex is pure CPU with no Python callbacks — drop the GIL for the solve.
+    // Drop the GIL for the solve; Python callbacks re-take it at each report.
     // Wall is measured HERE, around the solve only: the model is already parsed, so this is the
     // solve-only quantity, symmetric with `highspy`'s perf_counter around `run()`.
     let (sol, wall) = py.detach(|| {
@@ -470,6 +628,11 @@ fn solve(
         let sol = rust_solve(&lp.inner, &opts);
         (sol, t0.elapsed().as_secs_f64())
     });
+    if let Some(b) = &bridge
+        && let Some(err) = b.error.lock().expect("callback error slot").take()
+    {
+        return Err(err);
+    }
     Ok(PySolution {
         status: sol.status.as_str().to_owned(),
         objective: sol.objective,
@@ -484,6 +647,7 @@ fn solve(
         refactorizations: sol.refactorizes,
         wall_secs: wall,
         stop_reason: sol.stop_reason.as_str().to_owned(),
+        stopped_by: sol.stopped_by.clone(),
         pricer: None,
         budget_abort: None,
         tau_abort: None,
@@ -571,6 +735,7 @@ fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution 
         refactorizations: sol.refactorizes,
         wall_secs: wall,
         stop_reason: sol.stop_reason.as_str().to_owned(),
+        stopped_by: sol.stopped_by.clone(),
         pricer: sol.reopt_pricer.map(|p| {
             match p {
                 einheit::lp::simplex::EdgeWeightMode::DualDantzig => "dantzig",
@@ -699,6 +864,7 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", einheit::VERSION)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
+    m.add_class::<PyProgress>()?;
     m.add_class::<PyVarRef>()?;
     m.add_class::<PyLpBuilder>()?;
     m.add_class::<PyLpReopt>()?;

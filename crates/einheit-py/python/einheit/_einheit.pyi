@@ -46,6 +46,38 @@ class Lp:
     def __repr__(self) -> str: ...
 
 @final
+class Progress:
+    """One progress report, made at every refactorization of a running phase and each phase end."""
+
+    @property
+    def phase(self) -> str:
+        """``"primal phase 1"``, ``"dual phase 1"``, ``"dual phase 2"``, ``"primal phase 2"``
+        or ``"cleanup"``."""
+
+    @property
+    def event(self) -> str:
+        """``"refactorization"`` or ``"phase_end"``."""
+
+    @property
+    def iters(self) -> int:
+        """Simplex pivots so far."""
+
+    @property
+    def objective(self) -> float:
+        """The current point's objective; ``nan`` in the dual phase 1."""
+
+    @property
+    def primal_infeasibility(self) -> float:
+        """The sum of basic bound violations."""
+
+    @property
+    def dual_infeasibility(self) -> float:
+        """The sum of wrong-signed reduced costs; ``nan`` where the loop keeps none."""
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds since the solver was built for the model."""
+
 class Solution:
     """The result of a :func:`solve`: a status plus, when optimal, the primal solution."""
 
@@ -95,6 +127,10 @@ class Solution:
         converge. A numerical exit (``"singular_basis"``, ``"infeasible_point"``) is a third
         thing again.
         """
+
+    @property
+    def stopped_by(self) -> str | None:
+        """The controller that stopped the solve when :attr:`stop_reason` is ``"stopped"``."""
 
     @property
     def pricer(self) -> str | None:
@@ -236,6 +272,7 @@ def solve(
     driver: str | None = None,
     presolve: bool | None = None,
     edge_weight: str | None = None,
+    callbacks: object | None = None,
 ) -> Solution:
     """Solve ``lp`` and return its :class:`Solution`.
 
@@ -252,9 +289,15 @@ def solve(
         presolve: ``True`` / ``False``. ``None`` uses the Rust default.
         edge_weight: ``"dantzig"`` or ``"steepest"`` (dual steepest-edge pricing).
             ``None`` uses the Rust default.
+        callbacks: An object with optional ``on_progress(progress)`` and ``poll(progress)``
+            methods, called with a :class:`Progress` at each refactorization and phase end. A
+            truthy ``poll`` result stops the solve (a string names the controller in
+            :attr:`Solution.stopped_by`, ``True`` reports ``"python"``). The first exception a
+            method raises stops the solve and is raised from ``solve``. See
+            :mod:`einheit.plugins` for plugins discovered through entry points.
 
     Raises ``ValueError`` on an unrecognised ``driver`` or ``edge_weight`` string.
-    Releases the GIL while the CPU-bound simplex runs.
+    Releases the GIL while the CPU-bound simplex runs; callbacks take it back for each call.
     """
 
 def reoptimize(

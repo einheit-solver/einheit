@@ -205,6 +205,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', slug: 'python' },
             { label: 'Native API', slug: 'python/native-api' },
+            { label: 'Callbacks and plugins', slug: 'python/plugins' },
             { label: 'PuLP backend', slug: 'python/pulp' },
             { label: 'Pyomo backend', slug: 'python/pyomo' },
             pythonApiGroup,

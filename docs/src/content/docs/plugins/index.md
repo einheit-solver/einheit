@@ -30,6 +30,8 @@ choose from.
 
 Plugin and item names use lower-case ASCII letters, digits, `-` and `_`, and start with a letter.
 
+Python code can watch and stop a solve too; see [Python callbacks and plugins](/python/plugins/).
+
 ## Registering is not selecting
 
 Adding a plugin to a registry makes its parts available. It does not change what a solve does. A

@@ -17,6 +17,8 @@ Documentation = "https://docs.einheit.tech"
 [project.optional-dependencies]
 pyomo = ["pyomo>=6.8"]
 pulp = ["pulp>=2.7"]
+# Python plugins discovered through the `einheit` entry-point group (`einheit.plugins`).
+plugins = ["pluggy>=1.5"]
 
 [build-system]
 # maturin builds the PyO3 extension (`crates/einheit-py`, the `_einheit` cdylib) and
@@ -47,6 +49,7 @@ dev = [
   "maturin>=1.7,<2",
   "pyomo>=6.8",
   "pulp>=2.7",
+  "pluggy>=1.5",
 ]
 
 [tool.ruff]
