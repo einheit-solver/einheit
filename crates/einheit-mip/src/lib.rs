@@ -26,6 +26,7 @@ pub mod brancher;
 pub mod cuts;
 mod dive;
 pub mod driver;
+mod fabric;
 pub mod fp;
 pub mod incumbent;
 pub mod level2;

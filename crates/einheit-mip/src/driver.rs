@@ -13,6 +13,7 @@
 
 use crate::brancher::{BranchDir, Brancher, MostFractional};
 use crate::dive;
+use crate::fabric::Shared;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
@@ -24,7 +25,6 @@ use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
     Driver, Lp, Options, PresolveMode, Sense, Solution, Status, WarmStart, reoptimize, solve,
 };
-use std::time::Instant;
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
 /// lever-gate oracle arm). The shipped CLI default is pseudocost since the flip.
@@ -51,7 +51,13 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     brancher: Br,
     rep: &mut R,
 ) -> MipSolution {
-    Search::new(lp, opts, brancher, rep).run()
+    let dir = match lp.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
+    let shared = Shared::new(lp, opts, dir);
+    let outcome = Racer::new(lp, opts, &shared, brancher, rep).run();
+    finish(shared, outcome)
 }
 
 /// Why the main loop stopped.
@@ -68,30 +74,11 @@ enum Stop {
     Stopped,
 }
 
-struct Search<'a, Br: Brancher, R: Reporter> {
-    lp: &'a Lp,
-    /// The output seam: every use sits behind `if R::ACTIVE` — statically dead under
-    /// [`Silent`].
-    rep: &'a mut R,
-    opts: &'a MipOptions,
-    brancher: Br,
-    /// Node-LP options: the caller's [`MipOptions::lp`] with the v1 invariants forced.
-    lp_opts: Options,
-    /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
-    dir: f64,
-    rule: PruneRule,
-    start: Instant,
-
-    tree: Tree,
-    /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
-    plunge: Option<NodeId>,
-    incumbent: Option<Incumbent>,
-    /// Prune threshold in key space (`+inf` until the first incumbent verifies).
-    cutoff_key: f64,
-
-    nodes: u64,
+/// What a racer did, summed into the result.
+#[derive(Debug, Default, Clone, Copy)]
+struct RacerStats {
     lp_iters: u64,
-    /// DSE recompute totals across every LP the search runs (root + nodes + dives + probes) —
+    /// DSE recompute totals across every LP the racer runs (root + nodes + dives + probes) —
     /// the [`MipSolution::lp_dse_recomputes`] / [`MipSolution::lp_dse_batched_recomputes`] pair.
     lp_dse_recomputes: u64,
     lp_dse_batched_recomputes: u64,
@@ -103,15 +90,119 @@ struct Search<'a, Br: Brancher, R: Reporter> {
     failed_verifications: u64,
     /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
-    /// Feasibility-pump counters (pump LP count + found flag), reported under `--stats`.
-    fp_stats: fp::FpStats,
-    /// The event pump to [`MipOptions::callbacks`]; `None` when there are none.
-    pump: Option<EventPump>,
+    /// Feasibility-pump LP re-solves.
+    fp_pumps: u64,
+}
+
+impl RacerStats {
+    fn add_lp(&mut self, sol: &Solution) {
+        self.lp_iters += sol.iters;
+        self.lp_dse_recomputes += sol.dse_recomputes;
+        self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
+    }
+}
+
+/// How a search ended, before the result is assembled from it and the shared state.
+struct Outcome {
+    status: MipStatus,
+    /// The proven global bound in key space; `NaN` on [`MipStatus::Optimal`] (the incumbent is
+    /// the bound).
+    dual_key: f64,
+    stats: RacerStats,
+    /// Open nodes left, for the final snapshot.
+    frontier: usize,
+    /// The point to report instead of the incumbent: the model with no integer columns reports its
+    /// LP solution.
+    lp_point: Option<(f64, Vec<f64>)>,
+    /// The controller that stopped a nested search (the unbounded-root probe).
+    stopped_by: Option<String>,
+}
+
+/// Assemble the result from a search's outcome and its shared state.
+fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
+    let pump = shared.pump.take();
+    if o.stats.failed_verifications > 0 {
+        eprintln!(
+            "einheit-mip: {} incumbent candidate(s) failed re-verification",
+            o.stats.failed_verifications
+        );
+    }
+    let (objective, x) = match o.lp_point {
+        Some(point) => point,
+        None => match shared.incumbent() {
+            Some(i) => (i.objective, i.x),
+            None => (f64::NAN, Vec::new()),
+        },
+    };
+    let (dual_bound, gap) = match o.status {
+        MipStatus::Optimal => (objective, 0.0),
+        _ if o.dual_key.is_nan() => (objective, f64::INFINITY),
+        _ => {
+            let db = shared.dir() * o.dual_key; // back to model sense
+            let gap = if objective.is_nan() || !db.is_finite() {
+                f64::INFINITY
+            } else {
+                (objective - db).abs() / objective.abs().max(1.0)
+            };
+            (db, gap)
+        }
+    };
+    let (level2_imports, level2_rejects) = shared.level2_counts();
+    let mut sol = MipSolution {
+        status: o.status,
+        objective,
+        x,
+        dual_bound,
+        gap,
+        nodes: shared.nodes(),
+        lp_iters: o.stats.lp_iters,
+        lp_dse_recomputes: o.stats.lp_dse_recomputes,
+        lp_dse_batched_recomputes: o.stats.lp_dse_batched_recomputes,
+        heur_incumbents: o.stats.heur_incumbents,
+        fp_pumps: o.stats.fp_pumps,
+        dive_solves: o.stats.dive_solves,
+        wall_secs: shared.elapsed(),
+        stopped_by: None,
+        level2_imports,
+        level2_rejects,
+    }
+    .reported(pump, o.frontier);
+    if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
+        sol.stopped_by = o.stopped_by;
+    }
+    sol
+}
+
+/// One racer: the level-0 half of a search — its subtree, its plunge, its brancher and its
+/// counters. What it shares with other racers goes through [`Shared`].
+struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
+    lp: &'a Lp,
+    opts: &'a MipOptions,
+    shared: &'s Shared<'a>,
+    /// The output seam: every use sits behind `if R::ACTIVE` — statically dead under
+    /// [`Silent`].
+    rep: &'s mut R,
+    brancher: Br,
+    /// Node-LP options: the caller's [`MipOptions::lp`] with the v1 invariants forced.
+    lp_opts: Options,
+    /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
+    dir: f64,
+    rule: PruneRule,
+
+    tree: Tree,
+    /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
+    plunge: Option<NodeId>,
+    /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
+    /// the shared incumbent key this racer last read ([`Racer::sync_cutoff`]).
+    cutoff_key: f64,
+    /// The shared incumbent key `cutoff_key` was derived from.
+    seen_key: f64,
+
+    /// Nodes this racer solved — the clock of its own cadences (dive retry, snapshots).
+    nodes: u64,
+    stats: RacerStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
-    /// Level-2 incumbents installed / refused by verification.
-    level2_imports: u64,
-    level2_rejects: u64,
 }
 
 /// Nodes between two checks of the clock for a periodic snapshot to the callbacks.
@@ -126,8 +217,14 @@ const SNAPSHOT_SECS: f64 = 0.1;
 /// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
 const DIVE_RETRY_NODES: u64 = 5_000;
 
-impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
-    fn new(lp: &'a Lp, opts: &'a MipOptions, brancher: Br, rep: &'a mut R) -> Self {
+impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
+    fn new(
+        lp: &'a Lp,
+        opts: &'a MipOptions,
+        shared: &'s Shared<'a>,
+        brancher: Br,
+        rep: &'s mut R,
+    ) -> Self {
         // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
         // dual simplex (reoptimize's entry requirement) and presolve OFF (the LP presolve is not
         // MIP-sound — it substitutes away integer columns; The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis.).
@@ -138,34 +235,22 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             callbacks: einheit_lp::Callbacks::new(),
             ..opts.lp.clone()
         };
-        Search {
+        Racer {
             lp,
-            rep,
             opts,
+            shared,
+            rep,
             brancher,
             lp_opts,
-            dir: match lp.sense {
-                Sense::Minimize => 1.0,
-                Sense::Maximize => -1.0,
-            },
+            dir: shared.dir(),
             rule: PruneRule::for_model(lp),
-            start: Instant::now(),
             tree: Tree::new(),
             plunge: None,
-            incumbent: None,
             cutoff_key: f64::INFINITY,
+            seen_key: f64::INFINITY,
             nodes: 0,
-            lp_iters: 0,
-            lp_dse_recomputes: 0,
-            lp_dse_batched_recomputes: 0,
-            dive_solves: 0,
-            failed_verifications: 0,
-            heur_incumbents: 0,
-            fp_stats: fp::FpStats::default(),
-            pump: EventPump::start(&opts.callbacks),
+            stats: RacerStats::default(),
             last_snapshot: 0.0,
-            level2_imports: 0,
-            level2_rejects: 0,
         }
     }
 
@@ -174,26 +259,41 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     }
 
     fn elapsed(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.shared.elapsed()
     }
 
     /// Seconds left in the global budget; `None` = no limit. `Some(<=0)` = expired.
     fn remaining(&self) -> Option<f64> {
-        self.opts.time_limit.map(|t| t - self.elapsed())
+        self.shared.remaining()
     }
 
-    fn run(mut self) -> MipSolution {
+    /// Count one solved node, here and in the shared total.
+    fn count_node(&mut self) {
+        self.nodes += 1;
+        self.shared.add_nodes(1);
+    }
+
+    fn outcome(&self, status: MipStatus, dual_key: f64) -> Outcome {
+        Outcome {
+            status,
+            dual_key,
+            stats: self.stats,
+            frontier: self.tree.open_len(),
+            lp_point: None,
+            stopped_by: None,
+        }
+    }
+
+    fn run(mut self) -> Outcome {
         // A model with no integer columns IS its relaxation — solve once, report as-is.
         if !self.lp.has_integer_vars() {
             return self.solve_as_pure_lp();
         }
 
         // Root: a cold solve seeds the first basis (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
-        let root = self.solve_lp(None);
-        self.nodes += 1;
-        self.lp_iters += root.iters;
-        self.lp_dse_recomputes += root.dse_recomputes;
-        self.lp_dse_batched_recomputes += root.dse_batched_recomputes;
+        let root = self.solve_lp();
+        self.count_node();
+        self.stats.add_lp(&root);
         let stop = match root.status {
             Status::Optimal => {
                 assert_eq!(
@@ -208,7 +308,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                             let e = self.event();
                             self.rep.on_root(&e);
                         }
-                        if let Some(pump) = &self.pump {
+                        if let Some(pump) = &self.shared.pump {
                             pump.root(self.event());
                         }
                         // /: with a fractional root and NO incumbent the cutoff is
@@ -219,7 +319,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                         // through the same original-model verification and only tightens the
                         // cutoff.
                         self.maybe_pump_root(&root.x);
-                        if self.opts.dive && self.incumbent.is_none() {
+                        if self.opts.dive && !self.has_incumbent() {
                             self.try_dive(&[], &root.var_status, &root.x);
                         }
                         self.run_plugin_heuristics(&root.x);
@@ -228,7 +328,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                     }
                 }
             }
-            Status::Infeasible => return self.finish(MipStatus::Infeasible, f64::INFINITY),
+            Status::Infeasible => return self.outcome(MipStatus::Infeasible, f64::INFINITY),
             Status::Unbounded => return self.resolve_unbounded_root(),
             Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
@@ -236,39 +336,40 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         match stop {
             Stop::Proven => {
                 // Frontier exhausted: the incumbent is THE optimum (or none exists).
-                match self.incumbent.is_some() {
-                    true => self.finish(MipStatus::Optimal, f64::NAN), // dual = objective below
-                    false => self.finish(MipStatus::Infeasible, f64::INFINITY),
+                if self.has_incumbent() {
+                    self.outcome(MipStatus::Optimal, f64::NAN) // dual = objective
+                } else {
+                    self.outcome(MipStatus::Infeasible, f64::INFINITY)
                 }
             }
-            Stop::Time => self.finish(MipStatus::TimeLimit, dual_key),
-            Stop::Nodes => self.finish(MipStatus::NodeLimit, dual_key),
-            Stop::Gap => self.finish(MipStatus::GapLimit, dual_key),
-            Stop::Unknown => self.finish(MipStatus::Unknown, dual_key),
-            Stop::Stopped => self.finish(MipStatus::Stopped, dual_key),
+            Stop::Time => self.outcome(MipStatus::TimeLimit, dual_key),
+            Stop::Nodes => self.outcome(MipStatus::NodeLimit, dual_key),
+            Stop::Gap => self.outcome(MipStatus::GapLimit, dual_key),
+            Stop::Unknown => self.outcome(MipStatus::Unknown, dual_key),
+            Stop::Stopped => self.outcome(MipStatus::Stopped, dual_key),
         }
     }
 
-    /// Take the level-2 boundary's best incumbent if it beats this search's: verify it on the
-    /// original model first, and count it as imported or rejected. Not re-published.
-    fn pull_level2(&mut self) {
-        let Some(l2) = &self.opts.level2 else {
-            return;
-        };
-        let Some(shared) = l2.best() else {
-            return;
-        };
-        if shared.x.len() != self.lp.num_cols()
-            || self.key(shared.objective) >= self.incumbent_key()
-        {
-            return;
+    fn has_incumbent(&self) -> bool {
+        self.shared.incumbent_key().is_finite()
+    }
+
+    /// Re-derive the cutoff when the shared incumbent improved since this racer last looked. One
+    /// atomic load; a stale key only makes the cutoff weaker, never unsound.
+    #[inline]
+    fn sync_cutoff(&mut self) {
+        let k = self.shared.incumbent_key();
+        if k < self.seen_key {
+            self.seen_key = k;
+            self.cutoff_key = self.rule.cutoff(k);
         }
-        match incumbent::verify(self.lp, &shared.x, self.opts.int_tol, self.opts.feas_tol) {
-            Some(inc) => {
-                self.level2_imports += 1;
-                self.install_incumbent(inc, false);
-            }
-            None => self.level2_rejects += 1,
+    }
+
+    /// Take the level-2 boundary's best incumbent if it beats the shared one (see
+    /// [`Shared::pull_level2`]).
+    fn pull_level2(&mut self) {
+        if self.shared.pull_level2() {
+            self.on_installed();
         }
     }
 
@@ -276,7 +377,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     /// proposal is verified on the original model before it is offered, as a leaf's is.
     fn run_plugin_heuristics(&mut self, root_x: &[f64]) {
         for h in &self.opts.heuristics {
-            if self.incumbent.is_some() {
+            if self.has_incumbent() {
                 return;
             }
             let Some(x) = h.run(self.lp, root_x, self.remaining()) else {
@@ -285,7 +386,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             match incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol) {
                 Some(inc) => {
                     self.offer_incumbent(inc);
-                    self.heur_incumbents += 1;
+                    self.stats.heur_incumbents += 1;
                 }
                 None => eprintln!(
                     "einheit-mip: heuristic `{}` proposed a point that failed original-model \
@@ -300,37 +401,45 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
     /// through the same better-than-cached comparison as a node incumbent.
     fn maybe_pump_root(&mut self, root_x: &[f64]) {
-        if !self.opts.heur_fp || self.incumbent.is_some() {
+        if !self.opts.heur_fp || self.has_incumbent() {
             return;
         }
-        let (start, time_limit) = (self.start, self.opts.time_limit);
+        let (start, time_limit) = (self.shared.start, self.opts.time_limit);
         let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
-        if let Some(inc) = fp::feasibility_pump(
+        let mut fp_stats = fp::FpStats::default();
+        let found = fp::feasibility_pump(
             self.lp,
             root_x,
             self.opts.int_tol,
             self.opts.feas_tol,
             remaining,
-            &mut self.fp_stats,
-        ) {
+            &mut fp_stats,
+        );
+        self.stats.fp_pumps += fp_stats.pumps;
+        if let Some(inc) = found {
             // No incumbent existed (guard above), so the offer always installs.
             self.offer_incumbent(inc);
-            self.heur_incumbents += 1;
+            self.stats.heur_incumbents += 1;
         }
     }
 
     /// The node loop: plunge target first, best-bound backtrack, prune-at-pop, budget checks.
     fn main_loop(&mut self) -> Stop {
         loop {
-            if self.pump.as_ref().is_some_and(EventPump::stop_requested) {
+            if self.shared.stop_requested() {
                 return Stop::Stopped;
             }
             if self.remaining().is_some_and(|r| r <= 0.0) {
                 return Stop::Time;
             }
-            if self.opts.node_limit.is_some_and(|cap| self.nodes >= cap) {
+            if self
+                .opts
+                .node_limit
+                .is_some_and(|cap| self.shared.nodes() >= cap)
+            {
                 return Stop::Nodes;
             }
+            self.sync_cutoff();
             // Gap limit: a global stop beside the budgets, exactly the field's semantics
             // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
             // improved incumbent or a drained frontier brings the proof within `mip_gap`.
@@ -360,10 +469,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                 o.time_limit = self.remaining().map(|r| r.max(0.0));
                 reoptimize(self.lp, &warm, &o)
             };
-            self.nodes += 1;
-            self.lp_iters += sol.iters;
-            self.lp_dse_recomputes += sol.dse_recomputes;
-            self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
+            self.count_node();
+            self.stats.add_lp(&sol);
             // Output tick: rate-limit FIRST (a cheap time compare), only then assemble
             // the event snapshot. Statically dead under `Silent`.
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
@@ -373,12 +480,12 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             if self.opts.level2.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
                 self.pull_level2();
             }
-            if self.pump.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
+            if self.shared.pump.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
                 let now = self.elapsed();
                 if now - self.last_snapshot >= SNAPSHOT_SECS {
                     self.last_snapshot = now;
                     let e = self.event();
-                    if let Some(pump) = &self.pump {
+                    if let Some(pump) = &self.shared.pump {
                         pump.nodes(e);
                     }
                 }
@@ -410,7 +517,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                     // zero-pruning pathology this heuristic targets. The node's trail + basis are
                     // already in hand; the dive is a probe, its fixings never enter the tree.
                     if self.opts.dive
-                        && self.incumbent.is_none()
+                        && !self.has_incumbent()
                         && self.nodes.is_multiple_of(DIVE_RETRY_NODES)
                     {
                         self.try_dive(&trail, &sol.var_status, &sol.x);
@@ -445,7 +552,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
                 Some(inc) => self.offer_incumbent(inc),
                 None => {
-                    self.failed_verifications += 1;
+                    self.stats.failed_verifications += 1;
                     eprintln!(
                         "einheit-mip: node LP claimed an integral point that FAILED \
                          original-model verification (correctness alarm)"
@@ -509,32 +616,24 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
         None
     }
 
-    /// Install a VERIFIED candidate if it beats the cached incumbent (key space); tightens the
-    /// prune cutoff with it. The single incumbent gate — leaves and dives both land here, so a
-    /// heuristic can never install anything a leaf couldn't.
+    /// Offer a VERIFIED candidate to the shared incumbent; if it wins, tighten this racer's
+    /// cutoff and report it. The single incumbent gate — leaves, dives and heuristics all land
+    /// here, so a heuristic can never install anything a leaf couldn't.
     fn offer_incumbent(&mut self, inc: Incumbent) {
-        self.install_incumbent(inc, true);
+        if self.shared.offer(inc, true) {
+            self.on_installed();
+        }
     }
 
-    /// [`offer_incumbent`](Self::offer_incumbent), publishing the point on the level-2 boundary
-    /// when `publish` (a point found here; a point taken from level 2 is not sent back).
-    fn install_incumbent(&mut self, inc: Incumbent, publish: bool) {
-        if self.key(inc.objective) < self.incumbent_key() {
-            if publish && let Some(l2) = &self.opts.level2 {
-                l2.publish(&crate::level2::SharedIncumbent {
-                    objective: inc.objective,
-                    x: inc.x.clone(),
-                });
-            }
-            self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
-            self.incumbent = Some(inc);
-            if R::ACTIVE {
-                let e = self.event();
-                self.rep.on_incumbent(&e);
-            }
-            if let Some(pump) = &self.pump {
-                pump.incumbent(self.event());
-            }
+    /// A new incumbent is installed in the shared state: take its cutoff and report it.
+    fn on_installed(&mut self) {
+        self.sync_cutoff();
+        if R::ACTIVE {
+            let e = self.event();
+            self.rep.on_incumbent(&e);
+        }
+        if let Some(pump) = &self.shared.pump {
+            pump.incumbent(self.event());
         }
     }
 
@@ -543,12 +642,12 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     fn event(&self) -> SearchEvent {
         let dual_key = self.global_dual_key();
         SearchEvent {
-            nodes: self.nodes,
+            nodes: self.shared.nodes(),
             frontier: self.tree.open_len(),
-            incumbent: self.incumbent.as_ref().map(|i| i.objective),
+            incumbent: self.shared.incumbent_objective(),
             dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
             gap: self.global_gap(),
-            lp_iters: self.lp_iters,
+            lp_iters: self.stats.lp_iters,
             elapsed: self.elapsed(),
         }
     }
@@ -565,19 +664,23 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             self.opts.feas_tol,
             self.remaining(),
         );
-        self.dive_solves += out.lp_solves;
-        self.lp_iters += out.lp_iters;
-        self.lp_dse_recomputes += out.dse_recomputes;
-        self.lp_dse_batched_recomputes += out.dse_batched_recomputes;
+        self.stats.dive_solves += out.lp_solves;
+        self.stats.lp_iters += out.lp_iters;
+        self.stats.lp_dse_recomputes += out.dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += out.dse_batched_recomputes;
         if let Some(inc) = out.incumbent {
             self.offer_incumbent(inc);
         }
     }
 
-    fn incumbent_key(&self) -> f64 {
-        self.incumbent
-            .as_ref()
-            .map_or(f64::INFINITY, |i| self.key(i.objective))
+    /// The lowest bound this racer still holds open, in key space: its frontier and its plunge
+    /// target.
+    fn open_bound_key(&self) -> f64 {
+        let mut k = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
+        if let Some(p) = self.plunge {
+            k = k.min(self.tree.node(p).bound_key);
+        }
+        k
     }
 
     /// The current global relative gap `(incumbent − best open bound) / max(1, |incumbent|)`, in
@@ -585,22 +688,18 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     /// next pop closes the exact proof — report `Optimal`, not an under-claimed `GapLimit`), or
     /// a bound already at/above the incumbent (ditto: pruning drains those nodes to `Proven`).
     fn global_gap(&self) -> Option<f64> {
-        let inc_key = self.key(self.incumbent.as_ref()?.objective);
-        let mut bound = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
-        if let Some(p) = self.plunge {
-            bound = bound.min(self.tree.node(p).bound_key);
+        let inc_key = self.shared.incumbent_key();
+        if !inc_key.is_finite() {
+            return None;
         }
+        let bound = self.open_bound_key();
         let raw = inc_key - bound;
         (bound.is_finite() && raw > 0.0).then(|| raw / inc_key.abs().max(1.0))
     }
 
     /// The global dual bound in key space at a premature stop: the weakest open promise.
     fn global_dual_key(&self) -> f64 {
-        let mut k = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
-        if let Some(p) = self.plunge {
-            k = k.min(self.tree.node(p).bound_key);
-        }
-        k.min(self.incumbent_key())
+        self.open_bound_key().min(self.shared.incumbent_key())
     }
 
     /// Root LP unbounded. That alone proves the MIP is **unbounded OR integer-infeasible** —
@@ -616,7 +715,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     /// through — never a guessed claim. (With no budgets set the probe, like the main search,
     /// runs to its proof; the ray-without-integer-points class can branch unboundedly there —
     /// the benchmark reality always carries a `time_limit`.)
-    fn resolve_unbounded_root(mut self) -> MipSolution {
+    fn resolve_unbounded_root(mut self) -> Outcome {
         let mut feas = self.lp.clone();
         feas.obj.iter_mut().for_each(|c| *c = 0.0);
         feas.obj_offset = 0.0;
@@ -625,17 +724,17 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             node_limit: self
                 .opts
                 .node_limit
-                .map(|cap| cap.saturating_sub(self.nodes)),
+                .map(|cap| cap.saturating_sub(self.shared.nodes())),
             // The probe solves a zero-objective model: its incumbents are not comparable with the
             // other searches' on the boundary, so it stays off level 2.
             level2: None,
             ..self.opts.clone()
         };
         let probe = solve_mip(&feas, &probe_opts);
-        self.nodes += probe.nodes;
-        self.lp_iters += probe.lp_iters;
-        self.lp_dse_recomputes += probe.lp_dse_recomputes;
-        self.lp_dse_batched_recomputes += probe.lp_dse_batched_recomputes;
+        self.shared.add_nodes(probe.nodes);
+        self.stats.lp_iters += probe.lp_iters;
+        self.stats.lp_dse_recomputes += probe.lp_dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += probe.lp_dse_batched_recomputes;
         let status = match probe.status {
             // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
             // A gap-limit stop carries a verified incumbent too — feasibility is all we need here.
@@ -654,21 +753,18 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             MipStatus::Infeasible => f64::INFINITY,
             _ => f64::NEG_INFINITY, // unbounded / unresolved: the relaxation's vacuous bound
         };
-        let mut sol = self.finish(status, dual_key);
+        let mut out = self.outcome(status, dual_key);
         if status == MipStatus::Stopped {
-            sol.stopped_by = probe.stopped_by;
+            out.stopped_by = probe.stopped_by;
         }
-        sol
+        out
     }
 
     /// One node, no integers: the model IS its LP relaxation.
-    fn solve_as_pure_lp(mut self) -> MipSolution {
-        let pump = self.pump.take();
-        let sol = self.solve_lp(None);
-        self.nodes = 1;
-        self.lp_iters = sol.iters;
-        self.lp_dse_recomputes = sol.dse_recomputes;
-        self.lp_dse_batched_recomputes = sol.dse_batched_recomputes;
+    fn solve_as_pure_lp(mut self) -> Outcome {
+        let sol = self.solve_lp();
+        self.count_node();
+        self.stats.add_lp(&sol);
         let (status, obj, x) = match sol.status {
             Status::Optimal => (MipStatus::Optimal, sol.objective, sol.x),
             Status::Infeasible => (MipStatus::Infeasible, f64::NAN, Vec::new()),
@@ -678,85 +774,20 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                 _ => (MipStatus::Unknown, f64::NAN, Vec::new()),
             },
         };
-        MipSolution {
-            status,
-            objective: obj,
-            x,
-            dual_bound: obj,
-            gap: if status == MipStatus::Optimal {
-                0.0
-            } else {
-                f64::INFINITY
-            },
-            nodes: self.nodes,
-            lp_iters: self.lp_iters,
-            lp_dse_recomputes: self.lp_dse_recomputes,
-            lp_dse_batched_recomputes: self.lp_dse_batched_recomputes,
-            heur_incumbents: self.heur_incumbents,
-            fp_pumps: self.fp_stats.pumps,
-            dive_solves: self.dive_solves,
-            wall_secs: self.elapsed(),
-            stopped_by: None,
-            level2_imports: self.level2_imports,
-            level2_rejects: self.level2_rejects,
+        Outcome {
+            lp_point: Some((obj, x)),
+            // The bound is the LP objective itself (NaN without one).
+            ..self.outcome(status, f64::NAN)
         }
-        .reported(pump, self.tree.open_len())
     }
 
     /// A cold LP solve (root / pure-LP path) under the remaining global budget.
-    fn solve_lp(&self, _from: Option<()>) -> Solution {
+    fn solve_lp(&self) -> Solution {
         let mut o = self.lp_opts.clone();
         // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
         // never as a negative `Duration`.
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
         solve(self.lp, &o)
-    }
-
-    /// Assemble the result. `dual_key` is the proven global bound in key space; `NaN` on
-    /// [`MipStatus::Optimal`] (the proof closed — the incumbent IS the bound).
-    fn finish(mut self, status: MipStatus, dual_key: f64) -> MipSolution {
-        let pump = self.pump.take();
-        if self.failed_verifications > 0 {
-            eprintln!(
-                "einheit-mip: {} incumbent candidate(s) failed re-verification",
-                self.failed_verifications
-            );
-        }
-        let (objective, x) = match &self.incumbent {
-            Some(i) => (i.objective, i.x.clone()),
-            None => (f64::NAN, Vec::new()),
-        };
-        let (dual_bound, gap) = match status {
-            MipStatus::Optimal => (objective, 0.0),
-            _ => {
-                let db = self.dir * dual_key; // back to model sense
-                let gap = if objective.is_nan() || !db.is_finite() {
-                    f64::INFINITY
-                } else {
-                    (objective - db).abs() / objective.abs().max(1.0)
-                };
-                (db, gap)
-            }
-        };
-        MipSolution {
-            status,
-            objective,
-            x,
-            dual_bound,
-            gap,
-            nodes: self.nodes,
-            lp_iters: self.lp_iters,
-            lp_dse_recomputes: self.lp_dse_recomputes,
-            lp_dse_batched_recomputes: self.lp_dse_batched_recomputes,
-            heur_incumbents: self.heur_incumbents,
-            fp_pumps: self.fp_stats.pumps,
-            dive_solves: self.dive_solves,
-            wall_secs: self.elapsed(),
-            stopped_by: None,
-            level2_imports: self.level2_imports,
-            level2_rejects: self.level2_rejects,
-        }
-        .reported(pump, self.tree.open_len())
     }
 }
 
