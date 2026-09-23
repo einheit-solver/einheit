@@ -13,6 +13,9 @@ contract.
 
 ## What you can do today
 
+The bare `einheit model.mps` command refuses a model with integer or binary columns and exits with
+an error that names `einheit lp`.
+
 - **Solve the LP relaxation.** `einheit lp model.mps` ignores integrality markers and solves the
   continuous relaxation of any MPS or LP file. The relaxation is a well-defined solve of the same
   model; see [The LP solver](/lp/).

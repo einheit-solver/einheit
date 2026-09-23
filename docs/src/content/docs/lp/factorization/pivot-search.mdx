@@ -9,8 +9,8 @@ import B from '../../../../components/B.astro';
 
 ## Basis construction (setters & builders)
 
-These are configured on the `SparseLu` object, not on `Options`. They sit outside the `Options::default()` carry pin, and two of them have a **library default that
-differs from the CLI default**. Folding them into a construction config is tracked as `TODO`.
+These are configured on the `SparseLu` object, not on `Options`. They are not covered by `Options::default()`, and two of them have a **library default that
+differs from the CLI default**.
 
 ## Markowitz search <B k="carry">8</B> · `factorization.markowitz_limit = N | "exact"`
 
@@ -43,9 +43,9 @@ SparseLu::new(m).invert_backend("bump").expect("known backend")
 ```
 
 There is also a process-wide `EINHEIT_FACTORIZE` environment selector, read **once per process**.
-The chainable setter exists because a matched-basis benchmark — find the basis under the carry, then
-time a challenger kernel at that same basis — cannot express both arms through a once-per-process
-env var. See [Environment variables](/reference/env/).
+The chainable setter exists because a matched-basis benchmark — find the basis under the default
+kernel, then time another kernel at that same basis — cannot select two kernels through a
+once-per-process environment variable. See [Environment variables](/reference/env/).
 
 ## When it matters
 

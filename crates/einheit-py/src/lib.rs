@@ -410,10 +410,10 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// to override:
 ///
 /// - `max_iters` — cap simplex iterations; returns `"iteration_limit"` when hit.
-/// - `driver` — `"primal"` (the Rust default) or `"dual"`.
-/// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) uses
-///   the tier-gated `Auto` heuristic (presolve on for models with ≥ 2 000 rows).
-/// - `edge_weight` — `"dantzig"` (the Rust default) or `"steepest"`.
+/// - `driver` — `"dual"` (the Rust default) or `"primal"`.
+/// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) keeps
+///   the Rust default, which is on.
+/// - `edge_weight` — `"steepest"` (the Rust default, dual steepest-edge) or `"dantzig"`.
 ///
 /// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
 /// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
@@ -642,7 +642,6 @@ impl PyLpReopt {
         self.inner.is_warm()
     }
 
-    /// Drop the held solver; the next call rebuilds from scratch.
     /// Tell the handle the dive's root pivot count — the Devex child's pivot budget when
     /// `reopt_pivot_budget` is on (scaled by `reopt_pivot_budget_ratio`). Without it no budget
     /// is armed.
@@ -650,6 +649,7 @@ impl PyLpReopt {
         self.inner.set_root_pivots(pivots);
     }
 
+    /// Drop the held solver; the next call rebuilds from scratch.
     fn clear(&mut self) {
         self.inner.clear();
     }

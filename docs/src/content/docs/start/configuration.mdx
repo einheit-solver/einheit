@@ -71,11 +71,10 @@ setting each keeps its compiled library default. `einheit config` shows no defau
 
 ## Turning a default off
 
-Once a lever wins its gate and becomes the default, a run with no settings *is* the new behaviour,
-so measuring the old behaviour again needs an explicit way back. Every default-on lever therefore
-keeps a setting that turns it off:
+Once a feature becomes the default, a run with no settings uses it, so running without it needs an
+explicit setting. Every feature that is on by default keeps a setting that turns it off:
 
-| Default-on lever | Setting that turns it off |
+| Feature on by default | Setting that turns it off |
 | --- | --- |
 | Geometric-mean scaling | `scaling.enabled = false` |
 | Bound-flipping ratio test | `dual_simplex.ratio_test.bound_flip = false` |
@@ -93,7 +92,8 @@ keeps a setting that turns it off:
 
 Pass each on the command line with `--set`, for example
 `--set dual_simplex.ratio_test.bound_flip=false`. If you are comparing two configurations, set the
-setting explicitly on **both** arms. A bare "default vs default" comparison measures nothing.
+setting explicitly in **both** runs, so the comparison does not depend on which defaults a build
+ships.
 
 ## What the badges mean
 
@@ -101,12 +101,12 @@ setting explicitly on **both** arms. A bare "default vs default" comparison meas
 <thead><tr><th>Badge</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr>
-  <td><B k="carry">carry</B></td>
+  <td><B k="carry">default</B></td>
   <td>The value the shipped binary runs.</td>
 </tr>
 <tr>
   <td><B k="off">opt-in</B></td>
-  <td>Off by default. Either a challenger still being raced, or a measurement seam.</td>
+  <td>Off by default. Either an alternative that has not become the default, or a measurement seam.</td>
 </tr>
 <tr>
   <td><B k="identical">byte-identical</B></td>
@@ -131,9 +131,9 @@ setting explicitly on **both** arms. A bare "default vs default" comparison meas
 The solver's correctness requirement is *the objective value of the returned optimum*, not the
 identity of the vertex it sits on. A degenerate LP has many optimal bases; two arms that reassociate
 a triangular solve by one ulp can legitimately break a ratio-test tie differently and stop at
-different vertices with the same objective. Levers in that class are gated by a **same-optimum
-oracle** (objective matches the lever-off arm within tolerance, point feasible and consistent)
-rather than a bit-for-bit comparison.
+different vertices with the same objective. Options in that class are tested by a **same-optimum
+check** (the objective matches the run with the option off, within tolerance, and the point is
+feasible and consistent) rather than a bit-for-bit comparison.
 </Aside>
 
 ## The config tree
@@ -174,7 +174,7 @@ Two configuration objects sit beside `Options` rather than inside it:
 [`DefaultPresolve`](/lp/presolve/), the presolver, and [`SparseLu`](/lp/factorization/), whose
 construction-time builders and runtime setters are not `Options` fields at all.
 
-Every sub-config's `Default` in that tree is the shipped carry arm, so `Options::default()` composes
+Every sub-config's `Default` in that tree is the shipped value, so `Options::default()` composes
 them without you having to name a single field. The coarse selectors — `Driver`, `EdgeWeightMode`,
 `DualPhase1Mode`, `PresolveMode` — have no `Default` of their own; their shipped values live in
 `Options::default()` and nowhere else.
@@ -184,7 +184,7 @@ them without you having to name a single field. The coarse selectors — `Driver
 ```rust
 use einheit::lp::simplex::{DseConfig, DualConfig, Options, PresolveMode, solve};
 
-// Start from the carry and override only what you mean to change.
+// Start from the shipped configuration and override only what you mean to change.
 let opts = Options {
     presolve: PresolveMode::Off,
     time_limit: Some(60.0),
@@ -196,11 +196,11 @@ let opts = Options {
 };
 ```
 
-The `..Options::default()` tail is not optional style — it is how you avoid silently reverting every
-other lever to a historical baseline.
+The `..Options::default()` tail is required, not a matter of style: without it, every field you do
+not name takes some other value than the shipped one.
 
 ## Start reading
 
 - [Every option at a glance](/lp/options/) — the whole surface in one table.
 - [Limits & tolerances](/lp/limits/) — the knobs most users actually need.
-- [Presolve](/lp/presolve/) — the biggest single lever on wall time.
+- [Presolve](/lp/presolve/) — the option with the largest effect on wall time.

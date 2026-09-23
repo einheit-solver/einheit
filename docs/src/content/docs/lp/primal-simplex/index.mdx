@@ -23,13 +23,12 @@ This driver is slower than the primal simplex in other open-source solvers, and 
 einheit's own dual driver on the same models. It is a second implementation and a research lane,
 not a path to reach for when the solve time matters.
 
-Use the **dual driver** for an ordinary solve — it is the default, and it is the one the measured
-standing is taken on. If you need a primal simplex specifically, **HiGHS** has a faster one.
+Use the **dual driver** for an ordinary solve — it is the default, and it is faster on most models. If you need a primal simplex specifically, **HiGHS** has a faster one.
 </Aside>
 
 ## When to use it
 
-The dual is the default and wins the measured standing; there is no general reason to prefer the
+The dual is the default and is faster on most models; there is no general reason to prefer the
 primal on an ordinary solve. Reach for it when:
 
 - You want a **second implementation** to confirm an objective value — it solves the same model with

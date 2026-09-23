@@ -122,7 +122,7 @@ Uncomment what the comparison depends on. That way the file cannot name a settin
 exist, and it cannot disagree with the binary that wrote it.
 :::
 
-### Turning one lever off
+### Turning one option off
 
 The smallest useful file. Reach for `--set` instead when it is genuinely one setting; a file is
 worth it once you want the choice recorded.

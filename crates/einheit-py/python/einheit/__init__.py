@@ -13,9 +13,9 @@ solve it, and read the result::
     # b = einheit.LpBuilder("demo"); x = b.add_var("x", 1.0, 0.0, 10.0)
     # b.add_constraint("c1", [(x, 1.0)], 0.0, 5.0); lp = b.build()
 
-    sol = einheit.solve(lp)                       # primal driver, Rust defaults
-    # sol = einheit.solve(lp, driver="dual")       # dual driver
-    # sol = einheit.solve(lp, presolve=True)        # with presolve
+    sol = einheit.solve(lp)                       # dual driver, Rust defaults
+    # sol = einheit.solve(lp, driver="primal")     # primal driver
+    # sol = einheit.solve(lp, presolve=False)       # without presolve
     if sol.is_optimal:
         print(sol.objective, sol.x)
 

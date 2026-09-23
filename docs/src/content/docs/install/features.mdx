@@ -42,7 +42,7 @@ Most write to **stderr** at solve (or drop) time, so they leave the stdout contr
 
 ### `stats`
 
-Lever-sizing counters that do no functional work but would otherwise run a scan or branch on the hot
+Counters that do no functional work but would otherwise run a scan or branch on the hot
 path. Turning it on adds extra `stats.*` keys to `--stats` output:
 
 ```text
@@ -114,8 +114,7 @@ refresh is justified.
 ### `ustruct-probe`
 
 At solve end, the final U-factor row-length distribution (a histogram of `nnz(U[k,:])` over all
-steps) plus the L-factor mirror. The structural metric that decides whether a U-leg loop-shape lever
-can bite at all: long U-rows mean there is a serial-reduction chain to break; hyper-sparse 1–4-entry
+steps) plus the L-factor mirror. It shows whether changing the shape of the U-leg loop can help at all: long U-rows mean there is a serial-reduction chain to break; hyper-sparse 1–4-entry
 rows mean there is nothing to break. Walks the private factors once in `Drop`, never on the hot
 path.
 

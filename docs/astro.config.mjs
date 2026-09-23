@@ -180,10 +180,12 @@ export default defineConfig({
             { label: 'The einheit command', slug: 'cli' },
             { label: 'einheit lp', slug: 'cli/lp' },
             { label: 'Output & statistics', slug: 'cli/output' },
+            { label: 'Solver settings', slug: 'cli/config' },
+            { label: 'Option and setting reference', slug: 'cli/reference' },
           ],
         },
         {
-          label: 'EINHEIT-MILP',
+          label: 'MILP support',
           slug: 'milp',
           badge: { text: 'coming soon', variant: 'default' },
         },

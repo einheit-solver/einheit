@@ -50,7 +50,7 @@ The cost is that you have to express your problem in that shape. Some of the cra
 
 Many real decisions are discrete: you build four machines or five, not 4.3. Requiring a variable to take whole values makes the problem a **mixed-integer program**, which is a harder problem than the linear one — the corner argument above no longer applies.
 
-einheit reads integrality markers from both [input formats](/formats/mps/) and records them, but the shipped binary **solves the linear relaxation**: it drops the integrality requirement and solves the linear program underneath. See [EINHEIT-MILP](/milp/) for the status of the branch-and-bound work. Every model in this section is continuous, so the relaxation is the answer.
+This release of einheit solves linear programs only. It reads integrality markers from both [input formats](/formats/mps/) and records them, but it does not solve mixed-integer programs. Given a model with integer columns, `einheit <file>` refuses it with an error, and `einheit lp <file>` solves the **linear relaxation**: it drops the integrality requirement and solves the linear program underneath. See [MILP support](/milp/). Every model in this section is continuous, so no relaxation is involved.
 
 ## How the examples are laid out
 

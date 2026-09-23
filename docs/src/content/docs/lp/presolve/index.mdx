@@ -10,7 +10,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 Presolve shrinks the model before the simplex sees it, and each reduction records how to undo
 itself so the solution maps back to the original space. It is **on** by default and is usually the
-single largest lever on wall time.
+single largest effect on wall time.
 
 Two things are configured separately: **whether** presolve runs (`Options::presolve`), and **how
 aggressive** it is (the `DefaultPresolve` presolver object).
@@ -21,7 +21,7 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 
 | Mode | Behaviour |
 | --- | --- |
-| `On` <B k="carry">carry</B> | Always presolve. |
+| `On` <B k="carry">default</B> | Always presolve. |
 | `Off` | Never presolve. The escape hatch for benchmarking and for correctness gating on the raw model. |
 | `Auto` | Presolve only when the model has ≥ **2 000** rows. The historical row-gated regime, superseded — the aggressive reduction set closed the medium-tier regression the gate existed to dodge. |
 
@@ -55,15 +55,14 @@ DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per
     // drain_cursor(true) comes from the constructor
 ```
 
-That is the configuration the shipped binary runs. The fill pair is the field's: a net cap of 10
-and no per-row cap at all. `presolve.strict` forces the conservative `DefaultPresolve::default()`
+That is the configuration the shipped binary runs. The fill limits are a net cap of 10 and no
+per-row cap at all. `presolve.strict` forces the conservative `DefaultPresolve::default()`
 instead — doubletons only, strict fill rules.
 
 <Aside type="tip" title="Flags apply only when passed">
 Every `--presolve-*` override is chained **only if you passed it**. An unconditional setter call
-would re-apply the CLI's own local default over whatever the library ships — which is exactly the
-bug that once left a flipped default reachable only in the library while every no-flag run measured
-the pre-flip behaviour.
+would re-apply the CLI's own local default over the library's default, so a changed library
+default would never reach a run without flags.
 </Aside>
 
 ## The reduction set

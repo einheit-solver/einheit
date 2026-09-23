@@ -433,9 +433,9 @@ pub fn slipstream(features: &ModelDims) -> bool {
 }
 
 /// Which **compound** — which dual pricer — an instance is routed to by [`compound`]. The
-/// name is the tyre: chosen on the grid, held for the race. [`Hard`](Self::Hard) is dual
-/// steepest-edge, costly every lap (a second FTRAN, `τ = B⁻¹ρ`) and accurate to the end;
-/// [`Soft`](Self::Soft) is dual Devex, cheap every lap with weights that degrade.
+/// pricer is chosen once, before the solve, and used for the whole solve. [`Hard`](Self::Hard) is
+/// dual steepest-edge, costly every pivot (a second FTRAN, `τ = B⁻¹ρ`) and accurate to the end;
+/// [`Soft`](Self::Soft) is dual Devex, cheap every pivot with weights that degrade.
 ///
 /// **The mechanism.** Devex wins on an instance exactly when
 ///
@@ -523,7 +523,7 @@ pub fn dualize(features: &ModelDims) -> DualizeRoute {
 }
 
 /// The **FT-chain route** — which refactor-clock × FT-update-scheme pair this instance's solve
-/// runs under, chosen on the grid and held for the race.
+/// runs under, chosen once before the solve and used for all of it.
 ///
 /// Both knobs act on the same object, the Forrest-Tomlin eta chain between refactorizations: the
 /// clock bounds how long the chain may grow before a from-scratch factorization resets it, the

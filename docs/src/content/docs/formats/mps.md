@@ -21,7 +21,7 @@ not intend.
 
 ```console
 $ einheit lp model.mps      # explicitly MPS
-$ einheit model.mps         # auto-detect LP vs MIP, still MPS
+$ einheit model.mps         # also MPS; refuses a model with integer columns
 ```
 
 ## Sections

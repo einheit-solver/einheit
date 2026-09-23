@@ -49,10 +49,10 @@ Hard cap on simplex iterations.
 Wall-clock cap in seconds; `None` means no limit. It is checked at the top of every simplex loop,
 alongside the iteration cap.
 
-<Aside type="tip" title="Benchmark guard rails">
-These two exist so a non-converging arm fails fast instead of grinding toward the million-iteration
-cap. A benchmark harness should always pass both: the time limit bounds wall cost, and the iteration
-cap catches a pathological loop that is spinning cheaply.
+<Aside type="tip" title="Set both limits for batch runs">
+These two let a run that is not converging stop early instead of running to the million-iteration
+cap. A script that solves many models should pass both: the time limit bounds wall time, and the
+iteration cap stops a loop that is cycling through cheap iterations.
 </Aside>
 
 ## Examples

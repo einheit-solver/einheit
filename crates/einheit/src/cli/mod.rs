@@ -51,7 +51,8 @@ pub enum Mode {
     /// The LP engine (`einheit lp`): solve the continuous problem. On a model with integer
     /// variables this is the **relaxation**, which is a legitimate thing to ask for.
     Lp,
-    /// The MILP engine (`einheit mip`): branch and bound to a proven integer optimum.
+    /// A model with integer or binary columns. This build has no MILP engine, so the bare
+    /// `einheit <file>` refuses such a model and points at `einheit lp <file>` for the relaxation.
     Mip,
 }
 

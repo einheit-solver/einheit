@@ -145,7 +145,21 @@ function summarise(docs: string): string {
 export function build(mounts: Mount[], rootTitle: string, base: string): Page[] {
 	const pages: Page[] = [];
 	/** Every rendered item, so intra-doc links can find where it landed. */
-	const located = new Map<string, { slug: string; anchor: string }>();
+	const located: Located = new Map();
+	/** An entry and its members, located together — a link can target either. */
+	const place = (mountName: string, id: number, slug: string, entry: Entry) => {
+		located.set(`${mountName}:${id}`, { slug, anchor: entry.anchor });
+		for (const group of entry.groups) {
+			for (const member of group.members) {
+				const memberId = memberIds.get(member);
+				if (memberId == null) continue;
+				located.set(`${mountName}:${memberId}`, {
+					slug,
+					anchor: `${entry.anchor}.${member.name}`,
+				});
+			}
+		}
+	};
 	/**
 	 * Doc strings waiting for every page to exist before their links resolve.
 	 *
@@ -158,6 +172,11 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 		holder: { docs: string };
 		links: Item["links"];
 		/** Which crate's id space `links` refers to. */
+		mount: string;
+	}[] = [];
+	const summaryFixups: {
+		child: Page["children"][number];
+		links: Item["links"];
 		mount: string;
 	}[] = [];
 
@@ -199,6 +218,8 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 			if (!body) return;
 
 			const slug = [base, ...path].join("/");
+			// A module is its page, so a link to one — `[`crate::simplex`]` — lands on the top.
+			located.set(key(moduleId), { slug, anchor: "" });
 			const entries: Entry[] = [];
 			const children: Page["children"] = [];
 
@@ -230,11 +251,14 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 				if (!item.name) continue;
 
 				if (kind === "module") {
-					children.push({
+					const child = {
 						slug: [slug, item.name].join("/"),
 						name: item.name,
 						summary: summarise(item.docs ?? ""),
-					});
+					};
+					children.push(child);
+					// The summary is a sentence of the module's docs, links and all.
+					summaryFixups.push({ child, links: item.links, mount: mount.name });
 					walk(id, [...path, item.name]);
 					continue;
 				}
@@ -242,7 +266,7 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 				const entry = entryOf(kind, item, data, get, fixups, mount.name);
 				if (!entry) continue;
 				entries.push(entry);
-				located.set(key(id), { slug, anchor: entry.anchor });
+				place(mount.name, id, slug, entry);
 			}
 
 			entries.sort(
@@ -290,7 +314,7 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 					const entry = entryOf(parsed[0], item, parsed[1], get, fixups, mount.name);
 					if (!entry) continue;
 					page.entries.push(entry);
-					located.set(key(targetId), { slug: page.slug, anchor: entry.anchor });
+					place(mount.name, targetId, page.slug, entry);
 				}
 			}
 			page.entries.sort(
@@ -306,6 +330,9 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 	// one that points back.
 	for (const { holder, links, mount } of fixups) {
 		holder.docs = resolveLinks(holder.docs, links, mount, located);
+	}
+	for (const { child, links, mount } of summaryFixups) {
+		child.summary = resolveLinks(child.summary, links, mount, located);
 	}
 
 	// The reference's own front door. Without it `/api/` is the one path in the
@@ -343,27 +370,113 @@ function globItems(
 	});
 }
 
-/** `[`Solution`]` → a link to wherever `Solution` was rendered. */
-function resolveLinks(
+type Located = Map<string, { slug: string; anchor: string }>;
+
+/**
+ * A destination the browser can follow as written: a URL, a site path, an anchor.
+ *
+ * The scheme is spelled out rather than matched as `word:`, because `Self::x`
+ * and `crate::x` would pass that test — which is exactly the link that 404s.
+ */
+export function isWebHref(dest: string): boolean {
+	return /^(https?:\/\/|mailto:|\/|#)/i.test(dest);
+}
+
+/**
+ * Intra-doc links → links to wherever their targets were rendered.
+ *
+ * rustdoc's `links` map is keyed by the destination AS WRITTEN — `Self::Hard`
+ * in `[`Hard`](Self::Hard)`, `` `Solution` `` in the shortcut `[`Solution`]`,
+ * `crate::basis::SparseLu` in a `[`SparseLu`]: crate::basis::SparseLu`
+ * definition — so every markdown link form is read here, not only the shortcut.
+ *
+ * NOTHING UNRESOLVED SURVIVES AS A LINK. A target that is not on this site — a
+ * std type, a private item — keeps its text and loses its brackets. Left as
+ * markdown, `[`x`](Self::x)` becomes `href="Self::x"`: a relative URL the
+ * browser resolves against the page and a reader follows to a 404. Hundreds of
+ * those shipped before this rule; `check.ts` fails the build on one.
+ */
+export function resolveLinks(
 	docs: string,
 	links: Item["links"],
 	mountName: string,
-	located: Map<string, { slug: string; anchor: string }>,
+	located: Located,
 ): string {
-	if (!docs || !links) return docs ?? "";
-	let out = docs;
-	for (const [text, id] of Object.entries(links)) {
+	if (!docs) return "";
+	const map = links ?? {};
+	const href = (dest: string): string | null => {
+		const id = map[dest];
+		if (id == null) return null;
 		const target = located.get(`${mountName}:${id}`);
-		if (!target) continue;
-		const url = `/${target.slug}/#${target.anchor}`;
-		const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		// Only the shortcut form `[x]`, and only where it is not already a link.
-		out = out.replace(new RegExp(`\\[${escaped}\\](?!\\()`, "g"), `[${text}](${url})`);
+		if (!target) return null;
+		return target.anchor ? `/${target.slug}/#${target.anchor}` : `/${target.slug}/`;
+	};
+	// Fenced code is left alone: a `[i](j)` in an example is Rust, not a link.
+	return docs
+		.split(/(^\s*```[\s\S]*?^\s*```)/m)
+		.map((part, i) => (i % 2 === 1 ? part : prose(part)))
+		.join("");
+
+	function prose(text: string): string {
+		// 1. Definitions — `[label]: dest`. Resolved in place, or dropped with the
+		//    label remembered, so the uses of that label below lose their brackets.
+		const defined = new Set<string>();
+		const dead = new Set<string>();
+		let out = text.replace(
+			// The destination must end the line: `[`x`]: measured, it…` opening a
+			// paragraph is prose, not a definition, and CommonMark agrees.
+			/^([ ]{0,3})\[([^\]\n]+)\]:[ \t]*(\S+)[ \t]*$/gm,
+			(whole, indent: string, label: string, dest: string) => {
+				const norm = label.toLowerCase();
+				if (isWebHref(dest)) {
+					defined.add(norm);
+					return whole;
+				}
+				const url = href(dest);
+				if (url) {
+					defined.add(norm);
+					return `${indent}[${label}]: ${url}`;
+				}
+				dead.add(norm);
+				return "";
+			},
+		);
+
+		// 2. Inline — `[text](dest)`.
+		out = out.replace(
+			/\[([^\]\n]+)\]\(([^)\s]+)\)/g,
+			(whole, label: string, dest: string) => {
+				if (isWebHref(dest)) return whole;
+				const url = href(dest);
+				return url ? `[${label}](${url})` : label;
+			},
+		);
+
+		// 3. Full reference — `[text][label]`, `[text][]`.
+		out = out.replace(
+			/\[([^\]\n]+)\]\[([^\]\n]*)\]/g,
+			(whole, label: string, ref: string) => {
+				const key = ref || label;
+				if (defined.has(key.toLowerCase())) return whole;
+				const url = href(key);
+				if (url) return `[${label}](${url})`;
+				// Markdown links it only through a definition; with none, it is prose.
+				return dead.has(key.toLowerCase()) || key in map ? label : whole;
+			},
+		);
+
+		// 4. Shortcut — `[label]`, not followed by `(`, `[` or `:`.
+		out = out.replace(/\[([^\]\n]+)\](?![(\[:])/g, (whole, label: string) => {
+			if (defined.has(label.toLowerCase())) return whole;
+			const url = href(label);
+			if (url) return `[${label}](${url})`;
+			if (dead.has(label.toLowerCase()) || label in map) return label;
+			// Not a link at all — `[0, 1]` in prose — unless it is a lone code span,
+			// which only an intra-doc link to something off-site is written as.
+			return /^`[^`]+`$/.test(label) ? label : whole;
+		});
+		return out;
 	}
-	// Whatever is left pointed at something not on this site — a std type, a
-	// private item. Rendered as-is it shows literal brackets, so it drops back to
-	// the code span it was written as.
-	return out.replace(/\[(`[^`\]]+`)\](?!\()/g, "$1");
 }
 
 type Fixups = {
@@ -419,6 +532,7 @@ function entryOf(
 						docs: fences(f.docs ?? ""),
 					};
 					memberLinks.set(member, f.links);
+					memberIds.set(member, f.id);
 					return member;
 				});
 			if (fields.length) entry.groups.push({ title: "Fields", members: fields });
@@ -439,6 +553,7 @@ function entryOf(
 				.map((v) => {
 					const member: Member = { name: v.name as string, docs: fences(v.docs ?? "") };
 					memberLinks.set(member, v.links);
+					memberIds.set(member, v.id);
 					return member;
 				});
 			if (variants.length) entry.groups.push({ title: "Variants", members: variants });
@@ -535,6 +650,8 @@ function addImpls(
 
 /** A member's own link map, kept beside it rather than on it. */
 const memberLinks = new WeakMap<Member, Item["links"]>();
+/** A member's rustdoc id, so a link to a field or method can find its anchor. */
+const memberIds = new WeakMap<Member, number>();
 
 function memberOf(m: Item): Member {
 	const parsed = inner(m);
@@ -550,5 +667,6 @@ function memberOf(m: Item): Member {
 	}
 	const member: Member = { name, signature, docs: fences(m.docs ?? "") };
 	memberLinks.set(member, m.links);
+	memberIds.set(member, m.id);
 	return member;
 }

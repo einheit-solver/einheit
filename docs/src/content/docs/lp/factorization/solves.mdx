@@ -25,7 +25,7 @@ Which per-pivot **drift signal** the dual loop uses:
 
 | Value | Signal | Cost |
 | --- | --- | --- |
-| `true` <B k="carry">carry</B> | Scalar cross-check: compare the pivot element computed row-wise (`α_row`) and column-wise (`α_col`); trigger a rebuild when `‖α_col‖ − ‖α_row‖ > 1e-7 · min(…)` with at least one eta since the last rebuild. | `O(1)` |
+| `true` <B k="carry">default</B> | Scalar cross-check: compare the pivot element computed row-wise (`α_row`) and column-wise (`α_col`); trigger a rebuild when `‖α_col‖ − ‖α_row‖ > 1e-7 · min(…)` with at least one eta since the last rebuild. | `O(1)` |
 | `false` | FTRAN-residual sweep: an `O(nnz B)` `B·col` product every pivot. | `O(nnz B)` |
 
 Dual-only. The primal loops FTRAN before the leaving row exists, so they keep the residual sweep
@@ -54,12 +54,12 @@ Compute the whole edge-weight vector through a blocked `B⁻ᵀ` row-norms kerne
 tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and the CLI default this
 **on** — the flip shipped to both sides together, so an embedded solve and an `einheit lp` solve run
 the same kernel. `dual_simplex.steepest_edge.recompute_batched = false` (or `basis.set_dse_recompute_batched(false)`) restores
-the per-row carry.
+the per-row recompute.
 
 ## Instance-adaptive DSE recompute <B k="off">off</B> · `adaptive.dse_batch` <B k="path">path change</B>
 
-Choose the batched kernel or the per-row carry **per instance**, from the solve-time model dimensions
-(rows, cols, nonzeros, density), using a decision tree fitted offline on a forge synthetic corpus and
+Choose the batched kernel or the per-row recompute **per instance**, from the solve-time model dimensions
+(rows, cols, nonzeros, density), using a decision tree fitted offline on a synthetic corpus and
 compiled in as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by
 default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` =
 per-row). Outside the training corpus's covered density range the route ships the static default

@@ -23,7 +23,7 @@ to force a rare path to fire on demand.
 ## The problem they solve
 
 A correctness gate needs to prove a fallback works. But the production trigger for each fallback is
-sized so it *only* fires on a genuinely pathological solve — which means testing it honestly would
+sized so it *only* fires on a genuinely pathological solve — which means testing it through the production trigger would
 need a large, ill-conditioned instance and a fragile dependence on a specific floating-point stream.
 That is a bad test: slow, and it goes green or red for reasons unrelated to the code under test.
 

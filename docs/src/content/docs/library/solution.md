@@ -6,8 +6,9 @@ sidebar:
 ---
 
 `Solution` carries four kinds of thing: **the verdict**, **the answer**, **the warm-start state**,
-and **diagnostics**. Only the first two matter for solving a model; the rest exist so branch and
-bound and the benchmark harness can do their jobs.
+and **diagnostics**. Only the first two matter for solving a model. The warm-start state lets a
+caller re-solve after a bound change, as a branch-and-bound code does at every node, and the
+diagnostics report what the solve did.
 
 ## The verdict
 
@@ -138,8 +139,8 @@ so a result can be traced to the code that produced it.
 
 ## Diagnostics
 
-None of these change the answer. They exist to size levers and to let a test prove a path actually
-fired.
+None of these change the answer. They report how much work each part of the solve did, and let a
+test prove that a code path actually ran.
 
 ### Refactorization
 
@@ -190,9 +191,9 @@ fired, so it is orthogonal rather than a fifth trigger.
 | `node_shape_route` | `Off` \| `Carry` \| `Crash` — how the selector routed, when armed. |
 
 :::tip[Use these as non-vacuity checks]
-A counter reading `0` on a run you expected to exercise a lever means the lever **never fired**, and
-any conclusion drawn from that run is vacuous. This is the most common way a "the lever made no
-difference" result turns out to be measuring nothing at all.
+A counter reading `0` on a run you expected to exercise an option means the option **never ran**,
+and any conclusion drawn from that run is vacuous. This is the most common way a "the option made
+no difference" result turns out to be measuring nothing at all.
 :::
 
 ### Per-phase breakdown

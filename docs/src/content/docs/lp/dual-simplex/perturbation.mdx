@@ -19,13 +19,13 @@ RNG seed, so it is reproducible.
 
 <Aside type="caution" title="The default is misleading on its own">
 The field defaults to `false`, but the steepest-edge path turns perturbation on regardless of this
-flag. Under the shipped carry (dual driver + steepest edge) it is therefore **effectively armed**.
+flag. Under the default configuration (dual driver + steepest edge) it is therefore **effectively on**.
 `dual_simplex.perturbation.enabled` matters when you have selected `dual_simplex.pricing = "dantzig"`.
 </Aside>
 
 ## When it matters
 
-On models that stall in degeneracy under the unweighted spine, arming the flag gives the loop a way
+On models that stall in degeneracy under unweighted Dantzig pricing, turning the flag on gives the loop a way
 out without changing the answer. It pairs with [Positive edge](/lp/dual-simplex/positive-edge/),
 which attacks the same problem at pivot-selection level rather than by modifying costs.
 
@@ -34,7 +34,7 @@ which attacks the same problem at pivot-selection level rather than by modifying
 <Tabs>
   <TabItem label="CLI">
     ```console
-    # The unweighted spine with explicit perturbation.
+    # Unweighted Dantzig pricing with explicit perturbation.
     $ einheit lp model.mps --set dual_simplex.pricing=dantzig --set dual_simplex.perturbation.enabled=true --stats
     ```
   </TabItem>

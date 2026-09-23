@@ -12,31 +12,32 @@ Every pivot replaces one column of the basis. Rather than factorize again, the e
 are amended — which is what makes a simplex iteration cheap, and what the
 [rebuild triggers](/lp/factorization/rebuild/) eventually undo.
 
-## `ft_scheme_packed` <B k="carry">packed</B> · `factorization.update_scheme = "carry"` <B k="path">path change</B>
+## `ft_scheme_packed` <B k="carry">true</B> · `factorization.update_scheme = "packed"` <B k="path">path change</B>
 
 The shipped update scheme: the append scheme's update on a **packed** column-wise U: the column store is built once per
 refactorize and only ever swap-deleted from or appended to, so no update patches or rebuilds it.
 The spike comes from the entering FTRAN's stash and the pivotal-row eta from the pivotal-row
 BTRAN's own `Uᵀ` leg, so the update does no triangular solve of its own. The dense FTRAN U leg is a
 column loop with a zero test — on a dense-factor basis it touches only the columns whose result
-entry is nonzero. `stats.packed_updates` is the non-vacuity counter. `factorization.update_scheme = "carry"` is the
-pre-flip bump retriangularization (the off-switch); an explicit `append` keeps precedence over the
-packed default.
+entry is nonzero. `stats.packed_updates` counts how often it ran. `factorization.update_scheme = "carry"`
+selects bump retriangularization, the scheme that was the default before this one; an explicit
+`append` takes precedence over the packed default.
 
-## `ft_scheme_append` <B k="off">carry</B> · `factorization.update_scheme = "carry" | "append" | "packed"` <B k="path">path change</B>
+## `ft_scheme_append` <B k="off">false</B> · `factorization.update_scheme = "append"` <B k="path">path change</B>
 
-Race an append-style update scheme against the carry's bump retriangularization. Per pivot: delete
+Use an append-style update scheme instead of bump retriangularization. Per pivot: delete
 the pivotal row and column from the U stores, append the spike column at the end of the pivot
 sequence (with `pivot·α` as the new pivot), and externalise the pivotal row's partial BTRAN as a
 product-form eta — **zero U fill per update**, where retriangularization is what injects the U-leg
 fill in the first place.
 
-It swaps the update kernel *and* the four solves' U legs together, so it is raced as a whole
-configuration rather than lever-swapped. When it is on, `u_back_colscatter` is moot (the scheme's U
-leg is already a column scatter). `stats.append_updates` is the non-vacuity counter.
+It replaces the update kernel *and* the U legs of the four triangular solves together. When it is
+on, `u_back_colscatter` has no effect (the scheme's U leg is already a column scatter).
+`stats.append_updates` counts how often it ran.
 
-A named value rather than a bare flag, deliberately: an unknown scheme then fails loudly instead of
-silently timing the carry.
+`factorization.update_scheme` accepts `"carry"`, `"append"` or `"packed"`. It is a named value
+rather than a switch so that a misspelled scheme is rejected instead of silently running the
+default.
 
 ## `ft_update_column_u` <B k="carry">true</B> · `factorization.update_column_u = false` <B k="identical">byte-identical</B>
 
@@ -65,7 +66,7 @@ einheit lp: factorization.adj_guard_consumption requires factorization.update_co
 guard is tuned for that every-update consumer and is inert without it; …
 ```
 
-Silently accepting it would let a benchmark pin the guard alone and measure carry-vs-carry ≈ 1.00×.
+Accepting it would let a run set the guard alone and measure no difference from the default.
 Both on, both off, or the column-driven delete alone: `factorization.update_column_u = true` with
 `factorization.adj_guard_consumption = false`.
 </Aside>

@@ -123,8 +123,8 @@
 //!   `stats.append_updates` to prove the knob actually moved.
 //! - `adaptive.compound`: **instance-adaptive dual pricer** — the `compound` unit: decide,
 //!   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
-//!   the carry) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen on
-//!   the grid and held for the race, because a reference-framework pricer cannot be entered
+//!   the default) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen
+//!   once before the solve and kept for all of it, because a reference-framework pricer cannot be entered
 //!   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.)`): the prize is
 //!   the spread increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
 //!   and 0.648× on CMS750_4 while losing 1.98× on seymour. Default-off race arm;
@@ -332,8 +332,8 @@
 //!   the workload a MIP solver actually poses to its LP engine. `PATH` is a text file, one node per
 //!   line, each line the node's **absolute, cumulative** column bounds as `col lo hi` triples
 //!   (`inf` / `-inf` allowed, `#` starts a comment). Node `k` is re-solved from node `k-1`'s optimal
-//!   basis (the root's for `k = 1`) through the same entry `einheit-mip`'s driver uses on every
-//!   branch, with this command's solver options; presolve must be `off` and the driver `dual`, since
+//!   basis (the root's for `k = 1`) through the warm-start entry a branch-and-bound driver calls on
+//!   every branch, with this command's solver options; presolve must be `off` and the driver `dual`, since
 //!   a node re-solve owns the model space and enters through the dual. The dive stops at the first
 //!   node that is not Optimal (an Infeasible child is the normal end of a chain). Emits a
 //!   `dive.*=value` block after the root's report:
@@ -501,7 +501,7 @@
 //!   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
 //!   coherent with presolve off.
 //! - `--solution`: print the returned primal point, one `sol.NAME=value` line per column, in the
-//!   ORIGINAL model's space (post-postsolve) — the same shape `einheit mip --solution` prints.
+//!   ORIGINAL model's space (post-postsolve).
 //!
 //! The `stats.presolve.*` keys are only emitted when presolve actually ran (on, or auto and
 //! model rows ≥ threshold); they are absent otherwise. The `stats.eta_budget_refactorizes` value is the refactorize
@@ -1077,7 +1077,7 @@ pub(crate) fn run(settings: Settings, path: &str, preloaded: Option<(Lp, Duratio
     // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is
     // the reduced basis, so the pair is only coherent with presolve off (the ABBA engine config).
     // `--solution` — the returned primal point in the ORIGINAL model's space (post-postsolve),
-    // one `sol.NAME=value` line per column, the same shape `einheit mip --solution` prints. The
+    // one `sol.NAME=value` line per column. The
     // point is what a correctness check reads: a status alone cannot say whether an `Optimal`
     // is feasible.
     //

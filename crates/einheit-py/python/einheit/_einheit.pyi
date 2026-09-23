@@ -324,12 +324,15 @@ class LpReopt:
         max_iters: int | None = None,
         time_limit: float | None = None,
         reopt_pivot_budget: bool = False,
+        reopt_pivot_budget_ratio: float | None = None,
     ) -> Solution:
         """Re-solve the handle's model under a child node's bounds from ``basis``.
 
         See :func:`reoptimize` for the parameters and the errors; the handle adds the reuse
         and ``reopt_pivot_budget``: with it on, a child priced on Devex gets a pivot budget
-        equal to the root's count (:meth:`set_root_pivots`) and is re-entered on steepest-edge
-        when it spends it; :attr:`Solution.budget_abort` and :attr:`Solution.pricer` say what
-        happened. Releases the GIL while the CPU-bound simplex runs.
+        equal to the root's count (:meth:`set_root_pivots`) times ``reopt_pivot_budget_ratio``
+        (finite and ``>= 0``; ``None`` keeps the Rust default), and is re-entered on
+        steepest-edge when it spends it; :attr:`Solution.budget_abort` and
+        :attr:`Solution.pricer` say what happened. Releases the GIL while the CPU-bound
+        simplex runs.
         """

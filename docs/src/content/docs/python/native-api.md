@@ -149,8 +149,8 @@ assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
 
 ## Warm start: `reoptimize` and `LpReopt`
 
-Re-solve under a child node's bounds from a parent basis, which is the entry a branch-and-bound
-search takes on every branch.
+Re-solve under changed column bounds from a parent basis. This is what a branch-and-bound code
+calls at every node, and what you call when your own loop changes bounds.
 
 ```python
 def reoptimize(
@@ -174,6 +174,14 @@ Raises `ValueError` on a malformed or wrong-length basis string, or an out-of-ra
 the basis the handle already holds — a plunge from the node it just solved — skips the internal-form
 rebuild and the cold factorize; any other basis restores and factorizes exactly as `reoptimize`
 does.
+
+| Member | What it does |
+| --- | --- |
+| `LpReopt(lp)` | Bind a handle to one model. |
+| `reoptimize(basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=False, reopt_pivot_budget_ratio=None)` | Warm re-solve, with the same arguments and `Solution` as the module-level `reoptimize`. `reopt_pivot_budget` gives a child priced on Devex a pivot budget of the root's pivot count times `reopt_pivot_budget_ratio`. |
+| `is_warm` | Property: `True` when a solver from a previous call is held, so the next call on its basis takes the fast path. |
+| `clear()` | Drop the held solver; the next call rebuilds from scratch. |
+| `set_root_pivots(pivots)` | Set the root pivot count that `reopt_pivot_budget` scales. Without it no budget is set. |
 
 A `time_limit` that is hit reports `"iteration_limit"`, so read `Solution.stop_reason` to tell a
 deadline from a genuine iteration cap.

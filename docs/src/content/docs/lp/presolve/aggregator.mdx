@@ -47,9 +47,9 @@ conservative doubleton-only one. The gate is deliberately *post-hoc*: no static 
 (`m`, `n`, `n/m`) separates winners from losers, so it runs the aggressive presolve and judges the
 *achieved* reduction.
 
-It shipped at `Some(0.20)` to protect instances the aggressor did not help. That premise expired
-under the doubleton-uncapped carry: the cells it was protecting now read **faster** with the gate
-off, so it was disarmed. `presolve.agg_gate = 0.20` reaches the pre-flip carry.
+It shipped at `Some(0.20)` to protect instances the aggressive reduction did not help. Once
+doubleton substitutions were exempted from the fill cap, those instances solved **faster** with the
+gate off, so it was disarmed. `presolve.agg_gate = 0.20` restores the previous default.
 
 Only consulted when the aggregator is on.
 

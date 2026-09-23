@@ -79,7 +79,7 @@ own seat and forwards the other eight. Adapters nest, so a composition is a type
 use einheit::lp::simplex::{Carry, Options, WithDualPricer, WithRatioTest, solve_as};
 use einheit::lp::{DualDantzig, Harris};
 
-// The carry with Dantzig dual pricing and the Harris ratio test.
+// The shipped composition with Dantzig dual pricing and the Harris ratio test.
 type Run = WithRatioTest<WithDualPricer<Carry, DualDantzig>, Harris>;
 
 let sol = solve_as::<Run>(&lp, &Options::default());
@@ -156,12 +156,12 @@ Every implementation listed implements `Strategy`, so each can take its seat by 
 pub fn solve_with_approach(lp: &Lp, opts: &Options, approach: Approach) -> Solution
 ```
 
-Registry dispatch over named **structural approaches** — whole alternative configurations raced
-beside the shipped one, rather than a lever swapped into it. The registry is an enum because a
+Dispatch over named **structural approaches**: whole alternative configurations that sit beside
+the shipped one, rather than one strategy swapped into it. The registry is an enum because a
 runtime caller (the CLI, the bindings) can only name what is compiled in; each arm is a
-composition run through `solve_as`. Today there is one arm, `Approach::Carry`, which is `solve`.
-New approaches are added as arms as they land, default-off until each is measured a win against
-the carry. A composition of your own does not need an arm: run it with `solve_as` directly.
+composition run through `solve_as`. This release has one arm, `Approach::Carry`, which is the
+shipped composition and behaves as `solve`. A composition of your own does not need an arm: run it
+with `solve_as` directly.
 
 ## The value ladder
 
@@ -261,7 +261,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution
 
 Re-solve under changed column bounds by **dual warm-start** from a parent basis. The caller owns the
 model; this call restores the basis, applies the new bounds, and skips phase 1. It is what a
-branch-and-bound engine calls at every node, and what you call when your own loop changes bounds.
+branch-and-bound code calls at every node, and what you call when your own loop changes bounds.
 
 ```rust
 use einheit::lp::simplex::{Options, WarmStart, reoptimize, solve};

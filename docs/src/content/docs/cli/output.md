@@ -11,7 +11,7 @@ sidebar:
 
 - **On a terminal**, a readable summary: the model's size, each phase with its time, and the
   result, in colour.
-- **Anywhere else** (a pipe, a file, a script, the benchmark harness), the plain report below,
+- **Anywhere else** (a pipe, a file, a script), the plain report below,
   which scripts parse.
 
 ```console
@@ -63,7 +63,7 @@ Simplex iterations: 3
 | --- | --- |
 | `Running einheit-lp <version>` | Names the **engine**, not the binary. `einheit lp` runs the `einheit-lp` engine, and the banner is half a parsing contract. |
 | `Model status: <status>` | `Optimal`, `Infeasible`, `Unbounded`, or `Iteration limit`. |
-| `Objective value: <value>` | The optimum in the model's **original** sense, to 12 decimals. **Only printed when the status is `Optimal`** — there is nothing honest to print otherwise. |
+| `Objective value: <value>` | The optimum in the model's **original** sense, to 12 decimals. **Only printed when the status is `Optimal`**, because no other status has an optimal objective value. |
 | `Simplex iterations: <n>` | Pivots taken. |
 
 `Iteration limit` covers both resource caps — `--max-iters` and `--time-limit`. It means "no answer
@@ -143,8 +143,8 @@ Dual values and reduced costs are not reported.
 ## `--stats`
 
 Appends a `stats.*=value` block to **stdout**, one key per line, after the report. The `=` separator
-and the `stats.` prefix keep these distinct from the `Key: value` report lines, so harness regexes
-for one never match the other.
+and the `stats.` prefix keep these distinct from the `Key: value` report lines, so a regular
+expression written for one never matches the other.
 
 Every key is numeric **except `stats.composition` and `stats.node_shape_route`**; a
 `stats.<key>=<number>` regex skips those two, which is deliberate — they are there to be read, not
@@ -171,7 +171,7 @@ solve as `carry_composition()`; see [Entry points](/library/entry-points/#reflec
 
 `stats.adaptive.*` reports what each **adaptive route** decided for this model, and a line appears
 only when that route actually ran — `stats.adaptive.dse_batch` is `1` for the batched kernel and `0`
-for the per-row carry. That is how a solve's per-instance decisions stay readable off the artifact
+for the per-row kernel. That is how a solve's per-instance decisions stay readable off the artifact
 rather than reconstructed from the command line. See
 [Adaptive routes](/lp/adaptive/).
 

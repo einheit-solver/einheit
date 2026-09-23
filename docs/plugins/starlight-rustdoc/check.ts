@@ -14,7 +14,7 @@ import { inflateSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { buildInventory, inventoryRoleFor } from "./inventory.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { build } from "./model.ts";
+import { build, isWebHref, type Page } from "./model.ts";
 import { collectSymbols } from "./symbols.ts";
 
 /** Relative to this file, so the check runs from anywhere. */
@@ -68,6 +68,15 @@ function main(): void {
 		p.entries.some((e) => e.docs.includes(`](/${BASE}/`)),
 	).length;
 	if (linked === 0) problems.push("no intra-doc link resolved on any page");
+
+	// Every link that survives must land somewhere. An intra-doc link the walk
+	// could not resolve used to ship as `href="Self::shipped"` — a relative URL
+	// that 404s — and several hundred did, on a build that reported no error.
+	const dead = deadLinks(pages);
+	if (dead.length) {
+		problems.push(`${dead.length} link(s) that resolve to no page or anchor:`);
+		for (const d of dead.slice(0, 20)) problems.push(`  ${d}`);
+	}
 
 	// The three published artifacts. Each fails the same QUIET way the pages do —
 	// an empty index, an inventory nobody can resolve against, an `llms.txt` that
@@ -156,6 +165,60 @@ function main(): void {
 		`starlight-rustdoc: ${pages.length} pages, ${entries.length} items, ` +
 			`${symbols.length} symbols, ${linked} pages carrying resolved links`,
 	);
+}
+
+/**
+ * Links in the pages' markdown whose destination is not followable: a bare path
+ * (`Self::x`, `crate::simplex`), or a site path to a page or anchor this
+ * reference does not render. External URLs are not fetched.
+ */
+function deadLinks(pages: Page[]): string[] {
+	const anchors = new Map<string, Set<string>>();
+	for (const page of pages) {
+		const ids = new Set<string>();
+		for (const entry of page.entries) {
+			ids.add(entry.anchor);
+			for (const group of entry.groups) {
+				for (const member of group.members) ids.add(`${entry.anchor}.${member.name}`);
+			}
+		}
+		anchors.set(page.slug, ids);
+	}
+	const texts = pages.flatMap((page) => [
+		[page.slug, page.docs] as const,
+		...page.children.map((c) => [page.slug, c.summary] as const),
+		...page.entries.flatMap((e) => [
+			[`${page.slug}#${e.anchor}`, e.docs] as const,
+			...e.groups.flatMap((g) =>
+				g.members.map((m) => [`${page.slug}#${e.anchor}.${m.name}`, m.docs] as const),
+			),
+		]),
+	]);
+	const dead: string[] = [];
+	for (const [where, docs] of texts) {
+		// Code is not prose: a `[i](j)` in an example is not a link.
+		const prose = docs.replace(/^\s*```[\s\S]*?^\s*```/gm, "");
+		const dests = [
+			...[...prose.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]),
+			...[...prose.matchAll(/^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(\S+)[ \t]*$/gm)].map((m) => m[1]),
+		];
+		for (const dest of dests) {
+			if (!isWebHref(dest)) {
+				dead.push(`${where}: ${dest}`);
+				continue;
+			}
+			if (!dest.startsWith("/")) continue;
+			const [path, anchor] = dest.split("#");
+			const slug = path.replace(/^\/|\/$/g, "");
+			const ids = anchors.get(slug);
+			if (!ids) {
+				if (slug.startsWith(`${BASE}/`) || slug === BASE) dead.push(`${where}: ${dest}`);
+				continue;
+			}
+			if (anchor && !ids.has(anchor)) dead.push(`${where}: ${dest}`);
+		}
+	}
+	return dead;
 }
 
 main();
