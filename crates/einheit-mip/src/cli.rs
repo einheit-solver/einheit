@@ -15,6 +15,7 @@
 //! stats.lp_dse_batched_recomputes=9 # --stats: the batched kernel's share (routing)
 //! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
+//! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
@@ -348,6 +349,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
+        println!("stats.node_retries={}", sol.node_retries);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP

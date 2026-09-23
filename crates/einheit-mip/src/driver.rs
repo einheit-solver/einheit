@@ -23,7 +23,8 @@ use crate::tree::{BranchStep, NodeId, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
-    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, WarmStart, reoptimize, solve,
+    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, StopReason, WarmStart, reoptimize,
+    solve,
 };
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
@@ -107,6 +108,39 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     finish(shared, outcome)
 }
 
+/// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
+/// rather than on a budget, the same node solved cold (the model with the node's bounds applied).
+/// The second `bool` says whether the cold solve ran.
+///
+/// A warm start can end on an unrepairable singular basis, or conclude on a point the final
+/// feasibility audit rejects; einheit-lp reports both as `IterationLimit` with the reason in
+/// [`Solution::stop_reason`]. The node itself is not the problem — the basis it was started from
+/// is — so a cold solve usually concludes. A cap or the clock is returned as it stands: it is the
+/// caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
+/// recomputes are added to the returned solution's.
+#[must_use]
+pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &Options) -> (Solution, bool) {
+    let sol = reoptimize(lp, warm, opts);
+    let numerical = sol.status == Status::IterationLimit
+        && matches!(
+            sol.stop_reason,
+            StopReason::SingularBasis | StopReason::InfeasiblePoint
+        );
+    if !numerical {
+        return (sol, false);
+    }
+    let mut node = lp.clone();
+    for &(col, lo, hi) in warm.bound_changes {
+        node.col_lower[col] = lo;
+        node.col_upper[col] = hi;
+    }
+    let mut cold = solve(&node, opts);
+    cold.iters += sol.iters;
+    cold.dse_recomputes += sol.dse_recomputes;
+    cold.dse_batched_recomputes += sol.dse_batched_recomputes;
+    (cold, true)
+}
+
 /// Why the main loop stopped.
 enum Stop {
     /// Frontier exhausted — the proof is closed.
@@ -141,6 +175,8 @@ struct RacerStats {
     heur_incumbents: u64,
     /// Feasibility-pump LP re-solves.
     fp_pumps: u64,
+    /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
+    node_retries: u64,
 }
 
 impl RacerStats {
@@ -188,6 +224,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.fp_pumps += h.stats.fp_pumps;
+        o.stats.node_retries += h.stats.node_retries;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -254,6 +291,7 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
+        node_retries: o.stats.node_retries,
         wall_secs: shared.elapsed(),
         stopped_by: None,
         level2_imports,
@@ -621,7 +659,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // panics). A 0 s budget makes the node LP exit immediately as IterationLimit,
                 // which `Stop::from_inconclusive` reads as the timeout it is.
                 o.time_limit = self.remaining().map(|r| r.max(0.0));
-                reoptimize(self.lp, &warm, &o)
+                let (sol, retried) = solve_node(self.lp, &warm, &o);
+                self.stats.node_retries += u64::from(retried);
+                sol
             };
             self.count_node();
             self.stats.add_lp(&sol);

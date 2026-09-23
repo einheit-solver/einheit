@@ -186,6 +186,17 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Gunzip,
         used_by: "audit_roundoff_floor_gate.rs (leo1_warm_resolve_on_the_root_basis_is_optimal)",
     },
+    // noswot, read as the MIP it is: one of its branch-and-bound nodes, warm-started from its
+    // parent's basis, concludes on a point the final audit rejects, while the same node solved
+    // cold is optimal. The einheit-mip node-retry test replays that node.
+    InstanceSpec {
+        name: "noswot",
+        dest: "node-lp-work/noswot.mps",
+        url: "https://miplib.zib.de/WebData/instances/noswot.mps.gz",
+        sha256: "f4ac4805801d06bd12e7f67204101928413f7df27fa347bfca1c918e29bca86b",
+        transform: Transform::Gunzip,
+        used_by: "einheit-mip node_numerical_retry.rs (a_warm_node_that_fails_numerically_is_solved_cold)",
+    },
     // The compound route's two `soft` acceptance cells. The route was measured on a re-serialised
     // root capture of each (the same relaxation written back out by the generator that produced
     // it); the raw MIPLIB file is the same model — identical rows, columns, nonzeros and bounds,

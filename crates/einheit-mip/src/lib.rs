@@ -37,7 +37,7 @@ pub mod reporter;
 pub mod tree;
 
 pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
-pub use driver::{solve_mip, solve_mip_reported, solve_mip_with};
+pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node};
 pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
@@ -234,6 +234,9 @@ pub struct MipSolution {
     /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
     /// tree-size diagnostic (a dive is a probe, not search).
     pub dive_solves: u64,
+    /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
+    /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
+    pub node_retries: u64,
     /// Solve wall time, seconds.
     pub wall_secs: f64,
     /// The controller that stopped the search when [`status`](Self::status) is
