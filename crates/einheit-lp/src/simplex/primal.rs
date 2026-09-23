@@ -298,7 +298,8 @@ impl<
                 // the loop ping-pong), otherwise this is the optimum.
                 if optimal_rounds < 3 {
                     optimal_rounds += 1;
-                    self.core.recompute_basic_values();
+                    // the settled point, not the maintained values — see `settle_basic_values`.
+                    self.core.settle_basic_values();
                     if self.primal_infeasibility() > 0.0 {
                         if let Some(status) = self.phase1() {
                             return status;
@@ -515,7 +516,8 @@ impl<
                 }
                 if optimal_rounds < 3 {
                     optimal_rounds += 1;
-                    self.core.recompute_basic_values();
+                    // the settled point, not the maintained values — see `settle_basic_values`.
+                    self.core.settle_basic_values();
                     if self.primal_infeasibility() > 0.0 {
                         if let Some(status) = self.phase1() {
                             return status;

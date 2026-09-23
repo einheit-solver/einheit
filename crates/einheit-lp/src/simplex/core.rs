@@ -683,6 +683,22 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         max_res
     }
 
+    /// **— the point a verdict is read on.** [`recompute_basic_values`] followed by two steps of
+    /// [`refine_basic_values`]: the basic values to the factorization's accuracy, then with the
+    /// factorization's own error removed (the second step is a no-op on a well-conditioned basis).
+    /// This is what the final audit judges, and it is what every loop must judge before it
+    /// declares optimality — the two must read the same point, or a loop can conclude on values
+    /// the audit then rejects. On a noswot node warm-started from its parent's basis, a pivot on
+    /// an `α` of `1.2e-6` left the eta-updated factorization inaccurate by `1.5e-4` on one basic
+    /// logical: the dual saw no leaving row on its maintained values, the primal cleanup's
+    /// recompute agreed, and the audit's refined point put that row `1.5e-4` outside its bound.
+    /// Settling here lets the loop see what the audit sees and pivot the row out itself.
+    pub(super) fn settle_basic_values(&mut self) {
+        self.recompute_basic_values();
+        self.refine_basic_values();
+        self.refine_basic_values();
+    }
+
     /// BTRAN the leaving row's unit RHS `e_row` into `rho_buf` (`ρ = B⁻ᵀe_row`, the pivotal row of
     /// `B⁻¹`) and return the **exact** DSE weight `ρᵀρ = ‖B⁻ᵀe_row‖²`. This is the cheap half of
     /// [`compute_pivot_row`](Self::compute_pivot_row) — used on its own by the CHUZR write-back-on-select

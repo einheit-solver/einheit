@@ -8,8 +8,13 @@
 //! any racer meets such a node.
 //!
 //! The fixture is a node of MIPLIB's noswot, captured from a racing search: its root-to-node bound
-//! changes and its parent's basis. Warm, it concludes on a point the audit rejects after 23
-//! pivots; cold, it is optimal at -42.61595966182386.
+//! changes and its parent's basis. It is the node on which the retry was found to be needed: warm,
+//! einheit-lp once concluded on a point the audit rejected after 23 pivots (a pivot on an `α` of
+//! `1.2e-6` had left the maintained basic values `1.5e-4` off on one row, and the dual declared
+//! optimality on those values), while cold it is optimal at -42.61595966182386. einheit-lp now
+//! judges optimality on the same settled point the audit reads, so the warm start concludes at
+//! the cold optimum and [`solve_node`] has nothing to retry; the node stays here as the regression
+//! it is — a retry that fires on it again means the LP-side fix has regressed.
 
 use std::path::PathBuf;
 
@@ -92,7 +97,7 @@ fn find_noswot() -> Option<PathBuf> {
 }
 
 #[test]
-fn a_warm_node_that_fails_numerically_is_solved_cold() {
+fn the_noswot_node_concludes_warm_and_is_not_retried() {
     let Some(path) = find_noswot() else {
         let note = "node-lp-work/noswot.mps not found in the test instance cache — run `cargo run \
                     -p einheit-lp --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)";
@@ -123,24 +128,31 @@ fn a_warm_node_that_fails_numerically_is_solved_cold() {
         ..Options::default()
     };
 
-    // The fixture still exercises the failure: the warm start alone does not conclude.
+    // The LP-side fix: the warm start concludes on the cold optimum.
     let alone = reoptimize(&lp, &warm, &opts);
     assert_eq!(
-        alone.status,
-        Status::IterationLimit,
-        "the warm start now concludes on this node; the fixture no longer exercises the retry"
+        (alone.status, alone.stop_reason),
+        (Status::Optimal, StopReason::Concluded),
+        "the warm start ended {:?} after {} pivots — the LP-side fix has regressed",
+        alone.stop_reason,
+        alone.iters
     );
-    assert_eq!(alone.stop_reason, StopReason::InfeasiblePoint);
-
-    let (sol, retried) = solve_node(&lp, &warm, &opts);
-    assert!(retried, "the numerical failure must trigger the cold solve");
-    assert_eq!(sol.status, Status::Optimal);
     assert!(
-        (sol.objective - NODE_OPTIMUM).abs() < 1e-7,
-        "node objective {} against {NODE_OPTIMUM}",
-        sol.objective
+        (alone.objective - NODE_OPTIMUM).abs() < 1e-7,
+        "warm node objective {} against {NODE_OPTIMUM}",
+        alone.objective
     );
-    assert!(sol.iters > alone.iters, "the warm pivots are counted too");
+    assert!(alone.iters > 0, "the warm start pivoted");
+
+    // So the driver has nothing to retry, and hands the warm solve back as it stands.
+    let (sol, retried) = solve_node(&lp, &warm, &opts);
+    assert!(!retried, "a concluded warm start is never re-solved cold");
+    assert_eq!(sol.status, Status::Optimal);
+    assert_eq!(
+        sol.iters, alone.iters,
+        "the warm solve is returned, not a cold one"
+    );
+    assert!((sol.objective - NODE_OPTIMUM).abs() < 1e-7);
 }
 
 #[test]

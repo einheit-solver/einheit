@@ -2351,6 +2351,13 @@ impl<
     ///   the proof on exact data and none had an entering: the dual cannot make honest progress ⇒
     ///   `Some(Status::IterationLimit)` (never a false Optimal, never a false Infeasible).
     fn dual_recheck_feasibility(&mut self) -> Option<Status> {
+        // Judged on the SETTLED point — recomputed and refined, the point the final audit reads —
+        // never on the values the pivots maintained. After a pivot on a tiny `α` the eta-updated
+        // factorization can carry an error far above the feasibility tolerance (noswot, a warm
+        // child: a basic logical maintained inside its box sat `1.5e-4` outside it once refined),
+        // and a loop that concludes on the maintained values hands the audit a point it rejects.
+        // Paid once per no-candidate event, never per pivot.
+        self.core.settle_basic_values();
         if self.primal_infeasibility() <= 0.0 {
             return Some(Status::Optimal); // feasible + dual-feasible ⇒ optimal
         }

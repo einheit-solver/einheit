@@ -1954,11 +1954,10 @@ impl<
         // repairs had moved the vertex under the primal cleanup), and the honest status for that is
         // a stop, never `Optimal`. The point is still returned so it can be read.
         let status = if status == Status::Optimal {
-            self.core.recompute_basic_values();
-            // remove the factorization's own error from the returned point before judging
-            // it — two refinement steps (the second is a no-op on a well-conditioned basis).
-            self.core.refine_basic_values();
-            self.core.refine_basic_values();
+            // the settled point — the same one every loop judged before it declared optimality
+            // (`settle_basic_values`), so the audit can only disagree with a loop that never
+            // reached it.
+            self.core.settle_basic_values();
             if self.returned_point_is_feasible() {
                 Status::Optimal
             } else {
