@@ -140,6 +140,44 @@ impl Tree {
         id
     }
 
+    /// Take node `id`'s warm-start basis out of the arena, leaving an empty one — for a node
+    /// that leaves this tree (donated to another racer), whose basis is read nowhere else.
+    pub fn take_basis(&mut self, id: NodeId) -> Box<[BasisStatus]> {
+        std::mem::take(&mut self.arena[id as usize].basis)
+    }
+
+    /// Store a node donated from another racer's tree WITHOUT enqueuing it: `trail` is its
+    /// root-to-node list of absolute bound changes (the donor's [`Tree::trail`]), and every entry
+    /// but the last becomes a closed ancestor, so [`Tree::trail`] and [`Tree::effective_bounds`]
+    /// read the node exactly as the donor did. Returns the node's id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt(
+        &mut self,
+        trail: &[(usize, f64, f64)],
+        step: BranchStep,
+        bound_key: f64,
+        depth: u32,
+        basis: Box<[BasisStatus]>,
+    ) -> NodeId {
+        let (&(col, lo, hi), ancestors) = trail.split_last().expect("a donated node has a trail");
+        let col32 = |c: usize| u32::try_from(c).expect("column index outgrew u32");
+        let mut parent = None;
+        for (d, &(c, l, h)) in ancestors.iter().enumerate() {
+            let d = u32::try_from(d + 1).expect("depth outgrew u32");
+            parent = Some(self.store(
+                parent,
+                col32(c),
+                l,
+                h,
+                BranchStep::default(),
+                bound_key,
+                d,
+                Box::default(),
+            ));
+        }
+        self.store(parent, col32(col), lo, hi, step, bound_key, depth, basis)
+    }
+
     /// Pop the most promising open node (smallest bound, then oldest). `None` = frontier empty.
     pub fn pop_best(&mut self) -> Option<NodeId> {
         self.open.pop().map(|e| e.id)
@@ -262,6 +300,65 @@ mod tests {
         assert_eq!(t.pop_best(), Some(c), "tie broken by oldest id");
         assert_eq!(t.pop_best(), Some(a));
         assert_eq!(t.pop_best(), None);
+    }
+
+    #[test]
+    fn adopted_node_reads_like_the_donor_node() {
+        // Donor: a three-deep path with col 7 branched twice.
+        let mut donor = Tree::new();
+        let a = donor.push(
+            None,
+            7,
+            0.0,
+            3.0,
+            BranchStep::default(),
+            1.0,
+            1,
+            leaf_basis(),
+        );
+        let b = donor.push(
+            Some(a),
+            2,
+            1.0,
+            1.0,
+            BranchStep::default(),
+            1.5,
+            2,
+            leaf_basis(),
+        );
+        let step = BranchStep {
+            up: true,
+            frac_dist: 0.25,
+        };
+        let c = donor.push(Some(b), 7, 0.0, 1.0, step, 2.0, 3, leaf_basis());
+        let trail = donor.trail(c);
+        let basis = donor.take_basis(c);
+        assert!(donor.node(c).basis.is_empty(), "the basis left the donor");
+
+        let mut t = Tree::new();
+        t.push(
+            None,
+            9,
+            0.0,
+            0.0,
+            BranchStep::default(),
+            0.5,
+            1,
+            leaf_basis(),
+        );
+        let id = t.adopt(&trail, step, 2.0, 3, basis);
+        assert_eq!(t.trail(id), trail);
+        assert_eq!(t.effective_bounds(id, 7, -9.0, 9.0), (0.0, 1.0));
+        assert_eq!(t.effective_bounds(id, 2, -9.0, 9.0), (1.0, 1.0));
+        assert_eq!(
+            t.effective_bounds(id, 9, -9.0, 9.0),
+            (-9.0, 9.0),
+            "not the other root"
+        );
+        let n = t.node(id);
+        assert_eq!((n.col, n.depth, n.bound_key, n.step.up), (7, 3, 2.0, true));
+        assert_eq!(n.basis.len(), 1);
+        assert_eq!(t.open_len(), 1, "adopting does not enqueue");
     }
 
     #[test]

@@ -263,3 +263,22 @@ fn gap_limit_never_under_claims_a_closed_proof() {
     assert!((sol.objective - 2.0).abs() < 1e-9);
     assert_eq!(sol.gap, 0.0);
 }
+
+#[test]
+fn a_root_lp_that_stops_early_claims_no_bound() {
+    // An iteration cap of 0 stops the root LP before it concludes. Nothing is proven, so the
+    // reported bound must be the vacuous one (+inf for a maximize model, -inf for a minimize
+    // one), never the bound of an empty tree, which would claim no feasible point exists.
+    for (lp, vacuous) in [
+        (knapsack(), f64::INFINITY),
+        (general_integer(), f64::NEG_INFINITY),
+    ] {
+        let mut opts = MipOptions::default();
+        opts.lp.max_iters = 0;
+        let sol = solve_mip(&lp, &opts);
+        assert_eq!(sol.status, MipStatus::Unknown);
+        assert_eq!(sol.dual_bound, vacuous);
+        assert!(sol.gap.is_infinite());
+        assert!(sol.objective.is_nan());
+    }
+}

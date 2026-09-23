@@ -13,7 +13,7 @@
 
 use crate::brancher::{BranchDir, Brancher, MostFractional};
 use crate::dive;
-use crate::fabric::Shared;
+use crate::fabric::{Donated, Halt, Shared};
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
@@ -55,8 +55,55 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
     };
-    let shared = Shared::new(lp, opts, dir);
-    let outcome = Racer::new(lp, opts, &shared, brancher, rep).run();
+    // Each helper racer gets its own copy of the brancher; a rule that cannot be copied races
+    // alone.
+    let mut racers = opts.racers.max(1);
+    let forks: Vec<Box<dyn Brancher + Send>> = if racers > 1 {
+        (1..racers)
+            .map(|_| brancher.fork())
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_else(|| {
+                eprintln!("einheit-mip: the brancher cannot fork; running one racer");
+                racers = 1;
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
+    let shared = Shared::new(lp, opts, dir, racers);
+    let outcomes = if forks.is_empty() {
+        vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
+    } else {
+        // The lead racer solves the root on this thread and keeps the reporter; the helpers wait
+        // in the pool for the nodes it donates.
+        std::thread::scope(|s| {
+            let helpers: Vec<_> = forks
+                .into_iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let shared = &shared;
+                    std::thread::Builder::new()
+                        .name(format!("einheit-mip-racer-{}", i + 1))
+                        .spawn_scoped(s, move || {
+                            let mut quiet = Silent;
+                            Racer::new(lp, opts, shared, i + 1, b, &mut quiet).run()
+                        })
+                        .expect("spawn a racer thread")
+                })
+                .collect();
+            let lead = Racer::new(lp, opts, &shared, 0, brancher, rep).run();
+            // A lead that ended the search at the root releases the waiting helpers; after a race
+            // the halt is already recorded and this changes nothing.
+            shared.halt(Halt::Root);
+            let mut all = vec![lead];
+            all.extend(helpers.into_iter().map(|h| {
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }));
+            all
+        })
+    };
+    let outcome = merge(&shared, outcomes);
     finish(shared, outcome)
 }
 
@@ -72,6 +119,8 @@ enum Stop {
     Unknown,
     /// A controller in [`MipOptions::callbacks`] asked to stop.
     Stopped,
+    /// Another racer halted the search.
+    Halted,
 }
 
 /// What a racer did, summed into the result.
@@ -116,6 +165,50 @@ struct Outcome {
     lp_point: Option<(f64, Vec<f64>)>,
     /// The controller that stopped a nested search (the unbounded-root probe).
     stopped_by: Option<String>,
+    /// Whether the racer took part in the race; `status` and `dual_key` of a raced outcome are
+    /// decided by [`merge`] from the search's halt reason.
+    raced: bool,
+    /// The lowest bound key the racer still held open when it stopped, a node it was solving
+    /// included.
+    open_key: f64,
+}
+
+/// Combine the racers' outcomes (the lead's first) into the search's.
+fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
+    let mut it = outcomes.into_iter();
+    let mut o = it.next().expect("the lead racer's outcome");
+    if !o.raced {
+        return o; // the search ended at the root; the helpers did nothing
+    }
+    for h in it {
+        o.stats.lp_iters += h.stats.lp_iters;
+        o.stats.lp_dse_recomputes += h.stats.lp_dse_recomputes;
+        o.stats.lp_dse_batched_recomputes += h.stats.lp_dse_batched_recomputes;
+        o.stats.dive_solves += h.stats.dive_solves;
+        o.stats.failed_verifications += h.stats.failed_verifications;
+        o.stats.heur_incumbents += h.stats.heur_incumbents;
+        o.stats.fp_pumps += h.stats.fp_pumps;
+        o.frontier += h.frontier;
+        o.open_key = o.open_key.min(h.open_key);
+    }
+    let (pooled_key, pooled) = shared.pooled();
+    o.frontier += pooled;
+    let open_key = o.open_key.min(pooled_key);
+    let has_incumbent = shared.incumbent_key().is_finite();
+    (o.status, o.dual_key) = match shared.halt_reason() {
+        // No open node anywhere: the incumbent is THE optimum (or none exists).
+        Some(Halt::Proven) if has_incumbent => (MipStatus::Optimal, f64::NAN),
+        Some(Halt::Proven) => (MipStatus::Infeasible, f64::INFINITY),
+        Some(Halt::Time) => (MipStatus::TimeLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Nodes) => (MipStatus::NodeLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Gap) => (MipStatus::GapLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Stopped) => (MipStatus::Stopped, open_key.min(shared.incumbent_key())),
+        // A raced search always records its reason; anything else claims nothing.
+        Some(Halt::Unknown | Halt::Root) | None => {
+            (MipStatus::Unknown, open_key.min(shared.incumbent_key()))
+        }
+    };
+    o
 }
 
 /// Assemble the result from a search's outcome and its shared state.
@@ -165,6 +258,8 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         stopped_by: None,
         level2_imports,
         level2_rejects,
+        racers: shared.racers(),
+        donations: shared.donations(),
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
@@ -179,6 +274,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     lp: &'a Lp,
     opts: &'a MipOptions,
     shared: &'s Shared<'a>,
+    /// This racer's index; racer 0 is the lead, which solves the root on the calling thread,
+    /// reports, and talks to the observers' snapshot cadence and level 2.
+    me: usize,
     /// The output seam: every use sits behind `if R::ACTIVE` — statically dead under
     /// [`Silent`].
     rep: &'s mut R,
@@ -197,6 +295,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     cutoff_key: f64,
     /// The shared incumbent key `cutoff_key` was derived from.
     seen_key: f64,
+    /// The bound key of the node being solved; `+inf` between nodes. Part of what this racer
+    /// holds open, so a stop in the middle of a node still reports a sound dual bound.
+    in_flight: f64,
 
     /// Nodes this racer solved — the clock of its own cadences (dive retry, snapshots).
     nodes: u64,
@@ -222,6 +323,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         lp: &'a Lp,
         opts: &'a MipOptions,
         shared: &'s Shared<'a>,
+        me: usize,
         brancher: Br,
         rep: &'s mut R,
     ) -> Self {
@@ -239,6 +341,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             lp,
             opts,
             shared,
+            me,
             rep,
             brancher,
             lp_opts,
@@ -248,6 +351,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             plunge: None,
             cutoff_key: f64::INFINITY,
             seen_key: f64::INFINITY,
+            in_flight: f64::INFINITY,
             nodes: 0,
             stats: RacerStats::default(),
             last_snapshot: 0.0,
@@ -281,21 +385,36 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             frontier: self.tree.open_len(),
             lp_point: None,
             stopped_by: None,
+            raced: false,
+            open_key: f64::INFINITY,
         }
     }
 
+    fn lead(&self) -> bool {
+        self.me == 0
+    }
+
     fn run(mut self) -> Outcome {
+        if !self.lead() {
+            // A helper starts with nothing and waits for the lead's donations.
+            let stop = self.main_loop();
+            return self.end_race(stop);
+        }
         // A model with no integer columns IS its relaxation — solve once, report as-is.
         if !self.lp.has_integer_vars() {
             return self.solve_as_pure_lp();
         }
 
         // Root: a cold solve seeds the first basis (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
+        // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
+        // proves nothing.
+        self.in_flight = f64::NEG_INFINITY;
         let root = self.solve_lp();
         self.count_node();
         self.stats.add_lp(&root);
         let stop = match root.status {
             Status::Optimal => {
+                self.in_flight = f64::INFINITY;
                 assert_eq!(
                     root.var_status.len(),
                     self.lp.num_cols() + self.lp.num_rows(),
@@ -332,21 +451,28 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Status::Unbounded => return self.resolve_unbounded_root(),
             Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
-        let dual_key = self.global_dual_key();
-        match stop {
-            Stop::Proven => {
-                // Frontier exhausted: the incumbent is THE optimum (or none exists).
-                if self.has_incumbent() {
-                    self.outcome(MipStatus::Optimal, f64::NAN) // dual = objective
-                } else {
-                    self.outcome(MipStatus::Infeasible, f64::INFINITY)
-                }
-            }
-            Stop::Time => self.outcome(MipStatus::TimeLimit, dual_key),
-            Stop::Nodes => self.outcome(MipStatus::NodeLimit, dual_key),
-            Stop::Gap => self.outcome(MipStatus::GapLimit, dual_key),
-            Stop::Unknown => self.outcome(MipStatus::Unknown, dual_key),
-            Stop::Stopped => self.outcome(MipStatus::Stopped, dual_key),
+        self.end_race(stop)
+    }
+
+    /// Record why this racer stopped (the first reason any racer reaches ends them all) and hand
+    /// back what it holds; [`merge`] decides the search's status.
+    fn end_race(&self, stop: Stop) -> Outcome {
+        let halt = match stop {
+            Stop::Proven => Some(Halt::Proven),
+            Stop::Time => Some(Halt::Time),
+            Stop::Nodes => Some(Halt::Nodes),
+            Stop::Gap => Some(Halt::Gap),
+            Stop::Unknown => Some(Halt::Unknown),
+            Stop::Stopped => Some(Halt::Stopped),
+            Stop::Halted => None,
+        };
+        if let Some(h) = halt {
+            self.shared.halt(h);
+        }
+        Outcome {
+            raced: true,
+            open_key: self.open_bound_key(),
+            ..self.outcome(MipStatus::Unknown, f64::NAN)
         }
     }
 
@@ -356,13 +482,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Re-derive the cutoff when the shared incumbent improved since this racer last looked. One
     /// atomic load; a stale key only makes the cutoff weaker, never unsound.
+    /// `true` when it did.
     #[inline]
-    fn sync_cutoff(&mut self) {
+    fn sync_cutoff(&mut self) -> bool {
         let k = self.shared.incumbent_key();
         if k < self.seen_key {
             self.seen_key = k;
             self.cutoff_key = self.rule.cutoff(k);
+            return true;
         }
+        false
     }
 
     /// Take the level-2 boundary's best incumbent if it beats the shared one (see
@@ -425,7 +554,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// The node loop: plunge target first, best-bound backtrack, prune-at-pop, budget checks.
     fn main_loop(&mut self) -> Stop {
+        let racing = self.shared.racers() > 1;
         loop {
+            self.in_flight = f64::INFINITY;
+            if self.shared.halted() {
+                return Stop::Halted;
+            }
             if self.shared.stop_requested() {
                 return Stop::Stopped;
             }
@@ -439,21 +573,41 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             {
                 return Stop::Nodes;
             }
-            self.sync_cutoff();
+            // Another racer's incumbent (this racer's own already moved the cutoff).
+            if self.sync_cutoff() && R::ACTIVE {
+                let e = self.event();
+                self.rep.on_incumbent(&e);
+            }
+            if racing {
+                self.shared
+                    .publish_open(self.me, self.open_bound_key(), self.tree.open_len());
+                if self.shared.hungry() {
+                    self.donate();
+                }
+            }
             // Gap limit: a global stop beside the budgets, exactly the field's semantics
             // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
-            // improved incumbent or a drained frontier brings the proof within `mip_gap`.
-            if self.opts.mip_gap > 0.0 && self.global_gap().is_some_and(|g| g <= self.opts.mip_gap)
+            // improved incumbent or a drained frontier brings the proof within `mip_gap`. With
+            // several racers the global bound takes the pool lock, so it is read at the snapshot
+            // cadence: the stop may fire a few nodes late, never early.
+            if self.opts.mip_gap > 0.0
+                && (!racing || self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES))
+                && self.global_gap().is_some_and(|g| g <= self.opts.mip_gap)
             {
                 return Stop::Gap;
             }
-            let Some(id) = self.plunge.take().or_else(|| self.tree.pop_best()) else {
-                return Stop::Proven; // frontier empty — proof closed
+            let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
+                Some(id) => id,
+                None => match self.find_work() {
+                    Ok(id) => id,
+                    Err(stop) => return stop,
+                },
             };
             // Prune-at-pop: the cutoff may have tightened since this node was stored.
             if self.tree.node(id).bound_key >= self.cutoff_key {
                 continue;
             }
+            self.in_flight = self.tree.node(id).bound_key;
 
             let trail = self.tree.trail(id);
             let warm = WarmStart {
@@ -477,10 +631,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 let e = self.event();
                 self.rep.on_progress(&e);
             }
-            if self.opts.level2.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
+            if self.lead()
+                && self.opts.level2.is_some()
+                && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+            {
                 self.pull_level2();
             }
-            if self.shared.pump.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
+            if self.lead()
+                && self.shared.pump.is_some()
+                && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+            {
                 let now = self.elapsed();
                 if now - self.last_snapshot >= SNAPSHOT_SECS {
                     self.last_snapshot = now;
@@ -537,6 +697,47 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 Status::IterationLimit => return Stop::from_inconclusive(self.remaining()),
             }
         }
+    }
+
+    /// This racer's own nodes are spent: with one racer the proof is closed; with several, wait
+    /// for a donated node, or for the search to halt.
+    fn find_work(&mut self) -> Result<NodeId, Stop> {
+        if self.shared.racers() == 1 {
+            return Err(Stop::Proven); // frontier empty — proof closed
+        }
+        match self.shared.wait_for_work(self.me) {
+            Some(d) => Ok(self
+                .tree
+                .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis)),
+            None => Err(Stop::Halted),
+        }
+    }
+
+    /// Hand this racer's most promising open node to an idle racer. The plunge target stays, and
+    /// a racer never gives away its last node.
+    fn donate(&mut self) {
+        if self.plunge.is_none() && self.tree.open_len() < 2 {
+            return;
+        }
+        let Some(id) = self.tree.pop_best() else {
+            return;
+        };
+        let (step, bound_key, depth) = {
+            let n = self.tree.node(id);
+            (n.step, n.bound_key, n.depth)
+        };
+        if bound_key >= self.cutoff_key {
+            return; // hopeless: pruned here rather than shipped
+        }
+        let trail = self.tree.trail(id);
+        let basis = self.tree.take_basis(id);
+        self.shared.donate(Donated {
+            trail,
+            step,
+            bound_key,
+            depth,
+            basis,
+        });
     }
 
     /// Dispatch one OPTIMAL node LP: prune on bound, else incumbent-or-branch.
@@ -627,7 +828,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// A new incumbent is installed in the shared state: take its cutoff and report it.
     fn on_installed(&mut self) {
-        self.sync_cutoff();
+        let _ = self.sync_cutoff();
         if R::ACTIVE {
             let e = self.event();
             self.rep.on_incumbent(&e);
@@ -643,7 +844,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let dual_key = self.global_dual_key();
         SearchEvent {
             nodes: self.shared.nodes(),
-            frontier: self.tree.open_len(),
+            frontier: self.shared.open_nodes(self.me, self.tree.open_len()),
             incumbent: self.shared.incumbent_objective(),
             dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
             gap: self.global_gap(),
@@ -673,10 +874,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// The lowest bound this racer still holds open, in key space: its frontier and its plunge
-    /// target.
+    /// The lowest bound this racer still holds open, in key space: its frontier, its plunge
+    /// target, and the node it is solving.
     fn open_bound_key(&self) -> f64 {
-        let mut k = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
+        let mut k = self
+            .tree
+            .best_open_bound()
+            .unwrap_or(f64::INFINITY)
+            .min(self.in_flight);
         if let Some(p) = self.plunge {
             k = k.min(self.tree.node(p).bound_key);
         }
@@ -692,14 +897,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !inc_key.is_finite() {
             return None;
         }
-        let bound = self.open_bound_key();
+        let bound = self.shared.open_bound(self.me, self.open_bound_key());
         let raw = inc_key - bound;
         (bound.is_finite() && raw > 0.0).then(|| raw / inc_key.abs().max(1.0))
     }
 
     /// The global dual bound in key space at a premature stop: the weakest open promise.
     fn global_dual_key(&self) -> f64 {
-        self.open_bound_key().min(self.shared.incumbent_key())
+        self.shared
+            .open_bound(self.me, self.open_bound_key())
+            .min(self.shared.incumbent_key())
     }
 
     /// Root LP unbounded. That alone proves the MIP is **unbounded OR integer-infeasible** —

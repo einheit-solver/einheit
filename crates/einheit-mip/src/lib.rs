@@ -1,7 +1,7 @@
-//! # einheit-mip — the single-racer branch-and-bound core
+//! # einheit-mip — the branch-and-bound core
 //!
-//! The first working MILP solver: **one racer, no fabric** — a clean correctness baseline before
-//! concurrency lands (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
+//! The first working MILP solver: a racer walks the tree, and [`MipOptions::racers`] races several
+//! over one tree on the racing fabric's level 1 (one by default) (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
 //! **bound-delta** from its parent, never a model copy; solving a node is the stateless
 //! [`reoptimize`](einheit_lp::reoptimize) dual warm-start on the shared root [`Lp`](einheit_lp::Lp)
 //! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
@@ -14,7 +14,7 @@
 //!   seams (ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
-//! * No cuts, no heuristics, no conflict analysis, no racing — each is a later, measurement-pulled
+//! * No cuts in the tree, no conflict analysis — each is a later, measurement-pulled
 //!   ingredient (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
 /// The `einheit-mip` command line. A development entry point: this crate is `publish = false`
@@ -144,6 +144,12 @@ pub struct MipOptions {
     /// machines): its incumbents are published there, and a better one found there is verified
     /// and installed. `None` (the default) is a search on its own.
     pub level2: Option<std::sync::Arc<dyn level2::Level2>>,
+    /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
+    /// runs out of nodes is fed nodes the others donate. `1` (the default) is one racer on the
+    /// calling thread. More racers need a brancher that can [`fork`](Brancher::fork); one that
+    /// cannot runs alone. With more than one racer the search path, and which optimal point is
+    /// returned, vary from run to run; the optimal value does not.
+    pub racers: usize,
 }
 
 impl Default for MipOptions {
@@ -164,6 +170,7 @@ impl Default for MipOptions {
             callbacks: einheit_lp::Callbacks::new(),
             heuristics: Vec::new(),
             level2: None,
+            racers: 1,
         }
     }
 }
@@ -183,6 +190,7 @@ impl std::fmt::Debug for MipOptions {
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
             .field("level2", &self.level2.is_some())
+            .field("racers", &self.racers)
             .finish()
     }
 }
@@ -236,4 +244,8 @@ pub struct MipSolution {
     /// Points from the level-2 boundary that failed verification on the original model and were
     /// dropped. Zero on a healthy boundary.
     pub level2_rejects: u64,
+    /// Racers that ran ([`MipOptions::racers`], or 1 when the brancher cannot fork).
+    pub racers: usize,
+    /// Open nodes one racer handed to another.
+    pub donations: u64,
 }

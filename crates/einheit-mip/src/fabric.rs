@@ -13,17 +13,77 @@
 //!   here is published there, and level 2's best point is verified and installed here. The racers
 //!   never see level 2.
 //! * **The event pump** to the search's observers and controllers.
+//! * **Work sharing** among several racers: a donation pool and the count of idle racers, both
+//!   under one lock, so "every racer idle and the pool empty" is an exact termination test. A busy
+//!   racer reads a relaxed atomic mirror of the demand once per node and takes the lock only to
+//!   donate. Each racer publishes the lowest bound it holds open in its own slot; a node moving
+//!   through the pool is covered at every instant (the adopter lowers its slot under the lock
+//!   that removes the node), so the global bound read under that lock never over-claims.
+//! * **The halt**: the first stop reason any racer reaches ends every racer.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use einheit_lp::Lp;
+use einheit_lp::solution::BasisStatus;
 
 use crate::MipOptions;
 use crate::incumbent::{self, Incumbent};
 use crate::level2::SharedIncumbent;
 use crate::pump::EventPump;
+use crate::tree::BranchStep;
+
+/// Why the search halted — the first reason any racer reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// No open node is left anywhere: the proof is closed.
+    Proven = 1,
+    Time,
+    Nodes,
+    /// The global relative gap closed to [`MipOptions::mip_gap`].
+    Gap,
+    /// A node LP ended without a conclusion.
+    Unknown,
+    /// A controller asked to stop.
+    Stopped,
+    /// The lead racer ended the search at the root, before any node was shared.
+    Root,
+}
+
+impl Halt {
+    fn from_code(c: u8) -> Option<Halt> {
+        Some(match c {
+            1 => Halt::Proven,
+            2 => Halt::Time,
+            3 => Halt::Nodes,
+            4 => Halt::Gap,
+            5 => Halt::Unknown,
+            6 => Halt::Stopped,
+            7 => Halt::Root,
+            _ => return None,
+        })
+    }
+}
+
+/// An open node handed from one racer to another. Self-contained, since the receiver has none of
+/// the donor's tree: `trail` is the root-to-node list of absolute bound changes.
+pub(crate) struct Donated {
+    pub(crate) trail: Vec<(usize, f64, f64)>,
+    pub(crate) step: BranchStep,
+    pub(crate) bound_key: f64,
+    pub(crate) depth: u32,
+    pub(crate) basis: Box<[BasisStatus]>,
+}
+
+struct Pool {
+    nodes: Vec<Donated>,
+    /// Racers waiting for work.
+    idle: usize,
+}
+
+/// How long an idle racer sleeps before it re-checks the time limit and the controllers.
+const IDLE_POLL: Duration = Duration::from_millis(5);
 
 /// The level-1 state of one search.
 pub(crate) struct Shared<'a> {
@@ -42,10 +102,22 @@ pub(crate) struct Shared<'a> {
     level2_rejects: AtomicU64,
     /// The event pump to [`MipOptions::callbacks`]; `None` when there are none.
     pub(crate) pump: Option<EventPump>,
+
+    racers: usize,
+    pool: Mutex<Pool>,
+    work: Condvar,
+    /// Idle racers minus pooled nodes, mirrored outside the lock for the busy racers' check.
+    hunger: AtomicUsize,
+    /// Per racer: the lowest bound key it holds open (`f64` bits), and how many open nodes.
+    bounds: Box<[AtomicU64]>,
+    open: Box<[AtomicUsize]>,
+    donations: AtomicU64,
+    /// A [`Halt`] code; 0 while the search runs.
+    halt: AtomicU8,
 }
 
 impl<'a> Shared<'a> {
-    pub(crate) fn new(lp: &'a Lp, opts: &'a MipOptions, dir: f64) -> Self {
+    pub(crate) fn new(lp: &'a Lp, opts: &'a MipOptions, dir: f64, racers: usize) -> Self {
         Shared {
             lp,
             opts,
@@ -57,12 +129,31 @@ impl<'a> Shared<'a> {
             level2_imports: AtomicU64::new(0),
             level2_rejects: AtomicU64::new(0),
             pump: EventPump::start(&opts.callbacks),
+            racers,
+            pool: Mutex::new(Pool {
+                nodes: Vec::new(),
+                idle: 0,
+            }),
+            work: Condvar::new(),
+            hunger: AtomicUsize::new(0),
+            bounds: (0..racers)
+                .map(|_| AtomicU64::new(f64::INFINITY.to_bits()))
+                .collect(),
+            open: (0..racers).map(|_| AtomicUsize::new(0)).collect(),
+            donations: AtomicU64::new(0),
+            halt: AtomicU8::new(0),
         }
     }
 
     /// `+1.0` for Minimize, `-1.0` for Maximize.
     pub(crate) fn dir(&self) -> f64 {
         self.dir
+    }
+
+    /// Racers in this search.
+    #[inline]
+    pub(crate) fn racers(&self) -> usize {
+        self.racers
     }
 
     pub(crate) fn elapsed(&self) -> f64 {
@@ -73,6 +164,8 @@ impl<'a> Shared<'a> {
     pub(crate) fn remaining(&self) -> Option<f64> {
         self.opts.time_limit.map(|t| t - self.elapsed())
     }
+
+    // ---- the incumbent ----------------------------------------------------------------------
 
     /// The incumbent's key; `+inf` while there is none.
     #[inline]
@@ -88,20 +181,20 @@ impl<'a> Shared<'a> {
 
     /// A copy of the incumbent, for the result.
     pub(crate) fn incumbent(&self) -> Option<Incumbent> {
-        self.lock().clone()
+        self.lock_incumbent().clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Incumbent>> {
+    fn lock_incumbent(&self) -> MutexGuard<'_, Option<Incumbent>> {
         self.incumbent
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Install a VERIFIED point if it beats the incumbent; `true` when it did. `publish` sends it
     /// to level 2 (a point taken from level 2 is not sent back).
     pub(crate) fn offer(&self, inc: Incumbent, publish: bool) -> bool {
         let key = self.dir * inc.objective;
-        let mut slot = self.lock();
+        let mut slot = self.lock_incumbent();
         if key >= self.incumbent_key() {
             return false;
         }
@@ -145,6 +238,15 @@ impl<'a> Shared<'a> {
         }
     }
 
+    pub(crate) fn level2_counts(&self) -> (u64, u64) {
+        (
+            self.level2_imports.load(Ordering::Relaxed),
+            self.level2_rejects.load(Ordering::Relaxed),
+        )
+    }
+
+    // ---- budgets and the halt ---------------------------------------------------------------
+
     /// Count `n` solved nodes; returns the total after them.
     #[inline]
     pub(crate) fn add_nodes(&self, n: u64) -> u64 {
@@ -155,16 +257,166 @@ impl<'a> Shared<'a> {
         self.nodes.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn level2_counts(&self) -> (u64, u64) {
-        (
-            self.level2_imports.load(Ordering::Relaxed),
-            self.level2_rejects.load(Ordering::Relaxed),
-        )
-    }
-
     /// Whether a controller asked to stop.
     #[inline]
     pub(crate) fn stop_requested(&self) -> bool {
         self.pump.as_ref().is_some_and(EventPump::stop_requested)
+    }
+
+    /// End the search for every racer with `h`, unless a reason is already recorded.
+    pub(crate) fn halt(&self, h: Halt) {
+        let _ = self
+            .halt
+            .compare_exchange(0, h as u8, Ordering::AcqRel, Ordering::Acquire);
+        if self.racers > 1 {
+            self.work.notify_all();
+        }
+    }
+
+    /// Whether the search has halted. One relaxed load.
+    #[inline]
+    pub(crate) fn halted(&self) -> bool {
+        self.halt.load(Ordering::Relaxed) != 0
+    }
+
+    /// The reason the search halted, once it has.
+    pub(crate) fn halt_reason(&self) -> Option<Halt> {
+        Halt::from_code(self.halt.load(Ordering::Acquire))
+    }
+
+    // ---- work sharing -----------------------------------------------------------------------
+
+    /// Whether some idle racer waits for a node the pool does not hold. One relaxed load.
+    #[inline]
+    pub(crate) fn hungry(&self) -> bool {
+        self.hunger.load(Ordering::Relaxed) > 0
+    }
+
+    fn lock_pool(&self) -> MutexGuard<'_, Pool> {
+        self.pool.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_hunger(&self, pool: &Pool) {
+        self.hunger.store(
+            pool.idle.saturating_sub(pool.nodes.len()),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Publish racer `me`'s lowest open bound key and its open-node count. The bound must cover
+    /// every node the racer holds, including one it is solving.
+    #[inline]
+    pub(crate) fn publish_open(&self, me: usize, bound_key: f64, open: usize) {
+        self.bounds[me].store(bound_key.to_bits(), Ordering::Release);
+        self.open[me].store(open, Ordering::Relaxed);
+    }
+
+    /// Put a node in the pool for an idle racer.
+    pub(crate) fn donate(&self, node: Donated) {
+        let mut pool = self.lock_pool();
+        pool.nodes.push(node);
+        self.set_hunger(&pool);
+        drop(pool);
+        self.donations.fetch_add(1, Ordering::Relaxed);
+        self.work.notify_one();
+    }
+
+    /// Racer `me` has nothing left: wait for a donated node. `None` when the search halted —
+    /// by this call when every racer is idle and the pool is empty (the proof closed) or a budget
+    /// or controller ended it while waiting, or by another racer.
+    pub(crate) fn wait_for_work(&self, me: usize) -> Option<Donated> {
+        let mut pool = self.lock_pool();
+        // A waiting racer holds nothing.
+        self.publish_open(me, f64::INFINITY, 0);
+        pool.idle += 1;
+        let got = loop {
+            if self.halted() {
+                break None;
+            }
+            let best = pool
+                .nodes
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.bound_key.total_cmp(&b.1.bound_key))
+                .map(|(i, _)| i);
+            if let Some(i) = best {
+                let node = pool.nodes.swap_remove(i);
+                // Cover the node in this racer's slot before the lock that removed it is released.
+                self.publish_open(me, node.bound_key, 0);
+                break Some(node);
+            }
+            if pool.idle == self.racers {
+                self.halt(Halt::Proven);
+                break None;
+            }
+            if self.stop_requested() {
+                self.halt(Halt::Stopped);
+                break None;
+            }
+            if self.remaining().is_some_and(|r| r <= 0.0) {
+                self.halt(Halt::Time);
+                break None;
+            }
+            self.set_hunger(&pool);
+            pool = self
+                .work
+                .wait_timeout(pool, IDLE_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        pool.idle -= 1;
+        self.set_hunger(&pool);
+        got
+    }
+
+    /// The lowest bound key open anywhere in the search, given racer `me`'s own (`own`, which
+    /// covers a node it is solving). Read under the pool lock, so a node in transit is counted.
+    pub(crate) fn open_bound(&self, me: usize, own: f64) -> f64 {
+        if self.racers == 1 {
+            return own;
+        }
+        let pool = self.lock_pool();
+        let mut k = own;
+        for (i, b) in self.bounds.iter().enumerate() {
+            if i != me {
+                k = k.min(f64::from_bits(b.load(Ordering::Acquire)));
+            }
+        }
+        for n in &pool.nodes {
+            k = k.min(n.bound_key);
+        }
+        k
+    }
+
+    /// Open nodes across the search, given racer `me`'s own count.
+    pub(crate) fn open_nodes(&self, me: usize, own: usize) -> usize {
+        if self.racers == 1 {
+            return own;
+        }
+        let pooled = self.lock_pool().nodes.len();
+        let others: usize = self
+            .open
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != me)
+            .map(|(_, o)| o.load(Ordering::Relaxed))
+            .sum();
+        own + others + pooled
+    }
+
+    /// The pool's leftovers once the racers stopped: their lowest bound key and their count.
+    pub(crate) fn pooled(&self) -> (f64, usize) {
+        let pool = self.lock_pool();
+        let k = pool
+            .nodes
+            .iter()
+            .map(|n| n.bound_key)
+            .fold(f64::INFINITY, f64::min);
+        (k, pool.nodes.len())
+    }
+
+    /// Nodes donated from one racer to another.
+    pub(crate) fn donations(&self) -> u64 {
+        self.donations.load(Ordering::Relaxed)
     }
 }

@@ -37,6 +37,10 @@ impl Brancher for Box<dyn Brancher + Send> {
     fn observe(&mut self, col: usize, dir: BranchDir, frac_dist: f64, degradation: f64) {
         (**self).observe(col, dir, frac_dist, degradation);
     }
+
+    fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        (**self).fork()
+    }
 }
 
 /// Proposes integer-feasible points. The search runs every heuristic in

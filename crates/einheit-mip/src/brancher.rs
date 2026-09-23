@@ -31,6 +31,12 @@ pub trait Brancher {
     fn observe(&mut self, col: usize, dir: BranchDir, frac_dist: f64, degradation: f64) {
         let _ = (col, dir, frac_dist, degradation);
     }
+
+    /// A brancher for another racer of the same search, starting from this one's state. `None`
+    /// (the default) means the rule cannot be copied, and the search then runs one racer.
+    fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        None
+    }
 }
 
 /// Forwarding impl so a caller can lend its brancher to the solve and inspect the learned state
@@ -42,6 +48,10 @@ impl<B: Brancher> Brancher for &mut B {
 
     fn observe(&mut self, col: usize, dir: BranchDir, frac_dist: f64, degradation: f64) {
         (**self).observe(col, dir, frac_dist, degradation);
+    }
+
+    fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        (**self).fork()
     }
 }
 
@@ -66,6 +76,10 @@ impl Brancher for MostFractional {
             }
         }
         best
+    }
+
+    fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        Some(Box::new(*self))
     }
 }
 
@@ -162,6 +176,10 @@ impl Brancher for Pseudocost {
         self.glob[side].0 += unit;
         self.glob[side].1 += 1;
         self.observations += 1;
+    }
+
+    fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        Some(Box::new(self.clone()))
     }
 }
 

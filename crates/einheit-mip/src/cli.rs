@@ -15,13 +15,15 @@
 //! stats.lp_dse_batched_recomputes=9 # --stats: the batched kernel's share (routing)
 //! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
+//! stats.racers=1            # --stats: racers that ran
+//! stats.donations=0         # --stats: open nodes one racer handed to another
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
-//! [--dse-reopt-per-row-below M] [--stats] [--solution] [--presolve on|off|default]
+//! [--dse-reopt-per-row-below M] [--racers N] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -49,6 +51,10 @@
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
+//! - `--racers N`: race `N` searchers on `N` threads over one tree (default 1). They share the
+//!   incumbent, and a racer that runs out of nodes takes one another racer donates. With `N > 1`
+//!   the search path and which optimal point is printed vary between runs; the status and the
+//!   optimal value do not. `stats.racers` / `stats.donations` report what ran.
 //! - `--output silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `silent` — the default and the bench
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
@@ -124,7 +130,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -133,6 +139,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--mps-format",
     "--time-limit",
     "--node-limit",
+    "--racers",
     "--mip-gap",
     "--brancher",
     "--dse-reopt-per-row-below",
@@ -194,6 +201,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     return Err(format!("--mip-gap must be in [0, 1), got {v}"));
                 }
                 opts.mip_gap = g;
+            }
+            "--racers" => {
+                let v = it.next().ok_or("--racers needs a value (threads)")?;
+                let n: usize = v.parse().map_err(|_| format!("bad --racers {v:?}"))?;
+                if n == 0 {
+                    return Err("--racers must be at least 1".into());
+                }
+                opts.racers = n;
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
@@ -333,6 +348,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
+        println!("stats.racers={}", sol.racers);
+        println!("stats.donations={}", sol.donations);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());
