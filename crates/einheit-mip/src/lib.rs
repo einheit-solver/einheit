@@ -28,14 +28,17 @@ mod dive;
 pub mod driver;
 pub mod fp;
 pub mod incumbent;
+pub mod plugin;
 pub mod prune;
+mod pump;
 pub mod reporter;
 pub mod tree;
 
 pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
 pub use driver::{solve_mip, solve_mip_reported, solve_mip_with};
+pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
-pub use reporter::{Familiar, Fancy, Reporter, SearchEvent, Silent};
+pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
 
 use einheit_lp::{Driver, Options, PresolveMode};
 
@@ -69,6 +72,10 @@ pub enum MipStatus {
     /// A node LP failed to conclude (iteration cap without a time limit) — no trustworthy bound,
     /// so the search stops rather than risk an unsound prune.
     Unknown,
+    /// A [`Controller`](einheit_lp::Controller) in [`MipOptions::callbacks`] asked the search to
+    /// stop. Not a proof of anything; the best verified incumbent and the remaining gap are
+    /// reported, and [`MipSolution::stopped_by`] names the controller.
+    Stopped,
 }
 
 impl MipStatus {
@@ -83,13 +90,14 @@ impl MipStatus {
             MipStatus::NodeLimit => "nodelimit",
             MipStatus::GapLimit => "gaplimit",
             MipStatus::Unknown => "unknown",
+            MipStatus::Stopped => "stopped",
         }
     }
 }
 
 /// Options for a MIP solve. LP-side knobs ride in [`MipOptions::lp`]; the driver forces the two
 /// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MipOptions {
     /// Wall-clock budget for the whole solve, seconds. `None` = run to the proof.
     pub time_limit: Option<f64>,
@@ -121,8 +129,15 @@ pub struct MipOptions {
     /// through the same original-model verification as any leaf.
     pub dive: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
-    /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs).
+    /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
+    /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
     pub lp: Options,
+    /// Observers and controllers of the search: `on_root`, `on_incumbent`, `on_nodes` (a periodic
+    /// snapshot) and `on_search_end`, and `poll_search` on each snapshot. Called on a drain thread,
+    /// never on the search's own; empty (the default) starts no thread.
+    pub callbacks: einheit_lp::Callbacks,
+    /// Primal heuristics from plugins, run once after the root LP while no incumbent exists.
+    pub heuristics: Vec<std::sync::Arc<dyn PrimalHeuristic>>,
 }
 
 impl Default for MipOptions {
@@ -140,7 +155,27 @@ impl Default for MipOptions {
                 presolve: PresolveMode::Off,
                 ..Options::default()
             },
+            callbacks: einheit_lp::Callbacks::new(),
+            heuristics: Vec::new(),
         }
+    }
+}
+
+impl std::fmt::Debug for MipOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let heuristics: Vec<&str> = self.heuristics.iter().map(|h| h.name()).collect();
+        f.debug_struct("MipOptions")
+            .field("time_limit", &self.time_limit)
+            .field("node_limit", &self.node_limit)
+            .field("mip_gap", &self.mip_gap)
+            .field("heur_fp", &self.heur_fp)
+            .field("int_tol", &self.int_tol)
+            .field("feas_tol", &self.feas_tol)
+            .field("dive", &self.dive)
+            .field("lp", &self.lp)
+            .field("callbacks", &self.callbacks)
+            .field("heuristics", &heuristics)
+            .finish()
     }
 }
 
@@ -185,4 +220,7 @@ pub struct MipSolution {
     pub dive_solves: u64,
     /// Solve wall time, seconds.
     pub wall_secs: f64,
+    /// The controller that stopped the search when [`status`](Self::status) is
+    /// [`MipStatus::Stopped`]; `None` otherwise.
+    pub stopped_by: Option<String>,
 }

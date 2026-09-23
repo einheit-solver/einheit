@@ -93,10 +93,10 @@ pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
     Callbacks, Carry, Composition, Control, Controller, Driver, EdgeWeightMode, LpReopt, Observer,
     Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, Progress, ProgressEvent, ProgressPhase,
-    SolveInfo, Strategy, WarmStart, WithBasis, WithDualPhase1, WithDualPricer, WithDualRatioTest,
-    WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler, carry_composition,
-    farkas_ray_is_valid, reoptimize, solve, solve_as, solve_with, solve_with_presolve,
-    solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
+    SearchEvent, SolveInfo, Strategy, WarmStart, WithBasis, WithDualPhase1, WithDualPricer,
+    WithDualRatioTest, WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler,
+    carry_composition, farkas_ray_is_valid, reoptimize, solve, solve_as, solve_with,
+    solve_with_presolve, solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
 };
 pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 pub use unchecked::IndexUnchecked;

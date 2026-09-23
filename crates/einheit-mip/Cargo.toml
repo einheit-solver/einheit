@@ -35,6 +35,9 @@ name = "einheit_mip"
 # The LP relaxation engine: every node solve is a dual warm-start `reoptimize` on einheit-lp
 # (the LP↔B&B contract, The LP↔B&B reoptimization contract — The seam every branch-and-bound node hangs on: what einheit-lp exposes so the search core can solve node relaxations by dual warm start instead of cold solves.).
 einheit-lp.workspace = true
+# The plugin registry: branching rules and primal heuristics a plugin supplies by name
+# (`einheit_mip::plugin`).
+einheit-plugin.workspace = true
 # Exact rational arithmetic for the ROOT cut derivation (`cuts::mir`): an f64 is a dyadic
 # rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an
 # RHS safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.

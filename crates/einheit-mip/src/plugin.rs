@@ -1,0 +1,102 @@
+//! **MIP extension points** for the plugin registry: branching rules and primal heuristics a
+//! plugin supplies by name.
+//!
+//! Both are item kinds of [`einheit_plugin::Registrar::extension`], keyed by the traits below. A
+//! plugin registers `Arc<dyn BrancherFactory>` or `Arc<dyn PrimalHeuristic>`; a caller looks one
+//! up with [`brancher`] or [`heuristic`] and hands it to the search. einheit-mip's own rules
+//! register the same way through [`plugin`], as the plugin `einheit-mip`.
+//!
+//! Cut separators are not an extension point yet: the search has no cut loop to call them from.
+
+use std::sync::Arc;
+
+use einheit_lp::Lp;
+use einheit_plugin::{Plugin, Registrar, Registry, RegistryError};
+
+use crate::brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
+
+/// Builds a fresh [`Brancher`] for one solve.
+pub trait BrancherFactory: Send + Sync {
+    /// A brancher for a solve of `lp`.
+    fn build(&self, lp: &Lp) -> Box<dyn Brancher + Send>;
+}
+
+impl<F: Fn(&Lp) -> Box<dyn Brancher + Send> + Send + Sync> BrancherFactory for F {
+    fn build(&self, lp: &Lp) -> Box<dyn Brancher + Send> {
+        self(lp)
+    }
+}
+
+/// A boxed brancher is a brancher: one indirect call per branching decision, which is once per
+/// node — small beside the node's LP solve.
+impl Brancher for Box<dyn Brancher + Send> {
+    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+        (**self).select(lp, x, int_tol)
+    }
+
+    fn observe(&mut self, col: usize, dir: BranchDir, frac_dist: f64, degradation: f64) {
+        (**self).observe(col, dir, frac_dist, degradation);
+    }
+}
+
+/// Proposes integer-feasible points. The search runs every heuristic in
+/// [`MipOptions::heuristics`](crate::MipOptions::heuristics) once after the root LP, while no
+/// incumbent exists, after its own root heuristics. A proposed point is verified against the
+/// original model before it may become the incumbent, exactly as a leaf's is; a heuristic can
+/// never install a point a leaf could not.
+pub trait PrimalHeuristic: Send + Sync {
+    /// A name for diagnostics.
+    fn name(&self) -> &str;
+
+    /// Propose a point for `lp`, given the root LP optimum `root_x` and the seconds left in the
+    /// solve (`None` = no limit). `None` when the heuristic finds nothing.
+    fn run(&self, lp: &Lp, root_x: &[f64], remaining: Option<f64>) -> Option<Vec<f64>>;
+}
+
+/// The brancher factory `name` in `registry`.
+pub fn brancher(
+    registry: &Registry,
+    name: &str,
+) -> Result<Arc<dyn BrancherFactory>, RegistryError> {
+    registry.extension::<dyn BrancherFactory>(name)
+}
+
+/// The primal heuristic `name` in `registry`.
+pub fn heuristic(
+    registry: &Registry,
+    name: &str,
+) -> Result<Arc<dyn PrimalHeuristic>, RegistryError> {
+    registry.extension::<dyn PrimalHeuristic>(name)
+}
+
+/// einheit-mip's own branching rules, as the plugin `einheit-mip`: `most-fractional` and
+/// `pseudocost`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MipPlugin;
+
+/// The plugin that registers einheit-mip's own rules.
+#[must_use]
+pub fn plugin() -> MipPlugin {
+    MipPlugin
+}
+
+impl Plugin for MipPlugin {
+    fn name(&self) -> &'static str {
+        "einheit-mip"
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn register(&self, r: &mut Registrar<'_>) {
+        r.extension::<dyn BrancherFactory>(
+            "most-fractional",
+            Arc::new(|_: &Lp| Box::new(MostFractional) as Box<dyn Brancher + Send>),
+        );
+        r.extension::<dyn BrancherFactory>(
+            "pseudocost",
+            Arc::new(|_: &Lp| Box::new(Pseudocost::default()) as Box<dyn Brancher + Send>),
+        );
+    }
+}

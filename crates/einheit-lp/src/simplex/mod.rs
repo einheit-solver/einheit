@@ -516,7 +516,7 @@ pub use seats::{PresolveSeat, PrimalRule, RawSeatSolve, ScaleSeat, SeatFns, Seat
 
 /// Observers and controllers: the callbacks a solve reports to.
 mod callbacks;
-pub use callbacks::{Callbacks, Control, Controller, Observer, SolveInfo};
+pub use callbacks::{Callbacks, Control, Controller, Observer, SearchEvent, SolveInfo};
 
 /// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
 /// the per-seat forwarding adapters. See the module docs.

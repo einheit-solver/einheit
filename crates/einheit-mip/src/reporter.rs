@@ -22,32 +22,9 @@
 
 use crate::MipSolution;
 
-/// One snapshot of the search, in **model sense** (never key space) — what a human wants to see.
-#[derive(Debug, Clone, Copy)]
-pub struct SearchEvent {
-    /// B&B nodes solved so far (root included).
-    pub nodes: u64,
-    /// Open nodes on the frontier (the plunge target not included).
-    pub frontier: usize,
-    /// Best verified incumbent objective, if any.
-    pub incumbent: Option<f64>,
-    /// Proven global dual bound, when finite.
-    pub dual_bound: Option<f64>,
-    /// Relative gap, when it exists (incumbent present and bound finite).
-    pub gap: Option<f64>,
-    /// Total simplex iterations across node LPs.
-    pub lp_iters: u64,
-    /// Seconds since the solve started.
-    pub elapsed: f64,
-}
-
-impl SearchEvent {
-    /// Nodes per second — the solver's frame rate.
-    #[must_use]
-    pub fn nps(&self) -> f64 {
-        self.nodes as f64 / self.elapsed.max(1e-9)
-    }
-}
+/// One snapshot of the search, in model sense. Defined beside the [`Observer`](einheit_lp::Observer)
+/// callbacks in einheit-lp, so a reporter and an observer are handed the same value.
+pub use einheit_lp::SearchEvent;
 
 /// The output seam. Implementations are monomorphized into the search; see the module docs for
 /// the zero-cost contract ([`Silent`]) and the hook order (root → incumbents/progress → done).
@@ -280,5 +257,54 @@ impl Reporter for Fancy {
             return true;
         }
         false
+    }
+}
+
+/// A [`Reporter`] as a runtime [`Observer`](einheit_lp::Observer): the root, incumbent and periodic
+/// events reach the reporter under a lock, on the search's event thread. The reporter's own rate
+/// limit ([`Reporter::progress_due`]) still applies to the periodic events.
+///
+/// Use it to put [`Familiar`] or [`Fancy`] in [`MipOptions::callbacks`](crate::MipOptions::callbacks)
+/// beside other observers. [`Reporter::on_done`] is not an observer event: call it on
+/// [`into_inner`](Self::into_inner)'s reporter after the solve.
+pub struct ReporterObserver<R>(std::sync::Mutex<R>);
+
+impl<R> ReporterObserver<R> {
+    /// Wrap `reporter`.
+    pub fn new(reporter: R) -> Self {
+        Self(std::sync::Mutex::new(reporter))
+    }
+
+    /// The reporter back, for [`Reporter::on_done`].
+    pub fn into_inner(self) -> R {
+        self.0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn with(&self, f: impl FnOnce(&mut R)) {
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut guard);
+    }
+}
+
+impl<R: Reporter + Send> einheit_lp::Observer for ReporterObserver<R> {
+    fn on_root(&self, e: &SearchEvent) {
+        self.with(|r| r.on_root(e));
+    }
+
+    fn on_incumbent(&self, e: &SearchEvent) {
+        self.with(|r| r.on_incumbent(e));
+    }
+
+    fn on_nodes(&self, e: &SearchEvent) {
+        self.with(|r| {
+            if r.progress_due(e.elapsed) {
+                r.on_progress(e);
+            }
+        });
     }
 }

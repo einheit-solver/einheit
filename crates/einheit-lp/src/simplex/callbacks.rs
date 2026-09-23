@@ -23,6 +23,35 @@ use super::progress::Progress;
 use crate::solution::Solution;
 use std::sync::Arc;
 
+/// One snapshot of a branch-and-bound search, in **model sense** — what the MIP events of an
+/// [`Observer`] and [`Controller::poll_search`] are handed. Made by the MIP search, never by an LP
+/// solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchEvent {
+    /// B&B nodes solved so far (root included).
+    pub nodes: u64,
+    /// Open nodes on the frontier (the plunge target not included).
+    pub frontier: usize,
+    /// Best verified incumbent objective, if any.
+    pub incumbent: Option<f64>,
+    /// Proven global dual bound, when finite.
+    pub dual_bound: Option<f64>,
+    /// Relative gap, when it exists (incumbent present and bound finite).
+    pub gap: Option<f64>,
+    /// Total simplex iterations across node LPs.
+    pub lp_iters: u64,
+    /// Seconds since the solve started.
+    pub elapsed: f64,
+}
+
+impl SearchEvent {
+    /// Nodes per second.
+    #[must_use]
+    pub fn nps(&self) -> f64 {
+        self.nodes as f64 / self.elapsed.max(1e-9)
+    }
+}
+
 /// What a solve is about to run on, handed to [`Observer::on_solve_start`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +92,18 @@ pub trait Observer: Send + Sync {
     /// A solve ended with `solution`, in the caller's model space (after postsolve). Called by
     /// the same caller as [`on_solve_start`](Self::on_solve_start).
     fn on_solve_end(&self, _solution: &Solution) {}
+
+    /// A branch-and-bound search solved its root and starts the tree walk.
+    fn on_root(&self, _event: &SearchEvent) {}
+
+    /// A branch-and-bound search installed a better verified incumbent.
+    fn on_incumbent(&self, _event: &SearchEvent) {}
+
+    /// A periodic snapshot of a running branch-and-bound search.
+    fn on_nodes(&self, _event: &SearchEvent) {}
+
+    /// A branch-and-bound search ended; the final snapshot.
+    fn on_search_end(&self, _event: &SearchEvent) {}
 }
 
 impl<F: Fn(&Progress) + Send + Sync> Observer for F {
@@ -88,6 +129,12 @@ pub trait Controller: Send + Sync {
 
     /// Called with each progress report, after the observers.
     fn poll(&self, progress: &Progress) -> Control;
+
+    /// Called with each periodic snapshot of a branch-and-bound search, after the observers.
+    /// Default: continue.
+    fn poll_search(&self, _event: &SearchEvent) -> Control {
+        Control::Continue
+    }
 }
 
 /// The observers and controllers a solve reports to. Empty by default.
@@ -138,6 +185,42 @@ impl Callbacks {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.observers.is_empty() && self.controllers.is_empty()
+    }
+
+    /// Tell every observer a branch-and-bound search solved its root.
+    pub fn search_root(&self, event: &SearchEvent) {
+        for observer in &self.observers {
+            observer.on_root(event);
+        }
+    }
+
+    /// Tell every observer a branch-and-bound search installed a better incumbent.
+    pub fn search_incumbent(&self, event: &SearchEvent) {
+        for observer in &self.observers {
+            observer.on_incumbent(event);
+        }
+    }
+
+    /// Hand a periodic search snapshot to every observer, then poll every controller. Returns the
+    /// name of the first controller that asked to stop.
+    pub fn search_nodes(&self, event: &SearchEvent) -> Option<String> {
+        for observer in &self.observers {
+            observer.on_nodes(event);
+        }
+        let mut stop = None;
+        for controller in &self.controllers {
+            if controller.poll_search(event) == Control::Stop && stop.is_none() {
+                stop = Some(controller.name().to_owned());
+            }
+        }
+        stop
+    }
+
+    /// Tell every observer a branch-and-bound search ended.
+    pub fn search_end(&self, event: &SearchEvent) {
+        for observer in &self.observers {
+            observer.on_search_end(event);
+        }
     }
 
     /// Tell every observer a solve begins.
