@@ -109,6 +109,9 @@ struct Search<'a, Br: Brancher, R: Reporter> {
     pump: Option<EventPump>,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
+    /// Level-2 incumbents installed / refused by verification.
+    level2_imports: u64,
+    level2_rejects: u64,
 }
 
 /// Nodes between two checks of the clock for a periodic snapshot to the callbacks.
@@ -161,6 +164,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             fp_stats: fp::FpStats::default(),
             pump: EventPump::start(&opts.callbacks),
             last_snapshot: 0.0,
+            level2_imports: 0,
+            level2_rejects: 0,
         }
     }
 
@@ -218,6 +223,7 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                             self.try_dive(&[], &root.var_status, &root.x);
                         }
                         self.run_plugin_heuristics(&root.x);
+                        self.pull_level2();
                         self.main_loop()
                     }
                 }
@@ -240,6 +246,29 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             Stop::Gap => self.finish(MipStatus::GapLimit, dual_key),
             Stop::Unknown => self.finish(MipStatus::Unknown, dual_key),
             Stop::Stopped => self.finish(MipStatus::Stopped, dual_key),
+        }
+    }
+
+    /// Take the level-2 boundary's best incumbent if it beats this search's: verify it on the
+    /// original model first, and count it as imported or rejected. Not re-published.
+    fn pull_level2(&mut self) {
+        let Some(l2) = &self.opts.level2 else {
+            return;
+        };
+        let Some(shared) = l2.best() else {
+            return;
+        };
+        if shared.x.len() != self.lp.num_cols()
+            || self.key(shared.objective) >= self.incumbent_key()
+        {
+            return;
+        }
+        match incumbent::verify(self.lp, &shared.x, self.opts.int_tol, self.opts.feas_tol) {
+            Some(inc) => {
+                self.level2_imports += 1;
+                self.install_incumbent(inc, false);
+            }
+            None => self.level2_rejects += 1,
         }
     }
 
@@ -340,6 +369,9 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                 let e = self.event();
                 self.rep.on_progress(&e);
+            }
+            if self.opts.level2.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
+                self.pull_level2();
             }
             if self.pump.is_some() && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES) {
                 let now = self.elapsed();
@@ -481,7 +513,19 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
     /// prune cutoff with it. The single incumbent gate — leaves and dives both land here, so a
     /// heuristic can never install anything a leaf couldn't.
     fn offer_incumbent(&mut self, inc: Incumbent) {
+        self.install_incumbent(inc, true);
+    }
+
+    /// [`offer_incumbent`](Self::offer_incumbent), publishing the point on the level-2 boundary
+    /// when `publish` (a point found here; a point taken from level 2 is not sent back).
+    fn install_incumbent(&mut self, inc: Incumbent, publish: bool) {
         if self.key(inc.objective) < self.incumbent_key() {
+            if publish && let Some(l2) = &self.opts.level2 {
+                l2.publish(&crate::level2::SharedIncumbent {
+                    objective: inc.objective,
+                    x: inc.x.clone(),
+                });
+            }
             self.cutoff_key = self.rule.cutoff(self.key(inc.objective));
             self.incumbent = Some(inc);
             if R::ACTIVE {
@@ -582,6 +626,9 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
                 .opts
                 .node_limit
                 .map(|cap| cap.saturating_sub(self.nodes)),
+            // The probe solves a zero-objective model: its incumbents are not comparable with the
+            // other searches' on the boundary, so it stays off level 2.
+            level2: None,
             ..self.opts.clone()
         };
         let probe = solve_mip(&feas, &probe_opts);
@@ -650,6 +697,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
             stopped_by: None,
+            level2_imports: self.level2_imports,
+            level2_rejects: self.level2_rejects,
         }
         .reported(pump, self.tree.open_len())
     }
@@ -704,6 +753,8 @@ impl<'a, Br: Brancher, R: Reporter> Search<'a, Br, R> {
             dive_solves: self.dive_solves,
             wall_secs: self.elapsed(),
             stopped_by: None,
+            level2_imports: self.level2_imports,
+            level2_rejects: self.level2_rejects,
         }
         .reported(pump, self.tree.open_len())
     }

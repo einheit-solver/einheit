@@ -28,6 +28,7 @@ mod dive;
 pub mod driver;
 pub mod fp;
 pub mod incumbent;
+pub mod level2;
 pub mod plugin;
 pub mod prune;
 mod pump;
@@ -138,6 +139,10 @@ pub struct MipOptions {
     pub callbacks: einheit_lp::Callbacks,
     /// Primal heuristics from plugins, run once after the root LP while no incumbent exists.
     pub heuristics: Vec<std::sync::Arc<dyn PrimalHeuristic>>,
+    /// This search's endpoint on the level-2 boundary (searches of the same model on other
+    /// machines): its incumbents are published there, and a better one found there is verified
+    /// and installed. `None` (the default) is a search on its own.
+    pub level2: Option<std::sync::Arc<dyn level2::Level2>>,
 }
 
 impl Default for MipOptions {
@@ -157,6 +162,7 @@ impl Default for MipOptions {
             },
             callbacks: einheit_lp::Callbacks::new(),
             heuristics: Vec::new(),
+            level2: None,
         }
     }
 }
@@ -175,6 +181,7 @@ impl std::fmt::Debug for MipOptions {
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
+            .field("level2", &self.level2.is_some())
             .finish()
     }
 }
@@ -223,4 +230,9 @@ pub struct MipSolution {
     /// The controller that stopped the search when [`status`](Self::status) is
     /// [`MipStatus::Stopped`]; `None` otherwise.
     pub stopped_by: Option<String>,
+    /// Incumbents taken from the level-2 boundary after verification.
+    pub level2_imports: u64,
+    /// Points from the level-2 boundary that failed verification on the original model and were
+    /// dropped. Zero on a healthy boundary.
+    pub level2_rejects: u64,
 }
