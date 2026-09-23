@@ -16,7 +16,7 @@ sidebar:
 
 ```console
 $ einheit afiro.mps
-einheit 0.5.0-rc.16  afiro.mps
+einheit 0.5.0-rc.17  afiro.mps
 
   Model      27 rows   32 columns   83 nonzeros            read 0.30 ms
   Presolve   6 rows   9 columns   26 nonzeros              0.34 ms
@@ -53,7 +53,7 @@ deliberately mirrors HiGHS's, so the same log-parsing tooling reads both:
 
 ```console
 $ einheit lp afiro.mps
-Running einheit-lp 0.5.0-rc.16
+Running einheit-lp 0.5.0-rc.17
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
@@ -82,7 +82,7 @@ model's own column order:
 
 ```console
 $ einheit lp afiro.mps --solution
-Running einheit-lp 0.5.0-rc.16
+Running einheit-lp 0.5.0-rc.17
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
@@ -100,7 +100,7 @@ JSON, any other path gets `.sol` text. `--solution-format sol|json` overrides th
 The `.sol` format is a `#` comment header followed by one `name value` line per column:
 
 ```text
-# Solution for AFIRO, written by einheit 0.5.0-rc.16
+# Solution for AFIRO, written by einheit 0.5.0-rc.17
 # Model status: Optimal
 # Objective value = -464.7531428571428
 X01 80
@@ -117,7 +117,7 @@ rows are keyed by name:
 
 ```text
 {
-  "solver": "einheit 0.5.0-rc.16",
+  "solver": "einheit 0.5.0-rc.17",
   "model": "AFIRO",
   "status": "Optimal",
   "objective": -464.7531428571428,
