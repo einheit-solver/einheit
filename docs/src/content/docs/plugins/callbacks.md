@@ -116,6 +116,31 @@ that then finishes is not reported: the solve concluded, and `stopped_by` is `No
 
 A controller can only end a solve early. It cannot change the path the solve takes.
 
+## Tracing
+
+With the `tracing` Cargo feature, einheit has a built-in observer, `einheit.tracing`, that
+re-emits every event as a [`tracing`](https://docs.rs/tracing) event under the target `einheit`:
+
+| Event | Level | Fields |
+| --- | --- | --- |
+| `solve_start` | `INFO` | `backend`, `rows`, `cols`, `nonzeros` |
+| `progress` | `DEBUG` | `phase`, `kind`, `iters`, `objective`, `primal_infeasibility`, `dual_infeasibility`, `elapsed_secs` |
+| `solve_end` | `INFO` | `status`, `stop_reason`, `objective`, `iters` |
+
+Select it by name, from a program through the registry or on the command line:
+
+```rust
+let callbacks = einheit::plugin::Registry::builtin().callbacks(&["einheit.tracing"], &[])?;
+```
+
+```console
+$ einheit lp model.mps --set observers.enabled=einheit.tracing
+```
+
+Install a `tracing` subscriber, for example `tracing-subscriber` with JSON output, to receive the
+events. `on_solve_start` and `on_solve_end` are called when a solve runs through the registry or
+the command line; a bare `solve` call makes progress reports only.
+
 ## Cost
 
 With no callbacks, a solve checks one `Option` at each refactorization and each phase end. With

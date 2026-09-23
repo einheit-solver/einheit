@@ -159,6 +159,10 @@ impl Plugin for Builtin {
         r.lp_backend_reading(SIMPLEX_READS, "simplex", |_config| {
             Box::new(SimplexBackend::new())
         });
+        #[cfg(feature = "tracing")]
+        r.observer("tracing", |_config| {
+            Arc::new(super::tracing_observer::TracingObserver)
+        });
     }
 }
 

@@ -46,11 +46,15 @@ mod backend;
 mod config;
 mod name;
 mod registry;
+#[cfg(feature = "tracing")]
+mod tracing_observer;
 
 pub use backend::{LpBackend, SimplexBackend, SolveCtx, Solved, WarmResolve};
 pub use config::{PluginConfig, SettingKind, SettingSpec, Value};
 pub use name::{Kind, RegistryError};
 pub use registry::{Plugin, PluginInfo, Registrar, Registry};
+#[cfg(feature = "tracing")]
+pub use tracing_observer::TracingObserver;
 
 /// The crate version, which is also the version of einheit's own plugin, `einheit`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

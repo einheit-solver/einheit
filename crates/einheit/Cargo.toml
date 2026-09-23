@@ -62,6 +62,8 @@ default = ["cli"]
 cli = ["dep:clap", "dep:toml"]
 # Lets plugins register a strategy type in one of the nine seats; see `einheit::plugin`.
 unstable-seats = ["einheit-plugin/unstable-seats"]
+# The built-in observer `einheit.tracing`; see `einheit::plugin`.
+tracing = ["einheit-plugin/tracing"]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]
 dual-residual-probe = ["einheit-lp/dual-residual-probe"]

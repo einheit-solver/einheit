@@ -73,11 +73,13 @@ FEATURES=(
 # Features the manifests declare that are NOT measurement gates, so phase 0 does not ask for them
 # in FEATURES. `cli` builds the `einheit` binary and its argument parser (on by default, off for a
 # library user); `default` is the list that turns it on; `unstable-seats` lets plugins register a
-# strategy type in one seat of the built-in simplex. Named one by one: a new feature still has to be
-# classified here or in FEATURES, or phase 0 fails.
+# strategy type in one seat of the built-in simplex; `tracing` adds the built-in `einheit.tracing`
+# observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
+# phase 0 fails.
 NOT_GATES=(
   cli
   default
+  tracing
   unstable-seats
 )
 

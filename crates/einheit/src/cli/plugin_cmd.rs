@@ -157,6 +157,7 @@ const FEATURES: &[(&str, bool)] = &[
     ("presolve-profile", cfg!(feature = "presolve-profile")),
     ("solve-fma-count", cfg!(feature = "solve-fma-count")),
     ("stats", cfg!(feature = "stats")),
+    ("tracing", cfg!(feature = "tracing")),
     ("unstable-seats", cfg!(feature = "unstable-seats")),
     ("ustruct-probe", cfg!(feature = "ustruct-probe")),
     ("wide-bump-probe", cfg!(feature = "wide-bump-probe")),

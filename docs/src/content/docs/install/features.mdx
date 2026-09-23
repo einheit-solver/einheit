@@ -7,8 +7,9 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 
-Every Cargo feature in the solver is **measurement-only**. None changes what the solver computes;
-each adds instrumentation that would otherwise cost cycles on the hot path.
+Every Cargo feature in the solver is **measurement-only**, except the two plugin features at the end
+of this page. None changes what the solver computes; each adds instrumentation that would otherwise
+cost cycles on the hot path.
 
 <Aside type="tip" title="The rule they all follow">
 A feature that is off costs nothing at run time. The instrumentation is not reduced to a cheap
@@ -163,3 +164,18 @@ strings /tmp/ein-on/release/libeinheit_lp.rlib  | grep -c validation_btran   # e
 
 Use `strings`, not `nm`, on an rlib. A one-sided check proves nothing: a grep that finds nothing in
 *both* builds usually means the pattern is wrong, not that the code compiled out.
+
+## Plugin features
+
+These two add plugin capabilities. Neither changes what a solve computes unless a setting selects
+what it adds.
+
+### `tracing`
+
+Adds the built-in observer `einheit.tracing`, which re-emits every observer event as a `tracing`
+event. See [Observers and controllers](/plugins/callbacks/#tracing).
+
+### `unstable-seats`
+
+Lets a plugin register its own type in one seat of the built-in simplex. See
+[Replacing one seat](/plugins/seats/).
