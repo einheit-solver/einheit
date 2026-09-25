@@ -26,7 +26,7 @@ settings (presolve, pricing, factorization, …) are not options: they are set w
 ```console
 $ einheit -h
 einheit — a linear-programming solver. Solves an MPS or LP file; a model with integer variables is
-refused (`einheit lp` solves its relaxation, `einheit-mip` branches).
+refused (`einheit lp` solves its relaxation).
 
 Usage: einheit [OPTIONS] <INSTANCE>
        einheit <COMMAND>
@@ -81,8 +81,8 @@ on stderr and a non-zero exit. Otherwise the model is solved as an LP.
 
 The classification exists because the alternative is worse. Solving an integer model's continuous
 relaxation without being asked returns a number that looks like an answer and is not one: the
-relaxation's optimum is a different number from the model's. So `einheit` declines and names the
-two things you might have meant.
+relaxation's optimum is a different number from the model's. So `einheit` declines and says how
+to ask for the relaxation on purpose.
 
 ```console
 $ einheit air03.mps
@@ -91,7 +91,8 @@ einheit: error: air03.mps is a mixed-integer model, and this binary solves linea
 REFUSING to solve its continuous relaxation: the relaxation's optimum is a different number
 from this model's, and returning it here would look like an answer.
 
-  einheit-mip air03.mps   branch and bound to the integer optimum
+Mixed-integer models are not supported in this release.
+
   einheit lp air03.mps    solve the relaxation, if that is what you want
 ```
 
@@ -147,6 +148,7 @@ parse errors are tagged with the line number of the offending record.
 | Option | What it does |
 | --- | --- |
 | `-h`, `--help`, `help` | Print help and exit `0`. |
-| `-V`, `--version` | Print `einheit <version>` and exit `0`. |
+| `-V` | Print `einheit <version>` and exit `0`. |
+| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), and exit `0`. The version is written once per release, so these two lines are what tell two builds of one release cycle apart. |
 
 The solver options are described on [`einheit lp`](/cli/lp/).

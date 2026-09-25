@@ -169,24 +169,25 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 #   just docs           build the full site into docs/dist/
 #   just docs-preview   serve the built site                    → http://localhost:4321/
 #   just docs-check     type-check the site (astro check)
+#   just docs-examples  run the Modeling examples and check their published output
 
 # Install the docs site's npm dependencies. Run once per clone (and after a package.json change).
 docs-install:
     pnpm install --dir docs
 
-# Emit rustdoc's JSON for the crates the reference is built from.
+# Emit rustdoc's JSON for the crate the reference is built from.
 #
-# The engine crates, not the umbrella: rustdoc does not follow a re-export ACROSS crates in its
-# JSON, so `einheit`'s own JSON is 54 items of which the interesting two are `pub use einheit_lp`
-# and `pub use einheit_mip`. The plugin mounts each crate where the umbrella publishes it, which
-# is what makes the pages say `einheit::lp::Options`.
+# The engine crate, not the umbrella: rustdoc does not follow a re-export ACROSS crates in its
+# JSON, so `einheit`'s own JSON is a handful of items of which the interesting one is
+# `pub use einheit_lp`. The plugin mounts the crate where the umbrella publishes it, which is what
+# makes the pages say `einheit::lp::Options`.
 docs-api-json:
     #!/bin/sh
     set -e
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
     out={{justfile_directory()}}/target/rustdoc-json
     mkdir -p "$out"
-    for crate in einheit-lp einheit-plugin einheit-mip; do
+    for crate in einheit-lp einheit-plugin; do
         cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
             -Z unstable-options --output-format json
     done
@@ -195,8 +196,7 @@ docs-api-json:
     # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
     # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
     mv {{justfile_directory()}}/target/doc/einheit_lp.json \
-       {{justfile_directory()}}/target/doc/einheit_plugin.json \
-       {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
+       {{justfile_directory()}}/target/doc/einheit_plugin.json "$out/"
 
 # Generate the CLI option reference page from the option table `einheit` parses with, so the
 # published page lists exactly the options the binary accepts. Build output like the rustdoc JSON:
@@ -204,18 +204,66 @@ docs-api-json:
 docs-cli-reference:
     cargo run -q -p einheit --example cli_reference > {{justfile_directory()}}/docs/src/content/docs/cli/reference.md
 
+# Run every Modeling-section example in both languages and check the output the site publishes.
+#
+# WHY THIS EXISTS. The pages under docs/src/content/docs/modeling/ do not contain code -- they
+# render the example FILES verbatim (`?raw` imports of crates/einheit-py/examples/ and
+# crates/einheit-good-lp/examples/) next to a transcript of what those files printed. That keeps
+# the snippet and the file from drifting, but nothing stops the OUTPUT going stale when a default
+# changes: the page would then show code that is current beside an answer that is not. This is the
+# check that catches it. Each example also asserts its own answer, so a wrong number fails here
+# twice -- once in the example, once in the diff.
+#
+# Rebuilds the Python extension first, because an example solved by a stale `einheit` module is
+# not evidence about this tree. Needs a Rust toolchain and uv.
+#
+# Run the Modeling examples in both languages and check their published output.
+docs-examples:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    out="$root/docs/src/content/docs/modeling/_output"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    for m in product_mix diet transportation blending; do
+        cargo run -q -p einheit-good-lp --example "$m" > "$tmp/$m.good-lp.txt"
+    done
+
+    cd "$root/crates/einheit-py"
+    uv run maturin develop -q
+    for m in product_mix diet transportation blending; do
+        uv run python "examples/$m.py" > "$tmp/$m.pyomo.txt"
+    done
+
+    # The three models with a unique optimum agree byte for byte, and their pages say so in
+    # as many words. Transportation is deliberately absent: it has alternative optima, the two
+    # layers return different ones, and that difference is the subject of its page.
+    for m in product_mix diet blending; do
+        diff -u "$tmp/$m.good-lp.txt" "$tmp/$m.pyomo.txt"
+    done
+
+    # Every transcript on the site is the output of the run just made.
+    for pair in product_mix:product-mix diet:diet blending:blending; do
+        diff -u "$out/${pair##*:}.txt" "$tmp/${pair%%:*}.pyomo.txt"
+    done
+    diff -u "$out/transportation.good-lp.txt" "$tmp/transportation.good-lp.txt"
+    diff -u "$out/transportation.pyomo.txt" "$tmp/transportation.pyomo.txt"
+
+    echo "modeling examples: 8 runs, output matches the published transcripts"
+
 # Build the full published site into docs/dist/.
 docs: docs-api-json docs-cli-reference
     pnpm --dir docs run build
 
-# Start the docs dev server with hot reload (http://localhost:4321/einheit/).
+# Start the docs dev server with hot reload (http://localhost:4321/).
 # Authoring loop: edit a page under docs/src/content/docs/ and the browser updates.
 # The rustdoc API reference is staged into docs/public/api/ first (built only if absent), so
 # /api/ resolves. After editing Rust doc comments, run `just docs` once to refresh it.
 docs-dev: docs-api-json docs-cli-reference
     pnpm --dir docs run dev
 
-# Serve the BUILT site (http://localhost:4321/einheit/) — what `just docs` produced, rustdoc
+# Serve the BUILT site (http://localhost:4321/) — what `just docs` produced, rustdoc
 # included. Use this to check the real output; use docs-dev to author.
 docs-preview:
     pnpm --dir docs run preview
@@ -231,14 +279,14 @@ docs-check: docs-api-json docs-cli-reference
 #
 # WHY: this is a targeted rebuild-forcer, not a contamination fix. Dependencies are expensive to
 # rebuild and rarely the problem, so `cargo clean` on the whole target dir is the wrong hammer;
-# this cleans only einheit-lp (the solver), einheit-mip, and einheit (the CLI binary).
+# this cleans only einheit-lp (the solver), einheit (the CLI binary), and einheit-mip where the
+# checkout has it.
 #
 # WHEN: a solve/test behaves as though an old binary is running and you want to rule the build
 # out before diagnosing further.
 clean-lp:
     cargo clean -p einheit-lp
     cargo clean -p einheit-lp --release
-    cargo clean -p einheit-mip
-    cargo clean -p einheit-mip --release
+    if [ -d crates/einheit-mip ]; then cargo clean -p einheit-mip && cargo clean -p einheit-mip --release; fi
     cargo clean -p einheit
     cargo clean -p einheit --release

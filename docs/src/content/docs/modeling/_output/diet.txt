@@ -1,0 +1,14 @@
+servings
+  oatmeal                     4.00
+  chicken                     0.00
+  eggs                        0.00
+  milk                        3.00
+  beans                       0.00
+  spinach                     0.00
+nutrients supplied
+  energy (kcal)            2000.00 of 2000 required
+  protein (g)                76.00 of 55 required
+  calcium (mg)             1116.00 of 800 required
+  iron (mg)                  17.10 of 10 required
+cost
+  daily total                 1.56

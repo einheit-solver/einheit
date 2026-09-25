@@ -1,0 +1,63 @@
+---
+title: Pivot search
+description: "Markowitz threshold pivoting, the candidate cap, and which INVERT kernel factorizes the basis."
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+
+## Basis construction (setters & builders)
+
+These are configured on the `SparseLu` object, not on `Options`. They are not covered by `Options::default()`, and two of them have a **library default that
+differs from the CLI default**.
+
+## Markowitz search <B k="carry">8</B> · `factorization.markowitz_limit = N | "exact"`
+
+The pivot search trades stability against speed and fill. `SparseLu::new` caps it: it accepts the
+best threshold-stable pivot once 8 candidates have been examined. `factorization.markowitz_limit = N`
+changes the cap, and `"exact"` runs the exact bucketed search instead — provably the same pivot an
+exhaustive sweep picks under the pinned `(score, row, col)` tie-break, found through count buckets.
+The exact search was the default until it measured fill-adverse on dense bumps.
+
+```console
+$ einheit lp model.mps --set factorization.markowitz_limit=8      # the default, named
+$ einheit lp model.mps --set factorization.markowitz_limit=exact  # the exact search
+```
+
+```rust
+SparseLu::new(m)                    // capped at 8 candidates (the default)
+SparseLu::with_search_limit(m, 8)   // the same, named
+SparseLu::with_exact_search(m)      // the exact bucketed search
+```
+
+## INVERT backend <B k="carry">bump</B> · `factorization.backend = "bump" | "markowitz" | "flat_csc"`
+
+Which from-scratch factorization kernel runs. `bump` — a triangular peel followed by Markowitz on the
+remaining bump — is the default. `markowitz` and `flat_csc` are older kernels kept for measurement;
+they are several times slower on large models. An unknown name fails the run loudly rather than
+silently timing the default.
+
+```rust
+SparseLu::new(m).invert_backend("bump").expect("known backend")
+```
+
+There is also a process-wide `EINHEIT_FACTORIZE` environment selector, read **once per process**.
+The chainable setter exists because a matched-basis benchmark — find the basis under the default
+kernel, then time another kernel at that same basis — cannot select two kernels through a
+once-per-process environment variable. See [Environment variables](/reference/env/).
+
+## When it matters
+
+The pivot search decides both stability and fill, and the two pull against each other: an
+exhaustive search finds a provably better pivot and is slower per factorize, while a capped one
+accepts the first threshold-stable candidate it has seen enough of. The cap ships because the exact
+search measured fill-adverse on dense bumps, not because it is cheaper.
+
+Reach for `"exact"` when a model is numerically hard and you want the pivot choice off the list of
+suspects. Reach for the INVERT backend only to reproduce an older lineage.
+
+## References
+
+- H. M. Markowitz, *The elimination form of the inverse and its application to linear programming*,
+  Management Science 3 (1957) — the pivot-ordering rule this search implements.

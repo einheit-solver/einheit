@@ -11,8 +11,7 @@ sidebar:
 cargo install einheit
 ```
 
-That builds the `einheit` binary and puts it on your `PATH`. You need a recent Rust toolchain
-(edition 2024).
+That builds the `einheit` binary and puts it on your `PATH`. You need Rust 1.96 or later.
 
 ## Add it to a Rust project
 
@@ -77,15 +76,18 @@ See [Cargo features](/install/features/) for the full list.
 ## Verify
 
 ```console
-$ einheit --version
-einheit 0.4.0
+$ einheit -V
+einheit 0.5.0
 
 $ einheit lp crates/einheit-lp/tests/fixtures/afiro.mps
-Running einheit-lp 0.4.0
+Running einheit-lp 0.5.0
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
 ```
+
+`--version` prints the same first line and then `build:` and `commit:`, naming the source the
+binary was compiled from — see [global options](/cli/#global-options).
 
 `afiro`'s published Netlib optimum is `-464.7531428571`, so a matching objective is a good smoke
 test that the build is sound.

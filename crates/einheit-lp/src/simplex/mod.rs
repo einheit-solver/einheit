@@ -1037,7 +1037,7 @@ fn route_instance<B: Basis>(
         routed.xfold_sparse = engage;
         routed
     });
-    // `compound`: the dual pricer, chosen on the grid and held for the race. Like the
+    // `compound`: the dual pricer, chosen once before the solve and used for all of it. Like the
     // slipstream route this decides an `Options` member rather than a basis hint, so it amends the
     // **same** copy: whichever route fires first creates it and the other adds to it. Two
     // independent clones of `opts` would each carry only their own amendment, and the second to be

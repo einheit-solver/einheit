@@ -7,6 +7,12 @@ basedpyright sees a typed surface for the native module. Keep in sync with that 
 from typing import final
 
 __version__: str
+__build__: str
+"""The build this module was compiled from: ``git describe --tags --long --dirty --always`` of the
+checkout, or ``"unknown"`` outside a git checkout. ``__version__`` is written once per release and
+cannot tell two builds of one release cycle apart; this can."""
+__build_commit__: str
+"""The full commit hash behind ``__build__``, or ``"unknown"``."""
 
 @final
 class Lp:
@@ -325,7 +331,7 @@ def reoptimize(
             :attr:`Solution.stop_reason` to tell a deadline from a genuine iteration cap.
 
     The driver is pinned to dual (warm start's entry requirement) and presolve is **not**
-    applied — the caller owns the model space, exactly as ``einheit-mip``'s own driver does.
+    applied — the caller owns the model space, as a branch-and-bound driver does.
 
     Raises ``ValueError`` on a malformed basis string, a wrong basis length, or an
     out-of-range column index. Releases the GIL while the CPU-bound simplex runs.
@@ -362,12 +368,15 @@ class LpReopt:
         max_iters: int | None = None,
         time_limit: float | None = None,
         reopt_pivot_budget: bool = False,
+        reopt_pivot_budget_ratio: float | None = None,
     ) -> Solution:
         """Re-solve the handle's model under a child node's bounds from ``basis``.
 
         See :func:`reoptimize` for the parameters and the errors; the handle adds the reuse
         and ``reopt_pivot_budget``: with it on, a child priced on Devex gets a pivot budget
-        equal to the root's count (:meth:`set_root_pivots`) and is re-entered on steepest-edge
-        when it spends it; :attr:`Solution.budget_abort` and :attr:`Solution.pricer` say what
-        happened. Releases the GIL while the CPU-bound simplex runs.
+        equal to the root's count (:meth:`set_root_pivots`) times ``reopt_pivot_budget_ratio``
+        (finite and ``>= 0``; ``None`` keeps the Rust default), and is re-entered on
+        steepest-edge when it spends it; :attr:`Solution.budget_abort` and
+        :attr:`Solution.pricer` say what happened. Releases the GIL while the CPU-bound
+        simplex runs.
         """

@@ -53,7 +53,7 @@ selects a part; see [Selecting plugins](/plugins/selecting/).
 
 ```console
 $ einheit --version
-einheit 0.4.0 (plugins: einheit-custom-dual-simplex@0.2.1)
+einheit 0.5.0 (plugins: einheit-custom-dual-simplex@0.2.1)
 ```
 
 ## When a build fails

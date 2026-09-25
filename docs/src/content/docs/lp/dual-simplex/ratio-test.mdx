@@ -40,6 +40,37 @@ stable pivots on degenerate rows.
 Disabled under Bland's rule and under the long step, so in practice you need
 `dual_simplex.ratio_test.bound_flip = false` for it to bite.
 
+### `movability_screen` <B k="carry">true</B> · `dual_simplex.ratio_test.movability_screen = false`
+
+Refuse a **fixed** nonbasic column candidacy in the ratio test: a column whose bounds are equal
+cannot move, so it can never be the entering variable. This is what selects the *screened* arm, so
+the shipped composition reads `DualBfrtScreenedRatio` rather than `DualBfrtRatio`.
+
+Known cost, not yet removed: the test reads `lo`/`hi`, two indexed loads the candidate loop does
+not otherwise make, so an instance with no fixed nonbasics pays for it and gets nothing.
+
+### `small_pivot_rel` <B k="carry">Some(1e-9)</B> · `dual_simplex.ratio_test.small_pivot_rel = "off"`
+
+A relative floor under the chosen pivot. Every candidate below it is excluded in one retry pass,
+and the no-entering path's fresh refactorize plus the Farkas proof stand in for refinement, so a
+spurious no-entering never declares.
+
+It is free where it never fires: the row's largest entry is scanned only when the chosen pivot is
+already below `1e-2`, so a healthy ratio test pays one compare.
+
+### `crossing_cap` <B k="off">false</B> · `dual_simplex.ratio_test.crossing_cap`
+
+Cap how far a candidate may cross its sign by what remains of the feasibility tolerance *after what
+it has already crossed*, rather than allowing a full tolerance on every pivot. On a massively tied
+dual the per-pivot allowance accumulates, outruns the cost perturbation, and hands the repair
+hundreds of boxed columns to flip per refactorize. <B k="path">path change</B>, same optimum.
+
+### `g1_absorb_skip` <B k="carry">true</B> · `dual_simplex.ratio_test.g1_absorb_skip = false`
+
+Decide the first group's absorption stop before the heap is built, and skip the heapify and the
+walk when the prediction holds by a `1e-8` margin. **Byte-identical by construction** — debug
+builds run the walk anyway and assert the prediction.
+
 ## When it matters
 
 The long step pays on models with many boxed (finite both sides) columns; on a model without them it
@@ -83,6 +114,10 @@ counters first to confirm numerics are actually the problem.
 pub struct DualRatioConfig {
     pub bound_flip: bool,                   // true
     pub pivot_growth: Option<f64>,          // None
+    pub movability_screen: bool,            // true  — selects the SCREENED ratio test
+    pub small_pivot_rel: Option<f64>,       // Some(1e-9)
+    pub crossing_cap: bool,                 // false
+    pub g1_absorb_skip: bool,               // true
 }
 ```
 

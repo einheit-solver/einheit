@@ -1,0 +1,88 @@
+---
+title: Transportation
+description: The classic transportation problem — supply, demand and a cost matrix — with variables indexed over routes, in Pyomo and good_lp.
+sidebar:
+  order: 4
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import pythonSource from '../../../../../crates/einheit-py/examples/transportation.py?raw';
+import rustSource from '../../../../../crates/einheit-good-lp/examples/transportation.rs?raw';
+import goodLpOutput from './_output/transportation.good-lp.txt?raw';
+import pyomoOutput from './_output/transportation.pyomo.txt?raw';
+
+## 1. The problem
+
+Three plants make the same product. Four warehouses need it. Each plant has a limit on what it can produce this period, each warehouse has an order that must be filled, and shipping a unit costs a different amount on every route.
+
+| Cost per unit | North | East | South | West | **Supply** |
+| --- | --- | --- | --- | --- | --- |
+| Antwerp | 4 | 6 | 9 | 5 | **120** |
+| Bilbao | 5 | 3 | 8 | 6 | **150** |
+| Cork | 7 | 8 | 2 | 4 | **130** |
+| **Demand** | **90** | **110** | **100** | **100** | |
+
+Total supply is 400 and total demand is 400, so every plant runs flat out and the only question is which routes carry the traffic.
+
+## 2. The formulation
+
+The variables are indexed over **pairs**: one per (plant, warehouse) route. That is the step up from the previous pages — with 3 plants and 4 warehouses there are 12 variables, and nothing in the formulation names any of them.
+
+$$
+\begin{aligned}
+\min_{x} \quad & \sum_{p \in P} \sum_{w \in W} c_{pw}\, x_{pw} \\[2pt]
+\text{subject to} \quad & \sum_{w \in W} x_{pw} \;\le\; s_p && \forall\, p \in P \quad \text{(supply)} \\[2pt]
+& \sum_{p \in P} x_{pw} \;\ge\; d_w && \forall\, w \in W \quad \text{(demand)} \\[2pt]
+& x_{pw} \;\ge\; 0
+\end{aligned}
+$$
+
+Seven constraints, twelve variables. Double the warehouses and the formulation is unchanged; only the data is bigger.
+
+This model is also a **minimum-cost flow** problem — plants are sources, warehouses are sinks, routes are arcs. That structure has consequences: when supplies and demands are whole numbers, the vertices of this feasible region are themselves whole numbers, so the linear program returns an integer answer without anyone asking for one. You can see it in the output below — every shipment is a whole number, and nothing in the model required that.
+
+## 3. The code
+
+Both tabs build the same model and solve it with einheit.
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="Pyomo">
+    <Code code={pythonSource} lang="python" title="crates/einheit-py/examples/transportation.py" />
+  </TabItem>
+  <TabItem label="good_lp">
+    <Code code={rustSource} lang="rust" title="crates/einheit-good-lp/examples/transportation.rs" />
+  </TabItem>
+</Tabs>
+
+## What it returns
+
+Here the two tabs do **not** print the same thing, and the reason is worth a section of its own.
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="Pyomo">
+    <Code code={pyomoOutput} lang="plaintext" frame="terminal" />
+  </TabItem>
+  <TabItem label="good_lp">
+    <Code code={goodLpOutput} lang="plaintext" frame="terminal" />
+  </TabItem>
+</Tabs>
+
+Both cost **1400.00**. Both use every plant to capacity and fill every order. They disagree about how the northern and western orders are served: one sends 90 units Antwerp-to-north, the other splits that order between Antwerp and Bilbao and rebalances the west to match.
+
+### Alternative optima
+
+Neither answer is more correct than the other. This model has **more than one optimal solution** — several different shipping plans cost exactly 1400 — and a solver is entitled to return any of them.
+
+That is not a defect, and it is not specific to einheit. An optimum is a statement about the objective value, not about the variables: the model says "1400 is the least this can cost", and it says nothing about which of the tied plans you get. The two tabs differ because the two modeling layers hand einheit the same model with its columns in a different order, and the simplex method walks from corner to corner — a different starting point can stop at a different corner of equal value.
+
+What follows for you as a modeler:
+
+- **Do not build a process on the identity of the variables** unless you have constrained them. If two plans are equally cheap and you prefer one, the preference is real and belongs in the model — as a cost difference, a bound, or a secondary objective.
+- **Compare objective values, not solution vectors**, when checking one solver against another, or one version against the next.
+- **A tie is information.** Several plans at 1400 means the choice between them is free, which is usually worth knowing.
+
+einheit is explicit about this: the objective value it reports as optimal is optimal, and which optimal point it returns may vary.
+
+## Next
+
+[Blending](/modeling/blending/) covers the one modeling technique that comes up in almost every real model: turning a requirement written as a percentage into a linear row.

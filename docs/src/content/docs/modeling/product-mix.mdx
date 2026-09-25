@@ -1,0 +1,73 @@
+---
+title: Product mix
+description: The smallest complete linear program — two products competing for two shared resources — formulated and solved in Pyomo and good_lp.
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import pythonSource from '../../../../../crates/einheit-py/examples/product_mix.py?raw';
+import rustSource from '../../../../../crates/einheit-good-lp/examples/product_mix.rs?raw';
+import output from './_output/product-mix.txt?raw';
+
+Product mix is the model to read first. It has two variables and two constraints, and every other model in this section is a larger version of it.
+
+## 1. The problem
+
+A workshop builds desks and bookcases. Both go through two stations, carpentry and finishing, and each station has a fixed number of hours available per week.
+
+| | Carpentry (h) | Finishing (h) | Profit |
+| --- | --- | --- | --- |
+| Desk | 3 | 2 | 160 |
+| Bookcase | 2 | 1 | 90 |
+| **Available per week** | **300** | **180** | |
+
+A desk is worth more than a bookcase, so building only desks looks like the best plan — but a desk also takes more of both stations, and finishing runs out before carpentry does. How many of each should the workshop build?
+
+## 2. The formulation
+
+Two decisions: how many desks, and how many bookcases. Call them $d$ and $b$. Both are continuous and non-negative — a fraction of a unit is work in progress at the end of the week.
+
+The objective is weekly profit. Each station gives one constraint: the hours consumed cannot exceed the hours available.
+
+$$
+\begin{aligned}
+\max_{d,\,b} \quad & 160\,d + 90\,b \\[2pt]
+\text{subject to} \quad & 3d + 2b \;\le\; 300 && \text{(carpentry)} \\[2pt]
+& 2d + \phantom{2}b \;\le\; 180 && \text{(finishing)} \\[2pt]
+& d,\; b \;\ge\; 0
+\end{aligned}
+$$
+
+That is the whole model. Two rows, two columns.
+
+## 3. The code
+
+Both tabs build the same model and solve it with einheit.
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="Pyomo">
+    <Code code={pythonSource} lang="python" title="crates/einheit-py/examples/product_mix.py" />
+  </TabItem>
+  <TabItem label="good_lp">
+    <Code code={rustSource} lang="rust" title="crates/einheit-good-lp/examples/product_mix.rs" />
+  </TabItem>
+</Tabs>
+
+## What it returns
+
+Both produce this, byte for byte:
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+Build 60 of each, for 15,000 a week.
+
+Two details are worth noticing, because they generalise to every model in this section.
+
+**Both stations end up fully used** — 300 of 300 carpentry hours, 180 of 180 finishing hours. A constraint used to its limit is called **binding**, and the binding constraints are what determine the answer. Relaxing one would improve the profit; relaxing a constraint that is not binding would change nothing.
+
+**The answer is not the one profit alone suggests.** Desks are worth 78% more than bookcases, and the mix is still one to one. Building only desks would use all 180 finishing hours on 90 desks, earn 14,400, and leave 30 carpentry hours idle. That is the whole reason to write the model down: the ranking of the products does not survive contact with the constraints, and no amount of staring at the profit column tells you where the trade sits.
+
+## Next
+
+[The diet problem](/modeling/diet/) keeps the same shape and moves the data out of the formulation, which is what real models look like.

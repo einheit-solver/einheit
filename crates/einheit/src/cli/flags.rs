@@ -23,6 +23,7 @@
 //! configuration.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use clap::builder::PossibleValue;
 use clap::error::ErrorKind;
@@ -31,7 +32,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use einheit_lp::mps::MpsFormat;
 use einheit_lp::presolve::ImpliedLayer;
 use einheit_lp::simplex::{self, PresolveMode};
-use einheit_lp::{SparseLu, VERSION};
+use einheit_lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
 
 use super::display::DisplayMode;
 use super::lp::PresolveFlags;
@@ -2447,15 +2448,22 @@ description. A run with no settings is the shipped configuration the benchmarks 
 Output: the report (`Model status`, `Objective value`, `Simplex iterations`) goes to stdout, \
 followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go to stderr.";
 
+/// What `--version` prints: the version, then the build the binary was compiled from. `-V` keeps
+/// the one-line form. The version is written once per release, so two binaries of one release
+/// cycle print the same first line; the `build:` and `commit:` lines are what tell them apart, and
+/// what a benchmark reads to check that a Python module and a binary are the same source.
+static LONG_VERSION: LazyLock<String> =
+    LazyLock::new(|| format!("{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}"));
+
 /// The `einheit` command: `einheit <INSTANCE>` classifies the model and solves an LP,
 /// `einheit lp <INSTANCE>` forces the LP engine.
 pub(crate) fn command() -> Command {
     Command::new("einheit")
         .version(VERSION)
+        .long_version(LONG_VERSION.as_str())
         .about(
             "einheit — a linear-programming solver. Solves an MPS or LP file; a model with \
-             integer variables is refused (`einheit lp` solves its relaxation, `einheit-mip` \
-             branches).",
+             integer variables is refused (`einheit lp` solves its relaxation).",
         )
         .long_about(
             "einheit — a linear-programming solver. Solves an MPS or CPLEX LP file and prints \
@@ -2463,8 +2471,8 @@ pub(crate) fn command() -> Command {
              With no subcommand the model is classified after it is read: a linear program is \
              solved, and a model with integer variables is refused rather than silently \
              relaxed. `einheit lp` solves any model as a linear program, which on an integer \
-             model is its continuous relaxation. Integer models are solved by the separate \
-             `einheit-mip` binary, a development tool that is not part of a release.",
+             model is its continuous relaxation. Mixed-integer models are not supported in \
+             this release.",
         )
         .arg_required_else_help(true)
         .args_conflicts_with_subcommands(true)
@@ -2620,8 +2628,6 @@ fn cell(text: &str) -> String {
     text.replace('|', "\\|")
 }
 
-/// The reference as Markdown: the command-line options, then every solver setting, one table per
-/// TOML table. The docs site's CLI reference page is generated from this, so it lists exactly
 /// The reference's "former flag" cell: the flag a setting replaced, or `—` for a setting that
 /// never had one.
 fn former_cell(flag: &Flag) -> String {
@@ -2635,6 +2641,8 @@ fn former_cell(flag: &Flag) -> String {
     former
 }
 
+/// The reference as Markdown: the command-line options, then every solver setting, one table per
+/// TOML table. The docs site's CLI reference page is generated from this, so it lists exactly
 /// what the binary accepts.
 pub(crate) fn reference_markdown() -> String {
     let defaults = Settings::default();
@@ -2677,48 +2685,63 @@ pub(crate) fn reference_markdown() -> String {
          setting, so the library's compiled default applies. The last column is the flag that \
          set it before settings moved out of the command line.\n",
     );
-    let mut table = "";
+    // Grouped by table, in the order each table first appears. `FLAGS` is ordered by topic, not
+    // by key, so a table's settings are not contiguous in it; a heading per run of keys printed
+    // the same TOML table several times, and a reader looking for one setting found three tables.
+    let mut tables: Vec<(&str, Vec<&Flag>)> = Vec::new();
     for flag in FLAGS {
         let Some(key) = flag.key else { continue };
-        let (section, name) = key.rsplit_once('.').unwrap_or(("", key));
-        if section != table {
-            table = section;
-            let _ = write!(
-                out,
-                "\n### `[{section}]`\n\n| Setting | Values | Default | Description | Flag |\n\
-                 | --- | --- | --- | --- | --- |\n"
-            );
+        let section = key.rsplit_once('.').map_or("", |(section, _)| section);
+        match tables.iter_mut().find(|(t, _)| *t == section) {
+            Some((_, flags)) => flags.push(flag),
+            None => tables.push((section, vec![flag])),
         }
-        let values = match flag.shape {
-            Shape::Switch(_) => {
-                if flag.negate.is_some() {
-                    "`true` \\| `false`".to_string()
-                } else {
-                    "`true`".to_string()
-                }
-            }
-            Shape::Value { choices, .. } if !choices.is_empty() => choices
-                .iter()
-                .map(|c| format!("`{}`", c[0]))
-                .collect::<Vec<_>>()
-                .join(" \\| "),
-            Shape::Value { name, .. } => format!("`{}`", cell(name)),
-        };
-        let default = (flag.default)(&defaults).map_or_else(
-            || "—".to_string(),
-            |d| match flag.shape {
-                Shape::Switch(_) => format!("`{}`", if d == "on" { "true" } else { "false" }),
-                _ => format!("`{d}`"),
-            },
-        );
-        let former = former_cell(flag);
-        let _ = writeln!(
+    }
+    for (section, flags) in tables {
+        let _ = write!(
             out,
-            "| `{name}` | {values} | {default} | {} | {former} |",
-            cell(flag.help)
+            "\n### `[{section}]`\n\n| Setting | Values | Default | Description | Flag |\n\
+             | --- | --- | --- | --- | --- |\n"
         );
+        for flag in flags {
+            write_setting_row(&mut out, flag, &defaults);
+        }
     }
     out
+}
+
+/// One row of a settings table: the setting's name, accepted values, default, help and former flag.
+fn write_setting_row(out: &mut String, flag: &Flag, defaults: &Settings) {
+    let key = flag.key.unwrap_or_default();
+    let name = key.rsplit_once('.').map_or(key, |(_, name)| name);
+    let values = match flag.shape {
+        Shape::Switch(_) => {
+            if flag.negate.is_some() {
+                "`true` \\| `false`".to_string()
+            } else {
+                "`true`".to_string()
+            }
+        }
+        Shape::Value { choices, .. } if !choices.is_empty() => choices
+            .iter()
+            .map(|c| format!("`{}`", c[0]))
+            .collect::<Vec<_>>()
+            .join(" \\| "),
+        Shape::Value { name, .. } => format!("`{}`", cell(name)),
+    };
+    let default = (flag.default)(defaults).map_or_else(
+        || "—".to_string(),
+        |d| match flag.shape {
+            Shape::Switch(_) => format!("`{}`", if d == "on" { "true" } else { "false" }),
+            _ => format!("`{d}`"),
+        },
+    );
+    let former = former_cell(flag);
+    let _ = writeln!(
+        out,
+        "| `{name}` | {values} | {default} | {} | {former} |",
+        cell(flag.help)
+    );
 }
 
 #[cfg(test)]
@@ -2899,6 +2922,22 @@ mod tests {
         let s = parse(&["m.mps", "--set", "presolve.fill_cap=-1"]).unwrap();
         assert_eq!(s.presolve_flags.fill, Some((-1, 0)));
         assert!(s.presolve_flags.aggregator);
+    }
+
+    /// Each TOML table has one heading in the reference. The settings table is ordered by topic,
+    /// so one table's settings are spread through it; a heading per run of keys printed
+    /// `[simplex]` three times.
+    #[test]
+    fn reference_lists_each_table_once() {
+        let reference = reference_markdown();
+        let mut seen = std::collections::HashSet::new();
+        for heading in reference.lines().filter(|l| l.starts_with("### ")) {
+            assert!(
+                seen.insert(heading),
+                "{heading} appears more than once in the reference"
+            );
+        }
+        assert!(seen.len() > 1, "the reference lists no settings tables");
     }
 
     /// Every run-level option appears in `--help`; every solver setting appears in the reference

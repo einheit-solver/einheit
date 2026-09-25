@@ -1,46 +1,26 @@
 ---
 title: Glossary
-description: The project's vocabulary — carry, ship-gate, byte-identical, non-vacuity, and the rest.
+description: Terms used in the einheit documentation — carry, byte-identical, path change, and standard LP solver terminology.
 sidebar:
   order: 1
 ---
 
-Einheit names things so a team can reason about them at speed. Several of those names show up
-throughout the configuration reference, and they are not standard LP terminology.
+Some terms in this documentation are einheit's own names rather than standard LP terminology. They
+are defined here, followed by the standard solver terms the reference uses.
 
-## Project vocabulary
+## einheit terms
 
 **Carry**
-: The configuration that ships — the composition every challenger has to beat. "The carry runs the
-dual with steepest edge" means that is what `Options::default()` selects. Also used as a verb: a
-lever is *armed in the carry* when its default is on. A challenger is built default-off beside the
-carry and replaces it only by winning a measured gate.
-
-**Lever**
-: A single change believed to buy performance — a pricing rule, a routing decision, a presolve
-reduction. Levers are built behind a selector, default-off, and measured before any default flip.
-
-**Ship-gate**
-: The measurement that decides whether a lever becomes the default: a wall-clock comparison against
-the **shipped carry** over a fixed cross-section of instances. Win-language is only allowed once
-this is green. Wall time is the verdict — an iteration win that does not cash out to wall time is
-not a win.
-
-**Build-gate**
-: A different question from the ship-gate: *is this worth building at all?* A genuinely different
-approach cannot be scored fairly by the ship-gate, because everything downstream — scaling, pricing
-schedules, the ratio test — is tuned to the incumbent's shape, so a new shape always measures worse
-inside the incumbent's pipeline. It earns a build on a forward argument instead.
+: The shipped configuration: the composition `Options::default()` selects. The name appears in the
+API as the `Carry` composition type and `carry_composition()`, and in
+`stats.node_shape_route=carry`. One setting uses it differently: `factorization.update_scheme =
+"carry"` selects bump retriangularization, the update scheme that was the default before the packed
+scheme replaced it.
 
 **Approach**
-: A whole alternative configuration raced beside the carry, rather than a lever swapped into it. It
-is run with `solve_as` as a composition, or registered as a [backend](/plugins/) and selected by
-name. See also [Start bases & method routing](/lp/routing/).
-
-**ABBA**
-: An A/B/B/A measurement order — run the baseline, then the lever, then the lever, then the baseline
-— so a drift in machine conditions across the run shows up as disagreement between the paired arms
-rather than as a fake win.
+: A whole alternative configuration that sits beside the shipped one, rather than a single strategy
+swapped into it. It is run with `solve_as` as a composition, or registered as a
+[backend](/plugins/) and selected by name. See also [Start bases & method routing](/lp/routing/).
 
 ## Correctness vocabulary
 
@@ -51,18 +31,17 @@ performance question — there is nothing to verify beyond "did it get faster".
 **Same-optimum / path change**
 : A change that reassociates arithmetic or re-routes a decision, so the *pivot path* differs and the
 solve may stop at a different — equally valid — optimal vertex. The objective value matches to
-tolerance. Verified by a **same-optimum oracle** rather than a bit comparison.
+tolerance. Verified by a **same-optimum check** rather than a bit comparison.
 
-**Same-optimum oracle**
-: The gate for a path-changing lever: the objective matches the lever-off arm within tolerance, and
-the returned point is feasible and internally consistent. It is what makes "the answer is the same"
-a checkable claim when the vertex may legitimately differ.
+**Same-optimum check**
+: The test for a path-changing option: the objective matches the run with the option off within
+tolerance, and the returned point is feasible and internally consistent. It is what makes "the
+answer is the same" a checkable claim when the vertex may legitimately differ.
 
 **Non-vacuity**
-: Proof that the thing under test **actually fired**. Most `stats.*` counters exist for this: a
-lever that silently no-ops will trivially pass a same-optimum check, so a green gate on a run where
-the counter reads `0` means nothing at all. Whenever this reference points at a counter as "the
-non-vacuity observable", that is what it is for.
+: Evidence that the code under test **actually ran**. Most `stats.*` counters exist for this: an
+option that silently does nothing trivially passes a same-optimum check, so a comparison where the
+counter reads `0` shows nothing at all.
 
 **Fingerprint**
 : A compact behaviour signature of a solve — the objective pinned to the **bit** plus hashes of the

@@ -1527,7 +1527,7 @@ pub struct Options {
     /// factorization. **Default `true`** since the promotion — the historical
     /// default solved unscaled even though the whole open-source field scales (HiGHS equilibration,
     /// Clp geometric, GLOP). Honoured by the default [`solve`](crate::simplex::solve) entry (and so
-    /// by every library consumer — the Python bindings, einheit-mip's root LP) as well as the CLI;
+    /// by every library consumer — the Python bindings, a branch-and-bound code's root LP) as well as the CLI;
     /// until only the CLI read it.
     /// Scaling shrinks the coefficient-magnitude spread, which *can* cut both the iteration count and
     /// the conditioning — but only where the imbalance is cleanly row×column separable. The

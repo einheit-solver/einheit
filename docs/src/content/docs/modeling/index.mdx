@@ -1,0 +1,101 @@
+---
+title: Fundamentals
+description: How a real problem becomes a linear program einheit can solve — decision variables, an objective, constraints — and where to learn the subject properly.
+sidebar:
+  order: 1
+  label: Fundamentals
+---
+
+The rest of this documentation assumes you already have a model. This section is about getting one.
+
+**Mathematical modeling is writing a decision down as arithmetic.** You choose what you are allowed to decide, you write the quantity you want to make large or small, and you write the rules the decision has to respect. What comes out is a system a solver can search exhaustively, instead of a spreadsheet you adjust by hand until it looks reasonable.
+
+Every model on the following pages has the same three parts.
+
+## Decision variables
+
+The quantities you control. In a production problem they are how many of each product to build; in a shipping problem, how much moves along each route.
+
+Choosing them is the part that takes judgement. Variables that are too coarse cannot express the answer you need; variables that are too fine make a model nobody can read. A useful test: if you knew the value of every variable, would you know what to do on Monday? If not, the variables are wrong.
+
+## An objective
+
+The single number you are optimising — cost to minimise, profit to maximise. One model has one objective. When you care about two things, you either combine them into one number or constrain one and optimise the other.
+
+## Constraints
+
+The rules. A machine has only so many hours; a warehouse needs its full order; a blend has to hit its specification. Each one becomes a line of arithmetic relating the variables.
+
+## What makes it a *linear* program
+
+A linear program is the case where the objective and every constraint are **linear**: each is a sum of variables multiplied by constants. No variable is multiplied by another variable, raised to a power, or passed through a function.
+
+$$
+\begin{aligned}
+\min_{x} \quad & c^{\mathsf{T}} x \\[2pt]
+\text{subject to} \quad & A x \;\le\; b \\[2pt]
+& x \;\ge\; 0
+\end{aligned}
+$$
+
+That restriction buys three things, and they are why linear programming is worth learning as its own subject:
+
+- **The answer is provably the best one.** A linear program has no local optima to get stuck in. When a solver reports an optimum, that is the global optimum, and it can produce a certificate.
+- **The optimum sits at a corner** of the region the constraints carve out. There are finitely many corners, which is what makes an exhaustive search possible at all.
+- **It scales.** Models with millions of variables are solved routinely.
+
+The cost is that you have to express your problem in that shape. Some of the craft of modeling is recognising when a rule that looks non-linear is not — the [blending](/modeling/blending/) page works through the most common case, where a percentage requirement becomes an ordinary linear row.
+
+## Integer variables, and what einheit solves today
+
+Many real decisions are discrete: you build four machines or five, not 4.3. Requiring a variable to take whole values makes the problem a **mixed-integer program**, which is a harder problem than the linear one — the corner argument above no longer applies.
+
+This release of einheit solves linear programs only. It reads integrality markers from both [input formats](/formats/mps/) and records them, but it does not solve mixed-integer programs. Given a model with integer columns, `einheit <file>` refuses it with an error, and `einheit lp <file>` solves the **linear relaxation**: it drops the integrality requirement and solves the linear program underneath. See [MILP support](/milp/). Every model in this section is continuous, so no relaxation is involved.
+
+## How the examples are laid out
+
+Each page takes one classic problem through the same three steps:
+
+1. **The problem**, in words.
+2. **The formulation** — the variables, objective and constraints as mathematics.
+3. **The code**, in [Pyomo](/python/pyomo/) and [good_lp](/library/good-lp/), building the same model two ways.
+
+| Page | What it introduces |
+| --- | --- |
+| [Product mix](/modeling/product-mix/) | The smallest complete model: variables, an objective, two constraints. |
+| [The diet problem](/modeling/diet/) | Data-driven models, and why an optimum uses so few of the things on offer. |
+| [Transportation](/modeling/transportation/) | Indexed variables, and models that grow with their data rather than their text. |
+| [Blending](/modeling/blending/) | Turning a percentage requirement into a linear constraint. |
+
+Every snippet on those pages is a file in the repository that is run and checked, not prose about code. The output shown is that run's output.
+
+## Learning the subject properly
+
+This section teaches enough to write a model. It is not a course. These are:
+
+**Free to read online**
+
+Start here if you want to keep going without buying anything.
+
+- [Linear programming](https://en.wikipedia.org/wiki/Linear_programming) on Wikipedia. The quickest orientation: standard form, the simplex method, duality, and the vocabulary the rest of the field assumes you have.
+- Google OR-Tools, [Linear Optimization](https://developers.google.com/optimization/lp). A short practical guide with worked code. Written for Google's own solver library, so the modelling ideas transfer and the API calls do not.
+- Krzysztof Postek, Alessandro Zocca, Joaquim Gromicho and Jeffrey Kantor, [Hands-On Mathematical Optimization with Python](https://mobook.github.io/MO-book/). The companion notebooks are free to read and run, and they are written in **Pyomo** — the same modelling layer as this section's Python tab, so you can carry a model straight across. The printed book is sold separately.
+- Jeff Erickson, [*Algorithms*](https://jeffe.cs.illinois.edu/teaching/algorithms/). Free, and the two linear-programming chapters are the clearest short account of *why* the simplex method works rather than how to call it.
+- MOSEK ApS, [MOSEK Modeling Cookbook](https://docs.mosek.com/modeling-cookbook/index.html). A catalogue of how to get a requirement into a solvable form, with the reasoning shown. It ranges well past linear programming into conic and semidefinite territory; the linear and duality chapters are the ones to read first.
+
+**Books**
+
+- H. Paul Williams, *Model Building in Mathematical Programming*, 5th edition. Wiley, 2013. ISBN 978-1-118-44333-0. The standard book on this specific skill — how to turn a described situation into a formulation, and the catalogue of tricks for rules that resist it.
+- Vašek Chvátal, *Linear Programming*. W. H. Freeman, 1983. ISBN 978-0-7167-1587-0. The classic introduction to the theory and the simplex method.
+- Dimitris Bertsimas and John N. Tsitsiklis, *Introduction to Linear Optimization*. Athena Scientific, 1997. ISBN 978-1-886529-19-9. A rigorous graduate treatment, including duality and network flow.
+- George B. Dantzig, *Linear Programming and Extensions*. Princeton University Press, 1963. ISBN 978-0-691-05913-6. The subject from the person who devised the simplex method.
+- Stephen Boyd and Lieven Vandenberghe, *Convex Optimization*. Cambridge University Press, 2004. ISBN 978-0-521-83378-3. For what lies past the linear case. The authors host a [complete PDF](https://web.stanford.edu/~boyd/cvxbook/) with the publisher's agreement.
+
+**Courses**
+
+- MIT OpenCourseWare, [15.053 Optimization Methods in Management Science](https://ocw.mit.edu/courses/15-053-optimization-methods-in-management-science-spring-2013/) (Spring 2013), James Orlin and Ebrahim Nasrabadi. Lecture notes, problem sets and solutions, free.
+
+**Papers worth reading once**
+
+- George J. Stigler, "The Cost of Subsistence". *Journal of Farm Economics* 27(2), 303–314, 1945. [doi:10.2307/1231810](https://doi.org/10.2307/1231810). The diet problem, posed before a method existed to solve it.
+- George B. Dantzig, "The Diet Problem". *Interfaces* 20(4), 43–47, 1990. [doi:10.1287/inte.20.4.43](https://doi.org/10.1287/inte.20.4.43). What happened when the simplex method was turned on Stigler's problem.

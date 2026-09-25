@@ -1,0 +1,92 @@
+---
+title: Updates
+description: "How a pivot is folded into the existing factors: the update scheme, the U column write, and the adjacency guard."
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+
+Every pivot replaces one column of the basis. Rather than factorize again, the existing factors
+are amended — which is what makes a simplex iteration cheap, and what the
+[rebuild triggers](/lp/factorization/rebuild/) eventually undo.
+
+## `ft_scheme_packed` <B k="carry">true</B> · `factorization.update_scheme = "packed"` <B k="path">path change</B>
+
+The shipped update scheme: the append scheme's update on a **packed** column-wise U: the column store is built once per
+refactorize and only ever swap-deleted from or appended to, so no update patches or rebuilds it.
+The spike comes from the entering FTRAN's stash and the pivotal-row eta from the pivotal-row
+BTRAN's own `Uᵀ` leg, so the update does no triangular solve of its own. The dense FTRAN U leg is a
+column loop with a zero test — on a dense-factor basis it touches only the columns whose result
+entry is nonzero. `stats.packed_updates` counts how often it ran. `factorization.update_scheme = "carry"`
+selects bump retriangularization, the scheme that was the default before this one; an explicit
+`append` takes precedence over the packed default.
+
+## `ft_scheme_append` <B k="off">false</B> · `factorization.update_scheme = "append"` <B k="path">path change</B>
+
+Use an append-style update scheme instead of bump retriangularization. Per pivot: delete
+the pivotal row and column from the U stores, append the spike column at the end of the pivot
+sequence (with `pivot·α` as the new pivot), and externalise the pivotal row's partial BTRAN as a
+product-form eta — **zero U fill per update**, where retriangularization is what injects the U-leg
+fill in the first place.
+
+It replaces the update kernel *and* the U legs of the four triangular solves together. When it is
+on, `u_back_colscatter` has no effect (the scheme's U leg is already a column scatter).
+`stats.append_updates` counts how often it ran.
+
+`factorization.update_scheme` accepts `"carry"`, `"append"` or `"packed"`. It is a named value
+rather than a switch so that a misspelled scheme is rejected instead of silently running the
+default.
+
+## `ft_update_column_u` <B k="carry">true</B> · `factorization.update_column_u = false` <B k="identical">byte-identical</B>
+
+Drop the leaving column from the above-bump rows by enumerating the maintained **column** store,
+rather than scanning every above-window row: `O(nnz leaving column)` instead of `O(nnz above-window)`.
+Sizing measured that scan 94.6–98.6% wasted.
+
+Everything else about the update — spike solve, bump elimination, rotation, bump row, eta — is
+untouched, and per-row content is preserved, so the flip is byte-identical. It falls back to the
+row-driven scan when the maintained store is stale.
+
+## `adj_guard_consumption` <B k="carry">true</B> · `factorization.adj_guard_consumption = false` <B k="identical">byte-identical</B>
+
+Use a relaxed live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) for the decision to *patch* rather
+than *invalidate* the adjacency store, instead of the older `window_nnz × 3 ≤ arena length` form.
+The older guard declined the mid-width band that is worth patching; under a column-driven delete the
+store is consumed on every update, so each decline forced a fallback.
+
+<Aside type="danger" title="These two are a pair">
+`factorization.adj_guard_consumption` is a **no-op without** `factorization.update_column_u`, and the CLI rejects the
+orphan form outright:
+
+```console
+$ einheit lp m.mps --set factorization.adj_guard_consumption=true --set factorization.update_column_u=false
+einheit lp: factorization.adj_guard_consumption requires factorization.update_column_u — the relaxed patch
+guard is tuned for that every-update consumer and is inert without it; …
+```
+
+Accepting it would let a run set the guard alone and measure no difference from the default.
+Both on, both off, or the column-driven delete alone: `factorization.update_column_u = true` with
+`factorization.adj_guard_consumption = false`.
+</Aside>
+
+The non-vacuity observable is `stats.adj_guard_relaxed_patches` — patches the older guard would have
+declined. It is `> 0` on the default configuration and `== 0` only with both flags off.
+
+## `u_back_colscatter` <B k="off">false</B> · `factorization.u_back_colscatter` <B k="path">path change</B>
+
+Run the dense FTRAN U-back-solve as a column-elimination scatter instead of the row dot-product
+form. The column-major accumulation reassociates the U-solve sum by ≤ 1 ulp per step, which can flip
+a ratio-test tie. Affects `SparseLu` only; the dense-inverse oracle ignores it.
+
+## When it matters
+
+The update scheme is the hottest code in the solver after the pricing loop, so these are speed
+settings rather than answer settings — two of them are marked byte-identical, meaning the pivot
+path does not move at all. Change one to measure it, not to fix a wrong answer.
+
+## References
+
+- J. J. H. Forrest and J. A. Tomlin, *Updated triangular factors of the basis to maintain sparsity
+  in the product form simplex method*, Mathematical Programming 2 (1972).

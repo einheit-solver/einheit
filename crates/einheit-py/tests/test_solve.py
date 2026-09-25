@@ -48,6 +48,18 @@ def test_version_is_exposed() -> None:
     assert einheit.__version__
 
 
+def test_the_build_is_exposed_beside_the_version() -> None:
+    """The version is written once per release, so a module and a binary from two commits of one
+    cycle report the same version; the build stamp is what tells them apart."""
+    assert isinstance(einheit.__build__, str) and einheit.__build__
+    assert isinstance(einheit.__build_commit__, str) and einheit.__build_commit__
+    if einheit.__build_commit__ != "unknown":
+        assert len(einheit.__build_commit__) == 40
+        core = einheit.__build__.removesuffix("-dirty")
+        short = core.rsplit("-g", 1)[-1]
+        assert einheit.__build_commit__.startswith(short)
+
+
 def test_parse_exposes_shape() -> None:
     lp = einheit.parse_mps(MAXIMIZE_MPS)
     assert lp.name == "MAXIMIZE"

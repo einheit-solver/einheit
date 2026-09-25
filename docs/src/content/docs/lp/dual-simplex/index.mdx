@@ -30,7 +30,7 @@ On a **cold** start the basis is not yet dual-feasible, so a phase 1 runs first:
 ## When to use it
 
 Use the dual simplex unless you have a specific reason not to. It is the driver the shipped
-configuration selects, and the measured standing is taken with it. Two situations call for
+configuration selects. Two situations call for
 something else:
 
 - You are warm-starting from a previous basis. Only the dual driver accepts a
@@ -43,7 +43,7 @@ Select the driver explicitly with `simplex.driver` (CLI) or `Options.driver` (li
 
 | Variant | Setting | Notes |
 | --- | --- | --- |
-| `Driver::Dual` <B k="carry">carry</B> | `simplex.driver = "dual"` | The default. Warm-start capable. |
+| `Driver::Dual` <B k="carry">default</B> | `simplex.driver = "dual"` | The default. Warm-start capable. |
 | `Driver::Primal` | `simplex.driver = "primal"` | The secondary driver. |
 
 <Aside type="caution" title="`Driver::default()` is `Primal`">
@@ -58,7 +58,7 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
   <TabItem label="CLI">
     ```console
     $ einheit lp afiro.mps --set simplex.driver=dual
-    Running einheit-lp 0.4.0
+    Running einheit-lp 0.5.0
     Model status: Optimal
     Objective value: -464.753142857143
     Simplex iterations: 3
@@ -90,7 +90,7 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
 
 ## Warm-starting
 
-Any re-solve after a small bound change — a branch-and-bound child being the canonical case — calls
+Any re-solve after a small bound change — such as the child nodes of a branch-and-bound search — calls
 [`reoptimize`](/library/entry-points/#warm-start) instead of `solve`. It restores the parent
 basis, applies the new bounds, and skips phase 1: the parent basis is already dual-feasible.
 
@@ -112,7 +112,7 @@ basis, applies the new bounds, and skips phase 1: the parent basis is already du
 stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
                    einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
                    einheit_lp::dual_pricing::DualSteepestEdge,
-                   einheit_lp::dual_ratio_test::DualBfrtRatio,
+                   einheit_lp::dual_ratio_test::DualBfrtScreenedRatio,
                    einheit_lp::dual_phase1::BoundFlipPhase1)
 ```
 

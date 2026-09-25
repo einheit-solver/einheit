@@ -17,7 +17,7 @@ not an `Options` field: the CLI dispatches to `solve_with_pricing(…, Devex::ne
 
 | Rule | What it does |
 | --- | --- |
-| `Devex` <B k="carry">carry</B> | Approximate steepest-edge reference weights, updated per pivot. Fewer iterations than Dantzig for a small per-pivot cost. |
+| `Devex` <B k="carry">default</B> | Approximate steepest-edge reference weights, updated per pivot. Fewer iterations than Dantzig for a small per-pivot cost. |
 | `Dantzig` | Most-negative reduced cost. Cheap per step, more steps. The oracle Devex is measured against. |
 
 ### `primal_simplex.pricer = "devex" | "dantzig"` <B k="carry">devex</B>

@@ -11,12 +11,12 @@ sidebar:
 
 - **On a terminal**, a readable summary: the model's size, each phase with its time, and the
   result, in colour.
-- **Anywhere else** (a pipe, a file, a script, the benchmark harness), the plain report below,
+- **Anywhere else** (a pipe, a file, a script), the plain report below,
   which scripts parse.
 
 ```console
 $ einheit afiro.mps
-einheit 0.4.0  afiro.mps
+einheit 0.5.0  afiro.mps
 
   Model      27 rows   32 columns   83 nonzeros            read 0.30 ms
   Presolve   6 rows   9 columns   26 nonzeros              0.34 ms
@@ -53,7 +53,7 @@ deliberately mirrors HiGHS's, so the same log-parsing tooling reads both:
 
 ```console
 $ einheit lp afiro.mps
-Running einheit-lp 0.4.0
+Running einheit-lp 0.5.0
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
@@ -63,7 +63,7 @@ Simplex iterations: 3
 | --- | --- |
 | `Running einheit-lp <version>` | Names the **engine**, not the binary. `einheit lp` runs the `einheit-lp` engine, and the banner is half a parsing contract. |
 | `Model status: <status>` | `Optimal`, `Infeasible`, `Unbounded`, or `Iteration limit`. |
-| `Objective value: <value>` | The optimum in the model's **original** sense, to 12 decimals. **Only printed when the status is `Optimal`** — there is nothing honest to print otherwise. |
+| `Objective value: <value>` | The optimum in the model's **original** sense, to 12 decimals. **Only printed when the status is `Optimal`**, because no other status has an optimal objective value. |
 | `Simplex iterations: <n>` | Pivots taken. |
 
 `Iteration limit` covers both resource caps — `--max-iters` and `--time-limit`. It means "no answer
@@ -82,7 +82,7 @@ model's own column order:
 
 ```console
 $ einheit lp afiro.mps --solution
-Running einheit-lp 0.4.0
+Running einheit-lp 0.5.0
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
@@ -100,7 +100,7 @@ JSON, any other path gets `.sol` text. `--solution-format sol|json` overrides th
 The `.sol` format is a `#` comment header followed by one `name value` line per column:
 
 ```text
-# Solution for AFIRO, written by einheit 0.4.0
+# Solution for AFIRO, written by einheit 0.5.0
 # Model status: Optimal
 # Objective value = -464.7531428571428
 X01 80
@@ -117,7 +117,7 @@ rows are keyed by name:
 
 ```text
 {
-  "solver": "einheit 0.4.0",
+  "solver": "einheit 0.5.0",
   "model": "AFIRO",
   "status": "Optimal",
   "objective": -464.7531428571428,
@@ -143,8 +143,8 @@ Dual values and reduced costs are not reported.
 ## `--stats`
 
 Appends a `stats.*=value` block to **stdout**, one key per line, after the report. The `=` separator
-and the `stats.` prefix keep these distinct from the `Key: value` report lines, so harness regexes
-for one never match the other.
+and the `stats.` prefix keep these distinct from the `Key: value` report lines, so a regular
+expression written for one never matches the other.
 
 Every key is numeric **except `stats.composition` and `stats.node_shape_route`**; a
 `stats.<key>=<number>` regex skips those two, which is deliberate — they are there to be read, not
@@ -156,7 +156,7 @@ aggregated.
 stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
                    einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
                    einheit_lp::dual_pricing::DualSteepestEdge,
-                   einheit_lp::dual_ratio_test::DualBfrtRatio,
+                   einheit_lp::dual_ratio_test::DualBfrtScreenedRatio,
                    einheit_lp::dual_phase1::BoundFlipPhase1)
 stats.node_shape_route=off        # off | carry | crash
 stats.net_2entry_share=0.6562     # the detector's two raw-model signals
@@ -171,7 +171,7 @@ solve as `carry_composition()`; see [Entry points](/library/entry-points/#reflec
 
 `stats.adaptive.*` reports what each **adaptive route** decided for this model, and a line appears
 only when that route actually ran — `stats.adaptive.dse_batch` is `1` for the batched kernel and `0`
-for the per-row carry. That is how a solve's per-instance decisions stay readable off the artifact
+for the per-row kernel. That is how a solve's per-instance decisions stay readable off the artifact
 rather than reconstructed from the command line. See
 [Adaptive routes](/lp/adaptive/).
 

@@ -78,7 +78,7 @@ own seat and forwards the other eight. Adapters nest, so a composition is a type
 use einheit::lp::simplex::{Carry, Options, WithDualPricer, WithRatioTest, solve_as};
 use einheit::lp::{DualDantzig, Harris};
 
-// The carry with Dantzig dual pricing and the Harris ratio test.
+// The shipped composition with Dantzig dual pricing and the Harris ratio test.
 type Run = WithRatioTest<WithDualPricer<Carry, DualDantzig>, Harris>;
 
 let sol = solve_as::<Run>(&lp, &Options::default());
@@ -253,7 +253,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution
 
 Re-solve under changed column bounds by **dual warm-start** from a parent basis. The caller owns the
 model; this call restores the basis, applies the new bounds, and skips phase 1. It is what a
-branch-and-bound engine calls at every node, and what you call when your own loop changes bounds.
+branch-and-bound code calls at every node, and what you call when your own loop changes bounds.
 
 ```rust
 use einheit::lp::simplex::{Options, WarmStart, reoptimize, solve};

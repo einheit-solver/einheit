@@ -17,12 +17,12 @@ An adaptive route is a small decision tree, fitted offline on a synthetic corpus
 generated Rust — zero dependencies, a handful of comparisons once per solve. Each route has its own
 flag and ships **off by default until it wins its benchmark gate**.
 
-## The two routes
+## The routes
 
-### `adaptive_dse_batch` <B k="off">None</B> · `--[no-]adaptive-dse-batch` <B k="path">path change</B>
+### `adaptive_dse_batch` <B k="off">None</B> · `adaptive.dse_batch` <B k="path">path change</B>
 
 Chooses between the [batched DSE recompute kernel](/lp/dual-simplex/dse/#batched-recomputes)
-and the per-row carry **per instance**, from the model's shape (rows, columns, nonzeros, density).
+and the per-row recompute **per instance**, from the model's shape (rows, columns, nonzeros, density).
 The decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` = per-row). Outside the
 training corpus's covered density range the route ships the static default rather than extrapolate.
 Only meaningful under `dual_simplex.pricing = "steepest"`.
@@ -30,11 +30,35 @@ Only meaningful under `dual_simplex.pricing = "steepest"`.
 Library: `Options::adaptive_dse_batch`, an `Option<bool>` — resolve it with
 `Options::adaptive_dse_batch_enabled()` rather than reading the field.
 
-### `adaptive_refactor_clock` <B k="off">None</B> · `--[no-]adaptive-refactor-clock` <B k="path">path change</B>
+### `adaptive_refactor_clock` <B k="off">None</B> · `adaptive.refactor_clock` <B k="path">path change</B>
 
 Chooses the synthetic [refactorize clock](/lp/factorization/)'s α per
 instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as
 `stats.adaptive.refactor_clock`. A pin on `factorization.refactor_clock = A | "off"` outranks it.
+
+### `adaptive_compound` <B k="off">None</B> · `adaptive.compound` <B k="path">path change</B>
+
+Decides the compound pricing arm per instance, from the presolved model's shape computed in
+process at the point the setting is read — identical to how the training rows were measured.
+
+Unlike the two routes above this one is not a basis hint: it decides an `Options` member, so a
+routed solve runs against an amended *copy*, and a solve without the route never clones. Surfaces as
+`stats.adaptive.compound`. A pin on `dual_simplex.pricing` outranks it.
+
+### `adaptive_dualize` <B k="off">None</B> · `adaptive.dualize` <B k="path">path change</B>
+
+Decides, per instance and from the presolved model's dimensions, whether the solve runs on the
+model as given or on its **LP dual**. Surfaces as `stats.adaptive.dualize`. A pin on
+`simplex.dualize` outranks it.
+
+### `adaptive_ft_chain` <B k="off">None</B> · `adaptive.ft_chain` <B k="path">path change</B>
+
+Decides the update-scheme chain — the refactorize clock's α together with the eta scheme — per
+instance. Surfaces as `stats.adaptive.ft_chain`. A pin on `factorization.refactor_clock` or
+`factorization.update_scheme` outranks it.
+
+Armed beside `adaptive_refactor_clock`, **this route's α is the one that lands**: it is applied
+after the clock route's, so the two do not split the decision between them.
 
 ## Precedence
 
@@ -43,9 +67,9 @@ Strongest first:
 
 | You pass | Route | Why |
 | --- | --- | --- |
-| pin on the decided knob (`--[no-]dse-recompute-batched`) | off | You pinned the knob it decides — the pin wins outright |
-| explicit route setting (`--[no-]adaptive-dse-batch`) | as you asked | An explicit setting beats the compiled default, both directions |
-| nothing | off | The compiled default, today off |
+| a pin on the decided knob (`dual_simplex.steepest_edge.recompute_batched`) | off | You pinned the knob it decides — the pin wins outright |
+| an explicit route setting (`adaptive.dse_batch`) | as you asked | An explicit setting beats the compiled default, both directions |
+| nothing | the unit's compiled default | `None` means *unset*, so the unit decides |
 
 This is why a route's library option is `Option<bool>` rather than `bool`: `None` means *unset*, and
 only `None` takes the compiled default.
