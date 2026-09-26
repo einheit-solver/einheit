@@ -388,3 +388,16 @@ fn the_command_line_takes_a_selection_and_reports_its_picks() {
     assert!(stdout.contains("\"d.via_abs.abs\": \"split\""), "{stdout}");
     assert!(stdout.contains("\"objective\": 5.0"), "{stdout}");
 }
+
+#[test]
+fn a_formulation_needing_lazy_cuts_is_refused_by_a_reader_without_a_cut_loop() {
+    // DFJ's rows alone are a relaxation; flattening them without its lazy cuts would solve a
+    // different model. Unasked, the reader keeps the default (the fixture's picks say so);
+    // asked, it refuses.
+    let (model, data) = load(&dir_named("circuit-lazy"));
+    let dfj = Selection::from([("tour".to_owned(), "dfj".to_owned())]);
+    let Err(FlattenError::Selection(message)) = flatten_with(&model, &data, &dfj) else {
+        panic!("a lazy formulation must be refused")
+    };
+    assert!(message.contains("lazy cuts"), "{message}");
+}

@@ -198,13 +198,17 @@ pub fn flatten_with(
             data: data.model.clone(),
         });
     }
-    let resolved = resolve(model, select)?;
-    let mut roots = resolved.statements.clone();
-    roots.extend(&resolved.ports);
-    let order = model.reachable(&roots);
     let mut ev = Evaluator::new(model);
     ev.check_closed_declarations()?;
-    ev.bind_leaves(data, &order)?;
+    ev.check_names()?;
+    // Every supplied leaf is loaded first: the picks depend on the data, through the predicates.
+    ev.load(data)?;
+    let resolved = resolve(model, select, &mut |p| ev.truth(p, &mut Vec::new()))?;
+    let mut roots = resolved.statements.clone();
+    roots.extend(&resolved.ports);
+    roots.extend(&resolved.predicates);
+    let order = model.reachable(&roots);
+    ev.check(data, &order)?;
     let columns = ev.build_columns(&order)?;
     let (rows, sense, objective) = ev.emit(&resolved.statements)?;
     let (coeffs, offset) = match objective {
@@ -226,78 +230,165 @@ pub fn flatten_with(
     })
 }
 
-/// What a selection leaves: the statements and ports to flatten, and each pick.
+/// What a selection leaves: the statements and ports to flatten, the predicates read to make the
+/// picks (their data is demanded), and each pick.
 struct Resolved {
     statements: Vec<u32>,
     ports: Vec<u32>,
+    predicates: Vec<u32>,
     picks: Vec<(String, String)>,
 }
 
-/// Resolve every attached instance to its picked formulation, as the frontend does: the
-/// selection's pick, else the formulation marked `default`, else the first.
-fn resolve(model: &Model, select: &Selection) -> Result<Resolved, FlattenError> {
-    fn visit(
-        model: &Model,
-        id: u32,
-        select: &Selection,
-        used: &mut HashSet<String>,
-        out: &mut Resolved,
-    ) -> Result<(), FlattenError> {
-        let node = model.node(id);
-        if node.kind != Kind::StructAttach {
-            out.statements.push(id);
-            return Ok(());
+/// A formulation's children by role: statements, applicability predicates, lazy separators.
+struct Parts {
+    statements: Vec<u32>,
+    predicates: Vec<u32>,
+    lazies: Vec<u32>,
+}
+
+fn parts(model: &Model, formulation: u32) -> Parts {
+    let mut split = Parts {
+        statements: Vec::new(),
+        predicates: Vec::new(),
+        lazies: Vec::new(),
+    };
+    for &child in model.children(formulation) {
+        match model.node(child).kind {
+            Kind::Constraint | Kind::ConstraintFam | Kind::StructAttach => {
+                split.statements.push(child);
+            }
+            Kind::Rel => split.predicates.push(child),
+            Kind::AlgorithmRef => split.lazies.push(child),
+            _ => {}
         }
-        let instance = node.text("name").unwrap_or("").to_owned();
-        let children = model.children(id);
-        let forms: Vec<(&str, u32)> = children
-            .iter()
-            .filter(|&&c| model.node(c).kind == Kind::Formulation)
-            .map(|&c| (model.node(c).text("name").unwrap_or(""), c))
-            .collect();
-        let chosen = if let Some(wanted) = select.get(&instance) {
-            used.insert(instance.clone());
-            forms
-                .iter()
-                .find(|(n, _)| n == wanted)
-                .copied()
-                .ok_or_else(|| {
-                    FlattenError::Selection(format!(
-                        "instance {instance} has no formulation {wanted}"
-                    ))
-                })?
-        } else {
-            forms
-                .iter()
-                .find(|(_, f)| matches!(model.node(*f).attr("default"), Some(Attr::Bool(true))))
-                .or_else(|| forms.first())
-                .copied()
-                .ok_or_else(|| FlattenError::Model(format!("{instance} has no formulation")))?
-        };
-        out.picks.push((instance, chosen.0.to_owned()));
-        out.ports.extend(
-            children
-                .iter()
-                .filter(|&&c| model.node(c).kind == Kind::Port),
-        );
-        for &child in model.children(chosen.1) {
-            visit(model, child, select, used, out)?;
-        }
-        Ok(())
+    }
+    split
+}
+
+/// Resolve every attached instance to one formulation, by the frontend's static policy:
+///
+/// 1. the selection's pick, where given, whatever its predicates say — refused only when it
+///    needs lazy cuts, since this reader runs no cut loop;
+/// 2. else the first formulation, in declaration order, that has predicates, all of which
+///    hold, and that needs no lazy cuts — one without predicates is only ever picked by name;
+/// 3. else the default, which has no predicates and no lazy cuts.
+///
+/// `holds` evaluates a predicate on the bound data.
+fn resolve(
+    model: &Model,
+    select: &Selection,
+    holds: &mut dyn FnMut(u32) -> Result<bool, FlattenError>,
+) -> Result<Resolved, FlattenError> {
+    struct Walk<'a, 'h> {
+        model: &'a Model,
+        select: &'a Selection,
+        holds: &'h mut dyn FnMut(u32) -> Result<bool, FlattenError>,
+        used: HashSet<String>,
+        out: Resolved,
     }
 
-    let mut out = Resolved {
-        statements: Vec::new(),
-        ports: Vec::new(),
-        picks: Vec::new(),
+    impl Walk<'_, '_> {
+        fn visit(&mut self, id: u32) -> Result<(), FlattenError> {
+            let model = self.model;
+            let node = model.node(id);
+            if node.kind != Kind::StructAttach {
+                self.out.statements.push(id);
+                return Ok(());
+            }
+            let instance = node.text("name").unwrap_or("").to_owned();
+            let mut forms: Vec<(&str, u32)> = Vec::new();
+            let mut default = None;
+            for &child in model.children(id) {
+                let part = model.node(child);
+                match part.kind {
+                    Kind::Formulation => {
+                        let name = part.text("name").unwrap_or("");
+                        forms.push((name, child));
+                        if matches!(part.attr("default"), Some(Attr::Bool(true))) {
+                            default = Some(name);
+                        }
+                    }
+                    Kind::Port => self.out.ports.push(child),
+                    Kind::AlgorithmRef => {
+                        self.out.predicates.extend(model.children(child));
+                    }
+                    _ => {} // an input argument: a reference, not a demand
+                }
+            }
+            let default = default
+                .or_else(|| forms.first().map(|(n, _)| *n))
+                .ok_or_else(|| FlattenError::Model(format!("{instance} has no formulation")))?;
+            let split: Vec<(&str, u32, Parts)> = forms
+                .iter()
+                .map(|&(n, f)| (n, f, parts(model, f)))
+                .collect();
+            for (_, _, piece) in &split {
+                self.out.predicates.extend(&piece.predicates);
+            }
+            let picked = if let Some(wanted) = self.select.get(&instance) {
+                self.used.insert(instance.clone());
+                let Some((name, _, piece)) = split.iter().find(|(n, _, _)| n == wanted) else {
+                    return Err(FlattenError::Selection(format!(
+                        "instance {instance} has no formulation {wanted}"
+                    )));
+                };
+                if !piece.lazies.is_empty() {
+                    return Err(FlattenError::Selection(format!(
+                        "{instance}.{name} needs lazy cuts, which this reader cannot run"
+                    )));
+                }
+                *name
+            } else {
+                let mut preferred = None;
+                for (name, _, piece) in &split {
+                    if *name == default || piece.predicates.is_empty() {
+                        continue;
+                    }
+                    let mut all = true;
+                    for &p in &piece.predicates {
+                        if !(self.holds)(p)? {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if all && piece.lazies.is_empty() {
+                        preferred = Some(*name);
+                        break;
+                    }
+                }
+                preferred.unwrap_or(default)
+            };
+            self.out.picks.push((instance, picked.to_owned()));
+            let chosen = split
+                .iter()
+                .find(|(n, _, _)| *n == picked)
+                .map(|(_, _, piece)| piece.statements.clone())
+                .unwrap_or_default();
+            for child in chosen {
+                self.visit(child)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut walk = Walk {
+        model,
+        select,
+        holds,
+        used: HashSet::new(),
+        out: Resolved {
+            statements: Vec::new(),
+            ports: Vec::new(),
+            predicates: Vec::new(),
+            picks: Vec::new(),
+        },
     };
-    let mut used = HashSet::new();
     for &root in model.roots() {
-        visit(model, root, select, &mut used, &mut out)?;
+        walk.visit(root)?;
     }
     let mut unknown: Vec<&str> = select
         .keys()
-        .filter(|k| !used.contains(*k))
+        .filter(|k| !walk.used.contains(*k))
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
@@ -307,7 +398,7 @@ fn resolve(model: &Model, select: &Selection) -> Result<Resolved, FlattenError> 
             unknown.join(", ")
         )));
     }
-    Ok(out)
+    Ok(walk.out)
 }
 
 // ------------------------------------------------------------------------- the evaluator ------
@@ -482,7 +573,8 @@ impl<'m> Evaluator<'m> {
 
     // ---------------------------------------------------------------- leaves --------------
 
-    fn bind_leaves(&mut self, data: &Data, order: &[u32]) -> Result<(), FlattenError> {
+    /// Every declaration owns its name: data is keyed by it.
+    fn check_names(&self) -> Result<(), FlattenError> {
         let mut owners: HashMap<&str, u32> = HashMap::new();
         for id in self.ids() {
             let node = self.model.node(id);
@@ -499,8 +591,13 @@ impl<'m> Evaluator<'m> {
                 )));
             }
         }
-        // Only what the selection leaves demands data: an unpicked formulation's leaves need none.
-        for &id in order {
+        Ok(())
+    }
+
+    /// Load every leaf the data file supplies; what is missing is judged by [`Self::check`],
+    /// once the selection says what is demanded.
+    fn load(&mut self, data: &Data) -> Result<(), FlattenError> {
+        for id in self.ids() {
             let node = self.model.node(id);
             let name = self.name(id);
             match node.kind {
@@ -511,21 +608,14 @@ impl<'m> Evaluator<'m> {
                         self.leaf_sets.insert(id, ESet::of(unique.collect()));
                     }
                     Some(Entry::Param(_)) => return gap(format!("{name} is a set, not a table")),
-                    None => return gap(format!("set {name} has no data")),
+                    None => {}
                 },
                 Kind::ParamDecl => {
-                    let dtype = node.text("dtype").unwrap_or("real");
                     let values: HashMap<Elem, f64> = match data.entries.get(name) {
                         Some(Entry::Param(values)) => values.iter().cloned().collect(),
                         Some(Entry::Set(_)) => return gap(format!("{name} is a table, not a set")),
                         None => HashMap::new(),
                     };
-                    if dtype == "int" && values.values().any(|v| !v.is_finite() || v.fract() != 0.0)
-                    {
-                        return gap(format!(
-                            "{name} is an int parameter with a non-integral value"
-                        ));
-                    }
                     let has_default = self.model.children(id).len() == 2;
                     let table = ParamTable {
                         name: name.to_owned(),
@@ -533,6 +623,35 @@ impl<'m> Evaluator<'m> {
                         has_default,
                     };
                     self.params.insert(id, table);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything the selection leaves demanded must be covered and consistent.
+    fn check(&mut self, data: &Data, order: &[u32]) -> Result<(), FlattenError> {
+        for &id in order {
+            let node = self.model.node(id);
+            let name = self.name(id);
+            match node.kind {
+                Kind::SetDecl | Kind::SetSubset if !data.entries.contains_key(name) => {
+                    return gap(format!("set {name} has no data"));
+                }
+                Kind::ParamDecl => {
+                    let int = node.text("dtype") == Some("int");
+                    let table = &self.params[&id];
+                    if int
+                        && table
+                            .values
+                            .values()
+                            .any(|v| !v.is_finite() || v.fract() != 0.0)
+                    {
+                        return gap(format!(
+                            "{name} is an int parameter with a non-integral value"
+                        ));
+                    }
                 }
                 _ => {}
             }
