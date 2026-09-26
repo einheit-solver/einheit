@@ -24,7 +24,7 @@ use crate::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 1;
+pub const FORMAT_VERSION: i64 = 2;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -181,10 +181,16 @@ impl Kind {
             Kind::ConstraintFam => spec(2, Some(2), &[], &["name"], true),
             Kind::Constraint => spec(1, Some(1), &[], &["name"], false),
             Kind::Objective => spec(1, Some(1), &["sense"], &[], false),
-            Kind::StructDecl => spec(0, None, &["name"], &[], false),
-            Kind::StructAttach => spec(1, None, &["name"], &[], false),
-            Kind::Port => spec(1, Some(1), &["name", "port_kind"], &[], false),
-            Kind::Formulation => spec(1, None, &["name"], &[], false),
+            Kind::StructDecl => spec(1, None, &["name"], &[], false),
+            Kind::StructAttach => spec(1, None, &["name", "struct"], &[], false),
+            Kind::Port => spec(
+                1,
+                Some(1),
+                &["lb", "name", "port_kind", "ub", "vtype"],
+                &["sense"],
+                false,
+            ),
+            Kind::Formulation => spec(1, None, &["name"], &["default"], false),
             Kind::AlgorithmRef => spec(0, Some(1), &["id"], &[], false),
         }
     }
@@ -423,9 +429,16 @@ impl Model {
 
     /// The deterministic post-order walk from the roots — the canonical numbering.
     fn post_order(&self) -> Vec<u32> {
+        self.reachable(&self.roots)
+    }
+
+    /// Every node reachable from `roots`, children first, in the deterministic post-order both
+    /// sides of the format use: a root's children left to right, each subtree before the next.
+    #[must_use]
+    pub fn reachable(&self, roots: &[u32]) -> Vec<u32> {
         let mut order = Vec::with_capacity(self.nodes.len());
         let mut seen = vec![false; self.nodes.len()];
-        let mut stack: Vec<(u32, bool)> = self.roots.iter().rev().map(|&r| (r, false)).collect();
+        let mut stack: Vec<(u32, bool)> = roots.iter().rev().map(|&r| (r, false)).collect();
         while let Some((id, expanded)) = stack.pop() {
             let at = id as usize;
             if expanded {

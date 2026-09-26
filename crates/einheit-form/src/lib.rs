@@ -29,5 +29,7 @@ pub mod flatten;
 pub mod ir;
 
 pub use data::{Data, Elem, Entry};
-pub use flatten::{Column, FlatModel, FlattenError, Row, flatten};
+pub use flatten::{
+    Column, FlatModel, FlattenError, Flattened, Row, Selection, flatten, flatten_with,
+};
 pub use ir::{ArtifactError, FORMAT_VERSION, Kind, Model};

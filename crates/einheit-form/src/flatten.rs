@@ -14,6 +14,12 @@
 //!   `a · (1 / b)`, and a sum starts from `0.0` — the same operations in the same order, which is
 //!   what makes the two flatteners agree to the last bit rather than to a tolerance.
 //!
+//! With structures, a **selection** first picks one formulation per attached instance — the
+//! caller's pick where given, else the formulation marked `default`, else the first — and only
+//! what the picks leave is flattened: every plain statement, each instance's ports, and the picked
+//! formulation's statements, recursively. An unpicked formulation contributes no column, no row,
+//! and no data demand.
+//!
 //! An environment is the stack of enclosing binder values, innermost **last**; de Bruijn index `k`
 //! reads entry `len − 1 − k`. Each entry carries the set it ranges over, which is what resolves a
 //! projection's axis. A set node that references only its `d` innermost binders is memoised by its
@@ -44,6 +50,10 @@ pub enum FlattenError {
     Nonlinear(String),
     /// The model is malformed in a way its schema cannot express (a name used twice, say).
     Model(String),
+    /// A selection names an instance or a formulation the model does not have.
+    Selection(String),
+    /// The objective pushes an epigraph cost port against its sense, so it would not be tight.
+    CostPortSign(String),
 }
 
 impl fmt::Display for FlattenError {
@@ -56,6 +66,11 @@ impl fmt::Display for FlattenError {
             FlattenError::Gap(m) => write!(f, "the data does not cover the model: {m}"),
             FlattenError::Nonlinear(m) => write!(f, "not linear: {m}"),
             FlattenError::Model(m) => write!(f, "malformed model: {m}"),
+            FlattenError::Selection(m) => write!(f, "bad selection: {m}"),
+            FlattenError::CostPortSign(port) => write!(
+                f,
+                "the objective pushes cost port {port} against its sense, so it would not be tight"
+            ),
         }
     }
 }
@@ -146,35 +161,153 @@ impl FlatModel {
     }
 }
 
-/// Flatten `model` against `data`.
+/// Instance name → the formulation it is flattened with.
+pub type Selection = HashMap<String, String>;
+
+/// A flat model and the formulation picked for every attached instance, in model order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flattened {
+    /// The flat model.
+    pub flat: FlatModel,
+    /// `(instance, formulation)` for every attached instance — what the flattening chose.
+    pub picks: Vec<(String, String)>,
+}
+
+/// Flatten `model` against `data`, every attached instance at its default formulation.
 ///
 /// # Errors
 /// [`FlattenError`] when the data was bound for another model, does not cover this one, or makes
 /// an expression nonlinear.
 pub fn flatten(model: &Model, data: &Data) -> Result<FlatModel, FlattenError> {
+    flatten_with(model, data, &Selection::new()).map(|f| f.flat)
+}
+
+/// Flatten `model` against `data` with the formulations `select` picks.
+///
+/// # Errors
+/// As [`flatten`], and [`FlattenError::Selection`] when `select` names an instance or a
+/// formulation the model does not have.
+pub fn flatten_with(
+    model: &Model,
+    data: &Data,
+    select: &Selection,
+) -> Result<Flattened, FlattenError> {
     if data.model != model.fingerprint() {
         return Err(FlattenError::ForeignData {
             model: model.fingerprint().to_owned(),
             data: data.model.clone(),
         });
     }
+    let resolved = resolve(model, select)?;
+    let mut roots = resolved.statements.clone();
+    roots.extend(&resolved.ports);
+    let order = model.reachable(&roots);
     let mut ev = Evaluator::new(model);
     ev.check_closed_declarations()?;
-    ev.bind_leaves(data)?;
-    let columns = ev.build_columns()?;
-    let (rows, sense, objective) = ev.emit()?;
+    ev.bind_leaves(data, &order)?;
+    let columns = ev.build_columns(&order)?;
+    let (rows, sense, objective) = ev.emit(&resolved.statements)?;
     let (coeffs, offset) = match objective {
         Some(Scalar::Lin(form)) => (sorted_terms(&form.terms), form.constant),
         Some(Scalar::Num(v)) => (Vec::new(), v),
         None => (Vec::new(), 0.0),
     };
-    Ok(FlatModel {
+    let flat = FlatModel {
         columns,
         rows,
         sense,
         objective: coeffs,
         offset: offset + 0.0,
+    };
+    ev.check_cost_ports(&resolved.ports, &flat)?;
+    Ok(Flattened {
+        flat,
+        picks: resolved.picks,
     })
+}
+
+/// What a selection leaves: the statements and ports to flatten, and each pick.
+struct Resolved {
+    statements: Vec<u32>,
+    ports: Vec<u32>,
+    picks: Vec<(String, String)>,
+}
+
+/// Resolve every attached instance to its picked formulation, as the frontend does: the
+/// selection's pick, else the formulation marked `default`, else the first.
+fn resolve(model: &Model, select: &Selection) -> Result<Resolved, FlattenError> {
+    fn visit(
+        model: &Model,
+        id: u32,
+        select: &Selection,
+        used: &mut HashSet<String>,
+        out: &mut Resolved,
+    ) -> Result<(), FlattenError> {
+        let node = model.node(id);
+        if node.kind != Kind::StructAttach {
+            out.statements.push(id);
+            return Ok(());
+        }
+        let instance = node.text("name").unwrap_or("").to_owned();
+        let children = model.children(id);
+        let forms: Vec<(&str, u32)> = children
+            .iter()
+            .filter(|&&c| model.node(c).kind == Kind::Formulation)
+            .map(|&c| (model.node(c).text("name").unwrap_or(""), c))
+            .collect();
+        let chosen = if let Some(wanted) = select.get(&instance) {
+            used.insert(instance.clone());
+            forms
+                .iter()
+                .find(|(n, _)| n == wanted)
+                .copied()
+                .ok_or_else(|| {
+                    FlattenError::Selection(format!(
+                        "instance {instance} has no formulation {wanted}"
+                    ))
+                })?
+        } else {
+            forms
+                .iter()
+                .find(|(_, f)| matches!(model.node(*f).attr("default"), Some(Attr::Bool(true))))
+                .or_else(|| forms.first())
+                .copied()
+                .ok_or_else(|| FlattenError::Model(format!("{instance} has no formulation")))?
+        };
+        out.picks.push((instance, chosen.0.to_owned()));
+        out.ports.extend(
+            children
+                .iter()
+                .filter(|&&c| model.node(c).kind == Kind::Port),
+        );
+        for &child in model.children(chosen.1) {
+            visit(model, child, select, used, out)?;
+        }
+        Ok(())
+    }
+
+    let mut out = Resolved {
+        statements: Vec::new(),
+        ports: Vec::new(),
+        picks: Vec::new(),
+    };
+    let mut used = HashSet::new();
+    for &root in model.roots() {
+        visit(model, root, select, &mut used, &mut out)?;
+    }
+    let mut unknown: Vec<&str> = select
+        .keys()
+        .filter(|k| !used.contains(*k))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(FlattenError::Selection(format!(
+            "no attached instance {}",
+            unknown.join(", ")
+        )));
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------------- the evaluator ------
@@ -349,13 +482,13 @@ impl<'m> Evaluator<'m> {
 
     // ---------------------------------------------------------------- leaves --------------
 
-    fn bind_leaves(&mut self, data: &Data) -> Result<(), FlattenError> {
+    fn bind_leaves(&mut self, data: &Data, order: &[u32]) -> Result<(), FlattenError> {
         let mut owners: HashMap<&str, u32> = HashMap::new();
         for id in self.ids() {
             let node = self.model.node(id);
             if !matches!(
                 node.kind,
-                Kind::SetDecl | Kind::SetSubset | Kind::ParamDecl | Kind::VarDecl
+                Kind::SetDecl | Kind::SetSubset | Kind::ParamDecl | Kind::VarDecl | Kind::Port
             ) {
                 continue;
             }
@@ -365,6 +498,11 @@ impl<'m> Evaluator<'m> {
                     "two declarations are named {name}"
                 )));
             }
+        }
+        // Only what the selection leaves demands data: an unpicked formulation's leaves need none.
+        for &id in order {
+            let node = self.model.node(id);
+            let name = self.name(id);
             match node.kind {
                 Kind::SetDecl | Kind::SetSubset => match data.entries.get(name) {
                     Some(Entry::Set(members)) => {
@@ -399,7 +537,7 @@ impl<'m> Evaluator<'m> {
                 _ => {}
             }
         }
-        for id in self.ids() {
+        for &id in order {
             let node = self.model.node(id);
             if node.kind == Kind::SetSubset {
                 let parent = self.set_(self.model.children(id)[0], &mut Vec::new())?;
@@ -421,11 +559,11 @@ impl<'m> Evaluator<'m> {
         Ok(())
     }
 
-    fn build_columns(&mut self) -> Result<Vec<Column>, FlattenError> {
+    fn build_columns(&mut self, order: &[u32]) -> Result<Vec<Column>, FlattenError> {
         let mut columns = Vec::new();
-        for id in self.ids() {
+        for &id in order {
             let node = self.model.node(id);
-            if node.kind != Kind::VarDecl {
+            if !matches!(node.kind, Kind::VarDecl | Kind::Port) {
                 continue;
             }
             let domain = self.set_(self.model.children(id)[0], &mut Vec::new())?;
@@ -471,13 +609,42 @@ impl<'m> Evaluator<'m> {
 
     // ---------------------------------------------------------------- statements ----------
 
-    fn emit(&mut self) -> Result<(Vec<Row>, Sense, Option<Scalar>), FlattenError> {
+    /// An epigraph cost port is tight only when the objective pushes it the way its sense says:
+    /// a `min` port down (coefficient ≥ 0 when minimizing, ≤ 0 when maximizing), a `max` port up.
+    fn check_cost_ports(&self, ports: &[u32], flat: &FlatModel) -> Result<(), FlattenError> {
+        for &port in ports {
+            let node = self.model.node(port);
+            if node.text("port_kind") != Some("cost") {
+                continue;
+            }
+            let Some(&col) = self.columns[&port].values().next() else {
+                continue;
+            };
+            let coef = flat
+                .objective
+                .iter()
+                .find(|&&(c, _)| c == col)
+                .map_or(0.0, |&(_, v)| v);
+            let down = node.text("sense") != Some("max");
+            let need = if down == (flat.sense == Sense::Minimize) {
+                1.0
+            } else {
+                -1.0
+            };
+            if coef * need < 0.0 {
+                return Err(FlattenError::CostPortSign(self.name(port).to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, roots: &[u32]) -> Result<(Vec<Row>, Sense, Option<Scalar>), FlattenError> {
         let mut rows = Vec::new();
         let mut sense = Sense::Minimize;
         let mut objective = None;
         let mut position = 0usize;
         let mut env = Vec::new();
-        for &root in self.model.roots() {
+        for &root in roots {
             let node = self.model.node(root);
             let children = self.model.children(root);
             if node.kind == Kind::Objective {

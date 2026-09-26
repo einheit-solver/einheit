@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use einheit_form::cbor::{self, Value};
-use einheit_form::{ArtifactError, Data, FlatModel, FlattenError, Model, flatten};
+use einheit_form::{
+    ArtifactError, Data, FlatModel, FlattenError, Model, Selection, flatten, flatten_with,
+};
 use einheit_lp::{Sense, VarType};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
 
@@ -62,8 +64,16 @@ fn pairs(v: &Value) -> Vec<(u32, f64)> {
         .collect()
 }
 
-/// The frontend's flat model and optimum from `expected.cbor`.
-fn expected(dir: &Path) -> (FlatModel, f64) {
+/// What the frontend recorded for one fixture.
+struct Expected {
+    flat: FlatModel,
+    optimum: f64,
+    select: Selection,
+    picks: Vec<(String, String)>,
+}
+
+/// The frontend's flat model, optimum, selection and picks from `expected.cbor`.
+fn expected(dir: &Path) -> Expected {
     let Value::Tag(55799, body) = cbor::decode(&read(dir, "expected.cbor")).expect("canonical")
     else {
         panic!("expected.cbor opens with the self-describe tag")
@@ -121,7 +131,37 @@ fn expected(dir: &Path) -> (FlatModel, f64) {
         objective: pairs(flat.get("objective").expect("objective")),
         offset: float(flat.get("offset").expect("offset")),
     };
-    (model, float(flat.get("optimum").expect("optimum")))
+    let select = flat
+        .get("select")
+        .and_then(Value::as_map)
+        .expect("select")
+        .iter()
+        .map(|(k, v)| (text(k), text(v)))
+        .collect();
+    let picks = flat
+        .get("picks")
+        .and_then(Value::as_array)
+        .expect("picks")
+        .iter()
+        .map(|p| {
+            let [instance, form] = p.as_array().expect("a pick") else {
+                panic!("two items")
+            };
+            (text(instance), text(form))
+        })
+        .collect();
+    Expected {
+        flat: model,
+        optimum: float(flat.get("optimum").expect("optimum")),
+        select,
+        picks,
+    }
+}
+
+fn dir_named(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn load(dir: &Path) -> (Model, Data) {
@@ -139,9 +179,11 @@ fn same_bits(a: f64, b: f64) -> bool {
 fn every_fixture_flattens_exactly_as_the_frontend_did() {
     for dir in fixture_dirs() {
         let (model, data) = load(&dir);
-        let flat = flatten(&model, &data).expect("flattens");
-        let (want, _) = expected(&dir);
+        let expect = expected(&dir);
+        let flattened = flatten_with(&model, &data, &expect.select).expect("flattens");
+        let (flat, want) = (flattened.flat, expect.flat);
         let name = dir.display();
+        assert_eq!(flattened.picks, expect.picks, "{name}: the picks");
         assert_eq!(
             flat.columns.len(),
             want.columns.len(),
@@ -185,8 +227,11 @@ fn every_fixture_flattens_exactly_as_the_frontend_did() {
 fn every_fixture_solves_to_its_independent_optimum() {
     for dir in fixture_dirs() {
         let (model, data) = load(&dir);
-        let flat = flatten(&model, &data).expect("flattens");
-        let (_, optimum) = expected(&dir);
+        let expect = expected(&dir);
+        let flat = flatten_with(&model, &data, &expect.select)
+            .expect("flattens")
+            .flat;
+        let optimum = expect.optimum;
         let lp = flat.to_lp("fixture").expect("builds");
         let solution = solve_mip(&lp, &MipOptions::default());
         let name = dir.display();
@@ -225,9 +270,8 @@ fn an_altered_body_is_refused() {
 
 #[test]
 fn a_data_file_for_another_model_is_refused() {
-    let dirs = fixture_dirs();
-    let (model, _) = load(&dirs[0]);
-    let (_, foreign) = load(&dirs[1]);
+    let (model, _) = load(&dir_named("flow"));
+    let (_, foreign) = load(&dir_named("knapsack"));
     assert!(matches!(
         flatten(&model, &foreign),
         Err(FlattenError::ForeignData { .. })
@@ -299,4 +343,48 @@ fn a_declaration_over_an_enclosing_binder_is_refused() {
         panic!("an open declaration must be refused")
     };
     assert!(message.contains("enclosing binder"), "{message}");
+}
+
+#[test]
+fn an_unpicked_formulation_demands_no_data() {
+    // The hull reads no big-M bound and the data file has none: flattening the hull works, and
+    // flattening the default big-M formulation reports exactly that gap.
+    let (model, data) = load(&dir_named("implication-hull"));
+    let hull = Selection::from([("imp".to_owned(), "hull".to_owned())]);
+    assert!(flatten_with(&model, &data, &hull).is_ok());
+    let Err(FlattenError::Gap(message)) = flatten(&model, &data) else {
+        panic!("the default big-M formulation needs the bound")
+    };
+    assert!(message.contains("imp.bound"), "{message}");
+}
+
+#[test]
+fn a_selection_must_name_what_exists() {
+    let (model, data) = load(&dir_named("curve"));
+    let wrong = Selection::from([("curve".to_owned(), "lp".to_owned())]);
+    assert!(matches!(
+        flatten_with(&model, &data, &wrong),
+        Err(FlattenError::Selection(_))
+    ));
+    let absent = Selection::from([("nope".to_owned(), "hull".to_owned())]);
+    assert!(matches!(
+        flatten_with(&model, &data, &absent),
+        Err(FlattenError::Selection(_))
+    ));
+}
+
+#[test]
+fn the_command_line_takes_a_selection_and_reports_its_picks() {
+    let dir = dir_named("distance-split");
+    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+        .arg("solve")
+        .arg(dir.join("model.efm"))
+        .arg(dir.join("data.efd"))
+        .args(["--select", "d.via_abs.abs=split"])
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(stdout.contains("\"d.via_abs.abs\": \"split\""), "{stdout}");
+    assert!(stdout.contains("\"objective\": 5.0"), "{stdout}");
 }

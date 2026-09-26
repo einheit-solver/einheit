@@ -1,22 +1,23 @@
 //! The `einheit-form` command line — flatten or solve an einheit_form model file and its data.
 //!
 //! ```text
-//! einheit-form flatten <model.efm> <data.efd> [--mps <out.mps>]
-//! einheit-form solve   <model.efm> <data.efd> [--time-limit <seconds>]
+//! einheit-form flatten <model.efm> <data.efd> [--select inst=form]… [--mps <out.mps>]
+//! einheit-form solve   <model.efm> <data.efd> [--select inst=form]… [--time-limit <seconds>]
 //! ```
 //!
-//! `flatten` prints the flat model's size and optionally writes it as MPS. `solve` runs
-//! branch and bound on it and prints one JSON object: the status, the objective, and every
-//! column's value by name.
+//! `--select` picks the formulation an attached instance is flattened with; an instance it does
+//! not name takes its default. `flatten` prints the flat model's size and optionally writes it as
+//! MPS. `solve` runs branch and bound on it and prints one JSON object: the status, the objective,
+//! the formulation picked for every instance, and every column's value by name.
 
 use std::process::ExitCode;
 
-use einheit_form::{Data, FlatModel, Model, flatten};
+use einheit_form::{Data, FlatModel, Flattened, Model, Selection, flatten_with};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
 
 const USAGE: &str = "usage:
-  einheit-form flatten <model.efm> <data.efd> [--mps <out.mps>]
-  einheit-form solve   <model.efm> <data.efd> [--time-limit <seconds>]";
+  einheit-form flatten <model.efm> <data.efd> [--select inst=form]... [--mps <out.mps>]
+  einheit-form solve   <model.efm> <data.efd> [--select inst=form]... [--time-limit <seconds>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,41 +30,81 @@ fn main() -> ExitCode {
     }
 }
 
+struct Options {
+    select: Selection,
+    mps: Option<String>,
+    time_limit: Option<f64>,
+}
+
+fn options(rest: &[String]) -> Result<Options, String> {
+    let mut parsed = Options {
+        select: Selection::new(),
+        mps: None,
+        time_limit: None,
+    };
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} takes a value\n{USAGE}"))?;
+        match flag.as_str() {
+            "--select" => {
+                let (instance, formulation) = value
+                    .split_once('=')
+                    .ok_or_else(|| format!("--select takes instance=formulation, got {value}"))?;
+                parsed
+                    .select
+                    .insert(instance.to_owned(), formulation.to_owned());
+            }
+            "--mps" => parsed.mps = Some(value.clone()),
+            "--time-limit" => {
+                parsed.time_limit = Some(
+                    value
+                        .parse::<f64>()
+                        .map_err(|_| format!("--time-limit takes seconds, got {value}"))?,
+                );
+            }
+            _ => return Err(format!("unknown option {flag}\n{USAGE}")),
+        }
+    }
+    Ok(parsed)
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let [command, model_path, data_path, rest @ ..] = args else {
         return Err(USAGE.to_owned());
     };
+    let opts = options(rest)?;
     let model = Model::decode(&read(model_path)?).map_err(|e| format!("{model_path}: {e}"))?;
     let data = Data::decode(&read(data_path)?).map_err(|e| format!("{data_path}: {e}"))?;
-    let flat = flatten(&model, &data).map_err(|e| e.to_string())?;
+    let flattened = flatten_with(&model, &data, &opts.select).map_err(|e| e.to_string())?;
     let name = stem(model_path);
-    match (command.as_str(), rest) {
-        ("flatten", []) => {
-            summarize(&flat);
+    match command.as_str() {
+        "flatten" => {
+            if opts.time_limit.is_some() {
+                return Err("--time-limit applies to solve".to_owned());
+            }
+            summarize(&flattened.flat);
+            if let Some(out) = &opts.mps {
+                let lp = flattened.flat.to_lp(&name).map_err(|e| e.to_string())?;
+                std::fs::write(out, einheit_lp::mps::write_mps(&lp))
+                    .map_err(|e| format!("{out}: {e}"))?;
+            }
             Ok(())
         }
-        ("flatten", [flag, out]) if flag == "--mps" => {
-            summarize(&flat);
-            let lp = flat.to_lp(&name).map_err(|e| e.to_string())?;
-            std::fs::write(out, einheit_lp::mps::write_mps(&lp)).map_err(|e| format!("{out}: {e}"))
-        }
-        ("solve", rest) => {
-            let mut opts = MipOptions::default();
-            match rest {
-                [] => {}
-                [flag, seconds] if flag == "--time-limit" => {
-                    let limit = seconds
-                        .parse::<f64>()
-                        .map_err(|_| format!("--time-limit takes seconds, got {seconds}"))?;
-                    opts.time_limit = Some(limit);
-                }
-                _ => return Err(USAGE.to_owned()),
+        "solve" => {
+            if opts.mps.is_some() {
+                return Err("--mps applies to flatten".to_owned());
             }
-            let lp = flat.to_lp(&name).map_err(|e| e.to_string())?;
-            let solution = solve_mip(&lp, &opts);
+            let mip = MipOptions {
+                time_limit: opts.time_limit,
+                ..MipOptions::default()
+            };
+            let lp = flattened.flat.to_lp(&name).map_err(|e| e.to_string())?;
+            let solution = solve_mip(&lp, &mip);
             println!(
                 "{}",
-                solution_json(&flat, solution.status, solution.objective, &solution.x)
+                solution_json(&flattened, solution.status, solution.objective, &solution.x)
             );
             Ok(())
         }
@@ -90,8 +131,10 @@ fn summarize(flat: &FlatModel) {
     );
 }
 
-/// `{"status": …, "objective": …, "x": {"name": value, …}}` — `null` for a missing number.
-fn solution_json(flat: &FlatModel, status: MipStatus, objective: f64, x: &[f64]) -> String {
+/// `{"status": …, "objective": …, "picks": {…}, "x": {"name": value, …}}` — `null` for a
+/// missing number.
+fn solution_json(flattened: &Flattened, status: MipStatus, objective: f64, x: &[f64]) -> String {
+    let flat = &flattened.flat;
     let number = |v: f64| {
         if v.is_finite() {
             format!("{v:?}")
@@ -105,10 +148,16 @@ fn solution_json(flat: &FlatModel, status: MipStatus, objective: f64, x: &[f64])
         .zip(x)
         .map(|(c, &v)| format!("{}: {}", json_string(&c.name), number(v)))
         .collect();
+    let picks: Vec<String> = flattened
+        .picks
+        .iter()
+        .map(|(instance, form)| format!("{}: {}", json_string(instance), json_string(form)))
+        .collect();
     format!(
-        "{{\"status\": {}, \"objective\": {}, \"x\": {{{}}}}}",
+        "{{\"status\": {}, \"objective\": {}, \"picks\": {{{}}}, \"x\": {{{}}}}}",
         json_string(status.as_str()),
         number(objective),
+        picks.join(", "),
         values.join(", ")
     )
 }
