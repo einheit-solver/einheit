@@ -299,9 +299,12 @@ impl Parser {
 
     /// Process one physical line of the file.
     fn feed(&mut self, raw: &str) -> Result<(), MpsError> {
-        // Comment lines start with `*`; blank lines are skipped.
+        // A comment line has `*` in column 1; blank lines are skipped. Only column 1 counts: a data
+        // record may begin, after its indentation, with a name that starts with `*`. MIPLIB 2017's
+        // `irish-electricity` names its right-hand-side vector `*RHS*`, and reading those records
+        // as comments set every right-hand side to zero.
         let line = raw;
-        if line.trim_start().starts_with('*') {
+        if line.starts_with('*') {
             return Ok(());
         }
         if line.trim().is_empty() {
@@ -803,6 +806,47 @@ BOUNDS
  FR BND       X2
 ENDATA
 ";
+
+    /// Vector and row names that start with `*`, as MIPLIB 2017's `irish-electricity` writes them:
+    /// indented records, so they are data, not comments.
+    const STAR_NAMES: &str = "\
+NAME          STARS
+ROWS
+ N  *OBJ*
+ G  C1
+COLUMNS
+    X1        *OBJ*          1.0   C1             1.0
+    X2        *OBJ*          2.0   C1             1.0
+RHS
+    *RHS*     C1             3.0
+BOUNDS
+ UP *BND*     X1             2.0
+ENDATA
+";
+
+    #[test]
+    fn a_star_led_name_in_an_indented_record_is_data() {
+        let lp = parse_mps(STAR_NAMES).expect("parse");
+        assert_eq!(lp.obj, vec![1.0, 2.0]);
+        // The `*RHS*` record sets C1's right-hand side: C1 is G with rhs 3 -> [3, +inf).
+        assert_eq!(lp.row_lower[0], 3.0);
+        assert_eq!(lp.row_upper[0], f64::INFINITY);
+        // The `*BND*` record sets X1's upper bound.
+        assert_eq!(lp.col_upper[0], 2.0);
+    }
+
+    #[test]
+    fn a_star_in_column_one_is_still_a_comment() {
+        let commented = TINY
+            .replace(
+                "ROWS\n",
+                "ROWS\n* a comment between the header and the rows\n",
+            )
+            .replace("RHS\n", "RHS\n*RHS  C1  99.0  (a comment, not a record)\n");
+        let lp = parse_mps(&commented).expect("parse");
+        assert_eq!(lp.num_rows(), 3);
+        assert_eq!(lp.row_upper[0], 10.0);
+    }
 
     #[test]
     fn parses_dimensions_and_objective() {
