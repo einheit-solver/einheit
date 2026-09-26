@@ -1,0 +1,30 @@
+[package]
+name = "einheit-form"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-form — reads an einheit_form model file and its data, and flattens them into an einheit LP/MILP."
+readme = "README.md"
+keywords = ["modeling", "milp", "optimization", "solver"]
+categories = ["mathematics", "science"]
+
+# NOT PUBLISHED, and kept out of the public mirror (ADR 0118 — the einheit_form reader stays private
+# while its format and its frontend do). It solves through einheit-mip, which is private too.
+publish = false
+
+[[bin]]
+name = "einheit-form"
+path = "src/main.rs"
+
+[dependencies]
+# The flattened model is an einheit-lp `Lp`, built through its `LpBuilder`.
+einheit-lp.workspace = true
+# `einheit-form solve` runs branch and bound on the flattened model.
+einheit-mip = { path = "../einheit-mip" }
+# The model fingerprint is the SHA-256 of the canonical body; einheit-lp already carries sha2.
+sha2 = "0.10"
+
+[lints]
+workspace = true

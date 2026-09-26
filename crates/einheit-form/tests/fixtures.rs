@@ -1,0 +1,302 @@
+//! The cross-language fixtures: files written by the modeling frontend, read here with no
+//! frontend at all.
+//!
+//! Each folder under `tests/fixtures/` holds a model file, the data file of a clean bind, and
+//! `expected.cbor` — the flat model the frontend itself produced, plus the model's optimum (derived
+//! by hand or by exhaustive enumeration, never by einheit). The reader must reproduce the flat
+//! model **exactly** — every name, bound and coefficient bit for bit — and einheit must solve it to
+//! that optimum.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use einheit_form::cbor::{self, Value};
+use einheit_form::{ArtifactError, Data, FlatModel, FlattenError, Model, flatten};
+use einheit_lp::{Sense, VarType};
+use einheit_mip::{MipOptions, MipStatus, solve_mip};
+
+fn fixture_dirs() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+        .expect("the fixture folder exists")
+        .map(|e| e.expect("readable").path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    assert!(dirs.len() >= 4, "expected the four cross-language fixtures");
+    dirs
+}
+
+fn read(dir: &Path, name: &str) -> Vec<u8> {
+    std::fs::read(dir.join(name)).expect("fixture file")
+}
+
+fn float(v: &Value) -> f64 {
+    match v {
+        Value::Float(f) => *f,
+        other => panic!("expected a float, got {other:?}"),
+    }
+}
+
+fn index(v: &Value) -> u32 {
+    match v {
+        Value::Int(i) => u32::try_from(*i).expect("a column index"),
+        other => panic!("expected an index, got {other:?}"),
+    }
+}
+
+fn text(v: &Value) -> String {
+    v.as_text().expect("text").to_owned()
+}
+
+fn pairs(v: &Value) -> Vec<(u32, f64)> {
+    v.as_array()
+        .expect("pairs")
+        .iter()
+        .map(|p| {
+            let [col, coef] = p.as_array().expect("a pair") else {
+                panic!("a pair has two items")
+            };
+            (index(col), float(coef))
+        })
+        .collect()
+}
+
+/// The frontend's flat model and optimum from `expected.cbor`.
+fn expected(dir: &Path) -> (FlatModel, f64) {
+    let Value::Tag(55799, body) = cbor::decode(&read(dir, "expected.cbor")).expect("canonical")
+    else {
+        panic!("expected.cbor opens with the self-describe tag")
+    };
+    let [_, _, flat] = body.as_array().expect("[tag, version, body]") else {
+        panic!("three items")
+    };
+    let columns = flat
+        .get("columns")
+        .and_then(Value::as_array)
+        .expect("columns")
+        .iter()
+        .map(|c| {
+            let [name, var, lb, ub, vtype] = c.as_array().expect("a column") else {
+                panic!("five fields")
+            };
+            einheit_form::Column {
+                name: text(name),
+                var: text(var),
+                lb: float(lb),
+                ub: float(ub),
+                vtype: match vtype.as_text() {
+                    Some("int") => VarType::Integer,
+                    Some("bin") => VarType::Binary,
+                    _ => VarType::Continuous,
+                },
+            }
+        })
+        .collect();
+    let rows = flat
+        .get("rows")
+        .and_then(Value::as_array)
+        .expect("rows")
+        .iter()
+        .map(|r| {
+            let [name, coeffs, lo, hi] = r.as_array().expect("a row") else {
+                panic!("four fields")
+            };
+            einheit_form::Row {
+                name: text(name),
+                coeffs: pairs(coeffs),
+                lo: float(lo),
+                hi: float(hi),
+            }
+        })
+        .collect();
+    let model = FlatModel {
+        columns,
+        rows,
+        sense: if flat.get("sense").and_then(Value::as_text) == Some("max") {
+            Sense::Maximize
+        } else {
+            Sense::Minimize
+        },
+        objective: pairs(flat.get("objective").expect("objective")),
+        offset: float(flat.get("offset").expect("offset")),
+    };
+    (model, float(flat.get("optimum").expect("optimum")))
+}
+
+fn load(dir: &Path) -> (Model, Data) {
+    let model = Model::decode(&read(dir, "model.efm")).expect("the model file decodes");
+    let data = Data::decode(&read(dir, "data.efd")).expect("the data file decodes");
+    (model, data)
+}
+
+/// Bitwise equality for floats, so `0.0` and `-0.0` or two nearby values never pass as equal.
+fn same_bits(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+#[test]
+fn every_fixture_flattens_exactly_as_the_frontend_did() {
+    for dir in fixture_dirs() {
+        let (model, data) = load(&dir);
+        let flat = flatten(&model, &data).expect("flattens");
+        let (want, _) = expected(&dir);
+        let name = dir.display();
+        assert_eq!(
+            flat.columns.len(),
+            want.columns.len(),
+            "{name}: column count"
+        );
+        for (got, want) in flat.columns.iter().zip(&want.columns) {
+            assert_eq!(got.name, want.name, "{name}");
+            assert_eq!(got.var, want.var, "{name}");
+            assert_eq!(got.vtype, want.vtype, "{name}: {}", got.name);
+            assert!(
+                same_bits(got.lb, want.lb) && same_bits(got.ub, want.ub),
+                "{name}"
+            );
+        }
+        assert_eq!(flat.rows.len(), want.rows.len(), "{name}: row count");
+        for (got, want) in flat.rows.iter().zip(&want.rows) {
+            assert_eq!(got.name, want.name, "{name}");
+            assert_eq!(got.coeffs.len(), want.coeffs.len(), "{name}: {}", got.name);
+            for (&(gc, gv), &(wc, wv)) in got.coeffs.iter().zip(&want.coeffs) {
+                assert!(
+                    gc == wc && same_bits(gv, wv),
+                    "{name}: {} coefficient",
+                    got.name
+                );
+            }
+            assert!(
+                same_bits(got.lo, want.lo) && same_bits(got.hi, want.hi),
+                "{name}"
+            );
+        }
+        assert_eq!(flat.sense, want.sense, "{name}");
+        assert_eq!(flat.objective.len(), want.objective.len(), "{name}");
+        for (&(gc, gv), &(wc, wv)) in flat.objective.iter().zip(&want.objective) {
+            assert!(gc == wc && same_bits(gv, wv), "{name}: objective");
+        }
+        assert!(same_bits(flat.offset, want.offset), "{name}: offset");
+    }
+}
+
+#[test]
+fn every_fixture_solves_to_its_independent_optimum() {
+    for dir in fixture_dirs() {
+        let (model, data) = load(&dir);
+        let flat = flatten(&model, &data).expect("flattens");
+        let (_, optimum) = expected(&dir);
+        let lp = flat.to_lp("fixture").expect("builds");
+        let solution = solve_mip(&lp, &MipOptions::default());
+        let name = dir.display();
+        assert_eq!(solution.status, MipStatus::Optimal, "{name}");
+        assert!(
+            (solution.objective - optimum).abs() <= 1e-6 * optimum.abs().max(1.0),
+            "{name}: einheit {} vs the independent optimum {optimum}",
+            solution.objective
+        );
+        assert!(
+            (flat.objective_value(&solution.x) - solution.objective).abs() <= 1e-6,
+            "{name}: the flat objective scores einheit's point as einheit does"
+        );
+    }
+}
+
+#[test]
+fn the_header_carries_the_fingerprint_of_the_body() {
+    for dir in fixture_dirs() {
+        let (model, _) = load(&dir);
+        assert_eq!(model.fingerprint().len(), 64);
+        assert!(model.producer().starts_with("einheit_form "));
+    }
+}
+
+#[test]
+fn an_altered_body_is_refused() {
+    let dir = &fixture_dirs()[0];
+    let mut bytes = read(dir, "model.efm");
+    // Flip one bit inside the body's bytes (the body opens the header map after its key).
+    let target = bytes.len() / 2;
+    bytes[target] ^= 0x01;
+    let refused = Model::decode(&bytes);
+    assert!(refused.is_err(), "a flipped bit must not decode");
+}
+
+#[test]
+fn a_data_file_for_another_model_is_refused() {
+    let dirs = fixture_dirs();
+    let (model, _) = load(&dirs[0]);
+    let (_, foreign) = load(&dirs[1]);
+    assert!(matches!(
+        flatten(&model, &foreign),
+        Err(FlattenError::ForeignData { .. })
+    ));
+}
+
+#[test]
+fn a_future_format_version_is_refused() {
+    // Re-wrap a fixture's body with the version bumped, and a fingerprint that matches it — the
+    // file is intact, only newer than this reader.
+    let dir = &fixture_dirs()[0];
+    let Value::Tag(tag, header) = cbor::decode(&read(dir, "model.efm")).expect("decodes") else {
+        panic!("tagged")
+    };
+    let Some(Value::Bytes(body)) = header.get("body") else {
+        panic!("a body")
+    };
+    let Value::Array(mut items) = cbor::decode(body).expect("decodes") else {
+        panic!("an array")
+    };
+    items[1] = Value::Int(einheit_form::FORMAT_VERSION + 1);
+    let mut newer = Vec::new();
+    cbor::encode(&Value::Array(items), &mut newer);
+    use sha2::{Digest, Sha256};
+    let digest = einheit_form::ir::hex(&Sha256::digest(&newer));
+    let mut file = Vec::new();
+    cbor::encode(
+        &Value::Tag(
+            tag,
+            Box::new(Value::Map(vec![
+                (Value::Text("body".into()), Value::Bytes(newer)),
+                (Value::Text("producer".into()), Value::Text("test".into())),
+                (Value::Text("fingerprint".into()), Value::Text(digest)),
+            ])),
+        ),
+        &mut file,
+    );
+    let Err(ArtifactError(message)) = Model::decode(&file) else {
+        panic!("a newer format must be refused")
+    };
+    assert!(message.contains("format version"), "{message}");
+}
+
+#[test]
+fn the_command_line_solves_a_fixture() {
+    let dir = fixture_dirs()
+        .into_iter()
+        .find(|d| d.ends_with("knapsack"))
+        .expect("the knapsack fixture");
+    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+        .arg("solve")
+        .arg(dir.join("model.efm"))
+        .arg(dir.join("data.efd"))
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
+    assert!(stdout.contains("\"objective\": 29.5"), "{stdout}");
+}
+
+#[test]
+fn a_declaration_over_an_enclosing_binder_is_refused() {
+    // Hygienic — every occurrence has a binder above it — but `x` is declared over a set that
+    // reads the enclosing family's binder, so it would mean a different set at every use.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/invalid/open-declaration");
+    let (model, data) = load(&dir);
+    let Err(FlattenError::Model(message)) = flatten(&model, &data) else {
+        panic!("an open declaration must be refused")
+    };
+    assert!(message.contains("enclosing binder"), "{message}");
+}
