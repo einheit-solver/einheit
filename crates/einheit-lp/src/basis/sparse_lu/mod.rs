@@ -250,6 +250,13 @@ struct FlatRows {
     /// within `cap` in place, past it by relocating the row to the arena tail (the old slot becomes
     /// garbage until the next `clear`). Descriptors move freely; payloads never overlap.
     cap: Vec<u32>,
+    /// **Position sidecar** — the bump kernel's, enabled by [`enable_pos`](Self::enable_pos): for
+    /// the entry at arena slot `t`, `pos[t]` is its index in its column's live mirror list
+    /// (`ColMirror`, the factorize kernel's column→rows adjacency kept exact). Empty unless
+    /// enabled, parallel to `idx` while it is; only
+    /// [`replace_row_with_pos`](Self::replace_row_with_pos) maintains it, so the solve-path
+    /// mutators (`append_entry`, `remove_entry`, `replace_row`) never touch it.
+    pos: Vec<u32>,
     /// **Relocation growth factor** — how much capacity a row claims when it outgrows its slot.
     /// `1` reserves an exact fit, so the row is full again immediately and the *next* append
     /// relocates too, copying the whole row every time: growth is `O(row)` per append and the
@@ -285,6 +292,7 @@ impl FlatRows {
             off: Vec::new(),
             len: Vec::new(),
             cap: Vec::new(),
+            pos: Vec::new(),
             growth: U_ROW_GROWTH_DEFAULT,
             #[cfg(feature = "iter-profile")]
             relocations: 0,
@@ -298,6 +306,7 @@ impl FlatRows {
         self.off.clear();
         self.len.clear();
         self.cap.clear();
+        self.pos.clear();
     }
 
     /// Append a row at the arena tail from `(index, value)` pairs, preserving entry order.
@@ -374,6 +383,83 @@ impl FlatRows {
             unsafe {
                 *self.idx.get_unchecked_mut(off + e) = i as u32;
                 *self.val.get_unchecked_mut(off + e) = v;
+            }
+        }
+        self.len[k] = n as u32;
+    }
+
+    /// Enable the position sidecar over the current arena — one zeroed slot per arena slot. The
+    /// bump kernel fills it while it builds the live column mirror and keeps it current through
+    /// [`replace_row_with_pos`](Self::replace_row_with_pos); nothing else writes it.
+    fn enable_pos(&mut self) {
+        self.pos.clear();
+        self.pos.resize(self.idx.len(), 0);
+    }
+
+    /// Row `k`'s column-mirror positions, parallel to [`row`](Self::row)'s index slice.
+    #[inline]
+    fn row_pos(&self, k: usize) -> &[u32] {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        debug_assert_eq!(
+            self.pos.len(),
+            self.idx.len(),
+            "position sidecar not enabled"
+        );
+        // SAFETY: `k` asserted above; `off + len <= idx.len() == pos.len()` by the arena
+        // invariant and the sidecar's parallel sizing.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.pos.get_unchecked(off..end)
+        }
+    }
+
+    /// [`row_pos`](Self::row_pos), mutable — the mirror's swap-delete redirects the moved entry's
+    /// row through it.
+    #[inline]
+    fn row_pos_mut(&mut self, k: usize) -> &mut [u32] {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        debug_assert_eq!(
+            self.pos.len(),
+            self.idx.len(),
+            "position sidecar not enabled"
+        );
+        // SAFETY: as `row_pos`.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.pos.get_unchecked_mut(off..end)
+        }
+    }
+
+    /// [`replace_row`](Self::replace_row) with the position sidecar: `pos[e]` is entry `e`'s
+    /// index in its column's mirror list. A relocation carries the sidecar with the payload, so
+    /// `pos` stays parallel to `idx`.
+    fn replace_row_with_pos(&mut self, k: usize, entries: &[(usize, f64)], pos: &[u32]) {
+        debug_assert!(k < self.off.len(), "row {k} out of bounds");
+        debug_assert_eq!(entries.len(), pos.len(), "entries and positions disagree");
+        debug_assert_eq!(
+            self.pos.len(),
+            self.idx.len(),
+            "position sidecar not enabled"
+        );
+        let n = entries.len();
+        if n > self.cap[k] as usize {
+            let new_cap = n * self.growth as usize;
+            self.off[k] = self.idx.len() as u32;
+            self.cap[k] = new_cap as u32;
+            self.idx.resize(self.idx.len() + new_cap, 0);
+            self.val.resize(self.val.len() + new_cap, 0.0);
+            self.pos.resize(self.pos.len() + new_cap, 0);
+        }
+        let off = self.off[k] as usize;
+        for (e, (&(i, v), &p)) in entries.iter().zip(pos).enumerate() {
+            // SAFETY: `e < n <= cap[k]` and `off + cap[k] <= idx.len() == pos.len()` (arena
+            // invariant; the sidecar is resized with the payload above).
+            unsafe {
+                *self.idx.get_unchecked_mut(off + e) = i as u32;
+                *self.val.get_unchecked_mut(off + e) = v;
+                *self.pos.get_unchecked_mut(off + e) = p;
             }
         }
         self.len[k] = n as u32;
@@ -516,6 +602,7 @@ impl FlatRows {
         self.off.clear();
         self.len.clear();
         self.cap.clear();
+        self.pos.clear();
         let mut acc = 0u32;
         for &l in lens {
             self.off.push(acc);
@@ -544,6 +631,7 @@ impl FlatRows {
             off,
             len: vec![0; m],
             cap: lens.iter().map(|&l| l as u32).collect(),
+            pos: Vec::new(),
             growth: U_ROW_GROWTH_DEFAULT,
             #[cfg(feature = "iter-profile")]
             relocations: 0,
@@ -687,30 +775,6 @@ impl FlatLists {
             let off = *self.off.get_unchecked(k) as usize;
             let end = off + *self.len.get_unchecked(k) as usize;
             self.idx.get_unchecked(off..end)
-        }
-    }
-
-    /// List `k`'s live entries, mutable — for the search's in-place compaction, which rewrites the
-    /// surviving prefix and then calls [`truncate`](Self::truncate).
-    #[inline]
-    fn list_mut(&mut self, k: usize) -> &mut [u32] {
-        debug_assert!(k < self.off.len(), "list {k} out of bounds");
-        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
-        unsafe {
-            let off = *self.off.get_unchecked(k) as usize;
-            let end = off + *self.len.get_unchecked(k) as usize;
-            self.idx.get_unchecked_mut(off..end)
-        }
-    }
-
-    /// Drop all but the first `new_len` entries of list `k`; the slot keeps its capacity.
-    #[inline]
-    fn truncate(&mut self, k: usize, new_len: usize) {
-        debug_assert!(k < self.len.len(), "list {k} out of bounds");
-        debug_assert!(new_len <= self.len[k] as usize);
-        // SAFETY: `k` asserted above; shrinking `len` preserves the arena invariant.
-        unsafe {
-            *self.len.get_unchecked_mut(k) = new_len as u32;
         }
     }
 }
@@ -1641,11 +1705,14 @@ pub struct SparseLu {
     /// it across inverts), promoted with the single-pass build. `factorization.invert_persist = false` /
     /// [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
     invert_persist: std::cell::Cell<bool>,
-    /// **seam — the elimination's column-statistics repair walks the dirty columns' adjacency**
-    /// (the bump kernel's; see its doc) instead of every row flag and every live row per dirty
-    /// step. **Default `true`** — ADR 0098 (the elimination's column-statistics repair walks
-    /// the dirty columns' adjacency): promoted 2026-09-14 on a Tempo cross-section of 0.9945 at
-    /// identical pivot paths on 39/39 cells. `factorization.invert_col_repair = false` /
+    /// **seam — the elimination's column-statistics repair reads the live column mirror** (the
+    /// bump kernel's `ColMirror`; see its doc): a dirty column's max from its own contiguous
+    /// values, `O(count)`, instead of every row flag and every live row per dirty step (the row
+    /// walk) or a row lookup per listed row (the first form of the seam, whose presence check
+    /// was 73–89 % of every dense-basis rebuild). **Default `true`** — ADR 0098 (the
+    /// elimination's column-statistics repair walks the dirty columns' adjacency): promoted
+    /// 2026-09-14 on a Tempo cross-section of 0.9945 at identical pivot paths on 39/39 cells; the
+    /// live mirror keeps the seam's bits. `factorization.invert_col_repair = false` /
     /// [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
     invert_col_repair: std::cell::Cell<bool>,
     /// **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`

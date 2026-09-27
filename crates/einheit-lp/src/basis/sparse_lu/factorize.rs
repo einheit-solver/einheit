@@ -783,43 +783,32 @@ impl ColStats {
     /// Same rows, same order (rows `0..m`, each in stored column order), same float compares — so the
     /// repaired `max`/`max_cnt` are bit-identical to [`repair`](Self::repair)'s (the byte-identity
     /// contract's Inv 5). Skipped outright when nothing is dirty.
-    /// [`repair_flat`](Self::repair_flat) over the **dirty columns' own adjacency**: each dirty
-    /// column's max and its count are recomputed from the live rows its `col_rows` list names,
-    /// deduplicated by an epoch mark (a dropped-and-refilled entry is listed twice), with
-    /// `rows.get` as the presence check the search itself uses — the same set of live entries
-    /// the row walk visits, so the same max and the same count, at the cost of the dirty
-    /// columns' lists instead of every row flag and every live row.
-    fn repair_flat_cols(
-        &mut self,
-        rows: &FlatRows,
-        row_live: &[bool],
-        col_rows: &FlatLists,
-        marks: &mut ScanMarks,
-    ) {
+    /// [`repair_flat`](Self::repair_flat) over the **live column mirror**: a dirty column's max
+    /// and its count from the column's own contiguous values — no row lookup, no dedup, `O(count)`.
+    /// The first form of ADR 0098 (the elimination's column-statistics repair walks the dirty columns' adjacency) paid a row lookup per listed row, 73–89 % of every dense-basis
+    /// rebuild. The same live entries as the row walk visits, so the same max and the same count.
+    fn repair_live(&mut self, cols: &ColMirror) {
         if self.dirty_cols.is_empty() {
             return;
         }
         let mut dirty_cols = std::mem::take(&mut self.dirty_cols);
         for &j in &dirty_cols {
-            let epoch = marks.begin();
             let mut max = 0.0_f64;
             let mut max_cnt = 0usize;
-            for &iu in col_rows.list(j) {
-                let i = iu as usize;
-                if !row_live.iget(i) || marks.seen.iget(i) == epoch {
-                    continue;
-                }
-                marks.seen.iset(i, epoch);
-                if let Some(v) = rows.get(i, j) {
-                    let mag = v.abs();
-                    if mag > max {
-                        max = mag;
-                        max_cnt = 1;
-                    } else if mag == max {
-                        max_cnt += 1;
-                    }
+            for &v in cols.vals(j) {
+                let mag = v.abs();
+                if mag > max {
+                    max = mag;
+                    max_cnt = 1;
+                } else if mag == max {
+                    max_cnt += 1;
                 }
             }
+            debug_assert_eq!(
+                cols.list(j).len(),
+                self.cnt[j],
+                "live mirror of col {j} disagrees with the live count"
+            );
             self.max[j] = max;
             self.max_cnt[j] = max_cnt;
             self.dirty[j] = false;
@@ -899,6 +888,280 @@ impl ColStats {
 fn admissible(v: f64, col_max: f64, tau: f64) -> bool {
     let mag = v.abs();
     mag > ZERO_PIVOT && mag >= tau * col_max
+}
+
+/// The flat kernel's column→rows adjacency over the active submatrix, in two modes.
+///
+/// **Lazy** (`live == false`): an append-only index list per column that over-approximates the
+/// live rows — a dropped-and-refilled entry is listed twice, a pivoted row stays listed — validated
+/// by `row_live` and a row lookup wherever it is read, and compacted in place by the pivot search.
+/// The `flat_csc` arm and the row-walk repair run on it.
+///
+/// **Live** (`live == true`; the `invert_col_repair` seam): every list holds exactly the
+/// column's live entries, each with its **value** and its **position in its row**, kept current
+/// by the elimination through the row store's position sidecar ([`FlatRows::row_pos`]): a
+/// cancelled or pivoted-out entry is swap-deleted and the entry moved into its slot has its row
+/// redirected, fill is appended, a changed value is written in place. The column-statistics repair
+/// then reads a dirty column's values contiguously, `O(count)`, where the first form of
+/// ADR 0098 (the elimination's column-statistics repair walks the dirty columns' adjacency)
+/// paid a row lookup per listed row — on a dense bump (cod105, a 1,024-row basis with a
+/// 256k-nonzero factor) 73 % of every rebuild.
+///
+/// Both modes compute the same bits: the pivot search orders its candidates by `(score, row, col)`,
+/// a total order independent of list order, and the elimination sorts the pivot column's rows by id
+/// before it touches them.
+///
+/// Arena invariant as [`FlatLists`]: `len[k] <= cap[k]` and `off[k] + cap[k] <= idx.len()`; in
+/// live mode `val` and `rpos` are parallel to `idx`, else empty.
+struct ColMirror {
+    idx: Vec<u32>,
+    val: Vec<f64>,
+    rpos: Vec<u32>,
+    off: Vec<u32>,
+    len: Vec<u32>,
+    cap: Vec<u32>,
+    live: bool,
+}
+
+impl Default for ColMirror {
+    fn default() -> Self {
+        Self::with_lens(&[], 0, false)
+    }
+}
+
+impl ColMirror {
+    /// `lens.len()` empty lists, list `k` reserving `lens[k] + slack` slots contiguously (the
+    /// count-then-scatter build fills them at zero relocation).
+    fn with_lens(lens: &[usize], slack: usize, live: bool) -> Self {
+        let mut me = Self {
+            idx: Vec::new(),
+            val: Vec::new(),
+            rpos: Vec::new(),
+            off: Vec::new(),
+            len: Vec::new(),
+            cap: Vec::new(),
+            live,
+        };
+        me.reset_with_lens(lens, slack, live);
+        me
+    }
+
+    /// [`with_lens`](Self::with_lens) in place: the arenas keep their capacity and are sized,
+    /// never zeroed — a slot is written by `push` before it is read.
+    fn reset_with_lens(&mut self, lens: &[usize], slack: usize, live: bool) {
+        self.live = live;
+        self.off.clear();
+        self.cap.clear();
+        self.len.clear();
+        let mut acc = 0u32;
+        for &l in lens {
+            self.off.push(acc);
+            let c = l + slack;
+            self.cap.push(c as u32);
+            self.len.push(0);
+            acc += c as u32;
+        }
+        self.idx.resize(acc as usize, 0);
+        if live {
+            self.val.resize(acc as usize, 0.0);
+            self.rpos.resize(acc as usize, 0);
+        } else {
+            self.val.clear();
+            self.rpos.clear();
+        }
+    }
+
+    /// Append `row` to list `k`, preserving order; in live mode with its value `v` and its
+    /// position `rpos` in the row. Returns the entry's index within the list. Uses spare slot
+    /// capacity when there is any; otherwise relocates the list to the arena tail with one entry
+    /// of headroom — indices within the list survive a relocation.
+    #[inline]
+    fn push(&mut self, k: usize, row: u32, v: f64, rpos: u32) -> u32 {
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: `k` asserted above; descriptor reads are in range by the arena invariant.
+        let (off, len, cap) = unsafe {
+            (
+                *self.off.get_unchecked(k) as usize,
+                *self.len.get_unchecked(k) as usize,
+                *self.cap.get_unchecked(k) as usize,
+            )
+        };
+        if len < cap {
+            // SAFETY: `off + cap <= idx.len()` (arena invariant) and `len < cap`; in live mode
+            // `val` and `rpos` are parallel to `idx`.
+            unsafe {
+                *self.idx.get_unchecked_mut(off + len) = row;
+                if self.live {
+                    *self.val.get_unchecked_mut(off + len) = v;
+                    *self.rpos.get_unchecked_mut(off + len) = rpos;
+                }
+            }
+        } else {
+            let new_off = self.idx.len();
+            self.idx.extend_from_within(off..off + len);
+            self.idx.push(row);
+            // One slot of headroom beyond what was just written, amortizing repeated growth.
+            self.idx.push(0);
+            if self.live {
+                self.val.extend_from_within(off..off + len);
+                self.val.push(v);
+                self.val.push(0.0);
+                self.rpos.extend_from_within(off..off + len);
+                self.rpos.push(rpos);
+                self.rpos.push(0);
+            }
+            self.off[k] = new_off as u32;
+            self.cap[k] = (len + 2) as u32;
+        }
+        self.len[k] = (len + 1) as u32;
+        len as u32
+    }
+
+    /// List `k`'s entries (the live rows in live mode; an over-approximation in lazy mode).
+    #[inline]
+    fn list(&self, k: usize) -> &[u32] {
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: `k` asserted above; `off + len <= idx.len()` by the arena invariant.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked(off..end)
+        }
+    }
+
+    /// Lazy mode: list `k`'s entries, mutable, for the pivot search's in-place compaction.
+    #[inline]
+    fn list_mut(&mut self, k: usize) -> &mut [u32] {
+        debug_assert!(!self.live, "the live mirror is never compacted in place");
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: as `list`.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.idx.get_unchecked_mut(off..end)
+        }
+    }
+
+    /// Lazy mode: shorten list `k` to its first `w` entries after a compaction.
+    #[inline]
+    fn truncate(&mut self, k: usize, w: usize) {
+        debug_assert!(!self.live, "the live mirror is never compacted in place");
+        debug_assert!(w <= self.len[k] as usize);
+        self.len[k] = w as u32;
+    }
+
+    /// Live mode: list `k`'s values, parallel to [`list`](Self::list).
+    #[inline]
+    fn vals(&self, k: usize) -> &[f64] {
+        debug_assert!(self.live, "values exist only on the live mirror");
+        debug_assert!(k < self.off.len(), "list {k} out of bounds");
+        // SAFETY: as `list`; `val` is parallel to `idx` in live mode.
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let end = off + *self.len.get_unchecked(k) as usize;
+            self.val.get_unchecked(off..end)
+        }
+    }
+
+    /// Live mode: entry `p` of list `k` takes the value `v`.
+    #[inline]
+    fn set_val(&mut self, k: usize, p: u32, v: f64) {
+        debug_assert!(self.live && k < self.off.len() && p < self.len[k]);
+        // SAFETY: `p < len[k]` and `off + len <= val.len()` (arena invariant, live mode).
+        unsafe {
+            *self
+                .val
+                .get_unchecked_mut(*self.off.get_unchecked(k) as usize + p as usize) = v;
+        }
+    }
+
+    /// Live mode: entry `p` of list `k` now sits at position `r` in its row.
+    #[inline]
+    fn set_rpos(&mut self, k: usize, p: u32, r: u32) {
+        debug_assert!(self.live && k < self.off.len() && p < self.len[k]);
+        // SAFETY: as `set_val`.
+        unsafe {
+            *self
+                .rpos
+                .get_unchecked_mut(*self.off.get_unchecked(k) as usize + p as usize) = r;
+        }
+    }
+
+    /// Live mode: remove entry `p` of list `k` by moving the list's last entry into its slot.
+    /// Returns the moved entry's `(row, rpos)` so the caller redirects that row's sidecar to `p`;
+    /// `None` when `p` was the last entry.
+    #[inline]
+    fn swap_delete(&mut self, k: usize, p: u32) -> Option<(u32, u32)> {
+        debug_assert!(self.live && k < self.off.len() && p < self.len[k]);
+        // SAFETY: `p < len[k]`, `last < len[k]`, `off + len <= idx.len()` (arena invariant).
+        unsafe {
+            let off = *self.off.get_unchecked(k) as usize;
+            let last = *self.len.get_unchecked(k) as usize - 1;
+            *self.len.get_unchecked_mut(k) = last as u32;
+            let p = p as usize;
+            if p == last {
+                return None;
+            }
+            let row = *self.idx.get_unchecked(off + last);
+            let v = *self.val.get_unchecked(off + last);
+            let r = *self.rpos.get_unchecked(off + last);
+            *self.idx.get_unchecked_mut(off + p) = row;
+            *self.val.get_unchecked_mut(off + p) = v;
+            *self.rpos.get_unchecked_mut(off + p) = r;
+            Some((row, r))
+        }
+    }
+}
+
+/// Debug-only: the live mirror agrees with the row store entry for entry — every live row's
+/// entries sit where their sidecar says, with their value and their row position — and every
+/// live column's list is exactly as long as its count. Runs at every step of a debug factorize.
+#[cfg(debug_assertions)]
+fn assert_mirror_consistent(
+    rows: &FlatRows,
+    row_live: &[bool],
+    stats: &ColStats,
+    cols: &ColMirror,
+) {
+    for (i, &live) in row_live.iter().enumerate() {
+        if !live {
+            continue;
+        }
+        let (ix, vx) = rows.row(i);
+        let px = rows.row_pos(i);
+        for (e, ((&ju, &v), &p)) in ix.iter().zip(vx).zip(px).enumerate() {
+            let j = ju as usize;
+            let list = cols.list(j);
+            assert!(
+                (p as usize) < list.len(),
+                "row {i} entry {e}: position {p} past col {j}'s {} entries",
+                list.len()
+            );
+            assert_eq!(
+                list[p as usize] as usize, i,
+                "col {j} slot {p} names another row"
+            );
+            assert_eq!(
+                cols.vals(j)[p as usize].to_bits(),
+                v.to_bits(),
+                "col {j} slot {p}: mirrored value drifted from row {i}"
+            );
+            assert_eq!(
+                cols.rpos[cols.off[j] as usize + p as usize] as usize,
+                e,
+                "col {j} slot {p}: row position drifted"
+            );
+        }
+    }
+    for j in 0..stats.cnt.len() {
+        if stats.links.key[j] != NO_LINK {
+            assert_eq!(
+                cols.list(j).len(),
+                stats.cnt[j],
+                "col {j}: mirror length vs count"
+            );
+        }
+    }
 }
 
 /// Scratch for [`choose_pivot`]'s in-place compaction of the lazy `col_rows` lists: an
@@ -1538,10 +1801,12 @@ struct BumpScratch {
     sort_scratch: Vec<u32>,
     /// The bump's structures for the Markowitz kernel.
     bump_col_len: Vec<usize>,
-    bump_col_rows: FlatLists,
+    bump_col_rows: ColMirror,
     stats: ColStats,
     row_links: CountLinks,
     marks: ScanMarks,
+    /// Live mirror: one row's mirror positions while its sidecar is written.
+    pos_scratch: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -1566,10 +1831,11 @@ pub(super) struct BumpInvert {
     /// default since ADR 0096 (the inversion builds its working set in one pass and keeps it
     /// across inverts), handed down by the factorization on every refactorize.
     persist: bool,
-    /// **seam — the column-statistics repair walks the dirty columns' adjacency**
-    /// ([`ColStats::repair_flat_cols`]) instead of every row flag and every live row per dirty
-    /// step. Byte-identical: the same max and count from the same live entries. Default `false`
-    /// until the ABBA verifies.
+    /// **seam — the column-statistics repair reads the live column mirror** ([`ColMirror`],
+    /// [`ColStats::repair_live`]) instead of every row flag and every live row per dirty step
+    /// (the row walk). Byte-identical: the same max and count from the same live entries. The
+    /// default since ADR 0098 (the elimination's column-statistics repair walks the dirty columns' adjacency),
+    /// first as the adjacency walk, now as the live mirror.
     col_repair: bool,
     scratch: BumpScratch,
 }
@@ -1682,6 +1948,7 @@ impl BumpInvert {
             mut stats,
             mut row_links,
             mut marks,
+            mut pos_scratch,
         } = std::mem::take(sc);
         // --- Phase A: the flat CSR active submatrix (two passes: count, then scatter) ---
         // The `flat_csc_invert` build verbatim: one contiguous arena, rows filled in
@@ -2040,9 +2307,13 @@ impl BumpInvert {
                 // 2 slots of slack per column so the first couple of fill entries land in place.
                 invert_phase2!(ALLOC_NANOS, ALLOC_ARENA_NANOS, {
                     if persist {
-                        bump_col_rows.reset_with_lens(bump_col_len.as_slice(), 2);
+                        bump_col_rows.reset_with_lens(bump_col_len.as_slice(), 2, col_repair);
                     } else {
-                        bump_col_rows = FlatLists::with_lens(bump_col_len.as_slice(), 2);
+                        bump_col_rows =
+                            ColMirror::with_lens(bump_col_len.as_slice(), 2, col_repair);
+                    }
+                    if col_repair {
+                        rows.enable_pos();
                     }
                 });
                 hoist_probe!(arena_lists, bump_col_len.as_slice(), 2);
@@ -2064,11 +2335,20 @@ impl BumpInvert {
                     if !live {
                         continue;
                     }
-                    let (ix, vx) = rows.row(i);
-                    for (&ju, &v) in ix.iter().zip(vx) {
-                        let j = ju as usize;
-                        stats.insert(j, v);
-                        bump_col_rows.push(j, i as u32);
+                    {
+                        let (ix, vx) = rows.row(i);
+                        pos_scratch.clear();
+                        for (e, (&ju, &v)) in ix.iter().zip(vx).enumerate() {
+                            let j = ju as usize;
+                            stats.insert(j, v);
+                            let p = bump_col_rows.push(j, i as u32, v, e as u32);
+                            if col_repair {
+                                pos_scratch.push(p);
+                            }
+                        }
+                    }
+                    if col_repair {
+                        rows.row_pos_mut(i).copy_from_slice(&pos_scratch);
                     }
                     row_links.link(i, rows.row_len(i));
                 }
@@ -2127,6 +2407,7 @@ impl BumpInvert {
                 stats,
                 row_links,
                 marks,
+                pos_scratch,
             };
         }
         // Otherwise the buffers drop here, at the end of the invert, exactly where the carry
@@ -2151,7 +2432,7 @@ fn choose_pivot_flat(
     row_live: &[bool],
     stats: &ColStats,
     row_links: &CountLinks,
-    col_rows: &mut FlatLists,
+    col_rows: &mut ColMirror,
     marks: &mut ScanMarks,
     limit: Option<usize>,
     tau: f64,
@@ -2182,6 +2463,42 @@ fn choose_pivot_flat(
         // row/col ids `< m`; `r`/`w` index the list's own slice (`w <= r < len`).
         let mut j = stats.links.head.iget(k);
         while j != NO_LINK {
+            if col_rows.live {
+                // The live mirror: every listed row is live and listed once, its value beside
+                // it — no marks, no lookup, no compaction. Same candidates, same order on them.
+                let (list, vals) = (col_rows.list(j), col_rows.vals(j));
+                #[cfg(feature = "iter-profile")]
+                {
+                    entries += list.len() as u64;
+                }
+                for (&iu, &v) in list.iter().zip(vals) {
+                    let i = iu as usize;
+                    debug_assert!(row_live.iget(i), "the live mirror lists a dead row");
+                    let score = rows.row_len(i).saturating_sub(1) * (k - 1);
+                    if let Some((bs, bi, bj, _)) = best
+                        && (score, i, j) >= (bs, bi, bj)
+                    {
+                        continue;
+                    }
+                    if admissible(v, stats.max.iget(j), tau) {
+                        best = Some((score, i, j, v));
+                    }
+                }
+                debug_assert_eq!(
+                    list.len(),
+                    stats.cnt[j],
+                    "col_rows[{j}] disagrees with the live count"
+                );
+                examined += 1;
+                if let (Some(lim), Some((score, ..))) = (limit, best)
+                    && k >= 2
+                    && (score == 0 || examined >= lim)
+                {
+                    break 'levels;
+                }
+                j = stats.links.next.iget(j);
+                continue;
+            }
             let epoch = marks.begin();
             let list = col_rows.list_mut(j);
             #[cfg(feature = "iter-profile")]
@@ -2390,13 +2707,13 @@ pub(super) fn flat_csc_invert(
     // exactly as its `Vec` would have reallocated.
     let mut stats = ColStats::new(m);
     // 2 slots of slack per column so the first couple of fill entries also land in place.
-    let mut col_rows = FlatLists::with_lens(&col_len, 2);
+    let mut col_rows = ColMirror::with_lens(&col_len, 2, false);
     for i in 0..m {
         let (ix, vx) = rows.row(i);
         for (&ju, &v) in ix.iter().zip(vx) {
             let j = ju as usize;
             stats.insert(j, v);
-            col_rows.push(j, i as u32);
+            col_rows.push(j, i as u32, v, 0);
         }
     }
     let mut row_links = CountLinks::new(m);
@@ -2451,13 +2768,20 @@ fn markowitz_eliminate_flat(
     row_live: &mut [bool],
     stats: &mut ColStats,
     row_links: &mut CountLinks,
-    col_rows: &mut FlatLists,
+    col_rows: &mut ColMirror,
     marks: &mut ScanMarks,
     search_limit: Option<usize>,
     tau: f64,
     col_repair: bool,
     out: &mut FactorArrays<'_>,
 ) -> bool {
+    // The live mirror is the `col_repair` seam's form: built live by the caller exactly when the
+    // repair is to read it.
+    let live = col_rows.live;
+    debug_assert_eq!(
+        live, col_repair,
+        "the mirror's mode and the repair seam disagree"
+    );
     // Unchecked-index precondition: every row/col id this loop touches is `< m` by
     // construction (build-scattered ids, bucket-walk survivors, adjacency entries), and all the
     // id-indexed arrays — `row_live`, `dense`, `in_row`, `out.row_step`, `out.col_step` — have
@@ -2475,6 +2799,11 @@ fn markowitz_eliminate_flat(
     let mut u_off: Vec<(usize, f64)> = Vec::new();
     let mut touched: Vec<usize> = Vec::new();
     let mut l_col: Vec<(usize, f64)> = Vec::new();
+    // Live mirror: the row being rewritten, copied out with its sidecar (the mirror's
+    // swap-deletes below write other rows' sidecars), and the new row's positions.
+    let mut old_row: Vec<(usize, f64, u32)> = Vec::new();
+    let mut new_pos: Vec<u32> = Vec::new();
+    let mut pr_pos: Vec<u32> = Vec::new();
 
     #[cfg(feature = "iter-profile")]
     let mut density_acc = [(0u64, 0u64); 6];
@@ -2509,6 +2838,10 @@ fn markowitz_eliminate_flat(
         }
         #[cfg(debug_assertions)]
         stats.assert_consistent_flat(rows, row_live);
+        #[cfg(debug_assertions)]
+        if live {
+            assert_mirror_consistent(rows, row_live, stats, col_rows);
+        }
         #[cfg(debug_assertions)]
         for (i, &live) in row_live.iter().enumerate() {
             if live {
@@ -2591,13 +2924,25 @@ fn markowitz_eliminate_flat(
         // Same lazy `col_rows[pc]` source, same validate-then-ascending-sort-and-dedup order as the
         // incumbent, so the L-column order, the stats sequence, and every float op are unchanged.
         elim.clear();
-        for &iu in col_rows.list(pc) {
-            let i = iu as usize;
-            if !row_live.iget(i) || i == pr {
-                continue;
+        if live {
+            // Exactly the column's live rows, values beside them; sorted by id below as the
+            // lazy path's validate-sort-dedup leaves them.
+            for (&iu, &v) in col_rows.list(pc).iter().zip(col_rows.vals(pc)) {
+                let i = iu as usize;
+                debug_assert!(row_live.iget(i), "the live mirror lists a dead row");
+                if i != pr {
+                    elim.push((i, v));
+                }
             }
-            if let Some(v) = rows.get(i, pc) {
-                elim.push((i, v));
+        } else {
+            for &iu in col_rows.list(pc) {
+                let i = iu as usize;
+                if !row_live.iget(i) || i == pr {
+                    continue;
+                }
+                if let Some(v) = rows.get(i, pc) {
+                    elim.push((i, v));
+                }
             }
         }
         elim.sort_unstable_by_key(|&(i, _)| i);
@@ -2616,6 +2961,90 @@ fn markowitz_eliminate_flat(
         l_col.clear();
         for &(i, a_ipc) in &elim {
             let mult = a_ipc / pval;
+            if live {
+                // The same arithmetic in the same order as the lazy arm below, plus the mirror:
+                // a changed value written in place, a cancelled entry swap-deleted, fill appended,
+                // and the rewritten row's positions written back through the sidecar.
+                old_row.clear();
+                {
+                    let (ix, vx) = rows.row(i);
+                    let px = rows.row_pos(i);
+                    for ((&jj, &v), &p) in ix.iter().zip(vx).zip(px) {
+                        old_row.push((jj as usize, v, p));
+                    }
+                }
+                new_row.clear();
+                new_pos.clear();
+                if mult == 0.0 {
+                    // Degenerate underflow: drop the pivot column from this row, no elimination.
+                    for &(j, v, p) in &old_row {
+                        if j != pc {
+                            new_row.push((j, v));
+                            new_pos.push(p);
+                        }
+                    }
+                    rows.replace_row_with_pos(i, &new_row, &new_pos);
+                    for (e, (&(j, _), &p)) in new_row.iter().zip(&new_pos).enumerate() {
+                        col_rows.set_rpos(j, p, e as u32);
+                    }
+                    row_links.relink(i, new_row.len());
+                    continue;
+                }
+                l_col.push((i, mult));
+                #[cfg(feature = "iter-profile")]
+                {
+                    pf_entries += old_row.len() as u64;
+                }
+                for &(j, v, p) in &old_row {
+                    if j == pc {
+                        continue; // eliminated to zero; column pc dies with the step
+                    }
+                    in_row.iset(j, true);
+                    let dj = dense.iget(j);
+                    if dj != 0.0 {
+                        let nv = v - mult * dj;
+                        stats.remove(j, v);
+                        if nv != 0.0 {
+                            new_row.push((j, nv));
+                            new_pos.push(p);
+                            stats.insert(j, nv);
+                            col_rows.set_val(j, p, nv);
+                        } else if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
+                            // The moved entry belongs to another row (a row has one entry per
+                            // column); redirect its sidecar to the slot it now fills.
+                            rows.row_pos_mut(mi as usize).iset(mr as usize, p);
+                        }
+                    } else {
+                        new_row.push((j, v));
+                        new_pos.push(p);
+                    }
+                }
+                // Fill: pivot-row columns the row lacked, appended to the column's live list.
+                for &j in &touched {
+                    if !in_row.iget(j) {
+                        let nv = -mult * dense.iget(j);
+                        if nv != 0.0 {
+                            let p = col_rows.push(j, i as u32, nv, new_row.len() as u32);
+                            new_row.push((j, nv));
+                            new_pos.push(p);
+                            stats.insert(j, nv);
+                            #[cfg(feature = "iter-profile")]
+                            {
+                                pf_fill += 1;
+                            }
+                        }
+                    }
+                }
+                for &(j, _, _) in &old_row {
+                    in_row.iset(j, false);
+                }
+                row_links.relink(i, new_row.len());
+                rows.replace_row_with_pos(i, &new_row, &new_pos);
+                for (e, (&(j, _), &p)) in new_row.iter().zip(&new_pos).enumerate() {
+                    col_rows.set_rpos(j, p, e as u32);
+                }
+                continue;
+            }
             if mult == 0.0 {
                 // Degenerate underflow: drop the pivot column from this row, no elimination.
                 new_row.clear();
@@ -2668,7 +3097,7 @@ fn markowitz_eliminate_flat(
                         if nv != 0.0 {
                             new_row.push((j, nv));
                             stats.insert(j, nv);
-                            col_rows.push(j, i as u32);
+                            col_rows.push(j, i as u32, nv, 0);
                             #[cfg(feature = "iter-profile")]
                             {
                                 pf_fill += 1;
@@ -2703,9 +3132,25 @@ fn markowitz_eliminate_flat(
         // --- commit the step ---
         row_live.iset(pr, false);
         row_links.unlink(pr);
-        for &(j, v) in &u_row {
-            if j != pc {
-                stats.remove(j, v);
+        if live {
+            // The pivot row leaves every column it touched: swap-delete its entries from the
+            // mirror (positions parallel to `u_row`, copied out first — the redirects below
+            // write other rows' sidecars).
+            pr_pos.clear();
+            pr_pos.extend_from_slice(rows.row_pos(pr));
+            for (&(j, v), &p) in u_row.iter().zip(&pr_pos) {
+                if j != pc {
+                    stats.remove(j, v);
+                    if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
+                        rows.row_pos_mut(mi as usize).iset(mr as usize, p);
+                    }
+                }
+            }
+        } else {
+            for &(j, v) in &u_row {
+                if j != pc {
+                    stats.remove(j, v);
+                }
             }
         }
         stats.kill_col(pc);
@@ -2722,8 +3167,8 @@ fn markowitz_eliminate_flat(
             }
             std::time::Instant::now()
         };
-        if col_repair {
-            stats.repair_flat_cols(rows, row_live, col_rows, marks);
+        if live {
+            stats.repair_live(col_rows);
         } else {
             stats.repair_flat(rows, row_live);
         }
@@ -3354,6 +3799,31 @@ mod bump_tests {
             let l = run_on(&mut lever, &csc).expect("the column-wise repair factors");
             assert_same_bits(
                 &format!("trial {trial} m={m} column-wise repair"),
+                &reference,
+                &l,
+            );
+        }
+        // Dense bumps — the regime the live mirror exists for: a third of every row
+        // filled with small integers, so the elimination cancels entries exactly, refills them,
+        // relocates lists and swap-deletes on nearly every step, and the pivot row leaves
+        // hundreds of columns at once.
+        for trial in 0..8 {
+            let m = 24 + trial * 12;
+            let mut b = random_basis(&mut rng, m);
+            for i in 0..m {
+                for _ in 0..m / 3 {
+                    let j = rng.below(m as u64) as usize;
+                    if j != i {
+                        b.set(i, j, rng.coeff());
+                    }
+                }
+            }
+            let csc = Csc::from_dense(&b, false);
+            let reference = run_on(&mut carry, &csc).expect("the carry factors a dense bump");
+            assert_reconstructs(&b, &reference);
+            let l = run_on(&mut lever, &csc).expect("the live mirror factors a dense bump");
+            assert_same_bits(
+                &format!("dense trial {trial} m={m} live column mirror"),
                 &reference,
                 &l,
             );
