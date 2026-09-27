@@ -1113,6 +1113,141 @@ impl ColMirror {
     }
 }
 
+/// The live arm's row update, **in place**: row `i` loses its pivot-column entry and every entry
+/// the elimination cancels, takes its changed values where they sit, and gains the pivot row's
+/// fill at its end — one pass over the row's arena slot with a write cursor, no `(col, value)`
+/// buffer, no copy out and back. Entry ORDER is preserved (a dropped entry shifts its successors
+/// down, fill appends in `touched` order), which is what keeps the bits: the U row is copied from
+/// the row store in stored order and every solve sums it in that order. Only the entries that
+/// move (those after the first drop, and the fill) have their mirror position re-stamped.
+///
+/// `eliminate == false` is the degenerate-multiplier case: the pivot column is dropped and nothing
+/// else changes (no statistics or mirror traffic, exactly as the buffered form did). The
+/// statistics calls run in the same order as the buffered form — remove then insert per changed
+/// entry, in row order, then the fill's inserts in `touched` order — so the dirty marks and the
+/// repairs are the same too.
+///
+/// Returns the row's new length and the number of fill entries appended. `dropped` is scratch for
+/// the columns the row lost (their `in_row` marks are cleared with the survivors').
+#[allow(clippy::too_many_arguments)]
+fn rewrite_row_live(
+    rows: &mut FlatRows,
+    i: usize,
+    pc: usize,
+    mult: f64,
+    eliminate: bool,
+    dense: &[f64],
+    in_row: &mut [bool],
+    touched: &[usize],
+    stats: &mut ColStats,
+    col_rows: &mut ColMirror,
+    dropped: &mut Vec<usize>,
+) -> (usize, u64) {
+    debug_assert!(i < rows.off.len(), "row {i} out of bounds");
+    debug_assert_eq!(
+        rows.pos.len(),
+        rows.idx.len(),
+        "position sidecar not enabled"
+    );
+    // SAFETY (the whole function): `i` asserted above; `off + cap <= idx.len() == val.len() ==
+    // pos.len()` by the arena invariant and the sidecar's parallel sizing; the read cursor `r`
+    // and the write cursor `w <= r` stay below `len <= cap`; a fill append happens only after the
+    // capacity check (or the relocation) below; a redirect writes `pos[off[mi] + mr]` with
+    // `mr < len[mi]` from the mirror's own record of that entry.
+    unsafe {
+        let mut off = *rows.off.get_unchecked(i) as usize;
+        let len = *rows.len.get_unchecked(i) as usize;
+        let mut cap = *rows.cap.get_unchecked(i) as usize;
+        dropped.clear();
+        let mut w = 0usize;
+        for r in 0..len {
+            let j = *rows.idx.get_unchecked(off + r) as usize;
+            if j == pc {
+                dropped.push(j); // eliminated to zero; column pc dies with the step
+                continue;
+            }
+            let v = *rows.val.get_unchecked(off + r);
+            let p = *rows.pos.get_unchecked(off + r);
+            in_row.iset(j, true);
+            let dj = if eliminate { dense.iget(j) } else { 0.0 };
+            let mut nv = v;
+            if dj != 0.0 {
+                nv = v - mult * dj;
+                stats.remove(j, v);
+                if nv != 0.0 {
+                    stats.insert(j, nv);
+                    col_rows.set_val(j, p, nv);
+                } else {
+                    dropped.push(j);
+                    if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
+                        // The moved entry belongs to another row (a row has one entry per
+                        // column); redirect its sidecar to the slot it now fills.
+                        let mo = *rows.off.get_unchecked(mi as usize) as usize;
+                        *rows.pos.get_unchecked_mut(mo + mr as usize) = p;
+                    }
+                    continue;
+                }
+            }
+            if w != r {
+                *rows.idx.get_unchecked_mut(off + w) = j as u32;
+                *rows.val.get_unchecked_mut(off + w) = nv;
+                *rows.pos.get_unchecked_mut(off + w) = p;
+                col_rows.set_rpos(j, p, w as u32);
+            } else if dj != 0.0 {
+                *rows.val.get_unchecked_mut(off + w) = nv;
+            }
+            w += 1;
+        }
+        let mut fill = 0u64;
+        if eliminate {
+            // Fill: pivot-row columns the row lacked, appended in `touched` order; the column's
+            // live list gains the entry first so its position is known.
+            for &j in touched {
+                if in_row.iget(j) {
+                    continue;
+                }
+                let nv = -mult * dense.iget(j);
+                if nv == 0.0 {
+                    continue;
+                }
+                if w == cap {
+                    // Relocate the survivors to the arena tail with geometric headroom (the
+                    // `growth` policy of `replace_row`); positions within the row are unchanged.
+                    let new_off = rows.idx.len();
+                    let new_cap = (w + 1) * rows.growth as usize;
+                    rows.idx.extend_from_within(off..off + w);
+                    rows.val.extend_from_within(off..off + w);
+                    rows.pos.extend_from_within(off..off + w);
+                    rows.idx.resize(new_off + new_cap, 0);
+                    rows.val.resize(new_off + new_cap, 0.0);
+                    rows.pos.resize(new_off + new_cap, 0);
+                    *rows.off.get_unchecked_mut(i) = new_off as u32;
+                    *rows.cap.get_unchecked_mut(i) = new_cap as u32;
+                    off = new_off;
+                    cap = new_cap;
+                }
+                let p = col_rows.push(j, i as u32, nv, w as u32);
+                *rows.idx.get_unchecked_mut(off + w) = j as u32;
+                *rows.val.get_unchecked_mut(off + w) = nv;
+                *rows.pos.get_unchecked_mut(off + w) = p;
+                stats.insert(j, nv);
+                w += 1;
+                fill += 1;
+            }
+        }
+        *rows.len.get_unchecked_mut(i) = w as u32;
+        // Clear the per-row marks over the columns the row held: the survivors, now in
+        // `[off, off + w)` (the fill never set a mark), and the dropped ones.
+        for r in 0..w {
+            in_row.iset(*rows.idx.get_unchecked(off + r) as usize, false);
+        }
+        for &j in dropped.iter() {
+            in_row.iset(j, false);
+        }
+        (w, fill)
+    }
+}
+
 /// Debug-only: the live mirror agrees with the row store entry for entry — every live row's
 /// entries sit where their sidecar says, with their value and their row position — and every
 /// live column's list is exactly as long as its count. Runs at every step of a debug factorize.
@@ -2799,10 +2934,9 @@ fn markowitz_eliminate_flat(
     let mut u_off: Vec<(usize, f64)> = Vec::new();
     let mut touched: Vec<usize> = Vec::new();
     let mut l_col: Vec<(usize, f64)> = Vec::new();
-    // Live mirror: the row being rewritten, copied out with its sidecar (the mirror's
-    // swap-deletes below write other rows' sidecars), and the new row's positions.
-    let mut old_row: Vec<(usize, f64, u32)> = Vec::new();
-    let mut new_pos: Vec<u32> = Vec::new();
+    // Live mirror: the columns a rewritten row dropped (their marks are cleared with the
+    // survivors'), and the pivot row's positions copied out at the commit.
+    let mut dropped: Vec<usize> = Vec::new();
     let mut pr_pos: Vec<u32> = Vec::new();
 
     #[cfg(feature = "iter-profile")]
@@ -2962,87 +3096,36 @@ fn markowitz_eliminate_flat(
         for &(i, a_ipc) in &elim {
             let mult = a_ipc / pval;
             if live {
-                // The same arithmetic in the same order as the lazy arm below, plus the mirror:
-                // a changed value written in place, a cancelled entry swap-deleted, fill appended,
-                // and the rewritten row's positions written back through the sidecar.
-                old_row.clear();
-                {
-                    let (ix, vx) = rows.row(i);
-                    let px = rows.row_pos(i);
-                    for ((&jj, &v), &p) in ix.iter().zip(vx).zip(px) {
-                        old_row.push((jj as usize, v, p));
-                    }
-                }
-                new_row.clear();
-                new_pos.clear();
-                if mult == 0.0 {
-                    // Degenerate underflow: drop the pivot column from this row, no elimination.
-                    for &(j, v, p) in &old_row {
-                        if j != pc {
-                            new_row.push((j, v));
-                            new_pos.push(p);
-                        }
-                    }
-                    rows.replace_row_with_pos(i, &new_row, &new_pos);
-                    for (e, (&(j, _), &p)) in new_row.iter().zip(&new_pos).enumerate() {
-                        col_rows.set_rpos(j, p, e as u32);
-                    }
-                    row_links.relink(i, new_row.len());
-                    continue;
-                }
-                l_col.push((i, mult));
+                // The same arithmetic in the same order as the lazy arm below, in place: the row
+                // loses its pivot-column and cancelled entries by shifting, takes its changed
+                // values where they sit, appends the fill, and re-stamps only the mirror
+                // positions that moved (`rewrite_row_live`).
                 #[cfg(feature = "iter-profile")]
                 {
-                    pf_entries += old_row.len() as u64;
+                    pf_entries += rows.row_len(i) as u64;
                 }
-                for &(j, v, p) in &old_row {
-                    if j == pc {
-                        continue; // eliminated to zero; column pc dies with the step
-                    }
-                    in_row.iset(j, true);
-                    let dj = dense.iget(j);
-                    if dj != 0.0 {
-                        let nv = v - mult * dj;
-                        stats.remove(j, v);
-                        if nv != 0.0 {
-                            new_row.push((j, nv));
-                            new_pos.push(p);
-                            stats.insert(j, nv);
-                            col_rows.set_val(j, p, nv);
-                        } else if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
-                            // The moved entry belongs to another row (a row has one entry per
-                            // column); redirect its sidecar to the slot it now fills.
-                            rows.row_pos_mut(mi as usize).iset(mr as usize, p);
-                        }
-                    } else {
-                        new_row.push((j, v));
-                        new_pos.push(p);
-                    }
+                let eliminate = mult != 0.0;
+                if eliminate {
+                    l_col.push((i, mult));
                 }
-                // Fill: pivot-row columns the row lacked, appended to the column's live list.
-                for &j in &touched {
-                    if !in_row.iget(j) {
-                        let nv = -mult * dense.iget(j);
-                        if nv != 0.0 {
-                            let p = col_rows.push(j, i as u32, nv, new_row.len() as u32);
-                            new_row.push((j, nv));
-                            new_pos.push(p);
-                            stats.insert(j, nv);
-                            #[cfg(feature = "iter-profile")]
-                            {
-                                pf_fill += 1;
-                            }
-                        }
-                    }
+                let (n_new, _fill) = rewrite_row_live(
+                    rows,
+                    i,
+                    pc,
+                    mult,
+                    eliminate,
+                    &dense,
+                    &mut in_row,
+                    &touched,
+                    stats,
+                    col_rows,
+                    &mut dropped,
+                );
+                #[cfg(feature = "iter-profile")]
+                {
+                    pf_fill += _fill;
                 }
-                for &(j, _, _) in &old_row {
-                    in_row.iset(j, false);
-                }
-                row_links.relink(i, new_row.len());
-                rows.replace_row_with_pos(i, &new_row, &new_pos);
-                for (e, (&(j, _), &p)) in new_row.iter().zip(&new_pos).enumerate() {
-                    col_rows.set_rpos(j, p, e as u32);
-                }
+                row_links.relink(i, n_new);
                 continue;
             }
             if mult == 0.0 {

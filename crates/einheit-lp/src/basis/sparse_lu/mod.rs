@@ -253,9 +253,9 @@ struct FlatRows {
     /// **Position sidecar** — the bump kernel's, enabled by [`enable_pos`](Self::enable_pos): for
     /// the entry at arena slot `t`, `pos[t]` is its index in its column's live mirror list
     /// (`ColMirror`, the factorize kernel's column→rows adjacency kept exact). Empty unless
-    /// enabled, parallel to `idx` while it is; only
-    /// [`replace_row_with_pos`](Self::replace_row_with_pos) maintains it, so the solve-path
-    /// mutators (`append_entry`, `remove_entry`, `replace_row`) never touch it.
+    /// enabled, parallel to `idx` while it is; only the kernel's in-place row rewrite
+    /// (`rewrite_row_live`) maintains it, so the solve-path mutators (`append_entry`,
+    /// `remove_entry`, `replace_row`) never touch it.
     pos: Vec<u32>,
     /// **Relocation growth factor** — how much capacity a row claims when it outgrows its slot.
     /// `1` reserves an exact fit, so the row is full again immediately and the *next* append
@@ -390,7 +390,7 @@ impl FlatRows {
 
     /// Enable the position sidecar over the current arena — one zeroed slot per arena slot. The
     /// bump kernel fills it while it builds the live column mirror and keeps it current through
-    /// [`replace_row_with_pos`](Self::replace_row_with_pos); nothing else writes it.
+    /// its in-place row rewrite (`rewrite_row_live`); nothing else writes it.
     fn enable_pos(&mut self) {
         self.pos.clear();
         self.pos.resize(self.idx.len(), 0);
@@ -430,39 +430,6 @@ impl FlatRows {
             let end = off + *self.len.get_unchecked(k) as usize;
             self.pos.get_unchecked_mut(off..end)
         }
-    }
-
-    /// [`replace_row`](Self::replace_row) with the position sidecar: `pos[e]` is entry `e`'s
-    /// index in its column's mirror list. A relocation carries the sidecar with the payload, so
-    /// `pos` stays parallel to `idx`.
-    fn replace_row_with_pos(&mut self, k: usize, entries: &[(usize, f64)], pos: &[u32]) {
-        debug_assert!(k < self.off.len(), "row {k} out of bounds");
-        debug_assert_eq!(entries.len(), pos.len(), "entries and positions disagree");
-        debug_assert_eq!(
-            self.pos.len(),
-            self.idx.len(),
-            "position sidecar not enabled"
-        );
-        let n = entries.len();
-        if n > self.cap[k] as usize {
-            let new_cap = n * self.growth as usize;
-            self.off[k] = self.idx.len() as u32;
-            self.cap[k] = new_cap as u32;
-            self.idx.resize(self.idx.len() + new_cap, 0);
-            self.val.resize(self.val.len() + new_cap, 0.0);
-            self.pos.resize(self.pos.len() + new_cap, 0);
-        }
-        let off = self.off[k] as usize;
-        for (e, (&(i, v), &p)) in entries.iter().zip(pos).enumerate() {
-            // SAFETY: `e < n <= cap[k]` and `off + cap[k] <= idx.len() == pos.len()` (arena
-            // invariant; the sidecar is resized with the payload above).
-            unsafe {
-                *self.idx.get_unchecked_mut(off + e) = i as u32;
-                *self.val.get_unchecked_mut(off + e) = v;
-                *self.pos.get_unchecked_mut(off + e) = p;
-            }
-        }
-        self.len[k] = n as u32;
     }
 
     /// The row's index and value slices, zipped by the caller.
