@@ -24,7 +24,7 @@ use crate::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 3;
+pub const FORMAT_VERSION: i64 = 4;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,7 +182,7 @@ impl Kind {
             Kind::Constraint => spec(1, Some(1), &[], &["name"], false),
             Kind::Objective => spec(1, Some(1), &["sense"], &[], false),
             Kind::StructDecl => spec(1, None, &["name"], &[], false),
-            Kind::StructAttach => spec(1, None, &["inputs", "name", "struct"], &[], false),
+            Kind::StructAttach => spec(1, None, &["inputs", "name", "ports", "struct"], &[], false),
             Kind::Port => spec(
                 1,
                 Some(1),
@@ -500,6 +500,23 @@ impl Model {
     #[must_use]
     pub fn children(&self, id: u32) -> &[u32] {
         self.children_of_node(self.node(id))
+    }
+
+    /// A `StructAttach`'s own children — its ports and realizations — without its arguments.
+    ///
+    /// The arguments come last: one per given port, then one per input, as the `ports` and
+    /// `inputs` attributes name them. They are references into the model, never parts of the
+    /// instance, so a reader walking the instance skips them.
+    #[must_use]
+    pub fn attach_parts(&self, id: u32) -> &[u32] {
+        let node = self.node(id);
+        let count = |name: &str| match node.attr(name) {
+            Some(Attr::Tuple(items)) => items.len(),
+            _ => 0,
+        };
+        let children = self.children_of_node(node);
+        let tail = (count("ports") + count("inputs")).min(children.len());
+        &children[..children.len() - tail]
     }
 
     /// The number of nodes.

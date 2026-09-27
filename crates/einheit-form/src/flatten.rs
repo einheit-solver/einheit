@@ -298,7 +298,7 @@ fn resolve(
             let instance = node.text("name").unwrap_or("").to_owned();
             let mut forms: Vec<(&str, u32)> = Vec::new();
             let mut default = None;
-            for &child in model.children(id) {
+            for &child in model.attach_parts(id) {
                 let part = model.node(child);
                 match part.kind {
                     Kind::Formulation => {
@@ -312,7 +312,7 @@ fn resolve(
                     Kind::AlgorithmRef => {
                         self.out.predicates.extend(model.children(child));
                     }
-                    _ => {} // an input argument: a reference, not a demand
+                    _ => {}
                 }
             }
             let default = default
