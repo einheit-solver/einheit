@@ -701,6 +701,39 @@ impl ColStats {
         }
     }
 
+    /// A live entry `(j, old)` becomes `(j, new)` (`new != 0`): [`remove`](Self::remove)`(old)`
+    /// then [`insert`](Self::insert)`(new)` in one call, without the count and bucket traffic
+    /// the pair pays — `cnt -= 1`, a relink into bucket `cnt - 1`, `cnt += 1`, a relink back —
+    /// for a count that does not change. The max bookkeeping is the pair's, in its order and under
+    /// its dirty test; the pair's net effect on the bucket lists is ONE re-link of the column into
+    /// its own bucket (its visit to bucket `cnt - 1` is unobservable: no search runs mid-step), so
+    /// the lists end in the same order and the pivot search reads the same candidates in the same
+    /// order. Bit-identical to the pair; half its list work. Measured at 7 ns a changed entry on
+    /// cod105's bump, a third of its row loop, before this was built.
+    #[inline]
+    fn change(&mut self, j: usize, old: f64, new: f64) {
+        debug_assert!(new != 0.0, "a change to zero is a removal");
+        if !self.dirty[j] && old.abs() == self.max[j] {
+            self.max_cnt[j] -= 1;
+            if self.max_cnt[j] == 0 {
+                self.dirty[j] = true;
+                self.dirty_cols.push(j);
+            }
+        }
+        if !self.dirty[j] {
+            let mag = new.abs();
+            if mag > self.max[j] {
+                self.max[j] = mag;
+                self.max_cnt[j] = 1;
+            } else if mag == self.max[j] {
+                self.max_cnt[j] += 1;
+            }
+        }
+        let k = self.cnt[j];
+        self.links.unlink(j);
+        self.links.link(j, k);
+    }
+
     /// The column was pivoted out: zero its stats so they match what a fresh recompute would see
     /// (no live entries). It is never on the dirty worklist here — the worklist drains every
     /// step, and a dying column's entries bypass [`remove`](Self::remove).
@@ -1173,11 +1206,11 @@ fn rewrite_row_live(
             let mut nv = v;
             if dj != 0.0 {
                 nv = v - mult * dj;
-                stats.remove(j, v);
                 if nv != 0.0 {
-                    stats.insert(j, nv);
+                    stats.change(j, v, nv);
                     col_rows.set_val(j, p, nv);
                 } else {
+                    stats.remove(j, v);
                     dropped.push(j);
                     if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
                         // The moved entry belongs to another row (a row has one entry per
