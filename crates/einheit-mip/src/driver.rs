@@ -19,13 +19,14 @@ use crate::incumbent::{self, Incumbent};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
 use crate::reporter::{Reporter, SearchEvent, Silent};
-use crate::tree::{BranchStep, NodeId, Tree};
+use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
     Driver, Lp, Options, PresolveMode, Sense, Solution, Status, StopReason, WarmStart, reoptimize,
     solve,
 };
+use std::sync::Arc;
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
 /// lever-gate oracle arm). The shipped CLI default is pseudocost since the flip.
@@ -207,6 +208,13 @@ struct Outcome {
     /// The lowest bound key the racer still held open when it stopped, a node it was solving
     /// included.
     open_key: f64,
+    /// Arena nodes still holding a basis, and the distinct allocations among them (test builds
+    /// only: the node-memory invariant's readout).
+    #[cfg(test)]
+    bases_held: (usize, usize),
+    /// Live arena nodes that no open node (or the plunge target) descends to (test builds only).
+    #[cfg(test)]
+    unreachable_live: usize,
 }
 
 /// Combine the racers' outcomes (the lead's first) into the search's.
@@ -326,6 +334,8 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     rule: PruneRule,
 
     tree: Tree,
+    /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
+    warm: Vec<BasisStatus>,
     /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
     plunge: Option<NodeId>,
     /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
@@ -386,6 +396,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             dir: shared.dir(),
             rule: PruneRule::for_model(lp),
             tree: Tree::new(),
+            warm: Vec::new(),
             plunge: None,
             cutoff_key: f64::INFINITY,
             seen_key: f64::INFINITY,
@@ -425,6 +436,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stopped_by: None,
             raced: false,
             open_key: f64::INFINITY,
+            #[cfg(test)]
+            bases_held: self.tree.bases_held(),
+            #[cfg(test)]
+            unreachable_live: self.tree.unreachable_live(self.plunge),
         }
     }
 
@@ -458,6 +473,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.lp.num_cols() + self.lp.num_rows(),
                     "root solve returned no complete basis statement — cannot warm-start children"
                 );
+                self.shared.set_root_basis(&root.var_status);
                 match self.process_solved(None, 0, &root) {
                     Some(stop) => stop,
                     None => {
@@ -641,18 +657,34 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     Err(stop) => return stop,
                 },
             };
+            // The node's warm start is read once, by this solve: take it out of the tree now, so
+            // a node pruned here or solved below keeps only its bound delta (memory follows the
+            // open frontier, not every node ever stored).
+            let basis = self.tree.take_basis(id);
             // Prune-at-pop: the cutoff may have tightened since this node was stored.
             if self.tree.node(id).bound_key >= self.cutoff_key {
+                self.tree.close(id);
                 continue;
             }
             self.in_flight = self.tree.node(id).bound_key;
 
             let trail = self.tree.trail(id);
-            let warm = WarmStart {
-                basis: &self.tree.node(id).basis,
-                bound_changes: &trail,
-            };
+            match &basis {
+                Some(b) => b.unpack_into(&mut self.warm),
+                None => {
+                    // No basis stored for this node: warm-start from the root's, which stays
+                    // dual feasible under any bound changes.
+                    let root = self.shared.root_basis().expect("root basis published");
+                    self.warm.clear();
+                    self.warm.extend_from_slice(root);
+                }
+            }
+            drop(basis);
             let sol = {
+                let warm = WarmStart {
+                    basis: &self.warm,
+                    bound_changes: &trail,
+                };
                 let mut o = self.lp_opts.clone();
                 // Clamp at 0: `remaining()` can go (slightly) negative between the loop's budget
                 // check and here, and einheit-lp converts the limit to a `Duration` (negative
@@ -736,6 +768,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 Status::IterationLimit => return Stop::from_inconclusive(self.remaining()),
             }
+            // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
+            self.tree.close(id);
         }
     }
 
@@ -767,10 +801,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (n.step, n.bound_key, n.depth)
         };
         if bound_key >= self.cutoff_key {
+            self.tree.close(id);
             return; // hopeless: pruned here rather than shipped
         }
         let trail = self.tree.trail(id);
         let basis = self.tree.take_basis(id);
+        self.tree.close(id);
         self.shared.donate(Donated {
             trail,
             step,
@@ -830,8 +866,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             up: true,
             frac_dist: (ce - val) as f32,
         };
+        // One packed copy of the parent's basis, shared by both children (each reads it once,
+        // when it is picked up).
+        let basis: Basis = Some(Arc::new(PackedBasis::pack(&sol.var_status)));
         let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
-            let basis: Box<[BasisStatus]> = sol.var_status.clone().into_boxed_slice();
+            let basis = basis.clone();
             if plunged {
                 let nid = self
                     .tree
@@ -1069,5 +1108,67 @@ impl Stop {
             Some(r) if r <= 0.0 => Stop::Time,
             _ => Stop::Unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use einheit_lp::{LpBuilder, VarType};
+
+    /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a
+    /// 300-node search stops with closed and open nodes both.
+    fn multi_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let mut seed: u64 = 0x2622;
+        let mut next = |lo: u64, span: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (lo + (seed >> 33) % span) as f64
+        };
+        let n = 40;
+        let vars: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), next(10, 90), 0.0, 1.0))
+            .collect();
+        for i in 0..4 {
+            let row: Vec<_> = vars.iter().map(|&v| (v, next(5, 60))).collect();
+            let cap = 0.4 * row.iter().map(|&(_, w)| w).sum::<f64>();
+            b.add_constraint(format!("c{i}"), &row, f64::NEG_INFINITY, cap);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        lp
+    }
+
+    #[test]
+    fn only_open_nodes_hold_a_basis_and_siblings_share_one() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: the search stops mid-tree, deterministically.
+        let opts = MipOptions {
+            racers: 1,
+            node_limit: Some(300),
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, &opts, -1.0, 1);
+        let mut quiet = Silent;
+        let out = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        let (held, distinct) = out.bases_held;
+        assert!(out.frontier > 0, "the node limit left open nodes");
+        // A solved or pruned node gave its basis up: only the open nodes, and a stored plunge
+        // target, still hold one.
+        assert!(
+            held <= out.frontier + 1,
+            "{held} nodes hold a basis with {} open",
+            out.frontier
+        );
+        // The two children of one branching share their parent's basis.
+        assert!(
+            distinct < held,
+            "{distinct} distinct bases for {held} holders"
+        );
+        // A closed node no open node descends from was freed.
+        assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
     }
 }

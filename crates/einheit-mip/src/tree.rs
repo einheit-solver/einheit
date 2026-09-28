@@ -11,12 +11,69 @@
 use einheit_lp::solution::BasisStatus;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 /// Node id into the arena. u32 — 4 G nodes outlives any single-racer run we care to wait for.
 pub type NodeId = u32;
 
 /// Sentinel parent for the two root children (their trail is just their own delta).
 const NO_PARENT: NodeId = NodeId::MAX;
+
+/// A basis statement packed at two bits per variable — [`BasisStatus`] has four values — so an
+/// open node's warm start costs `(n + m) / 4` bytes instead of `n + m`.
+#[derive(Debug)]
+pub struct PackedBasis {
+    len: u32,
+    bits: Box<[u8]>,
+}
+
+impl PackedBasis {
+    #[must_use]
+    pub fn pack(statuses: &[BasisStatus]) -> Self {
+        let mut bits = vec![0u8; statuses.len().div_ceil(4)].into_boxed_slice();
+        for (i, s) in statuses.iter().enumerate() {
+            let code: u8 = match s {
+                BasisStatus::Basic => 0,
+                BasisStatus::NonbasicLower => 1,
+                BasisStatus::NonbasicUpper => 2,
+                BasisStatus::NonbasicFree => 3,
+            };
+            bits[i / 4] |= code << (2 * (i % 4));
+        }
+        PackedBasis {
+            len: u32::try_from(statuses.len()).expect("basis outgrew u32"),
+            bits,
+        }
+    }
+
+    /// The statement's length, `n + m`.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Write the statement into `out` (cleared first), reusing its allocation.
+    pub fn unpack_into(&self, out: &mut Vec<BasisStatus>) {
+        out.clear();
+        out.extend(
+            (0..self.len()).map(|i| match (self.bits[i / 4] >> (2 * (i % 4))) & 3 {
+                0 => BasisStatus::Basic,
+                1 => BasisStatus::NonbasicLower,
+                2 => BasisStatus::NonbasicUpper,
+                _ => BasisStatus::NonbasicFree,
+            }),
+        );
+    }
+}
+
+/// A node's warm start: shared by the siblings of one branching, absent once taken, freed, or
+/// never stored (a rebuilt ancestor).
+pub type Basis = Option<Arc<PackedBasis>>;
 
 /// What the branch imposed on this child — the brancher's pseudocost learning signal:
 /// which side it took and the rounding distance it moved (down: `f⁻`, up: `1−f⁻` of the parent's
@@ -44,14 +101,22 @@ pub struct Node {
     /// Parent's LP objective in key space — a valid lower bound on everything below this node.
     pub bound_key: f64,
     pub depth: u32,
-    /// The parent's per-variable basis statement (`Solution::var_status`), the warm start.
-    pub basis: Box<[BasisStatus]>,
+    /// Live references: one while the node itself is open or in flight, plus one per stored child
+    /// not yet released. At zero the slot is freed and reused ([`Tree::close`]).
+    refs: u32,
+    /// The parent's per-variable basis statement (`Solution::var_status`), packed — the warm
+    /// start, shared by the siblings of one branching, and taken out when the node is picked up
+    /// ([`Tree::take_basis`]), so a solved or pruned node holds none: memory follows the open
+    /// frontier, not every node ever created.
+    pub basis: Basis,
 }
 
-/// Heap entry: min-first by `bound_key`, node id as the deterministic tie-break (REQ-CORRECT —
-/// the single racer is deterministic; no wall-clock or address-order tie-breaks).
+/// Heap entry: min-first by `bound_key`, the store order (`seq`) as the deterministic tie-break
+/// (REQ-CORRECT — the single racer is deterministic; no wall-clock or address-order tie-breaks).
+/// Slots are reused, so the tie-break is the store counter, not the slot id.
 struct OpenEntry {
     bound_key: f64,
+    seq: u64,
     id: NodeId,
 }
 
@@ -73,15 +138,20 @@ impl Ord for OpenEntry {
         other
             .bound_key
             .total_cmp(&self.bound_key)
-            .then_with(|| other.id.cmp(&self.id))
+            .then_with(|| other.seq.cmp(&self.seq))
     }
 }
 
-/// The arena + best-bound frontier. Closed nodes stay in the arena (their deltas are ancestors of
-/// live trails); only ids move through the heap.
+/// The arena + best-bound frontier. A closed node stays in the arena while it is an ancestor of a
+/// live node (its delta is part of that node's trail); once no live node descends from it, its
+/// slot is freed and reused. Only ids move through the heap.
 pub struct Tree {
     arena: Vec<Node>,
     open: BinaryHeap<OpenEntry>,
+    /// Freed arena slots, reused by the next store.
+    free: Vec<NodeId>,
+    /// Nodes stored so far: the heap's tie-break, independent of slot reuse.
+    seq: u64,
 }
 
 impl Tree {
@@ -90,6 +160,8 @@ impl Tree {
         Tree {
             arena: Vec::new(),
             open: BinaryHeap::new(),
+            free: Vec::new(),
+            seq: 0,
         }
     }
 
@@ -106,10 +178,9 @@ impl Tree {
         step: BranchStep,
         bound_key: f64,
         depth: u32,
-        basis: Box<[BasisStatus]>,
+        basis: Basis,
     ) -> NodeId {
-        let id = NodeId::try_from(self.arena.len()).expect("node arena outgrew u32");
-        self.arena.push(Node {
+        let node = Node {
             parent: parent.unwrap_or(NO_PARENT),
             col,
             lo,
@@ -117,9 +188,24 @@ impl Tree {
             step,
             bound_key,
             depth,
+            refs: 1,
             basis,
-        });
-        id
+        };
+        if let Some(p) = parent {
+            self.arena[p as usize].refs += 1;
+        }
+        self.seq += 1;
+        match self.free.pop() {
+            Some(slot) => {
+                self.arena[slot as usize] = node;
+                slot
+            }
+            None => {
+                let id = NodeId::try_from(self.arena.len()).expect("node arena outgrew u32");
+                self.arena.push(node);
+                id
+            }
+        }
     }
 
     /// Store a child and enqueue it on the best-bound frontier (the sibling path).
@@ -133,17 +219,41 @@ impl Tree {
         step: BranchStep,
         bound_key: f64,
         depth: u32,
-        basis: Box<[BasisStatus]>,
+        basis: Basis,
     ) -> NodeId {
+        let seq = self.seq;
         let id = self.store(parent, col, lo, hi, step, bound_key, depth, basis);
-        self.open.push(OpenEntry { bound_key, id });
+        self.open.push(OpenEntry { bound_key, seq, id });
         id
     }
 
-    /// Take node `id`'s warm-start basis out of the arena, leaving an empty one — for a node
-    /// that leaves this tree (donated to another racer), whose basis is read nowhere else.
-    pub fn take_basis(&mut self, id: NodeId) -> Box<[BasisStatus]> {
-        std::mem::take(&mut self.arena[id as usize].basis)
+    /// Take node `id`'s warm-start basis out of the arena, leaving an empty one. A basis is read
+    /// once — by the node's own solve, or by the racer it is donated to — so the racer takes it
+    /// when it picks the node up, and a closed node keeps only its bound delta.
+    pub fn take_basis(&mut self, id: NodeId) -> Basis {
+        self.arena[id as usize].basis.take()
+    }
+
+    /// The racer is done with node `id`: it was solved (and its children, if any, stored),
+    /// pruned, or donated. Drops the node's own reference and frees every node on its path that
+    /// no live node descends from any more, so memory follows the open frontier.
+    pub fn close(&mut self, id: NodeId) {
+        let mut cur = id;
+        loop {
+            let n = &mut self.arena[cur as usize];
+            debug_assert!(n.refs > 0, "closing a freed node");
+            n.refs -= 1;
+            if n.refs > 0 {
+                return;
+            }
+            let parent = n.parent;
+            n.basis = None;
+            self.free.push(cur);
+            if parent == NO_PARENT {
+                return;
+            }
+            cur = parent;
+        }
     }
 
     /// Store a node donated from another racer's tree WITHOUT enqueuing it: `trail` is its
@@ -157,14 +267,15 @@ impl Tree {
         step: BranchStep,
         bound_key: f64,
         depth: u32,
-        basis: Box<[BasisStatus]>,
+        basis: Basis,
     ) -> NodeId {
         let (&(col, lo, hi), ancestors) = trail.split_last().expect("a donated node has a trail");
         let col32 = |c: usize| u32::try_from(c).expect("column index outgrew u32");
         let mut parent = None;
+        let mut chain = Vec::with_capacity(ancestors.len());
         for (d, &(c, l, h)) in ancestors.iter().enumerate() {
             let d = u32::try_from(d + 1).expect("depth outgrew u32");
-            parent = Some(self.store(
+            let a = self.store(
                 parent,
                 col32(c),
                 l,
@@ -172,10 +283,17 @@ impl Tree {
                 BranchStep::default(),
                 bound_key,
                 d,
-                Box::default(),
-            ));
+                None,
+            );
+            chain.push(a);
+            parent = Some(a);
         }
-        self.store(parent, col32(col), lo, hi, step, bound_key, depth, basis)
+        let id = self.store(parent, col32(col), lo, hi, step, bound_key, depth, basis);
+        // The rebuilt ancestors are closed: each lives only while a descendant does.
+        for a in chain {
+            self.close(a);
+        }
+        id
     }
 
     /// Pop the most promising open node (smallest bound, then oldest). `None` = frontier empty.
@@ -235,10 +353,44 @@ impl Tree {
         }
     }
 
-    /// Nodes ever stored (open + closed) — a tree-size diagnostic.
-    #[must_use]
-    pub fn stored(&self) -> usize {
-        self.arena.len()
+    /// Live nodes that neither an open node nor `extra` (the plunge target) descends to — nodes
+    /// the tree should have freed (test builds only).
+    #[cfg(test)]
+    pub(crate) fn unreachable_live(&self, extra: Option<NodeId>) -> usize {
+        let freed: std::collections::HashSet<NodeId> = self.free.iter().copied().collect();
+        let mut reached = vec![false; self.arena.len()];
+        for start in self.open.iter().map(|e| e.id).chain(extra) {
+            let mut cur = start;
+            while !reached[cur as usize] {
+                reached[cur as usize] = true;
+                let p = self.arena[cur as usize].parent;
+                if p == NO_PARENT {
+                    break;
+                }
+                cur = p;
+            }
+        }
+        (0..self.arena.len())
+            .filter(|&i| !reached[i] && !freed.contains(&NodeId::try_from(i).unwrap()))
+            .count()
+    }
+
+    /// Nodes currently stored: open, in flight, or an ancestor of one (test builds only).
+    #[cfg(test)]
+    pub(crate) fn live_nodes(&self) -> usize {
+        self.arena.len() - self.free.len()
+    }
+
+    /// Arena nodes still holding a warm-start basis, and how many distinct basis allocations
+    /// they share — the node-memory invariant's test readout (compiled into test builds only).
+    #[cfg(test)]
+    pub(crate) fn bases_held(&self) -> (usize, usize) {
+        let held: Vec<&Arc<PackedBasis>> =
+            self.arena.iter().filter_map(|n| n.basis.as_ref()).collect();
+        let mut ptrs: Vec<*const PackedBasis> = held.iter().map(|b| Arc::as_ptr(b)).collect();
+        ptrs.sort_unstable();
+        ptrs.dedup();
+        (held.len(), ptrs.len())
     }
 
     /// Open nodes currently on the frontier (the reporter's queue-depth readout; the plunge
@@ -259,8 +411,30 @@ impl Default for Tree {
 mod tests {
     use super::*;
 
-    fn leaf_basis() -> Box<[BasisStatus]> {
-        vec![BasisStatus::Basic].into_boxed_slice()
+    fn leaf_basis() -> Basis {
+        Some(Arc::new(PackedBasis::pack(&[BasisStatus::Basic])))
+    }
+
+    #[test]
+    fn a_packed_basis_round_trips_every_status() {
+        let statuses = [
+            BasisStatus::NonbasicUpper,
+            BasisStatus::Basic,
+            BasisStatus::NonbasicFree,
+            BasisStatus::NonbasicLower,
+            BasisStatus::Basic,
+            BasisStatus::NonbasicFree,
+            BasisStatus::NonbasicUpper,
+        ];
+        let packed = PackedBasis::pack(&statuses);
+        assert_eq!(
+            (packed.len(), packed.bits.len()),
+            (7, 2),
+            "two bits per status"
+        );
+        let mut out = vec![BasisStatus::Basic; 99];
+        packed.unpack_into(&mut out);
+        assert_eq!(out, statuses);
     }
 
     #[test]
@@ -333,7 +507,7 @@ mod tests {
         let c = donor.push(Some(b), 7, 0.0, 1.0, step, 2.0, 3, leaf_basis());
         let trail = donor.trail(c);
         let basis = donor.take_basis(c);
-        assert!(donor.node(c).basis.is_empty(), "the basis left the donor");
+        assert!(donor.node(c).basis.is_none(), "the basis left the donor");
 
         let mut t = Tree::new();
         t.push(
@@ -357,8 +531,47 @@ mod tests {
         );
         let n = t.node(id);
         assert_eq!((n.col, n.depth, n.bound_key, n.step.up), (7, 3, 2.0, true));
-        assert_eq!(n.basis.len(), 1);
+        assert_eq!(n.basis.as_ref().map(|b| b.len()), Some(1));
         assert_eq!(t.open_len(), 1, "adopting does not enqueue");
+    }
+
+    #[test]
+    fn closing_frees_a_dead_path_and_reuse_keeps_the_store_order() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        // root child `a` with two children `b` (open) and `c` (plunged, then closed).
+        let a = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, leaf_basis());
+        let b = t.push(Some(a), 1, 0.0, 0.0, s, 2.0, 2, leaf_basis());
+        let c = t.store(Some(a), 1, 1.0, 1.0, s, 2.0, 2, leaf_basis());
+        t.close(a); // solved and branched: alive only as the ancestor of b and c
+        assert_eq!(t.live_nodes(), 3);
+        t.close(c); // c solved, no children: freed; a still has b
+        assert_eq!(t.live_nodes(), 2);
+        assert_eq!(t.pop_best(), Some(b));
+        t.close(b); // the last child: b and then a are freed
+        assert_eq!(t.live_nodes(), 0);
+
+        // Reused slots come back in the reverse of their ids here (freed 0, 1, 2; reused 2, 1,
+        // 0), so a tie broken by slot id would pop the youngest node first.
+        let mut t = Tree::new();
+        let p: Vec<NodeId> = (0..3)
+            .map(|c| t.store(None, c, 0.0, 1.0, s, 1.0, 1, leaf_basis()))
+            .collect();
+        for &id in &p {
+            t.close(id);
+        }
+        let x = t.push(None, 2, 0.0, 1.0, s, 5.0, 1, leaf_basis());
+        let y = t.push(None, 3, 0.0, 1.0, s, 5.0, 1, leaf_basis());
+        let z = t.push(None, 4, 0.0, 1.0, s, 5.0, 1, leaf_basis());
+        assert_eq!(t.arena.len(), 3, "the three freed slots were reused");
+        assert!(x > z, "slot ids run against the store order");
+        assert_eq!(
+            t.pop_best(),
+            Some(x),
+            "tie broken by store order, not slot id"
+        );
+        assert_eq!(t.pop_best(), Some(y));
+        assert_eq!(t.pop_best(), Some(z));
     }
 
     #[test]

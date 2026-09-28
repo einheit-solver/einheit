@@ -22,7 +22,7 @@
 //! * **The halt**: the first stop reason any racer reaches ends every racer.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use einheit_lp::Lp;
@@ -32,7 +32,7 @@ use crate::MipOptions;
 use crate::incumbent::{self, Incumbent};
 use crate::level2::SharedIncumbent;
 use crate::pump::EventPump;
-use crate::tree::BranchStep;
+use crate::tree::{Basis, BranchStep};
 
 /// Why the search halted — the first reason any racer reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub(crate) struct Donated {
     pub(crate) step: BranchStep,
     pub(crate) bound_key: f64,
     pub(crate) depth: u32,
-    pub(crate) basis: Box<[BasisStatus]>,
+    pub(crate) basis: Basis,
 }
 
 struct Pool {
@@ -114,6 +114,10 @@ pub(crate) struct Shared<'a> {
     donations: AtomicU64,
     /// A [`Halt`] code; 0 while the search runs.
     halt: AtomicU8,
+    /// The root LP's optimal basis, published once by the lead: the warm start of a node that
+    /// holds none. Node LPs differ from the root only in column bounds, so it stays dual feasible
+    /// at every node.
+    root_basis: OnceLock<Box<[BasisStatus]>>,
 }
 
 impl<'a> Shared<'a> {
@@ -142,7 +146,18 @@ impl<'a> Shared<'a> {
             open: (0..racers).map(|_| AtomicUsize::new(0)).collect(),
             donations: AtomicU64::new(0),
             halt: AtomicU8::new(0),
+            root_basis: OnceLock::new(),
         }
+    }
+
+    /// Publish the root LP's optimal basis (the first call wins; the lead makes it once).
+    pub(crate) fn set_root_basis(&self, basis: &[BasisStatus]) {
+        let _ = self.root_basis.set(basis.into());
+    }
+
+    /// The root LP's optimal basis, once the lead has published it.
+    pub(crate) fn root_basis(&self) -> Option<&[BasisStatus]> {
+        self.root_basis.get().map(|b| &**b)
     }
 
     /// `+1.0` for Minimize, `-1.0` for Maximize.
