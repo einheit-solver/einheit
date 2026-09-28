@@ -31,6 +31,7 @@ mod fabric;
 pub mod fp;
 pub mod incumbent;
 pub mod level2;
+mod memory;
 pub mod plugin;
 pub mod prune;
 mod pump;
@@ -80,6 +81,10 @@ pub enum MipStatus {
     /// stop. Not a proof of anything; the best verified incumbent and the remaining gap are
     /// reported, and [`MipSolution::stopped_by`] names the controller.
     Stopped,
+    /// The process reached its memory limit ([`MipOptions::memory_limit`]) before the proof
+    /// closed. Not a proof of anything; like a time-limit stop, the best verified incumbent and
+    /// the remaining gap are reported.
+    MemLimit,
 }
 
 impl MipStatus {
@@ -95,6 +100,7 @@ impl MipStatus {
             MipStatus::GapLimit => "gaplimit",
             MipStatus::Unknown => "unknown",
             MipStatus::Stopped => "stopped",
+            MipStatus::MemLimit => "memlimit",
         }
     }
 }
@@ -107,6 +113,14 @@ pub struct MipOptions {
     pub time_limit: Option<f64>,
     /// Cap on branch-and-bound nodes solved. `None` = unlimited.
     pub node_limit: Option<u64>,
+    /// Resident memory the solve may use, in bytes. The search also stays within what the
+    /// system allows — the address-space and data rlimits, the cgroup's `memory.max`, physical
+    /// memory, each less an eighth in reserve — so this can lower the limit, never raise it.
+    /// `None` (the default) is the system's limit alone. Read every 1024 nodes per racer: at 85 %
+    /// of the limit newly stored children stop carrying a warm-start basis, and at the limit the
+    /// search stops with [`MipStatus::MemLimit`]. The limit it ran under is
+    /// [`MipSolution::memory_limit`]. Linux only; elsewhere no limit is known.
+    pub memory_limit: Option<u64>,
     /// Relative MIP gap limit: stop as soon as
     /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
     /// [`MipStatus::GapLimit`] with the honest residual gap. `0.0` (the default) means
@@ -161,6 +175,7 @@ impl Default for MipOptions {
         MipOptions {
             time_limit: None,
             node_limit: None,
+            memory_limit: None,
             mip_gap: 0.0,
             heur_fp: false,
             int_tol: 1e-6,
@@ -185,6 +200,7 @@ impl std::fmt::Debug for MipOptions {
         f.debug_struct("MipOptions")
             .field("time_limit", &self.time_limit)
             .field("node_limit", &self.node_limit)
+            .field("memory_limit", &self.memory_limit)
             .field("mip_gap", &self.mip_gap)
             .field("heur_fp", &self.heur_fp)
             .field("int_tol", &self.int_tol)
@@ -255,4 +271,7 @@ pub struct MipSolution {
     pub racers: usize,
     /// Open nodes one racer handed to another.
     pub donations: u64,
+    /// The memory limit the search ran under, in bytes: the smaller of its address-space and
+    /// resident budgets ([`MipOptions::memory_limit`]). `None` when no limit was known.
+    pub memory_limit: Option<u64>,
 }

@@ -20,8 +20,10 @@
 //!   through the pool is covered at every instant (the adopter lowers its slot under the lock
 //!   that removes the node), so the global bound read under that lock never over-claims.
 //! * **The halt**: the first stop reason any racer reaches ends every racer.
+//! * **The memory watch** ([`crate::memory`]): the limit, the gauge every racer reads against it,
+//!   and the flag that, once memory is tight, stops newly stored children from carrying a basis.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,7 @@ use einheit_lp::solution::BasisStatus;
 use crate::MipOptions;
 use crate::incumbent::{self, Incumbent};
 use crate::level2::SharedIncumbent;
+use crate::memory::{MemoryWatch, Pressure};
 use crate::pump::EventPump;
 use crate::tree::{Basis, BranchStep};
 
@@ -49,6 +52,8 @@ pub(crate) enum Halt {
     Stopped,
     /// The lead racer ended the search at the root, before any node was shared.
     Root,
+    /// The process reached its memory limit.
+    Memory,
 }
 
 impl Halt {
@@ -61,6 +66,7 @@ impl Halt {
             5 => Halt::Unknown,
             6 => Halt::Stopped,
             7 => Halt::Root,
+            8 => Halt::Memory,
             _ => return None,
         })
     }
@@ -118,10 +124,20 @@ pub(crate) struct Shared<'a> {
     /// holds none. Node LPs differ from the root only in column bounds, so it stays dual feasible
     /// at every node.
     root_basis: OnceLock<Box<[BasisStatus]>>,
+    memory: MemoryWatch,
+    /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
+    /// newly stored children carry no basis.
+    memory_tight: AtomicBool,
 }
 
 impl<'a> Shared<'a> {
-    pub(crate) fn new(lp: &'a Lp, opts: &'a MipOptions, dir: f64, racers: usize) -> Self {
+    pub(crate) fn new(
+        lp: &'a Lp,
+        opts: &'a MipOptions,
+        dir: f64,
+        racers: usize,
+        memory: MemoryWatch,
+    ) -> Self {
         Shared {
             lp,
             opts,
@@ -147,6 +163,8 @@ impl<'a> Shared<'a> {
             donations: AtomicU64::new(0),
             halt: AtomicU8::new(0),
             root_basis: OnceLock::new(),
+            memory,
+            memory_tight: AtomicBool::new(false),
         }
     }
 
@@ -433,5 +451,34 @@ impl<'a> Shared<'a> {
     /// Nodes donated from one racer to another.
     pub(crate) fn donations(&self) -> u64 {
         self.donations.load(Ordering::Relaxed)
+    }
+
+    // ---- memory -----------------------------------------------------------------------------
+
+    /// Read the process's memory against the limit, with `reserve` more bytes of address space
+    /// asked for (the caller's own tree's next growth), and mark memory tight at the soft
+    /// threshold. Stopping at [`Pressure::Full`] is the caller's move.
+    pub(crate) fn check_memory(&self, reserve: u64) -> Pressure {
+        let p = self.memory.pressure(reserve);
+        if p != Pressure::Normal {
+            self.memory_tight.store(true, Ordering::Relaxed);
+        }
+        p
+    }
+
+    /// Whether memory has been tight: newly stored children carry no basis. One relaxed load.
+    #[inline]
+    pub(crate) fn memory_tight(&self) -> bool {
+        self.memory_tight.load(Ordering::Relaxed)
+    }
+
+    /// Nodes a racer solves between two readings.
+    pub(crate) fn memory_every(&self) -> u64 {
+        self.memory.every
+    }
+
+    /// The limit, as reported: the smaller budget in bytes.
+    pub(crate) fn memory_limit(&self) -> Option<u64> {
+        self.memory.limit.bytes()
     }
 }

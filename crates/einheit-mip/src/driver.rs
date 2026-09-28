@@ -16,6 +16,7 @@ use crate::dive;
 use crate::fabric::{Donated, Halt, Shared};
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
+use crate::memory::{MemoryWatch, Pressure};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
 use crate::reporter::{Reporter, SearchEvent, Silent};
@@ -53,6 +54,24 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     brancher: Br,
     rep: &mut R,
 ) -> MipSolution {
+    race(
+        lp,
+        opts,
+        brancher,
+        rep,
+        MemoryWatch::for_process(opts.memory_limit),
+    )
+}
+
+/// The search behind every entry point, with its memory watch passed in (tests pass one with a
+/// gauge they control).
+fn race<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &MipOptions,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+) -> MipSolution {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -72,7 +91,7 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     } else {
         Vec::new()
     };
-    let shared = Shared::new(lp, opts, dir, racers);
+    let shared = Shared::new(lp, opts, dir, racers, memory);
     let outcomes = if forks.is_empty() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
@@ -154,6 +173,8 @@ enum Stop {
     Unknown,
     /// A controller in [`MipOptions::callbacks`] asked to stop.
     Stopped,
+    /// The process reached its memory limit.
+    Memory,
     /// Another racer halted the search.
     Halted,
 }
@@ -248,6 +269,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         Some(Halt::Nodes) => (MipStatus::NodeLimit, open_key.min(shared.incumbent_key())),
         Some(Halt::Gap) => (MipStatus::GapLimit, open_key.min(shared.incumbent_key())),
         Some(Halt::Stopped) => (MipStatus::Stopped, open_key.min(shared.incumbent_key())),
+        Some(Halt::Memory) => (MipStatus::MemLimit, open_key.min(shared.incumbent_key())),
         // A raced search always records its reason; anything else claims nothing.
         Some(Halt::Unknown | Halt::Root) | None => {
             (MipStatus::Unknown, open_key.min(shared.incumbent_key()))
@@ -306,6 +328,7 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         level2_rejects,
         racers: shared.racers(),
         donations: shared.donations(),
+        memory_limit: shared.memory_limit(),
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
@@ -347,8 +370,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// holds open, so a stop in the middle of a node still reports a sound dual bound.
     in_flight: f64,
 
-    /// Nodes this racer solved — the clock of its own cadences (dive retry, snapshots).
+    /// Nodes this racer solved — the clock of its own cadences (dive retry, snapshots, memory).
     nodes: u64,
+    /// The node count at which this racer next reads the process's memory.
+    next_memory_check: u64,
     stats: RacerStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
@@ -402,6 +427,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             seen_key: f64::INFINITY,
             in_flight: f64::INFINITY,
             nodes: 0,
+            next_memory_check: 0,
             stats: RacerStats::default(),
             last_snapshot: 0.0,
         }
@@ -518,6 +544,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Stop::Gap => Some(Halt::Gap),
             Stop::Unknown => Some(Halt::Unknown),
             Stop::Stopped => Some(Halt::Stopped),
+            Stop::Memory => Some(Halt::Memory),
             Stop::Halted => None,
         };
         if let Some(h) = halt {
@@ -626,6 +653,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .is_some_and(|cap| self.shared.nodes() >= cap)
             {
                 return Stop::Nodes;
+            }
+            if self.nodes >= self.next_memory_check && self.memory_full() {
+                return Stop::Memory;
             }
             // Another racer's incumbent (this racer's own already moved the cutoff).
             if self.sync_cutoff() && R::ACTIVE {
@@ -773,6 +803,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
+    /// Read the process's memory, and schedule the next reading. `true` at the limit. The reading
+    /// asks for room for this racer's tree to grow before its next one; memory at the soft
+    /// threshold makes new children store no basis ([`Shared::check_memory`]).
+    fn memory_full(&mut self) -> bool {
+        let every = self.shared.memory_every();
+        self.next_memory_check = self.nodes + every;
+        // At most two children per solved node until the next reading.
+        let stores = usize::try_from(2 * every).unwrap_or(usize::MAX);
+        self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
+    }
+
     /// This racer's own nodes are spent: with one racer the proof is closed; with several, wait
     /// for a donated node, or for the search to halt.
     fn find_work(&mut self) -> Result<NodeId, Stop> {
@@ -867,8 +908,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             frac_dist: (ce - val) as f32,
         };
         // One packed copy of the parent's basis, shared by both children (each reads it once,
-        // when it is picked up).
-        let basis: Basis = Some(Arc::new(PackedBasis::pack(&sol.var_status)));
+        // when it is picked up) — or none once memory is tight: the children then warm-start
+        // from the root's basis.
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
         let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
             let basis = basis.clone();
             if plunged {
@@ -1034,6 +1080,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             MipStatus::Unbounded | MipStatus::Unknown => MipStatus::Unknown,
             // A controller stopped the probe (it runs with the caller's callbacks): pass it on.
             MipStatus::Stopped => MipStatus::Stopped,
+            MipStatus::MemLimit => MipStatus::MemLimit,
         };
         let dual_key = match status {
             MipStatus::Infeasible => f64::INFINITY,
@@ -1151,7 +1198,7 @@ mod tests {
             node_limit: Some(300),
             ..MipOptions::default()
         };
-        let shared = Shared::new(&lp, &opts, -1.0, 1);
+        let shared = Shared::new(&lp, &opts, -1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
         let out = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
         let (held, distinct) = out.bases_held;
@@ -1170,5 +1217,125 @@ mod tests {
         );
         // A closed node no open node descends from was freed.
         assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// A 1 GiB resident budget read every `every` nodes, whose gauge reports `used(k)` bytes on
+    /// its `k`-th reading (from 0, counted across racers).
+    fn watch(every: u64, used: impl Fn(u64) -> u64 + Send + Sync + 'static) -> MemoryWatch {
+        use crate::memory::{MemoryLimit, MemoryUsage};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let readings = AtomicU64::new(0);
+        MemoryWatch {
+            limit: MemoryLimit {
+                virtual_bytes: None,
+                resident_bytes: Some(GIB),
+            },
+            gauge: Box::new(move || {
+                Some(MemoryUsage {
+                    virtual_bytes: 0,
+                    resident_bytes: used(readings.fetch_add(1, Ordering::Relaxed)),
+                })
+            }),
+            every,
+        }
+    }
+
+    #[test]
+    fn tight_memory_stops_new_children_carrying_a_basis_and_the_search_goes_on() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: both runs stop at the same point of a deterministic search.
+        let capped = MipOptions {
+            racers: 1,
+            node_limit: Some(300),
+            ..MipOptions::default()
+        };
+        let bases = |memory| {
+            let shared = Shared::new(&lp, &capped, -1.0, 1, memory);
+            let mut quiet = Silent;
+            Racer::new(&lp, &capped, &shared, 0, MostFractional, &mut quiet)
+                .run()
+                .bases_held
+        };
+        let (_, roomy) = bases(MemoryWatch::none());
+        assert!(
+            roomy > 1,
+            "without pressure the open nodes hold {roomy} bases"
+        );
+        // 90 % of the budget from the first reading, the node loop's first pass after the root.
+        let (held, distinct) = bases(watch(1, |_| GIB / 10 * 9));
+        // Only the root's basis, stored with its children before that reading, can be left.
+        assert!(
+            held <= 1 && distinct <= 1,
+            "{held} nodes hold {distinct} bases under pressure"
+        );
+
+        // To the end: the same optimum, proven.
+        let opts = MipOptions {
+            racers: 1,
+            ..MipOptions::default()
+        };
+        let free = race(&lp, &opts, MostFractional, &mut Silent, MemoryWatch::none());
+        let tight = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            watch(1, |_| GIB / 10 * 9),
+        );
+        assert_eq!(free.status, MipStatus::Optimal);
+        assert_eq!(tight.status, MipStatus::Optimal);
+        assert!(
+            (free.objective - tight.objective).abs() < 1e-6,
+            "{} under pressure, {} without",
+            tight.objective,
+            free.objective
+        );
+        assert_eq!(tight.memory_limit, Some(GIB));
+    }
+
+    #[test]
+    fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
+        let lp = multi_knapsack();
+        let one = MipOptions {
+            racers: 1,
+            ..MipOptions::default()
+        };
+        let free = race(&lp, &one, MostFractional, &mut Silent, MemoryWatch::none());
+        let optimum = free.objective;
+        for racers in [1, 4] {
+            let opts = MipOptions {
+                racers,
+                ..MipOptions::default()
+            };
+            // Half the budget for eight readings, then all of it.
+            let full = watch(16, |k| if k < 8 { GIB / 2 } else { GIB });
+            let sol = race(&lp, &opts, MostFractional, &mut Silent, full);
+            assert_eq!(sol.status, MipStatus::MemLimit, "{racers} racers");
+            assert!(
+                sol.nodes < free.nodes,
+                "{racers} racers: stopped mid-search"
+            );
+            // A maximization: no feasible point beats the bound.
+            assert!(
+                sol.dual_bound >= optimum - 1e-6,
+                "{racers} racers: bound {} below the optimum {optimum}",
+                sol.dual_bound
+            );
+            assert_eq!(sol.memory_limit, Some(GIB));
+            if racers == 1 {
+                assert!(
+                    !sol.objective.is_nan(),
+                    "the single racer holds an incumbent by its ninth reading"
+                );
+            }
+            if !sol.objective.is_nan() {
+                let inc = incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).expect("a feasible point");
+                assert!((inc.objective - sol.objective).abs() < 1e-6);
+                assert!(sol.objective <= optimum + 1e-6);
+                assert!(sol.gap.is_finite() && sol.gap >= 0.0);
+            }
+        }
     }
 }

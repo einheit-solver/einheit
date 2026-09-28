@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! status=optimal            # always: optimal|infeasible|unbounded|timelimit|nodelimit|
-//!                           #         gaplimit|unknown
+//!                           #         gaplimit|memlimit|unknown
 //! objective=-8.0            # always: best verified incumbent (model sense), NaN when none
 //! stats.nodes=17            # --stats: B&B nodes solved (root + every reoptimize)
 //! stats.wall_secs=0.004     # --stats
@@ -18,18 +18,26 @@
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
+//! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
 //! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
 //!   cap, never a false claim.
+//! - `--memory-limit MIB`: the resident memory the solve may use, in MiB. The search also stays
+//!   within what the system allows — the address-space and data rlimits, the cgroup's
+//!   `memory.max`, physical memory, each less an eighth in reserve — so the flag can lower the
+//!   limit, never raise it; without it the system's limit applies alone. At 85 % of the limit new
+//!   children stop storing a warm-start basis; at the limit the search exits with
+//!   `status=memlimit` and the best verified incumbent so far instead of failing an allocation.
+//!   `stats.memory_limit_mib` reports the limit it ran under.
 //! - `--mip-gap FRAC`: stop once the relative gap closes to `FRAC` (e.g. `0.02`), exiting
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
@@ -132,7 +140,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--mip-gap FRAC] [--heur-fp] [--dive] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
 [--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
@@ -142,6 +150,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--mps-format",
     "--time-limit",
     "--node-limit",
+    "--memory-limit",
     "--racers",
     "--mip-gap",
     "--brancher",
@@ -194,6 +203,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                 let v = it.next().ok_or("--node-limit needs a value")?;
                 let n: u64 = v.parse().map_err(|_| format!("bad --node-limit {v:?}"))?;
                 opts.node_limit = Some(n);
+            }
+            "--memory-limit" => {
+                let v = it.next().ok_or("--memory-limit needs a value (MiB)")?;
+                let mib: u64 = v
+                    .parse()
+                    .map_err(|_| format!("bad --memory-limit {v:?} (expected MiB)"))?;
+                if mib == 0 {
+                    return Err("--memory-limit must be at least 1 MiB".into());
+                }
+                opts.memory_limit = Some(mib.saturating_mul(1 << 20));
             }
             "--mip-gap" => {
                 let v = it
@@ -360,6 +379,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
+        println!(
+            "stats.memory_limit_mib={}",
+            sol.memory_limit.map_or(0, |b| b >> 20)
+        );
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

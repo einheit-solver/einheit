@@ -353,6 +353,23 @@ impl Tree {
         }
     }
 
+    /// Bytes of address space the tree's containers would request at once if they grew within
+    /// the next `stores` stored nodes: a full container asks for its whole doubled size in one
+    /// allocation. `0` while each has that much room left.
+    #[must_use]
+    pub(crate) fn growth_bytes(&self, stores: usize) -> u64 {
+        fn next<T>(len: usize, capacity: usize, stores: usize) -> u64 {
+            if capacity - len < stores {
+                (capacity.max(stores) * size_of::<T>()) as u64
+            } else {
+                0
+            }
+        }
+        next::<Node>(self.arena.len(), self.arena.capacity(), stores)
+            + next::<OpenEntry>(self.open.len(), self.open.capacity(), stores)
+            + next::<NodeId>(self.free.len(), self.free.capacity(), stores)
+    }
+
     /// Live nodes that neither an open node nor `extra` (the plunge target) descends to — nodes
     /// the tree should have freed (test builds only).
     #[cfg(test)]
@@ -572,6 +589,32 @@ mod tests {
         );
         assert_eq!(t.pop_best(), Some(y));
         assert_eq!(t.pop_best(), Some(z));
+    }
+
+    #[test]
+    fn growth_bytes_asks_for_a_container_only_when_it_can_grow_before_the_next_check() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        while t.arena.is_empty() || t.arena.len() < t.arena.capacity() {
+            t.push(None, 0, 0.0, 1.0, s, 1.0, 1, None);
+        }
+        // A full arena doubles on the next store: one request of its whole new size.
+        let full = (t.arena.capacity() * size_of::<Node>()) as u64;
+        assert!(t.growth_bytes(1) >= full);
+
+        while let Some(id) = t.pop_best() {
+            t.close(id);
+        }
+        let room = [
+            t.arena.capacity() - t.arena.len(),
+            t.open.capacity() - t.open.len(),
+            t.free.capacity() - t.free.len(),
+        ]
+        .into_iter()
+        .min()
+        .unwrap();
+        assert_eq!(t.growth_bytes(room), 0, "room for {room} more stores");
+        assert!(t.growth_bytes(room + 1) > 0);
     }
 
     #[test]

@@ -333,3 +333,31 @@ fn racers_flag_takes_a_count_or_auto() {
         assert!(!ok, "--racers {bad} must be refused, got: {text}");
     }
 }
+
+/// `--memory-limit` reaches the search, and a search at its limit stops with the `memlimit` token
+/// and its stats rather than failing an allocation.
+#[test]
+fn memory_limit_flag_stops_with_memlimit_and_reports_the_limit() {
+    if !cfg!(target_os = "linux") {
+        return; // usage is read from /proc; elsewhere no limit is known
+    }
+    // 1 MiB of resident memory: any process is past it, so the first reading stops the search
+    // (the root is fractional, so there is a node loop to read in).
+    let kv = run(&["--memory-limit", "1", "--racers", "1", "--stats"]);
+    assert_eq!(kv["status"], "memlimit");
+    assert_eq!(kv["stats.memory_limit_mib"], "1");
+    // Without the flag, the system's limit applies and the instance solves.
+    let kv = run(&["--stats"]);
+    assert_eq!(kv["status"], "optimal");
+    let mib: u64 = kv["stats.memory_limit_mib"].parse().unwrap();
+    assert!(mib > 1, "physical memory is known: {mib} MiB");
+}
+
+#[test]
+fn memory_limit_flag_rejects_a_non_count() {
+    for bad in ["0", "-1", "1.5", "lots"] {
+        let (ok, out) = raw(&["--memory-limit", bad]);
+        assert!(!ok, "--memory-limit {bad} must be rejected: {out}");
+        assert!(out.contains("--memory-limit"), "{out}");
+    }
+}
