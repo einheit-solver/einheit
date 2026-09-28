@@ -24,7 +24,7 @@ use crate::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 4;
+pub const FORMAT_VERSION: i64 = 5;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -164,7 +164,7 @@ impl Kind {
     pub fn spec(self) -> Spec {
         match self {
             Kind::SetDecl => spec(0, Some(0), &["name"], &[], false),
-            Kind::ParamDecl => spec(1, Some(2), &["dtype", "name"], &[], false),
+            Kind::ParamDecl => spec(1, Some(2), &["dtype", "name"], &["optional"], false),
             Kind::VarDecl => spec(1, Some(1), &["lb", "name", "ub", "vtype"], &[], false),
             Kind::ElementLit => spec(0, Some(0), &["key"], &[], false),
             Kind::SetProduct => spec(0, None, &["axes"], &[], false),

@@ -348,12 +348,14 @@ fn a_declaration_over_an_enclosing_binder_is_refused() {
 #[test]
 fn an_unpicked_formulation_demands_no_data() {
     // The hull reads no big-M bound and the data file has none: flattening the hull works, and
-    // flattening the default big-M formulation reports exactly that gap.
+    // an explicit pick of big-M, which skips the eligibility test, reports exactly that gap.
+    // (Unasked, big-M is not eligible and the hull is taken: the implication-available fixture.)
     let (model, data) = load(&dir_named("implication-hull"));
     let hull = Selection::from([("imp".to_owned(), "hull".to_owned())]);
     assert!(flatten_with(&model, &data, &hull).is_ok());
-    let Err(FlattenError::Gap(message)) = flatten(&model, &data) else {
-        panic!("the default big-M formulation needs the bound")
+    let big_m = Selection::from([("imp".to_owned(), "big_m".to_owned())]);
+    let Err(FlattenError::Gap(message)) = flatten_with(&model, &data, &big_m) else {
+        panic!("the big-M formulation needs the bound")
     };
     assert!(message.contains("imp.bound"), "{message}");
 }

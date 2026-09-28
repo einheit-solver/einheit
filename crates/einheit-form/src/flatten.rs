@@ -203,7 +203,16 @@ pub fn flatten_with(
     ev.check_names()?;
     // Every supplied leaf is loaded first: the picks depend on the data, through the predicates.
     ev.load(data)?;
-    let resolved = resolve(model, select, &mut |p| ev.truth(p, &mut Vec::new()))?;
+    let present = |leaf: u32| {
+        let name = model.node(leaf).text("name").unwrap_or("");
+        data.entries.contains_key(name)
+    };
+    let resolved = resolve(
+        model,
+        select,
+        &mut |p| ev.truth(p, &mut Vec::new()),
+        &present,
+    )?;
     let mut roots = resolved.statements.clone();
     roots.extend(&resolved.ports);
     roots.extend(&resolved.predicates);
@@ -246,6 +255,28 @@ struct Parts {
     lazies: Vec<u32>,
 }
 
+/// The optional `ParamDecl`s `statements` read — not through a nested `StructAttach`, whose own
+/// selection weighs what its formulations read.
+fn optional_inputs(model: &Model, statements: &[u32]) -> Vec<u32> {
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    let mut stack: Vec<u32> = statements.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let node = model.node(id);
+        if node.kind == Kind::StructAttach {
+            continue;
+        }
+        if node.kind == Kind::ParamDecl && matches!(node.attr("optional"), Some(Attr::Bool(true))) {
+            found.push(id);
+        }
+        stack.extend(model.children(id).iter().rev());
+    }
+    found
+}
+
 fn parts(model: &Model, formulation: u32) -> Parts {
     let mut split = Parts {
         statements: Vec::new(),
@@ -278,11 +309,13 @@ fn resolve(
     model: &Model,
     select: &Selection,
     holds: &mut dyn FnMut(u32) -> Result<bool, FlattenError>,
+    present: &dyn Fn(u32) -> bool,
 ) -> Result<Resolved, FlattenError> {
     struct Walk<'a, 'h> {
         model: &'a Model,
         select: &'a Selection,
         holds: &'h mut dyn FnMut(u32) -> Result<bool, FlattenError>,
+        present: &'a dyn Fn(u32) -> bool,
         used: HashSet<String>,
         out: Resolved,
     }
@@ -339,9 +372,28 @@ fn resolve(
                 }
                 *name
             } else {
+                // Eligible: every optional input it reads is present, and it needs no lazy cuts
+                // (this reader runs no cut loop).
+                let lacks: Vec<Vec<String>> = split
+                    .iter()
+                    .map(|(_, _, piece)| {
+                        let mut missing: Vec<String> = optional_inputs(model, &piece.statements)
+                            .into_iter()
+                            .filter(|&leaf| !(self.present)(leaf))
+                            .map(|leaf| model.node(leaf).text("name").unwrap_or("").to_owned())
+                            .collect();
+                        missing.extend(piece.lazies.iter().map(|&r| {
+                            format!(
+                                "the lazy cuts of {}",
+                                model.node(r).text("id").unwrap_or("")
+                            )
+                        }));
+                        missing
+                    })
+                    .collect();
                 let mut preferred = None;
-                for (name, _, piece) in &split {
-                    if *name == default || piece.predicates.is_empty() {
+                for (k, (name, _, piece)) in split.iter().enumerate() {
+                    if *name == default || piece.predicates.is_empty() || !lacks[k].is_empty() {
                         continue;
                     }
                     let mut all = true;
@@ -351,12 +403,36 @@ fn resolve(
                             break;
                         }
                     }
-                    if all && piece.lazies.is_empty() {
+                    if all {
                         preferred = Some(*name);
                         break;
                     }
                 }
-                preferred.unwrap_or(default)
+                let default_eligible = split
+                    .iter()
+                    .position(|(n, _, _)| *n == default)
+                    .is_some_and(|k| lacks[k].is_empty());
+                let available = split
+                    .iter()
+                    .enumerate()
+                    .find(|(k, _)| lacks[*k].is_empty())
+                    .map(|(_, (n, _, _))| *n);
+                match (preferred, default_eligible, available) {
+                    (Some(name), _, _) => name,
+                    (None, true, _) => default,
+                    (None, false, Some(name)) => name,
+                    (None, false, None) => {
+                        let needs: Vec<String> = split
+                            .iter()
+                            .zip(&lacks)
+                            .map(|((n, _, _), l)| format!("{n} needs {}", l.join(", ")))
+                            .collect();
+                        return Err(FlattenError::Selection(format!(
+                            "no formulation of {instance} is eligible ({})",
+                            needs.join("; ")
+                        )));
+                    }
+                }
             };
             self.out.picks.push((instance, picked.to_owned()));
             let chosen = split
@@ -375,6 +451,7 @@ fn resolve(
         model,
         select,
         holds,
+        present,
         used: HashSet::new(),
         out: Resolved {
             statements: Vec::new(),
