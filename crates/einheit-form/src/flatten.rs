@@ -813,22 +813,25 @@ impl<'m> Evaluator<'m> {
             if node.text("port_kind") != Some("cost") {
                 continue;
             }
-            let Some(&col) = self.columns[&port].values().next() else {
-                continue;
-            };
-            let coef = flat
-                .objective
-                .iter()
-                .find(|&&(c, _)| c == col)
-                .map_or(0.0, |&(_, v)| v);
             let down = node.text("sense") != Some("max");
             let need = if down == (flat.sense == Sense::Minimize) {
                 1.0
             } else {
                 -1.0
             };
-            if coef * need < 0.0 {
-                return Err(FlattenError::CostPortSign(self.name(port).to_owned()));
+            // Every element of an indexed cost port, the one column of a scalar port.
+            for &col in self.columns[&port].values() {
+                let coef = flat
+                    .objective
+                    .iter()
+                    .find(|&&(c, _)| c == col)
+                    .map_or(0.0, |&(_, v)| v);
+                if coef * need < 0.0 {
+                    // Name the column: for an indexed port, that is the element pushed wrongly.
+                    return Err(FlattenError::CostPortSign(
+                        flat.columns[col as usize].name.clone(),
+                    ));
+                }
             }
         }
         Ok(())

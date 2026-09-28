@@ -12,7 +12,8 @@ use std::process::Command;
 
 use einheit_form::cbor::{self, Value};
 use einheit_form::{
-    ArtifactError, Data, FlatModel, FlattenError, Model, Selection, flatten, flatten_with,
+    ArtifactError, Data, Elem, Entry, FlatModel, FlattenError, Model, Selection, flatten,
+    flatten_with,
 };
 use einheit_lp::{Sense, VarType};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
@@ -358,6 +359,25 @@ fn an_unpicked_formulation_demands_no_data() {
         panic!("the big-M formulation needs the bound")
     };
     assert!(message.contains("imp.bound"), "{message}");
+}
+
+#[test]
+fn a_cost_port_pushed_the_wrong_way_is_refused_by_element() {
+    // A negative discount on p3 pushes only that period's epigraph up: a check that read one
+    // column of the port would pass it.
+    let (model, mut data) = load(&dir_named("vector-cost"));
+    let Some(Entry::Param(discount)) = data.entries.get_mut("discount") else {
+        panic!("the fixture weighs the periods")
+    };
+    for (key, value) in discount.iter_mut() {
+        if *key == Elem::Text("p3".into()) {
+            *value = -0.5;
+        }
+    }
+    let Err(FlattenError::CostPortSign(column)) = flatten(&model, &data) else {
+        panic!("a period pushed the wrong way must be refused")
+    };
+    assert_eq!(column, "lots.cost[p3]");
 }
 
 #[test]
