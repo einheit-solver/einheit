@@ -28,6 +28,10 @@ impl Basis for SparseLu {
         self.dense_solve_lean_solves.get()
     }
 
+    fn dense_solve_seeded_solves(&self) -> u64 {
+        self.dense_solve_seeded_solves.get()
+    }
+
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
         // a rebuild the driver asked for on drift is answered by this one.
         self.drift_rebuild.set(false);
@@ -77,6 +81,30 @@ impl Basis for SparseLu {
             FtScheme::Carry => self.lu_ftran(rhs, out),
             FtScheme::Append => self.ap_lu_ftran(rhs, out),
             FtScheme::Packed => self.pk_lu_ftran(rhs, out),
+        }
+    }
+
+    fn ftran_seeded(&self, seeds: &mut dyn Iterator<Item = (u32, f64)>, out: &mut [f64]) {
+        debug_assert!(self.factorized, "FTRAN against an unfactorized basis");
+        if matches!(self.ft_scheme, FtScheme::Packed) && self.dense_solve_lean.get() {
+            self.pk_lu_ftran_lean_from(super::packed::LeanSeed::Sparse(seeds), out);
+            return;
+        }
+        // Another scheme or the non-lean solve: scatter into the support-clean seed scratch,
+        // run the dense solve, and zero the touched positions again.
+        let mut scratch = self.seed_work.borrow_mut();
+        if scratch.len() < self.m {
+            scratch.resize(self.m, 0.0);
+        }
+        let mut touched = self.seed_touched.borrow_mut();
+        touched.clear();
+        for (row, v) in seeds {
+            scratch[row as usize] = v;
+            touched.push(row);
+        }
+        self.ftran(&scratch, out);
+        for &row in touched.iter() {
+            scratch[row as usize] = 0.0;
         }
     }
 
@@ -713,7 +741,14 @@ impl SparseLu {
         density: &std::cell::Cell<f64>,
     ) {
         let mut dense_out = self.sparse_work.borrow_mut();
-        self.ftran(&rhs.values, &mut dense_out);
+        if rhs.is_dense() {
+            self.ftran(&rhs.values, &mut dense_out);
+        } else {
+            // the right-hand side lists its support: seed the dense solve from it instead of
+            // gathering all `m` entries through the permutation.
+            let mut seeds = rhs.index.iter().map(|&r| (r, rhs.values[r as usize]));
+            self.ftran_seeded(&mut seeds, &mut dense_out);
+        }
         out.scatter_from_dense(&dense_out);
         Self::observe_density(density, out.index.len(), self.m);
     }
@@ -734,7 +769,12 @@ impl SparseLu {
             out.index.is_empty() && !out.dense,
             "cleared before the solve"
         );
-        self.ftran(&rhs.values, &mut out.values);
+        if rhs.is_dense() {
+            self.ftran(&rhs.values, &mut out.values);
+        } else {
+            let mut seeds = rhs.index.iter().map(|&r| (r, rhs.values[r as usize]));
+            self.ftran_seeded(&mut seeds, &mut out.values);
+        }
         let mut support = 0usize;
         for v in out.values.iter_mut().take(self.m) {
             if v.abs() > super::super::SPARSE_ZERO_TOL {

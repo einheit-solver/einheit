@@ -185,6 +185,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         if self.u_back_colscatter {
             // COLUMN-SCATTER form (the same shape HiGHS's own FTRAN U-solve uses). The shipped loop below is a row
             // DOT-PRODUCT (`acc = out[k] - Σ val·out[step]`) whose `acc` reduction is a serial
@@ -229,6 +230,7 @@ impl SparseLu {
                         .set(self.uleg_rebuild_calls.get() + 1);
                 }
                 work = self.work.borrow_mut();
+                self.work_clean.set(false);
             }
             #[cfg(feature = "wide-bump-probe")]
             {
@@ -418,6 +420,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         for k in (0..m).rev() {
             let mut acc = out[k];
             let (ix, vx) = self.l_cols.row(k);

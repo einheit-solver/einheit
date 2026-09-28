@@ -596,6 +596,10 @@ pub struct Solution {
     /// **The lean dense FTRAN's firing observable** (`solves.dense_lean`): dense FTRANs the lean
     /// path ran. `0` under the carry.
     pub dense_solve_lean_solves: u64,
+    /// Dense FTRANs the lean path seeded from a sparse right-hand side — the entering column's
+    /// nonzeros or a sparse BTRAN result scattered into the work vector instead of gathered
+    /// through the row permutation over all `m` rows. The non-vacuity observable of that seed.
+    pub dense_solve_seeded_solves: u64,
     /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
     /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
@@ -1154,6 +1158,7 @@ impl Solution {
             solve_mark_walk_emits: 0,
             invert_single_pass_inverts: 0,
             dense_solve_lean_solves: 0,
+            dense_solve_seeded_solves: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
             dual_strip_reshifts: 0,

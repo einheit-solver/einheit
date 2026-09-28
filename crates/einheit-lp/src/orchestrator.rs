@@ -58,6 +58,16 @@ pub trait SolveOrchestrator {
         basis.ftran(rhs, out);
     }
 
+    /// FTRAN from a sparse right-hand side — see [`Basis::ftran_seeded`].
+    fn ftran_seeded<B: Basis>(
+        &self,
+        basis: &B,
+        seeds: &mut dyn Iterator<Item = (u32, f64)>,
+        out: &mut [f64],
+    ) {
+        basis.ftran_seeded(seeds, out);
+    }
+
     /// Dense BTRAN: solve `Bᵀ y = rhs`, writing `y` into `out`. Serial pass-through by default.
     #[inline]
     fn btran<B: Basis>(&self, basis: &B, rhs: &[f64], out: &mut [f64]) {

@@ -340,6 +340,20 @@ pub trait Basis {
     /// FTRAN: solve `B x = rhs`, writing `x` into `out` (length `m`).
     fn ftran(&self, rhs: &[f64], out: &mut [f64]);
 
+    /// FTRAN from a **sparse right-hand side** given as `(row, value)` pairs — the entering
+    /// column's few nonzeros, a sparse BTRAN result feeding a dense-result solve — writing the
+    /// dense `x` into `out` (length `m`). Same answer as [`ftran`](Basis::ftran) on the scattered
+    /// vector, bit for bit. The default scatters the pairs into a dense buffer and calls
+    /// `ftran`; an implementation that seeds its own work vector directly ([`SparseLu`]'s lean
+    /// packed path) overrides it and skips the `m`-length permutation gather a dense seed pays.
+    fn ftran_seeded(&self, seeds: &mut dyn Iterator<Item = (u32, f64)>, out: &mut [f64]) {
+        let mut rhs = vec![0.0; out.len()];
+        for (row, v) in seeds {
+            rhs[row as usize] = v;
+        }
+        self.ftran(&rhs, out);
+    }
+
     /// BTRAN: solve `Bᵀ y = rhs`, writing `y` into `out` (length `m`).
     fn btran(&self, rhs: &[f64], out: &mut [f64]);
 
@@ -536,6 +550,12 @@ pub trait Basis {
 
     /// Dense FTRANs the lean dense path ran (`0` without the seam or with it disarmed, which is
     /// the carry).
+    /// Dense FTRANs seeded from a sparse right-hand side by [`ftran_seeded`](Basis::ftran_seeded)'s
+    /// direct path (the non-vacuity observable); `0` where the default scatter-then-solve ran.
+    fn dense_solve_seeded_solves(&self) -> u64 {
+        0
+    }
+
     fn dense_solve_lean_solves(&self) -> u64 {
         0
     }

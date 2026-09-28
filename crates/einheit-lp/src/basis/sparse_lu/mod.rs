@@ -1695,6 +1695,21 @@ pub struct SparseLu {
     dense_solve_lean: std::cell::Cell<bool>,
     /// Dense FTRANs the lean path ran (the seam's firing observable; `0` under the carry).
     dense_solve_lean_solves: std::cell::Cell<u64>,
+    /// Dense FTRANs the lean path seeded from a **sparse right-hand side** — the entering column's
+    /// few nonzeros, the τ solve's sparse ρ — scattered into the work vector instead of gathered
+    /// through `piv_row` over all `m` rows. The non-vacuity observable of the sparse seed.
+    dense_solve_seeded_solves: std::cell::Cell<u64>,
+    /// Whether [`work`](Self::work) is all-zero: the lean dense FTRAN's U pass zeroes each row as
+    /// it reads it, so the vector comes back clean and the next sparse seed writes only its
+    /// nonzeros. Every other borrower of `work` clears the flag; a seeded solve that finds it
+    /// cleared zeroes the vector first — correctness never rests on the flag, only the cost does.
+    work_clean: std::cell::Cell<bool>,
+    /// Scratch for a seeded FTRAN that cannot take the lean packed path (another scheme, the
+    /// non-lean solve): the seeds are scattered here, the dense solve reads it, and the touched
+    /// positions are zeroed again — kept support-clean like `work` under the lean path.
+    seed_work: std::cell::RefCell<Vec<f64>>,
+    /// The positions `seed_work` was written at, for the zeroing above.
+    seed_touched: std::cell::RefCell<Vec<u32>>,
     /// The steps `k` whose `L` column holds at least one entry, ascending — the lean dense
     /// FTRAN's `L` pass walks these instead of `0..m`. Rebuilt with the transpose adjacency
     /// after every factorization.
@@ -2793,6 +2808,10 @@ impl SparseLu {
             kernel: flat_csc::select_invert_kernel(),
             work: std::cell::RefCell::new(vec![0.0; m]),
             sparse_work: std::cell::RefCell::new(vec![0.0; m]),
+            dense_solve_seeded_solves: std::cell::Cell::new(0),
+            work_clean: std::cell::Cell::new(false),
+            seed_work: std::cell::RefCell::new(vec![0.0; m]),
+            seed_touched: std::cell::RefCell::new(Vec::new()),
             reach: std::cell::RefCell::new(Reach::new(m)),
             step_seeds_buf: std::cell::RefCell::new(Vec::new()),
             step_support_buf: std::cell::RefCell::new(Vec::new()),
@@ -3172,6 +3191,14 @@ impl SparseLu {
     #[must_use]
     pub fn dense_solve_lean_solves(&self) -> u64 {
         self.dense_solve_lean_solves.get()
+    }
+
+    /// Dense FTRANs the lean path seeded from a sparse right-hand side (a scatter of its
+    /// nonzeros, not the `piv_row` gather) — see
+    /// [`Basis::ftran_seeded`](crate::basis::Basis::ftran_seeded).
+    #[must_use]
+    pub fn dense_solve_seeded_solves(&self) -> u64 {
+        self.dense_solve_seeded_solves.get()
     }
 
     /// Whether the hyper-sparse cancel is armed, and at which fraction of `m`.

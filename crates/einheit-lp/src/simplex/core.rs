@@ -152,7 +152,6 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) col_support_valid: bool,
     /// the dense-route seed buffer, **support-clean by invariant** (zeroed over `cols[q]`
     /// after each use — O(nnz), never O(m)).
-    pub(super) col_seed_buf: Vec<f64>,
     /// the entering-column buffer pool (one slot — the pivot loop holds at most one column
     /// at a time). Filled by [`recycle_col`](SimplexCore::recycle_col); never zeroed.
     pub(super) col_pool: Vec<f64>,
@@ -1121,30 +1120,23 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // the dense route has no support — retire the arm so the sweep falls back to the
         // scan rather than iterating a previous pivot's positions.
         self.col_support_valid = false;
-        // Dense route, pooled: the seed buffer is support-clean by invariant (zeroed over
-        // `cols[q]` after use, O(nnz)); the result buffer needs no zeroing — `Basis::ftran` fully
-        // overwrites its output (pure out-parameter; `lu_ftran`'s seed loop writes every position).
-        let mut a = std::mem::take(&mut self.col_seed_buf);
-        a.resize(self.m, 0.0);
-        debug_assert!(
-            a.iter().all(|&v| v == 0.0),
-            ": the pooled seed buffer must come back support-clean"
-        );
+        // Dense route, pooled: the solve is seeded straight from the column's `(row, value)`
+        // pairs — the basis scatters them into its own work vector, so no `m`-length seed buffer
+        // is built here and no `m`-length permutation gather runs there. The result buffer needs
+        // no zeroing — `Basis::ftran_seeded` fully overwrites its output (a pure out-parameter).
         // The output buffer is taken BEFORE the store is borrowed: `take_col_buf` needs `&mut
-        // self`, and `seed_rows` lives until the support clean-up below.
+        // self`.
         let mut out = self.take_col_buf();
         let (seed_rows, seed_vals) = self.col_csc.col(q);
-        for (&row, &val) in seed_rows.iter().zip(seed_vals) {
-            a[row as usize] = val;
-        }
-        self.orchestrator.ftran(&self.basis_fact, &a, &mut out);
+        let mut seeds = seed_rows
+            .iter()
+            .zip(seed_vals)
+            .map(|(&row, &val)| (row, val));
+        self.orchestrator
+            .ftran_seeded(&self.basis_fact, &mut seeds, &mut out);
         if self.opts.ftran_col_routing {
             self.basis_fact.observe_col_result(&out);
         }
-        for &row in seed_rows {
-            a[row as usize] = 0.0; // leave the seed support-clean for the next pivot
-        }
-        self.col_seed_buf = a;
         out
     }
 

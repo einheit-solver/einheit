@@ -398,6 +398,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         let adj = self.u_col_adj.borrow();
         for pos in (0..self.ap_seq_rows.len()).rev() {
             let r = self.ap_seq_rows.iget(pos);
@@ -502,6 +503,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         for k in (0..m).rev() {
             let mut acc = out.iget(k);
             let (ix, vx) = self.l_cols.row(k);

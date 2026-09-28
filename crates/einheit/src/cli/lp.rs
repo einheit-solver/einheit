@@ -1416,6 +1416,10 @@ pub(crate) fn run(
         println!(
             "stats.dense_solve_lean_solves={}",
             sol.dense_solve_lean_solves
+        );
+        println!(
+            "stats.dense_solve_seeded_solves={}",
+            sol.dense_solve_seeded_solves
         ); // solves.dense_lean
         println!(
             "stats.recip_pivots={}",

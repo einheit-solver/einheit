@@ -156,6 +156,16 @@ impl PackedCols {
     }
 }
 
+/// The right-hand side a lean dense FTRAN starts from — see
+/// [`SparseLu::pk_lu_ftran_lean_from`].
+pub(super) enum LeanSeed<'a> {
+    /// A dense row-space vector, gathered through `piv_row` into step space (the carry's seed).
+    Dense(&'a [f64]),
+    /// `(row, value)` pairs — the right-hand side's nonzeros, scattered into an all-zero work
+    /// vector.
+    Sparse(&'a mut dyn Iterator<Item = (u32, f64)>),
+}
+
 impl SparseLu {
     /// Rebuild the packed scheme's state over a fresh factor: the identity sequence (pivots =
     /// `diag`), the packed column store transposed from `u_rows` (column `c` = base step `c`,
@@ -453,6 +463,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         let cols = &self.pk_cols;
         for pos in (0..self.ap_seq_rows.len()).rev() {
             let r = self.ap_seq_rows.iget(pos);
@@ -503,8 +514,21 @@ impl SparseLu {
     /// rows above it, read at their own positions), and every live row's position is visited
     /// exactly once, so `out` is written whole and the final copy has nothing left to do.
     pub(super) fn pk_lu_ftran_lean(&self, rhs: &[f64], out: &mut [f64]) {
+        debug_assert!(rhs.len() >= self.m, "pk_lu_ftran_lean: rhs shorter than m");
+        self.pk_lu_ftran_lean_from(LeanSeed::Dense(rhs), out);
+    }
+
+    /// The lean dense FTRAN from either seed. A [`LeanSeed::Dense`] right-hand side is gathered
+    /// through `piv_row` into the step-space work vector as before; a [`LeanSeed::Sparse`] one —
+    /// the entering column's few nonzeros, the τ solve's sparse ρ — is **scattered**
+    /// (`acc[row_step[row]] = value`) into a work vector that is already all-zero, so the seed
+    /// costs the right-hand side's nonzeros and not `m` random reads. The U pass below zeroes
+    /// each row as it reads it (every live row is read exactly once, as its own pivot, and never
+    /// again), which is what leaves the work vector clean for the next sparse seed at no cost; a
+    /// vector found dirty is zeroed whole first. The work vector's contents at the start of the
+    /// L pass are the same either way, so the two seeds are bit-identical from there.
+    pub(super) fn pk_lu_ftran_lean_from(&self, seed: LeanSeed<'_>, out: &mut [f64]) {
         let m = self.m;
-        debug_assert!(rhs.len() >= m, "pk_lu_ftran_lean: rhs shorter than m");
         debug_assert!(out.len() >= m, "pk_lu_ftran_lean: out shorter than m");
         if !self.factorized {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
@@ -517,10 +541,32 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let seed_t0 = std::time::Instant::now();
         let mut acc = self.work.borrow_mut();
-        for k in 0..m {
-            // SAFETY: `k < m`; `piv_row[k] ∈ 0..m` by construction; lengths pinned at entry.
-            acc.iset(k, rhs.iget(self.piv_row.iget(k)));
+        match seed {
+            LeanSeed::Dense(rhs) => {
+                for k in 0..m {
+                    // SAFETY: `k < m`; `piv_row[k] ∈ 0..m` by construction; lengths pinned at entry.
+                    acc.iset(k, rhs.iget(self.piv_row.iget(k)));
+                }
+            }
+            LeanSeed::Sparse(seeds) => {
+                self.dense_solve_seeded_solves
+                    .set(self.dense_solve_seeded_solves.get() + 1);
+                if !self.work_clean.get() {
+                    acc[..m].iter_mut().for_each(|a| *a = 0.0);
+                }
+                debug_assert!(
+                    acc[..m].iter().all(|&a| a == 0.0),
+                    "the lean work vector must be all-zero before a sparse seed"
+                );
+                for (row, v) in seeds {
+                    // SAFETY: `row < m` (a basis row); `row_step[row] ∈ 0..m` by construction.
+                    acc.iset(self.row_step.iget(row as usize), v);
+                }
+            }
         }
+        // whichever seed: the passes rewrite the vector and the U pass leaves it clean again;
+        // until then it is dirty.
+        self.work_clean.set(false);
         #[cfg(feature = "ftran-profile")]
         self.seed_nanos
             .set(self.seed_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
@@ -573,6 +619,9 @@ impl SparseLu {
             }
             let r = r as usize;
             let x = acc.iget(r);
+            // `r` is read here as its own pivot and never again in this pass: zeroing it now (a
+            // store into the line just loaded) is what leaves the work vector all-zero at the end.
+            acc.iset(r, 0.0);
             if x != 0.0 {
                 let x = x / self.ap_seq_pivots.iget(pos);
                 out.iset(self.piv_col.iget(r), x);
@@ -584,6 +633,11 @@ impl SparseLu {
                 out.iset(self.piv_col.iget(r), 0.0);
             }
         }
+        debug_assert!(
+            acc[..m].iter().all(|&a| a == 0.0),
+            "the lean U pass must leave the work vector all-zero"
+        );
+        self.work_clean.set(true);
         #[cfg(feature = "ftran-profile")]
         {
             drop(acc);
@@ -657,6 +711,7 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
+        self.work_clean.set(false);
         for k in (0..m).rev() {
             let mut acc = out.iget(k);
             let (ix, vx) = self.l_cols.row(k);
