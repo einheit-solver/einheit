@@ -1,0 +1,433 @@
+//! **The presolve's MIP mode — correctness gate.** `DefaultPresolve::mip_mode(int_tol, feas_tol)` makes the
+//! reduction preserve a model's integer solutions, not only its LP optimum (Achterberg, Bixby, Gu,
+//! Rothberg & Weninger, "Presolve reductions in mixed integer programming", INFORMS J. Computing
+//! 32 (2020)). Each arm below is a small model on which the LP presolve, applied as it stands to
+//! an integer column, changes the integer answer or the reduction it makes; the MIP mode must not.
+//! Each arm also runs the LP presolve on the same model, so the fixture shows the rule would fire
+//! and the mode is what stops it.
+//!
+//! * **Rounding (§4.2).** A bound derived for an integer column is rounded inward, and an integer
+//!   column whose box holds no integer proves the model infeasible. A derived bound is widened
+//!   first by what its arithmetic and the row's feasibility tolerance allow, so a big-M row's
+//!   round-off cannot cut a feasible integer point.
+//! * **Substitution (§4.5).** An integer column is never the pivot of an equality substitution.
+//! * **Slack absorption.** An integer zero-cost singleton column is never absorbed into its row.
+//! * **Implied-free singletons.** An integer column is never substituted out of an inequality.
+//! * **Duplicate columns (§6.3).** Integer twins are never merged.
+//! * **The LP-duality rules (§7.5).** The dual pin and the dominated-column rule are off on a
+//!   model with integer columns.
+//! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
+
+use einheit_lp::model::{Lp, Sense, VarType};
+use einheit_lp::mps::parse_mps;
+use einheit_lp::presolve::{
+    DefaultPresolve, ImpliedLayer, PresolveResult, PresolveStatus, Presolver, round_integer_bounds,
+};
+use einheit_lp::simplex::{Options, PresolveMode, solve};
+use einheit_lp::solution::Status;
+
+mod common;
+use common::fixture;
+
+const INF: f64 = f64::INFINITY;
+const INT_TOL: f64 = 1e-6;
+const FEAS_TOL: f64 = 1e-6;
+
+/// Dense rows `lo ≤ coeffs·x ≤ hi`, per-column boxes and types → CSC `Lp`.
+fn build(
+    sense: Sense,
+    obj: &[f64],
+    cols: &[(f64, f64, VarType)],
+    rows: &[(Vec<f64>, f64, f64)],
+) -> Lp {
+    let n = obj.len();
+    let m = rows.len();
+    let mut col_ptr = vec![0usize; n + 1];
+    let mut row_idx = Vec::new();
+    let mut val = Vec::new();
+    for j in 0..n {
+        for (i, (coeffs, _, _)) in rows.iter().enumerate() {
+            if coeffs[j] != 0.0 {
+                row_idx.push(i);
+                val.push(coeffs[j]);
+            }
+        }
+        col_ptr[j + 1] = row_idx.len();
+    }
+    Lp {
+        name: "presolve-mip-mode-gate".into(),
+        sense,
+        obj: obj.to_vec(),
+        obj_offset: 0.0,
+        col_ptr,
+        row_idx,
+        val,
+        col_lower: cols.iter().map(|c| c.0).collect(),
+        col_upper: cols.iter().map(|c| c.1).collect(),
+        row_lower: rows.iter().map(|r| r.1).collect(),
+        row_upper: rows.iter().map(|r| r.2).collect(),
+        col_type: cols.iter().map(|c| c.2).collect(),
+        col_names: (0..n).map(|j| format!("x{j}")).collect(),
+        row_names: (0..m).map(|i| format!("c{i}")).collect(),
+    }
+}
+
+fn mip() -> DefaultPresolve {
+    DefaultPresolve::shipped().mip_mode(INT_TOL, FEAS_TOL)
+}
+
+/// The original-space point: the reduced model's LP optimum (none needed once presolve has
+/// removed every column) replayed through the reduction log.
+fn solve_through(lp: &Lp, res: &PresolveResult) -> Vec<f64> {
+    assert!(
+        matches!(res.status, PresolveStatus::Reduced),
+        "{:?}",
+        res.status
+    );
+    let reduced_x = if res.model.num_cols() == 0 {
+        Vec::new()
+    } else {
+        let opts = Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        };
+        let sol = solve(&res.model, &opts);
+        assert_eq!(sol.status, Status::Optimal);
+        sol.x
+    };
+    let x = res.reductions.postsolve(&reduced_x);
+    assert_eq!(x.len(), lp.num_cols());
+    x
+}
+
+#[test]
+fn integer_bounds_are_rounded_inward() {
+    assert_eq!(round_integer_bounds(0.2, 3.9, INT_TOL), (1.0, 3.0));
+    assert_eq!(
+        round_integer_bounds(2.999_999_9, 3.000_000_1, INT_TOL),
+        (3.0, 3.0)
+    );
+    assert_eq!(round_integer_bounds(-INF, 2.5, INT_TOL), (-INF, 2.0));
+    let (lo, hi) = round_integer_bounds(0.2, 0.8, INT_TOL);
+    assert!(hi < lo, "a box with no integer rounds empty");
+
+    // max x s.t. 2x ≤ 7, x ∈ [0, 10]: the singleton row gives x ≤ 3.5, which an integer x reads
+    // as x ≤ 3.
+    let lp = build(
+        Sense::Maximize,
+        &[1.0],
+        &[(0.0, 10.0, VarType::Integer)],
+        &[(vec![2.0], -INF, 7.0)],
+    );
+    let x = solve_through(&lp, &mip().presolve(&lp));
+    assert_eq!(x, vec![3.0]);
+    // The LP presolve keeps the fractional bound, and the column goes to it.
+    let x = solve_through(&lp, &DefaultPresolve::shipped().presolve(&lp));
+    assert_eq!(x, vec![3.5]);
+}
+
+#[test]
+fn a_derived_integer_bound_is_widened_before_it_is_rounded() {
+    // max x s.t. 0.1x + 1e10·y ≤ 1e10 + 0.3, x ∈ [0, 100] and y ∈ [1, 5] integer. At y = 1 the
+    // row allows x = 3 exactly, and 3 is the optimum. But 1e10 + 0.3 is stored as
+    // 10000000000.29999923…, so the derived bound computes as x ≤ 2.9999923: seven parts in a
+    // million below 3, beyond `int_tol`. Rounded as computed it would read x ≤ 2 and cut the
+    // optimum. Widened by the row's allowance first, x = 3 stays.
+    let lp = build(
+        Sense::Maximize,
+        &[1.0, 0.0],
+        &[(0.0, 100.0, VarType::Integer), (1.0, 5.0, VarType::Integer)],
+        &[(vec![0.1, 1e10], -INF, 1e10 + 0.3)],
+    );
+    let x = solve_through(&lp, &mip().presolve(&lp));
+    assert!(x[0] > 2.5, "the row's integer point x = 3 was cut: {x:?}");
+}
+
+#[test]
+fn an_integer_column_with_no_integer_in_its_box_is_infeasible() {
+    // 2x = 3 fixes x at 1.5, which an integer x cannot take.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0],
+        &[(0.0, 10.0, VarType::Integer)],
+        &[(vec![2.0], 3.0, 3.0)],
+    );
+    assert_eq!(mip().presolve(&lp).status, PresolveStatus::Infeasible);
+    assert_ne!(
+        DefaultPresolve::shipped().presolve(&lp).status,
+        PresolveStatus::Infeasible
+    );
+    // An input box that holds no integer is caught before any rule runs.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[
+            (0.2, 0.8, VarType::Integer),
+            (0.0, 1.0, VarType::Continuous),
+        ],
+        &[(vec![1.0, 1.0], 0.0, 2.0)],
+    );
+    assert_eq!(mip().presolve(&lp).status, PresolveStatus::Infeasible);
+}
+
+#[test]
+fn an_integer_column_is_never_a_substitution_pivot() {
+    // 2x + y − w = 3 with x ∈ [−10, 100] integer and y, w ∈ [0, 11]. The row implies
+    // x ∈ [−4, 7], inside x's box, and integral, so rounding keeps x implied free: x is the
+    // one implied-free pivot. Substituting it out replaces an integer column by (3 − y + w)/2,
+    // which a point of the reduced model need not make integral (y = 2, w = 0 gives x = 0.5).
+    // No other column is implied free, so with x kept the MIP mode substitutes nothing. x
+    // carries a small cost so it is not a zero-cost slack, and the LP arm runs without the
+    // dominated-column rule, so the substitution is the only rule that can remove x there.
+    let lp = build(
+        Sense::Maximize,
+        &[0.01, 1.0, -0.5],
+        &[
+            (-10.0, 100.0, VarType::Integer),
+            (0.0, 11.0, VarType::Continuous),
+            (0.0, 11.0, VarType::Continuous),
+        ],
+        &[(vec![2.0, 1.0, -1.0], 3.0, 3.0)],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.reductions.substituted_columns(), 0);
+    assert!(
+        (0..res.model.num_cols()).any(|j| res.model.is_integer(j)),
+        "x stays in the model"
+    );
+    let res = DefaultPresolve::shipped()
+        .dominated_cols(false)
+        .presolve(&lp);
+    assert_eq!(
+        res.reductions.substituted_columns(),
+        1,
+        "the LP presolve substitutes x out"
+    );
+    assert!(!(0..res.model.num_cols()).any(|j| res.model.is_integer(j)));
+}
+
+#[test]
+fn an_integer_column_is_never_an_implied_free_singleton() {
+    // 2 ≤ x + y + s ≤ 10 and x + y + t ≤ 20, x, y ∈ [0, 4], s ∈ [−6, 10] integer, t ∈ [0, 20];
+    // min x + y + s. s is a costed singleton column whose box the row implies ([−6, 10],
+    // integral, so rounding keeps it implied), so the free-singleton rule binds the row at its
+    // lower side and substitutes s = 2 − x − y out: an integer column replaced by a combination
+    // of continuous ones. The rule runs as its own gate runs it: implied layer, dual pin and
+    // dominated-column rule off, so it is the only rule that can remove s.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0, 1.0, 0.0],
+        &[
+            (0.0, 4.0, VarType::Continuous),
+            (0.0, 4.0, VarType::Continuous),
+            (-6.0, 10.0, VarType::Integer),
+            (0.0, 20.0, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, 1.0, 1.0, 0.0], 2.0, 10.0),
+            (vec![1.0, 1.0, 0.0, 1.0], -INF, 20.0),
+        ],
+    );
+    let isolated = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dual_pin(false)
+        .dominated_cols(false)
+        .free_singleton(true);
+    assert_eq!(
+        isolated
+            .mip_mode(INT_TOL, FEAS_TOL)
+            .presolve(&lp)
+            .free_singletons,
+        0
+    );
+    assert_eq!(
+        isolated.presolve(&lp).free_singletons,
+        1,
+        "the LP presolve substitutes s out"
+    );
+}
+
+#[test]
+fn an_integer_slack_is_never_absorbed() {
+    // max x + y s.t. x + y + s = 1.5 and x + y ≤ 1.2, x, y ∈ [0, 1], s ∈ [0, 1] integer with no
+    // cost. With s integer, x + y is 1.5 or 0.5, so the optimum is 0.5. Absorbing s widens the
+    // first row to x + y ∈ [0.5, 1.5], an interval s cannot produce inside, which admits
+    // x + y = 1.2 with s = 0.3. Propagation leaves s its whole box, so only the absorption rule
+    // can reach it.
+    let lp = build(
+        Sense::Maximize,
+        &[1.0, 1.0, 0.0],
+        &[
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[
+            (vec![1.0, 1.0, 1.0], 1.5, 1.5),
+            (vec![1.0, 1.0, 0.0], -INF, 1.2),
+        ],
+    );
+    let absorbing = DefaultPresolve::shipped().absorb_slack_cols(true);
+    let res = absorbing.mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.absorbed_columns(), 0);
+    assert!(
+        (0..res.model.num_cols()).any(|j| res.model.is_integer(j)),
+        "s stays in the model"
+    );
+    let res = absorbing.presolve(&lp);
+    assert_eq!(
+        res.reductions.absorbed_columns(),
+        1,
+        "the LP presolve absorbs s"
+    );
+    let x = solve_through(&lp, &res);
+    assert!((x[0] + x[1] - 1.2).abs() < 1e-9, "{x:?}");
+    assert!((x[2] - 0.3).abs() < 1e-9, "s postsolves to 0.3: {x:?}");
+}
+
+#[test]
+fn integer_twins_are_never_merged() {
+    // x1 and x2 are integer, proportional columns (x2 = 3·x1 in every row and in the cost), so the
+    // duplicate-column rule would merge them into z = x1 + 3·x2 — whose values 2 and 5 no
+    // integers x1 ∈ [0, 1], x2 ∈ [0, 2] produce. A continuous y keeps the rows from folding away.
+    let lp = build(
+        Sense::Minimize,
+        &[-1.0, -3.0, 1.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 2.0, VarType::Integer),
+            (0.0, 10.0, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, 3.0, 1.0], -INF, 5.5),
+            (vec![2.0, 6.0, -1.0], -INF, 9.0),
+        ],
+    );
+    let floorless = DefaultPresolve::shipped().dup_cols_min_rows(Some(0));
+    let res = floorless.mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.merged_columns(), 0);
+    let res = floorless.presolve(&lp);
+    assert_eq!(
+        res.reductions.merged_columns(),
+        1,
+        "the LP presolve merges the twins"
+    );
+}
+
+#[test]
+fn the_dominated_column_rule_is_off_on_an_integer_model() {
+    // min 2x + 3z s.t. x + z ≥ 1.5, x ≥ 0 integer, z ≥ 0. Over x's dual constraint y ≤ 2, z's
+    // reduced cost 3 − y is at least 1, so the LP rule fixes z = 0, and then x ≥ 1.5 rounds to
+    // x ≥ 2: cost 4. The integer optimum is x = 1, z = 0.5, cost 3.5 — x's dual constraint does
+    // not bound the dual of a model in which x must be integral.
+    let lp = build(
+        Sense::Minimize,
+        &[2.0, 3.0],
+        &[
+            (0.0, INF, VarType::Integer),
+            (0.0, INF, VarType::Continuous),
+        ],
+        &[(vec![1.0, 1.0], 1.5, INF)],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.dominated_columns, 0);
+    assert_eq!(res.model.num_cols(), 2, "both columns stay");
+    let res = DefaultPresolve::shipped().presolve(&lp);
+    assert!(
+        res.dominated_columns > 0,
+        "the LP presolve fixes z as dominated"
+    );
+}
+
+#[test]
+fn the_dual_pin_is_off_on_an_integer_model() {
+    // min 2x − v s.t. x − v ≥ 0.5, x, v ≥ 0 integer. v's dual constraint pins the row's dual at
+    // y ≥ 1, so the LP rule makes the row the equation x − v = 0.5, which no integers satisfy.
+    // The integer optimum is x = 1, v = 0 with the row slack.
+    let lp = build(
+        Sense::Minimize,
+        &[2.0, -1.0],
+        &[(0.0, INF, VarType::Integer), (0.0, INF, VarType::Integer)],
+        &[(vec![1.0, -1.0], 0.5, INF)],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.pinned_rows, 0);
+    assert_ne!(res.status, PresolveStatus::Infeasible);
+    let res = DefaultPresolve::shipped().presolve(&lp);
+    assert!(res.pinned_rows > 0, "the LP presolve pins the row");
+}
+
+/// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
+/// `f64` prints the shortest string that round-trips).
+fn render(res: &PresolveResult) -> String {
+    format!(
+        "{:?} {:?} {:?} passes={} pinned={} fallback={} per_side={} dominated={} free={}",
+        res.status,
+        res.model,
+        res.reductions,
+        res.passes,
+        res.pinned_rows,
+        res.pin_fallback,
+        res.per_side_pivots,
+        res.dominated_columns,
+        res.free_singletons,
+    )
+}
+
+#[test]
+fn a_pure_lp_presolves_byte_identically_with_the_mode_on() {
+    let mut checked = 0;
+    for name in [
+        "afiro.mps",
+        "adlittle.mps",
+        "25fv47.mps",
+        "80bau3b.mps",
+        "greenbea.mps",
+        "degen3.mps",
+        "sections.mps",
+        "node-lp-root-qap10.mps",
+        "node-lp-root-sct2.mps",
+        "node-lp-root-neos-5107597-kakapo.mps",
+    ] {
+        let lp = parse_mps(&fixture(name)).expect("fixture parses");
+        if (0..lp.num_cols()).any(|j| lp.is_integer(j)) {
+            continue;
+        }
+        let off = render(&DefaultPresolve::shipped().presolve(&lp));
+        let on = render(&mip().presolve(&lp));
+        assert!(
+            off == on,
+            "{name}: the MIP mode changed a pure LP's presolve"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} pure-LP fixtures checked");
+}
+
+#[test]
+fn the_mode_off_is_the_lp_presolve_on_an_integer_model() {
+    // The mode is opt-in: without it, a model's integer columns change nothing the LP presolve
+    // does, so its LP-relaxation solves keep today's reduction. The reduced model carries the
+    // surviving columns' types, which is the one field allowed to differ. 25fv47 with every other
+    // column marked integer stands in for a MIP.
+    let relaxed = parse_mps(&fixture("25fv47.mps")).expect("fixture parses");
+    let mut lp = relaxed.clone();
+    lp.col_type = (0..lp.num_cols())
+        .map(|j| {
+            if j % 2 == 0 {
+                VarType::Integer
+            } else {
+                VarType::Continuous
+            }
+        })
+        .collect();
+    assert!((0..lp.num_cols()).any(|j| lp.is_integer(j)));
+    let untyped = |mut res: PresolveResult| {
+        res.model.col_type = Vec::new();
+        render(&res)
+    };
+    assert_eq!(
+        untyped(DefaultPresolve::shipped().presolve(&lp)),
+        untyped(DefaultPresolve::shipped().presolve(&relaxed)),
+    );
+}

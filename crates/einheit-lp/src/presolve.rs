@@ -717,6 +717,34 @@ pub struct DefaultPresolve {
     /// reduced model as all 74). `true` restores the fixpoint form for the gate's zero-cost
     /// assertion, and re-arms the threshold criterion the restriction retires.
     dual_pin_all_passes: bool,
+    /// **The MIP mode** — `Some(int_tol)` makes the reduction preserve the model's **integer**
+    /// solutions rather than only its LP optimum; `None` (the default) is the LP presolve. The
+    /// mode reads the input's `col_type` and acts only on integer columns, so a model with none
+    /// presolves byte-identically with the mode on or off. On a model with integer columns:
+    ///
+    /// - every bound of an integer column is rounded inward to the nearest integer within
+    ///   `int_tol` — the input's bounds, and every bound a reduction derives — and an integer
+    ///   column whose box then holds no integer proves the model infeasible;
+    /// - an integer column is never a substitution pivot, never an absorbed slack, never half of a
+    ///   duplicate-column pair and never an implied-free singleton: each of those replaces the
+    ///   column by an interval or by a combination of other columns that an integral point of the
+    ///   reduced model need not map back to integrally;
+    /// - the dual pin and the dominated-column rule are off: both argue from LP duality, which a
+    ///   model with integer columns does not have.
+    ///
+    /// A bound a reduction DERIVES for an integer column is widened before it is rounded, by the
+    /// row side's feasibility allowance (`feas_tol · max(1, |side|)`) and a relative rounding
+    /// allowance ([`INT_ROUNDING_REL`] of everything the side summed), both over `|a|`: the
+    /// arithmetic that derived it can put a true integer bound a little below the integer, and
+    /// rounding would then cut a feasible point. The input's own bounds are exact and are rounded
+    /// as given.
+    ///
+    /// The conditions are those of Achterberg, Bixby, Gu, Rothberg & Weninger, "Presolve reductions
+    /// in mixed integer programming", INFORMS J. Computing 32 (2020) (§4.2 rounding, §4.5
+    /// substitution, §6.3 parallel columns, §7.5 for why the LP-duality rules need a restricted
+    /// form). Every other rule is valid as it stands on a model with integer columns. The pair is
+    /// `(int_tol, feas_tol)`.
+    integer_tol: Option<(f64, f64)>,
 }
 
 /// **implied column-bound layer mode.** Selects how far the layer goes: whether it only
@@ -850,6 +878,7 @@ impl DefaultPresolve {
             // byte-identical and no arm inherits it by construction.
             dual_pin: false,
             dual_pin_all_passes: false,
+            integer_tol: None,
         }
     }
 
@@ -886,6 +915,7 @@ impl DefaultPresolve {
             // byte-identical and no arm inherits it by construction.
             dual_pin: false,
             dual_pin_all_passes: false,
+            integer_tol: None,
         }
     }
 
@@ -1040,6 +1070,30 @@ impl DefaultPresolve {
         self
     }
 
+    /// **The MIP mode** (builder): reduce so that the integer solutions are preserved, with
+    /// `int_tol` the distance from an integer within which a value counts as integral and
+    /// `feas_tol` the row violation (scaled by `max(1, |side|)`) within which a point counts as
+    /// feasible — the solver's own two tolerances, so the reduction never cuts a point the solver
+    /// would accept. The rules are on the `integer_tol` field.
+    ///
+    /// # Panics
+    ///
+    /// If `int_tol` is negative, not finite, or `0.5` or more, or `feas_tol` is negative or not
+    /// finite.
+    #[must_use]
+    pub fn mip_mode(mut self, int_tol: f64, feas_tol: f64) -> Self {
+        assert!(
+            int_tol.is_finite() && (0.0..0.5).contains(&int_tol),
+            "an integrality tolerance is finite and in [0, 0.5), not {int_tol}"
+        );
+        assert!(
+            feas_tol.is_finite() && feas_tol >= 0.0,
+            "a feasibility tolerance is finite and non-negative, not {feas_tol}"
+        );
+        self.integer_tol = Some((int_tol, feas_tol));
+        self
+    }
+
     /// **Duplicate-column merge size floor** (builder). See [`Self::dup_cols_min_rows`]. `None`
     /// (default) is the compiled `DUP_COLS_MIN_ROWS`; tests pin `Some(0)` to reach the rule on
     /// small fixtures.
@@ -1176,6 +1230,20 @@ impl DefaultPresolve {
         // [`Self::dup_cols_min_rows`].
         let dup_cols =
             self.dup_cols && lp.num_rows() >= self.dup_cols_min_rows.unwrap_or(DUP_COLS_MIN_ROWS);
+        // The MIP mode, resolved once against the input: which columns are integer. Empty when the
+        // mode is off OR the model has no integer column, and an empty list is exactly the LP
+        // presolve — so a pure LP reduces byte-identically either way. With integer columns
+        // present the two rules that argue from LP duality are off (see `Self::integer_tol`).
+        let int_cols: Vec<bool> = match self.integer_tol {
+            Some(_) if (0..lp.num_cols()).any(|j| lp.is_integer(j)) => {
+                (0..lp.num_cols()).map(|j| lp.is_integer(j)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let (int_tol, int_feas_tol) = self.integer_tol.unwrap_or((0.0, 0.0));
+        let int_mode = !int_cols.is_empty();
+        let dual_pin = self.dual_pin && !int_mode;
+        let dominated_cols = self.dominated_cols && !int_mode;
         // Ungated (the common path, incl. the whole shipped carry): the configured reduction, no
         // second run. The gate only engages when a threshold is set AND the aggregator is on.
         let Some(threshold) = self.aggregator_row_gate.filter(|_| self.aggregator) else {
@@ -1189,12 +1257,15 @@ impl DefaultPresolve {
                 self.parallel_rows,
                 dup_cols,
                 self.absorb_slack_cols,
-                self.dominated_cols,
+                dominated_cols,
                 self.free_singleton,
                 self.implied_layer,
                 self.implied_lone_infinite,
-                self.dual_pin,
+                dual_pin,
                 self.dual_pin_all_passes,
+                &int_cols,
+                int_tol,
+                int_feas_tol,
             );
         };
 
@@ -1221,12 +1292,15 @@ impl DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.absorb_slack_cols,
-            self.dominated_cols,
+            dominated_cols,
             self.free_singleton,
             self.implied_layer,
             self.implied_lone_infinite,
-            self.dual_pin,
+            dual_pin,
             self.dual_pin_all_passes,
+            &int_cols,
+            int_tol,
+            int_feas_tol,
         );
         if matches!(aggressive.status, PresolveStatus::Infeasible) {
             return aggressive;
@@ -1263,14 +1337,17 @@ impl DefaultPresolve {
             self.parallel_rows,
             dup_cols,
             self.absorb_slack_cols,
-            self.dominated_cols,
+            dominated_cols,
             self.free_singleton,
             self.implied_layer,
             self.implied_lone_infinite,
             // The lever is one global axis: the REVERT arm inherits it too, so an ABBA
             // measures a single configuration rather than a per-arm mixture.
-            self.dual_pin,
+            dual_pin,
             self.dual_pin_all_passes,
+            &int_cols,
+            int_tol,
+            int_feas_tol,
         )
     }
 }
@@ -1495,6 +1572,14 @@ struct Working {
     /// at (`row_activity_model`). The certificate's O(1) read: a row is summed at most once per
     /// generation, whatever the number of columns that certify from it.
     row_act_cache: RefCell<Vec<(u64, RowActivity)>>,
+    /// The MIP mode's integer columns, by input column: empty when the mode is off or the model
+    /// has none, which is the LP presolve exactly (`DefaultPresolve::integer_tol`).
+    int_col: Vec<bool>,
+    /// The MIP mode's integrality tolerance; unread when [`Self::int_col`] is empty.
+    int_tol: f64,
+    /// The MIP mode's feasibility tolerance, which widens a derived integer bound before it is
+    /// rounded (`DefaultPresolve::integer_tol`); unread when [`Self::int_col`] is empty.
+    int_feas_tol: f64,
 }
 
 /// scratch for the exact net-fill scan. `dep_stamp[col] == dep_gen` marks a dependency of the
@@ -2021,6 +2106,10 @@ fn run_default(
     implied_lone_infinite: bool,
     dual_pin: bool,
     all_passes: bool,
+    // The MIP mode's integer columns (empty: the LP presolve) and its two tolerances.
+    int_cols: &[bool],
+    int_tol: f64,
+    int_feas_tol: f64,
 ) -> PresolveResult {
     // Monomorphize on whether each layer exists at all, so a lever-OFF build carries none of its
     // per-nonzero tests — not even a predictable branch. `Admit` vs `Full` stays a runtime field
@@ -2043,6 +2132,9 @@ fn run_default(
                 implied_layer,
                 implied_lone_infinite,
                 all_passes,
+                int_cols,
+                int_tol,
+                int_feas_tol,
             )
         };
     }
@@ -2103,6 +2195,9 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     implied_layer: ImpliedLayer,
     implied_lone_infinite: bool,
     all_passes: bool,
+    int_cols: &[bool],
+    int_tol: f64,
+    int_feas_tol: f64,
 ) -> PresolveResult {
     #[cfg(feature = "presolve-profile")]
     pprof::bump_run();
@@ -2197,8 +2292,26 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         } else {
             Vec::new()
         },
+        int_col: int_cols.to_vec(),
+        int_tol,
+        int_feas_tol,
     };
     w.refresh_singletons_all();
+    // The MIP mode rounds every integer column's input box inward first, so every activity bound
+    // and every reduction below reads integral bounds; a box that holds no integer is a proof.
+    if !w.int_col.is_empty() {
+        for j in 0..n {
+            if !w.int_col[j] {
+                continue;
+            }
+            let (lo, hi) = round_integer_bounds(w.col_lower[j], w.col_upper[j], int_tol);
+            if hi < lo {
+                return infeasible(n);
+            }
+            w.col_lower[j] = lo;
+            w.col_upper[j] = hi;
+        }
+    }
 
     let mut steps: Vec<Reduction> = Vec::new();
     // reused live-entry scratch for the substitution scan — the per-candidate collect ran
@@ -2338,7 +2451,22 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 continue;
             }
             let (lo, hi) = bound_from_singleton(w.row_lower[i], w.row_upper[i], a);
-            if tighten_col(&mut w, j, lo, hi) == BoundChange::Infeasible {
+            // An integer column's bound is widened by the side's feasibility allowance before it
+            // is rounded; nothing was summed, so the rounding allowance is the division's alone.
+            let allow = if w.is_int(j) {
+                let (side_lo, side_hi) = if a > 0.0 {
+                    (w.row_lower[i], w.row_upper[i])
+                } else {
+                    (w.row_upper[i], w.row_lower[i])
+                };
+                (
+                    int_allowance(w.int_feas_tol, side_lo, 0.0, a, lo),
+                    int_allowance(w.int_feas_tol, side_hi, 0.0, a, hi),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            if tighten_col(&mut w, j, lo, hi, allow) == BoundChange::Infeasible {
                 return infeasible_after(n, pinned_rows);
             }
             drop_row(&mut w, i);
@@ -2506,6 +2634,11 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 // implied-free / dual-sign argument (the dual-sign reduction the field applies). Out of scope here:
                 // this arm is exactly the free ones.
                 if w.col_obj[j].abs() > FIX_TOL {
+                    continue;
+                }
+                // An integer slack's contribution to its row is a lattice of points, not the
+                // interval the widened row bounds would stand for.
+                if w.is_int(j) {
                     continue;
                 }
                 let (i, a) = entries[0];
@@ -2807,6 +2940,43 @@ enum BoundChange {
     Infeasible,
 }
 
+/// An integer column's box `[lo, hi]` rounded inward to the integers it holds, a value within
+/// `int_tol` of an integer counting as that integer: `[⌈lo − int_tol⌉, ⌊hi + int_tol⌋]`. An
+/// infinite side stays infinite. The result is empty (`hi < lo`) exactly when the box holds no
+/// integer, which proves infeasibility for an integer column.
+#[must_use]
+pub fn round_integer_bounds(lo: f64, hi: f64, int_tol: f64) -> (f64, f64) {
+    let lo = if lo.is_finite() {
+        (lo - int_tol).ceil()
+    } else {
+        lo
+    };
+    let hi = if hi.is_finite() {
+        (hi + int_tol).floor()
+    } else {
+        hi
+    };
+    (lo, hi)
+}
+
+/// Relative rounding allowance on everything a derived bound summed: a bound `q` derived from a
+/// row side whose terms total `mag` in magnitude may be off by `INT_ROUNDING_REL · (mag/|a| + |q|)`.
+/// A compensated sum is accurate to a few units in the last place (`~1e-16 · mag`); this allows
+/// four orders of magnitude more. Node propagation that derives integer bounds uses the same rule
+/// and constant, so the root presolve and the nodes agree on an integer column's box.
+pub const INT_ROUNDING_REL: f64 = 1e-12;
+
+/// How far the true value of a bound `q = (side − rest) / a` can lie beyond the computed one, for
+/// an integer column (the MIP mode): the side's feasibility allowance
+/// `feas_tol · max(1, |side|)` — a point violating the row by that much is still feasible to the
+/// solver — plus [`INT_ROUNDING_REL`] of what the side summed (`mag` over the other members, and
+/// the side itself), both scaled by `1/|a|`, plus the division's own rounding.
+#[inline]
+fn int_allowance(feas_tol: f64, side: f64, mag: f64, a: f64, q: f64) -> f64 {
+    let side_slack = feas_tol * side.abs().max(1.0) + INT_ROUNDING_REL * (mag + side.abs());
+    side_slack / a.abs() + INT_ROUNDING_REL * q.abs()
+}
+
 fn bound_from_singleton(row_lo: f64, row_hi: f64, a: f64) -> (f64, f64) {
     if a > 0.0 {
         (row_lo / a, row_hi / a)
@@ -2815,7 +2985,16 @@ fn bound_from_singleton(row_lo: f64, row_hi: f64, a: f64) -> (f64, f64) {
     }
 }
 
-fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64) -> BoundChange {
+/// Tighten column `j`'s box to `[lo, hi]`. On an integer column (the MIP mode) the pair is first
+/// widened by `allow = (below lo, above hi)` — how far the true bound can lie beyond the computed
+/// one ([`int_allowance`]) — and then rounded inward, so the integer points kept are at least
+/// those the true bound keeps. A continuous column takes `lo`/`hi` as given and ignores `allow`.
+fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64, allow: (f64, f64)) -> BoundChange {
+    let (lo, hi) = if w.is_int(j) {
+        round_integer_bounds(lo - allow.0, hi + allow.1, w.int_tol)
+    } else {
+        (lo, hi)
+    };
     let mut changed = false;
     if lo > w.col_lower[j] + FIX_TOL {
         w.col_lower[j] = lo;
@@ -3087,6 +3266,21 @@ fn propagate_bounds<const LAYER: bool>(
         // contribution is retired and its new one added as two exact products (`retighten`) —
         // never the carry's `act += a·(new − old)`, whose difference is what cancelled.
         let mut act = RowActivity::of::<LAYER>(w, entries);
+        // The MIP mode's rounding allowance needs what the row sums: every member's largest
+        // finite bound magnitude times `|a|`, a bound on either side's summed magnitude that
+        // tightening inside this visit cannot exceed. Only read for integer members.
+        let mag = if w.int_col.is_empty() {
+            0.0
+        } else {
+            entries
+                .iter()
+                .map(|&(k, b)| {
+                    let (l, u) = (w.eff_lower::<LAYER>(k), w.eff_upper::<LAYER>(k));
+                    let fin = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
+                    b.abs() * fin(l).max(fin(u))
+                })
+                .sum::<f64>()
+        };
 
         for &(j, a) in entries {
             let (cl, cu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
@@ -3108,6 +3302,21 @@ fn propagate_bounds<const LAYER: bool>(
                     imp_hi = (w.row_lower[i] - rest_max) / a;
                 }
             }
+            // How far each derived bound can be from the true one, for an integer member (the
+            // MIP mode): the side it came from, what that side summed, and the division.
+            let allow = if w.is_int(j) {
+                let (side_lo, side_hi) = if a > 0.0 {
+                    (w.row_lower[i], w.row_upper[i])
+                } else {
+                    (w.row_upper[i], w.row_lower[i])
+                };
+                (
+                    int_allowance(w.int_feas_tol, side_lo, mag, a, imp_lo),
+                    int_allowance(w.int_feas_tol, side_hi, mag, a, imp_hi),
+                )
+            } else {
+                (0.0, 0.0)
+            };
             let before = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
             // with the layer on, every derived bound is recorded BESIDE the model (with the
             // row that implies it), and only a side whose model bound is already finite is also
@@ -3142,7 +3351,22 @@ fn propagate_bounds<const LAYER: bool>(
                 } else {
                     (imp_lo, imp_hi)
                 };
-                w.note_implied(j, note_lo, note_hi, i);
+                // The note may come from the lone-infinite residual, so its allowance is taken
+                // on its own value rather than on the seated bound's.
+                let note_allow = if w.is_int(j) {
+                    let (side_lo, side_hi) = if a > 0.0 {
+                        (w.row_lower[i], w.row_upper[i])
+                    } else {
+                        (w.row_upper[i], w.row_lower[i])
+                    };
+                    (
+                        int_allowance(w.int_feas_tol, side_lo, mag, a, note_lo),
+                        int_allowance(w.int_feas_tol, side_hi, mag, a, note_hi),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                w.note_implied(j, note_lo, note_hi, note_allow, i);
                 let lo_seat = if !w.impl_shield || w.col_lower[j].is_finite() {
                     imp_lo
                 } else {
@@ -3153,7 +3377,7 @@ fn propagate_bounds<const LAYER: bool>(
                 } else {
                     f64::INFINITY
                 };
-                match tighten_col(w, j, lo_seat, hi_seat) {
+                match tighten_col(w, j, lo_seat, hi_seat, allow) {
                     BoundChange::Infeasible => return BoundChange::Infeasible,
                     _ => {
                         let (nl, nu) = (w.eff_lower::<LAYER>(j), w.eff_upper::<LAYER>(j));
@@ -3192,7 +3416,7 @@ fn propagate_bounds<const LAYER: bool>(
                     }
                 }
             }
-            match tighten_col(w, j, imp_lo, imp_hi) {
+            match tighten_col(w, j, imp_lo, imp_hi, allow) {
                 BoundChange::Infeasible => return BoundChange::Infeasible,
                 BoundChange::Tightened => {
                     act.retighten(a, before, (w.col_lower[j], w.col_upper[j]));
@@ -3401,7 +3625,24 @@ fn reduce_one_substitution(
                         (intercept - hi_e) / sub_coeff,
                     )
                 };
-                if tighten_col(w, dep_j, imp_lo, imp_hi) == BoundChange::Infeasible {
+                // An integer dep's bound is widened before rounding, as for a row bound: the
+                // pivot's bound is the side, `intercept` what it summed, `sub_coeff` the divisor.
+                let allow = if w.is_int(dep_j) {
+                    let side =
+                        |b: f64| int_allowance(w.int_feas_tol, b, intercept.abs(), sub_coeff, 0.0);
+                    let (for_lo, for_hi) = if sub_coeff > 0.0 {
+                        (hi_e, lo_e)
+                    } else {
+                        (lo_e, hi_e)
+                    };
+                    (
+                        side(for_lo) + INT_ROUNDING_REL * imp_lo.abs(),
+                        side(for_hi) + INT_ROUNDING_REL * imp_hi.abs(),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                if tighten_col(w, dep_j, imp_lo, imp_hi, allow) == BoundChange::Infeasible {
                     fold_counts!();
                     return Err(());
                 }
@@ -3609,6 +3850,11 @@ fn choose_substitution_pivot(
             {
                 n_rej_stab += 1;
             }
+            continue;
+        }
+        // An integer pivot would be replaced by a combination of the other columns that an
+        // integral point of the reduced model need not make integral.
+        if w.is_int(cand_j) {
             continue;
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
@@ -4802,6 +5048,11 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
         let Some(ents_raw) = w.cols[j].as_ref() else {
             continue;
         };
+        // An integer column never merges: `z = x_j + λ·x_k` need not split into integers, so it
+        // is never hashed and never finds a twin (the MIP mode; always false otherwise).
+        if w.is_int(j) {
+            continue;
+        }
         // Scale for value-shape hashing: the max-|v| live entry, ties broken by smallest row id
         // so a proportional pair picks the SAME anchor entry and lands in the same bucket with
         // the same sign convention (HiGHS's rule 13 uses the same tie rule for its scales).
@@ -5069,7 +5320,8 @@ fn substitute_free_singletons<const LAYER: bool>(
             }
             entries[0]
         };
-        if !w.row_alive[i] || a == 0.0 {
+        // An integer column is never substituted out (the MIP mode; always false otherwise).
+        if !w.row_alive[i] || a == 0.0 || w.is_int(j) {
             continue;
         }
         let (lo_r, hi_r) = (w.row_lower[i], w.row_upper[i]);
@@ -5173,6 +5425,12 @@ fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
 }
 
 impl Working {
+    /// Is column `j` an integer column under the MIP mode? Always `false` with the mode off.
+    #[inline]
+    fn is_int(&self, j: usize) -> bool {
+        !self.int_col.is_empty() && self.int_col[j]
+    }
+
     /// The lower bound presolve **reasons** with: the model's own bound, tightened by anything the
     /// implied layer derived.
     ///
@@ -5202,7 +5460,14 @@ impl Working {
 
     /// Record a derived bound in the implied layer, sourced from row `src`. Keeps the tightest
     /// side seen; re-sourcing overwrites the provenance so the reset on row death stays exact.
-    fn note_implied(&mut self, j: usize, lo: f64, hi: f64, src: usize) {
+    /// An integer column's pair is widened by `allow` before it is rounded inward, as
+    /// [`tighten_col`] does.
+    fn note_implied(&mut self, j: usize, lo: f64, hi: f64, allow: (f64, f64), src: usize) {
+        let (lo, hi) = if self.is_int(j) {
+            round_integer_bounds(lo - allow.0, hi + allow.1, self.int_tol)
+        } else {
+            (lo, hi)
+        };
         if lo > self.impl_col_lower[j] {
             self.impl_col_lower[j] = lo;
             self.impl_src_lower[j] = src;
